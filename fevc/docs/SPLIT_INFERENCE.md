@@ -235,7 +235,43 @@ Fixed synthetic designs, outcomes redrawn with known noise variances
 movers; heteroskedastic centered-exponential). `E[V̂]/V` is exact (computed by
 `SplitPlan::expectation`); coverage and rejection rates come from replications.
 
-TBD: tables.
+**Firm variance: 95% interval coverage** (published / mixed rule; `E[V̂]/V` exact, the rest from 1,000 outcomes)
+
+| Movers / firms | Noise | One-split rows | E[V̂]/V | SD(V̂)/V | V̂ ≤ 0 | Coverage | With 16 strata draws |
+|---|---|---:|---:|---|---|---|---|
+| 3,000 / 1,000 (sparse) | homosk. | 363 | 1.507 | 1.33 / 1.28 | 0.022 / 0.019 | 0.918 / 0.930 | 0.915 / 0.928 |
+| 3,000 / 1,000 (sparse) | hetero. | 363 | 1.946 | 0.79 / 0.78 | 0.000 / 0.000 | 0.993 / 0.993 | 0.992 / 0.990 |
+| 3,000 / 1,000 (sparse) | hetero., skewed | 363 | 1.946 | 1.39 / 1.38 | 0.002 / 0.001 | 0.992 / 0.994 | 0.991 / 0.990 |
+| 4,000 / 500 | homosk. | 22 | 1.080 | 1.12 / 1.10 | 0.037 / 0.033 | 0.885 / 0.876 | 0.869 / 0.867 |
+| 4,000 / 500 | hetero. | 22 | 1.234 | 0.72 / 0.70 | 0.000 / 0.001 | 0.940 / 0.943 | 0.943 / 0.949 |
+| 4,000 / 500 | hetero., skewed | 22 | 1.234 | 1.25 / 1.24 | 0.002 / 0.000 | 0.951 / 0.957 | 0.956 / 0.959 |
+| 8,000 / 500 (dense) | homosk. | 0 | 1.004 | 0.67 / 0.66 | 0.000 / 0.000 | 0.930 / 0.931 | 0.927 / 0.931 |
+| 8,000 / 500 (dense) | hetero. | 0 | 1.002 | 0.44 / 0.43 | 0.000 / 0.000 | 0.935 / 0.942 | 0.939 / 0.943 |
+| 8,000 / 500 (dense) | hetero., skewed | 0 | 1.002 | 0.52 / 0.51 | 0.000 / 0.000 | 0.941 / 0.941 | 0.941 / 0.942 |
+
+**Equal schedules under the null: 5% one-sided rejection** (published / mixed rule; `E[V̂]/V` exact, the rest from 1,000 outcomes)
+
+| Movers / firms | Noise | One-split rows | E[V̂]/V | SD(V̂)/V | V̂ ≤ 0 | Rejection | With 16 strata draws |
+|---|---|---:|---:|---|---|---|---|
+| 3,000 / 1,000 (sparse) | homosk. | 360 | 2.140 | 0.43 / 0.43 | 0.000 / 0.000 | 0.009 / 0.011 | 0.008 / 0.011 |
+| 3,000 / 1,000 (sparse) | hetero. | 360 | 2.193 | 0.48 / 0.48 | 0.000 / 0.000 | 0.010 / 0.010 | 0.010 / 0.010 |
+| 3,000 / 1,000 (sparse) | hetero., skewed | 360 | 2.193 | 1.23 / 1.23 | 0.000 / 0.000 | 0.005 / 0.004 | 0.005 / 0.005 |
+| 4,000 / 500 | homosk. | 20 | 1.374 | 0.38 / 0.37 | 0.000 / 0.000 | 0.016 / 0.016 | 0.018 / 0.016 |
+| 4,000 / 500 | hetero. | 20 | 1.848 | 0.97 / 0.97 | 0.000 / 0.000 | 0.008 / 0.008 | 0.009 / 0.008 |
+| 4,000 / 500 | hetero., skewed | 20 | 1.848 | 2.44 / 2.44 | 0.000 / 0.000 | 0.015 / 0.015 | 0.015 / 0.014 |
+| 8,000 / 500 (dense) | homosk. | 6 | 1.132 | 0.28 / 0.28 | 0.000 / 0.000 | 0.034 / 0.034 | 0.034 / 0.034 |
+| 8,000 / 500 (dense) | hetero. | 6 | 1.509 | 1.05 / 1.05 | 0.000 / 0.000 | 0.024 / 0.028 | 0.024 / 0.027 |
+| 8,000 / 500 (dense) | hetero., skewed | 6 | 1.509 | 2.04 / 2.04 | 0.004 / 0.004 | 0.026 / 0.026 | 0.025 / 0.025 |
+
+Coverage and rejection have Monte Carlo SE of about 0.7 percentage points.
+SD(θ̂) matched the true SD within 6% in every cell. Findings: the two rules
+have identical expectations and near-identical coverage, with the mixed rule's
+`V̂` up to 4% less dispersed. On the dense design the firm-variance SE is unbiased
+and covers 93–94%; the restriction test under the null rejects 2.4–3.4% at a
+nominal 5%. Where `V̂` is noisy relative to `V` (medium design, homoskedastic
+cell: SD 1.1×V, 3–4% nonpositive) coverage falls to 88% despite an
+expectation 8% above the truth. These are development designs of 3–8
+thousand movers, not the plan's registered campaign.
 
 **Finding.** The published rule's conservatism is driven by the sign branch
 with `C̃ ≥ 0` (KSS's set 𝓑: mutually included pairs whose alternative paths still

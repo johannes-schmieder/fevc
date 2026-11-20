@@ -302,7 +302,7 @@ fn build_frame(
             let both_full = !sup.missing[i] && !sup.missing[l];
             let exceptional = if rule == PairRule::Mixed && both_full {
                 // Default s_i a_l holds for case 2 unless the avoiding prediction of l is its second.
-                !(c1 == 2 && !sup.contains(0, l, i)) || !(c2 == 2 && !sup.contains(0, i, l))
+                c1 != 2 || sup.contains(0, l, i) || c2 != 2 || sup.contains(0, i, l)
             } else {
                 c1 != 1 || c2 != 1 || sup.contains(0, i, l) || sup.contains(0, l, i)
             };

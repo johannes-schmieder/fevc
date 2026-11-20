@@ -773,6 +773,7 @@ pub fn reroute(
 ///   exists exactly when the dyad is not a bridge of the simple graph of occupied dyads
 ///   (otherwise the mover keeps one prediction, the supplement's case);
 /// * q = 1: the residual-flow search of `split_paths`.
+///
 /// Signs follow each focal mover's orientation, so every path telescopes to its contrast.
 pub fn split_paths_dyads(graph: &MoverGraph) -> Result<SplitPaths> {
     let n = graph.n_edges();

@@ -288,7 +288,7 @@ unsafe fn split_inference_impl(
         let sketch = (projections > 0).then_some(SketchOptions {
             diagonal_probes: projections as usize,
             entry_probes: entry_probes as usize,
-            seed: seed ^ 0x5EED_0F_5EED,
+            seed: seed ^ 0x005E_ED0F_5EED,
             refine_sd: 0.0,
         });
         if sketch.is_some() && mode != 1 && mode != 4 {
