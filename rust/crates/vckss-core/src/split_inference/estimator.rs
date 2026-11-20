@@ -427,7 +427,7 @@ pub struct Expectation {
 /// Design-only part of the estimator: diagonals, C on the supports, the exceptional frame
 /// with its cases and C~ entries. Depends on the design and paths, not on the outcomes, so one
 /// plan serves every outcome vector (Monte Carlo replications, several outcome adjustments).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SplitPlan {
     pub n: usize,
     pub missing: Vec<bool>,
@@ -448,6 +448,12 @@ pub struct SplitPlan {
     /// Cross-bank estimate of C_ii^2 for every row when the diagonals are sketched (the kernel
     /// is then not exactly hollow and the trace estimate includes sum a_i^2 C_ii^2).
     diag_c2: Option<Vec<f64>>,
+    /// Two independent estimates (equal when exact) of the operator diagonal C_ii when the
+    /// leave-out ratios are not exact. The first term uses the leave-own-out product
+    /// sum_{l != i} C_il y_l = (Cy)_i - C_ii y_i, squared as a cross product of the two.
+    diag_ab: Option<Vec<(f64, f64)>>,
+    /// Whether the first term removes the own term (diagnostics can switch it off).
+    pub own_term_correction: bool,
     /// Rerouted ordered pairs: (pair index, order 0/1, rerouted row, path).
     third: Vec<(u32, u8, u32, Vec<(u32, i8)>)>,
     pub rerouted_pairs: usize,
@@ -497,6 +503,17 @@ impl SplitPlan {
         ctx: &KernelContext<'_>,
         paths: &SplitPaths,
         options: PlanOptions,
+    ) -> Result<Self> {
+        Self::build_with_d(ctx, paths, options, None)
+    }
+
+    /// `build` with the leave-out ratios D replaced (diagnostics: exact entries of C under a
+    /// projected D, isolating the leverage error from the entry error).
+    pub fn build_with_d(
+        ctx: &KernelContext<'_>,
+        paths: &SplitPaths,
+        options: PlanOptions,
+        d_override: Option<&[f64]>,
     ) -> Result<Self> {
         let start = Instant::now();
         let n = ctx.n();
@@ -564,11 +581,23 @@ impl SplitPlan {
         )?;
         let p_diag: Vec<f64> = rows.iter().map(|r| r.p_mm).collect();
         let b_diag: Vec<f64> = rows.iter().map(|r| r.b_mm).collect();
-        let d: Vec<f64> = b_diag
-            .iter()
-            .zip(&p_diag)
-            .map(|(b, p)| b / (1.0 - p))
-            .collect();
+        let d: Vec<f64> = match d_override {
+            Some(x) => x.to_vec(),
+            None => b_diag
+                .iter()
+                .zip(&p_diag)
+                .map(|(b, p)| b / (1.0 - p))
+                .collect(),
+        };
+        // Exact operator diagonal B_ii - D_i M_ii; zero (hollow) for the exact ratios.
+        let diag_ab: Option<Vec<(f64, f64)>> = d_override.map(|_| {
+            (0..n)
+                .map(|i| {
+                    let c = b_diag[i] - d[i] * (1.0 - p_diag[i]);
+                    (c, c)
+                })
+                .collect()
+        });
         let centry = |m: usize, l: usize, (b, mm): (f64, f64)| b - 0.5 * mm * (d[m] + d[l]);
 
         let per_row: Vec<([Vec<f64>; 2], Vec<(u32, f64)>)> = (0..n)
@@ -663,7 +692,11 @@ impl SplitPlan {
         let rerouted_pairs = third.len();
         timings.total = start.elapsed().as_secs_f64();
         Ok(Self {
-            diag_c2: None,
+            diag_c2: diag_ab
+                .as_ref()
+                .map(|v| v.iter().map(|(a, b)| a * b).collect()),
+            diag_ab,
+            own_term_correction: true,
             rule: options.rule,
             third,
             rerouted_pairs,
@@ -979,10 +1012,17 @@ impl SplitPlan {
         result.addback = compensated_sum(&add);
         result.addback_sign_branch = compensated_sum(&add_sign);
 
+        // (Cy)_i^2 with the own term removed: (cy - a y)(cy - b y) for two independent
+        // estimates a, b of C_ii (exact and equal when the ratios are exact; absent if hollow).
+        let cy2: Vec<f64> = (0..n)
+            .map(|i| match (&self.diag_ab, self.own_term_correction) {
+                (Some(ab), true) => (cy[i] - ab[i].0 * y[i]) * (cy[i] - ab[i].1 * y[i]),
+                _ => cy[i] * cy[i],
+            })
+            .collect();
         let first: Vec<f64> = (0..n)
             .map(|i| {
-                4.0 * cy[i]
-                    * cy[i]
+                4.0 * cy2[i]
                     * if self.missing[i] {
                         pr.sq[i]
                     } else {
@@ -991,7 +1031,7 @@ impl SplitPlan {
             })
             .collect();
         result.first = compensated_sum(&first);
-        let comp: Vec<f64> = (0..n).map(|i| 4.0 * cy[i] * cy[i] * pr.sq[i]).collect();
+        let comp: Vec<f64> = (0..n).map(|i| 4.0 * cy2[i] * pr.sq[i]).collect();
         result.comparator = compensated_sum(&comp);
         let theta: Vec<f64> = (0..n).map(|i| y[i] * cy[i]).collect();
         result.theta = compensated_sum(&theta);
@@ -1493,6 +1533,18 @@ impl SplitPlan {
         options: PlanOptions,
         sketch: SketchOptions,
     ) -> Result<Self> {
+        Self::build_sketched_with_d(ctx, paths, options, sketch, None)
+    }
+
+    /// `build_sketched` with the leave-out ratios D replaced (diagnostics: projected entries
+    /// of C under exact D).
+    pub fn build_sketched_with_d(
+        ctx: &KernelContext<'_>,
+        paths: &SplitPaths,
+        options: PlanOptions,
+        sketch: SketchOptions,
+        d_override: Option<&[f64]>,
+    ) -> Result<Self> {
         let start = Instant::now();
         let n = ctx.n();
         if paths.rows() != n || paths.status.iter().any(|&s| s == WitnessStatus::None) {
@@ -1519,6 +1571,10 @@ impl SplitPlan {
         timings.diagonal = t1.elapsed().as_secs_f64();
         let t2 = Instant::now();
         let (p_diag, b_diag, d, refined) = sketched_diagonals(ctx, &bank0, sketch.refine_sd)?;
+        let d = match d_override {
+            Some(x) => x.to_vec(),
+            None => d,
+        };
         let mut tmp = SplitResult::default();
         check_margin(
             p_diag.iter().map(|p| 1.0 - p),
@@ -1532,7 +1588,7 @@ impl SplitPlan {
             let mm = if m == l { 1.0 - p } else { -p };
             b - 0.5 * mm * (d[m] + d[l])
         };
-        let per_row: Vec<([Vec<f64>; 2], Vec<(u32, f64)>, f64)> = (0..n)
+        let per_row: Vec<([Vec<f64>; 2], Vec<(u32, f64)>, (f64, f64))> = (0..n)
             .into_par_iter()
             .map(|m| {
                 let mut cvals: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
@@ -1553,7 +1609,7 @@ impl SplitPlan {
                         }
                     }
                 }
-                let c2 = c_of(ea, m, m) * c_of(eb, m, m);
+                let c2 = (c_of(ea, m, m), c_of(eb, m, m));
                 (cvals, hpart, c2)
             })
             .collect();
@@ -1585,11 +1641,13 @@ impl SplitPlan {
             .collect();
         let mut sup_c = [Vec::new(), Vec::new()];
         let mut diag_c2 = Vec::with_capacity(n);
+        let mut diag_ab = Vec::with_capacity(n);
         for r in &per_row {
             for s in 0..2 {
                 sup_c[s].extend_from_slice(&r.0[s]);
             }
-            diag_c2.push(r.2);
+            diag_c2.push(r.2 .0 * r.2 .1);
+            diag_ab.push(r.2);
         }
         let mut sign_branch_pairs = 0;
         for &(c1, c2) in &frame.cases {
@@ -1611,6 +1669,8 @@ impl SplitPlan {
             ctilde,
             dense: None,
             diag_c2: Some(diag_c2),
+            diag_ab: Some(diag_ab),
+            own_term_correction: true,
             rule: options.rule,
             third: Vec::new(),
             rerouted_pairs: 0,
@@ -1692,4 +1752,23 @@ pub fn true_variance(ctx: &KernelContext<'_>, mu: &[f64], v: &[f64]) -> Result<T
         variance: linear + quadratic,
         seconds: start.elapsed().as_secs_f64(),
     })
+}
+
+/// Exact leave-out ratios D_i = B_ii / M_ii (one solve per row; diagnostics).
+pub fn exact_ratios(ctx: &KernelContext<'_>) -> Result<Vec<f64>> {
+    let restricted = restricted_of(ctx);
+    let diag: Vec<(f64, f64, usize)> = (0..ctx.n())
+        .into_par_iter()
+        .map_init(
+            || (ctx.solver.workspace(), restricted.map(|r| r.workspace())),
+            |(ws, wr), m| ctx.diagonal(m, ws, wr.as_mut()),
+        )
+        .collect::<Result<_>>()?;
+    Ok(diag.iter().map(|x| x.1 / (1.0 - x.0)).collect())
+}
+
+/// Projected leave-out ratios from a `probes`-probe bank with the paired P/M treatment.
+pub fn projected_ratios(ctx: &KernelContext<'_>, probes: usize, seed: u64) -> Result<Vec<f64>> {
+    let bank = Bank::build(ctx, probes, seed, 0)?;
+    Ok(sketched_diagonals(ctx, &bank, 0.0)?.2)
 }

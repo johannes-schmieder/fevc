@@ -14,9 +14,9 @@ pub mod inference;
 pub mod kernel;
 
 pub use estimator::{
-    point_estimate, point_estimate_sketched, split_variance, true_variance, BulkMode, Expectation,
-    PairRule, PlanOptions, PointResult, SketchOptions, SplitOptions, SplitPlan, SplitResult,
-    TrueVariance,
+    exact_ratios, point_estimate, point_estimate_sketched, projected_ratios, split_variance,
+    true_variance, BulkMode, Expectation, PairRule, PlanOptions, PointResult, SketchOptions,
+    SplitOptions, SplitPlan, SplitResult, TrueVariance,
 };
 pub use graph::{
     certify_paths, cut_pair_classes, mutual_inclusions, split_paths, split_paths_classified,
