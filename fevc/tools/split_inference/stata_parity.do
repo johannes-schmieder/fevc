@@ -25,6 +25,19 @@ assert r(r_rank) == exp_r_rank
 quietly count if insample
 assert r(N) > 0
 
+* Mixed pair rule (exact leverages and bulk) against the dense reference.
+fevc_split wage, worker(worker) firm(firm) time(year) rule(mixed) exactbulk threads(4)
+assert reldif(r(theta), exp_theta) < 1e-8
+assert reldif(r(V_split), exp_V_mixed) < 1e-7
+
+* Projection route: point within a few projection SEs, finite positive SE, matched point-only.
+fevc_split wage, worker(worker) firm(firm) time(year) rule(mixed) projections(400) threads(4) seed(3)
+local th = r(theta)
+assert r(se) > 0 & r(se) < .
+fevc_split wage, worker(worker) firm(firm) time(year) pointonly projections(400) threads(4) seed(3)
+assert reldif(r(theta), `th') < 1e-12
+assert abs(`th' - exp_theta) < 0.5 * sqrt(exp_V)
+
 * Randomized bulk: identical point estimate, variance within its numerical error.
 fevc_split wage, worker(worker) firm(firm) time(year) draws(2000) threads(4)
 assert reldif(r(theta), exp_theta) < 1e-8

@@ -140,7 +140,8 @@ def main() -> None:
               f"scalar exp_V = {float(vr.estimate[0])!r}",
               f"scalar exp_movers = {len(kept)}",
               f"scalar exp_firms = {J}",
-              f"scalar exp_one_split = {int(sup.missing.sum())}"]
+              f"scalar exp_one_split = {int(sup.missing.sum())}",
+              f"scalar exp_V_mixed = {float(R.variance_estimate(y, k.C, sup, rule='mixed').estimate[0])!r}"]
 
     # Equal schedules across groups.
     tails, heads, ys, offsets, maps = [], [], [], [], []

@@ -112,16 +112,121 @@ Witness paths and the pair frame take under 2% of the extra time at every size
 (0.03 s and 0.01 s at 19k movers; 1.8 s and 0.15 s at 144k); the extra time is the second
 solve per row. The ratio therefore stays at the solve-count ratio, about two.
 
-**Scope of the 2× result.** It holds against a point estimate with **exact**
-leverages on this differenced path. `fevc`'s default point estimate uses random
-projections (JLA) whose cost does not grow with the number of rows; against it
-the exact-entry split route is much more than twice as expensive at scale. A
-JLA-matched split route would need sketched entries of `C` on the supports and
-exceptional pairs with cross-bank products (plan §"Where the time goes"); that
-is not implemented. Whole-command Stata timings and the existing `fevc`
-command on the same data: see the next table.
+**Scope.** This first table compares exact-leverage routes. `fevc`'s
+production point estimate uses random projections, so the operational
+comparison is the projection route below.
 
-TBD: Stata whole-command table.
+## Pair rules
+
+`PairRule::Published` is the supplement's ordering. `PairRule::Mixed` applies
+Kline's ordering to pairs of **fully split** movers: `s̃_i σ̂_{l,−i}` whenever
+`l` is on neither path of `i`, else `σ̂_{i,−l} s̃_l` when `i` is on neither
+path of `l`, else the two avoiding single predictions if their supports are
+disjoint, else the published conservative branch. Pairs involving a one-path
+mover keep the supplement's rule, as does that mover's first-term
+contribution. The four product formulas are those of supplement cases 1–4;
+only the case map changes. The separable default becomes `s̃_i a_l` on fully
+split pairs and `a_i a_l` otherwise, evaluated as two (outer, inner) bilinear
+forms of `C̃`; explicit entries of `C` are needed only for own-path inclusion
+pairs of fully split movers (plus shared-support pairs that involve a one-path
+mover).
+
+Checks: exact enumeration under skewed two-point noise shows every case 1–3
+product of the mixed rule is unbiased pair by pair, and `E[V̂]` equals the
+published rule's expectation, for firm-variance and rank-two restriction
+kernels and on graphs with repeated dyads; the sparse decomposition equals the
+dense sum; the native plan, dense and signed-stratum routes match the
+reference term by term on 13 fixtures (firm variance, equality restriction,
+user restrictions). Realized estimates of the two rules differ for individual
+outcomes (by 2.4% of `V̂` on the 19k-mover design).
+
+## Projection route
+
+Leverages use FEVC's paired treatment (`docs/JLA_FINITE_PROJECTION.md`):
+`U = (Pq)_i²`, `V = (Mq)_i²` from the same probes, `M̄ = M̂/(P̂ + M̂)` and the
+second-order finite-projection multiplier on the leave-out ratio. `M̄` cannot be
+negative, which removes the failure of the first sketched run at 57k movers.
+The entries of `C` on the supports and exceptional pairs come from two banks:
+either two independent banks, or the two halves of the leverage bank (no extra
+solves; views, no copies). Every product of two entries (H terms, `C_il²`, the
+H part of `C̃`, `C_ii²`) takes one factor from each bank. Because projected
+ratios leave a nonzero kernel diagonal, the trace estimate subtracts a
+cross-bank estimate of `Σ C_ii² × (outer·inner)`. With exact `P` and `B` and a
+projected `D̂`, a same-dyad entry equals `±(D̂ + C_ii)`, so reusing `±D̂` errs by
+the realized diagonal error `|B_ii − (1−P_ii)D̂|` (tested); the projection route
+therefore uses each bank's own estimate, which equals `±(D̂ + Ĉ_ii)` exactly.
+
+## Path search
+
+`split_paths` (reference): two residual BFS augmentations per mover.
+`split_paths_dyads`: exact repeated-dyad shortcuts — cyclic peers +1/+2 for
+three or more workers on a firm pair (no mutual inclusions and load 2 for five
+or more), the peer plus one cached bypass avoiding both workers for two-worker
+dyads unless the dyad is a bridge of the simple dyad graph (then one-path),
+search for singletons. `split_paths_fast` (projection route): random 128-bit
+cycle-space labels classify one-path movers (two edges form a 2-edge cut iff
+their labels agree), so the exhaustive failing second search is skipped, and
+both augmentations are bidirectional. All three agree with exhaustive cuts on
+random multigraphs, `K₃,₃`, 3 vs 5 parallel workers, antiparallel signs,
+two-worker bridges and the greedy trap; the classified search reproduced the
+full search's paths exactly on the 19k, 57k and 144k designs.
+
+| Movers | Repeated-dyad classes (≥3 / two with bypass / two on bridge / single) | Full search | Classified | Fast (classified + bidirectional) |
+|---:|---|---:|---:|---:|
+| 19,235 | 1,274 / 1,576 / 28 / 16,357 | 0.045 s | 0.024 s | 0.011–0.014 s |
+| 57,337 | 3,171 / 3,748 / 42 / 50,376 | 0.26 s | 0.17 s | 0.074–0.083 s |
+| 143,526 | — | 1.67 s | 1.05 s | 0.12–0.13 s |
+
+The dyad shortcuts reproduce the independent class counts but did not save
+time on these designs: the residual search already found the length-one peers
+immediately. The measured cost was the exhaustive failed second search of the
+one-path movers and large BFS balls at hub firms. On the 19k design, path
+telemetry was unchanged by the dyad rule (mean length 2.57, maximum 10,
+Σℓ₁ℓ₂ = 121,785, maximum slot load 24/25); mutual inclusions fell from 33,394
+to 32,860 ordered pairs and the realized conservative add-back stayed at
+−2.6e-6 of `V̂`.
+
+## Whole-command pilot against FEVC's production point estimate
+
+Same input panels in Stata, 16 threads, interleaved, medians of 4 (19k, 57k)
+or 2 (144k) repetitions. *Public levels*: `fevc y yr2, worker() firm()
+inference(none)` with its defaults (levels estimand on all person-years,
+match deletion, JLA). *Matched differenced point*: `fevc_split, pointonly
+projections(200)` (same retained rows, same 200-probe leverages, same
+tolerance as the split run). *Split*: `fevc_split, projections(200)
+rule(mixed)` with shared-half entry banks and 8 or 16 signed-stratum draws.
+
+| Movers | Person-years | Public levels | Matched differenced point | Split, 8 draws | Split, 16 draws | Split/matched (8, 16) | Split/public (8) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 19,235 | 193,318 | 4.52 s | 0.52 s | 0.65 s | 0.68 s | **1.23×, 1.29×** | 0.14× |
+| 57,337 | 610,092 | 14.23 s | 1.63 s | 2.09 s | 2.15 s | **1.28×, 1.31×** | 0.15× |
+| 143,526 | 1.52 M | 36.38 s | 4.29 s | 5.50 s | 5.61 s | **1.28×, 1.31×** | 0.15× |
+
+The public command estimates a different (levels) target on all person-years,
+so the last column is an operational comparison only. Before the mixed rule
+and the projection route, the exact split command took 2.68× and 10.07× the
+public point-only time (12.58 s vs 4.69 s; 141.52 s vs 14.06 s).
+
+Native peak RSS (separate processes, 144k movers): point-only 354–376 MB,
+split 504 MB after the zero-copy bank views (603 MB before); 57k: 142 MB and
+239 MB. Generator baseline 27 MB.
+
+Accuracy against the exact-leverage route on the **same** paths and rule
+(driver-matched reference):
+
+| Movers | Reference SE (exact leverages) | Split SE error, 8 draws | Split SE error, 16 draws | Point error / SE |
+|---:|---:|---|---|---|
+| 19,235 | 0.014809 | +2.0%, −3.8%, −1.4%, +0.5% | +2.1%, −1.8%, +0.2%, −0.5% | +0.015, −0.010, −0.003, −0.025 |
+| 57,337 | 0.0075998 | −0.3%, −0.9%, −0.5%, +0.3% | −0.1%, −0.7%, −0.1%, +0.3% | −0.015, −0.009, −0.013, +0.034 |
+| 143,526 | 0.0047269 | +0.1%, −0.3% | +0.2%, −0.2% | +0.023, +0.017 |
+
+The point error is the projection error of the 200-probe point estimate itself
+(identical in the matched point-only run); the SE error combines projection and
+trace error. The exact references took 12 s, 135 s and 880 s.
+
+Precision over six projection seeds at 57k movers (native, same design): SE
+relative error mean +0.03%, SD 0.60% with 8 draws; mean +0.12%, SD 0.36% with
+16; point error RMS 0.013 SE.
 
 ## Development Monte Carlo
 
@@ -155,8 +260,11 @@ published method.
   disjoint-subgraph prediction weights of the replication code are not
   implemented; the short-path predictors here can give a different SE on the
   same data.
-- JLA-matched route (sketched entries, independent banks, diagonal-error
-  correction for estimated `D`) and its precision ledger.
+- The projection route covers the firm-variance target only; restriction
+  tests use exact leverages. Its accuracy is development evidence on
+  synthetic designs (seeds, sizes above), not a qualified error bound.
+- Forest or three-forest certificates were not built (not indicated by the
+  profile after the classified bidirectional search).
 - The plan's final size/coverage campaign (≥2,000 outcomes per prespecified
   cell, frozen manifest) — only the development grid above was run.
 - Connected-at-random sensitivity for one-split movers, stayer and serial
