@@ -341,9 +341,9 @@ struct Products {
     sq: Vec<f64>,
 }
 
-fn products(y: &[f64], paths: &SplitPaths) -> Products {
+fn products(y: &[f64], paths: &SplitPaths, center: Option<f64>) -> Products {
     let n = y.len();
-    let ybar = compensated_sum(y) / n as f64;
+    let ybar = center.unwrap_or_else(|| compensated_sum(y) / n as f64);
     let pred = |s: usize, i: usize| -> f64 {
         let (edges, _) = paths.path(s, i);
         edges
@@ -454,6 +454,11 @@ pub struct SplitPlan {
     diag_ab: Option<Vec<(f64, f64)>>,
     /// Whether the first term removes the own term (diagnostics can switch it off).
     pub own_term_correction: bool,
+    /// Center of the squared residuals (one-path rows, sign branches); `None` is the mean of
+    /// the outcomes evaluated. Replications of other conventions set it explicitly.
+    pub center: Option<f64>,
+    /// Center of a one-path row's first-term square when it differs from `center`.
+    pub missing_center: Option<f64>,
     /// Rerouted ordered pairs: (pair index, order 0/1, rerouted row, path).
     third: Vec<(u32, u8, u32, Vec<(u32, i8)>)>,
     pub rerouted_pairs: usize,
@@ -698,6 +703,8 @@ impl SplitPlan {
                 .map(|v| v.iter().map(|(a, b)| a * b).collect()),
             diag_ab,
             own_term_correction: true,
+            center: None,
+            missing_center: None,
             rule: options.rule,
             third,
             rerouted_pairs,
@@ -788,6 +795,11 @@ impl SplitPlan {
         self.pairs.len()
     }
 
+    /// The exceptional frame: unordered pairs (i < l), their ordered cases and C~_il.
+    pub fn frame(&self) -> (&[(u32, u32)], &[(u8, u8)], &[f64]) {
+        (&self.pairs, &self.cases, &self.ctilde)
+    }
+
     pub fn dense_kernel(&self) -> Option<&[f64]> {
         self.dense.as_deref()
     }
@@ -815,7 +827,7 @@ impl SplitPlan {
         result.missing_rows = self.missing.iter().filter(|&&q| q).count();
         result.exceptional_pairs = self.pairs.len();
         result.min_m = self.min_m;
-        let pr = products(y, paths);
+        let pr = products(y, paths, self.center);
         let a = &pr.a1;
         // Separable default product as (outer, inner) weight pairs: sum_{i != l} C~_il x_i z_l.
         let weights: Vec<(Vec<f64>, Vec<f64>)> = match self.rule {
@@ -1025,7 +1037,8 @@ impl SplitPlan {
             .map(|i| {
                 4.0 * cy2[i]
                     * if self.missing[i] {
-                        pr.sq[i]
+                        self.missing_center
+                            .map_or(pr.sq[i], |c| (y[i] - c) * (y[i] - c))
                     } else {
                         pr.split[i]
                     }
@@ -1673,6 +1686,8 @@ impl SplitPlan {
             diag_c2: Some(diag_c2),
             diag_ab: Some(diag_ab),
             own_term_correction: true,
+            center: None,
+            missing_center: None,
             rule: options.rule,
             third: Vec::new(),
             rerouted_pairs: 0,
