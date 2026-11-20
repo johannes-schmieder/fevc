@@ -830,7 +830,10 @@ reported as an econometric standard error.
 The source-bound comparison in
 [archived inference/KSS Matlab qualification record](https://github.com/johannes-schmieder/fevc/blob/ffca8b5cfc0ff8c495923c00d93ca292528e57d9/docs/history/VCKSS_ARCHIVE.md#scalable-projection-and-inference)
 separates exact projection validation from descriptive component-SE evidence.
-The additional KSS Matlab routine `leave_out_COMPLETE.m` returns only three marginal component standard
+The additional KSS Matlab routine `leave_out_COMPLETE.m` is undocumented legacy code of the KSS
+Matlab package; its model-based standard errors are not the published split-sample method of
+Kline, Saggio and Sølvsten (2020, Section 5.2), whose replication is a separate code path. It returns
+only three marginal component standard
 errors, not the joint covariance or total-target uncertainty. It also retains
 materially negative local-fit predictions that FEVC rejects, so its component
 standard errors are not treated as a parity gate.

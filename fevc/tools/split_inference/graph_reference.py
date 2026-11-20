@@ -179,3 +179,64 @@ def firm_variance_target(g: MoverGraph, stayer_years: np.ndarray | None = None) 
         nf = nf + stayer_years
     N = nf.sum()
     return (np.diag(nf) - np.outer(nf, nf) / N) / N
+
+
+def reroute(g: MoverGraph, focal: int, banned: set[int]):
+    """Shortest signed path joining the endpoints of `focal` avoiding `banned` edges and it."""
+    s, t = int(g.tail[focal]), int(g.head[focal])
+    parent = {s: None}
+    queue = deque([s])
+    while queue and t not in parent:
+        a = queue.popleft()
+        nbrs = g.adj[a]
+        d = len(nbrs)
+        off = focal % d if d else 0
+        for j in range(d):
+            b, key, direction = nbrs[(j + off) % d]
+            if key == focal or key in banned or b in parent:
+                continue
+            parent[b] = (a, key, direction)
+            if b == t:
+                break
+            queue.append(b)
+    if t not in parent:
+        return None
+    path = []
+    node = t
+    while node != s:
+        a, key, direction = parent[node]
+        path.append((key, direction))
+        node = a
+    return path[::-1]
+
+
+def third_predictions(g: MoverGraph, sup, case: np.ndarray) -> dict:
+    """Pair-specific third predictions for sign-branch pairs (cases 4-6), where possible.
+
+    For an ordered pair (i, l) the product sigma^2_{i,-l} * sigma3^2_{l,-i} is unbiased for
+    v_i v_l when the third prediction of l avoids l, i and the leave-out support of i (and
+    symmetrically with the roles exchanged). Returns {(i, l): (row, weights)} with `row` the
+    rerouted row; pairs without such a path keep the conservative rule.
+    """
+    n = sup.n
+    out = {}
+    use2 = sup.leave_out_choice()
+    for i in range(n):
+        for l in range(n):
+            if i == l or case[i, l] < 4:
+                continue
+            for row, other in ((l, i), (i, l)):
+                q_other = sup.missing[other] and sup.S1[other, row]
+                if q_other:
+                    continue  # the other row has no prediction excluding `row`
+                lo = sup.S2[other] if use2[other, row] else sup.S1[other]
+                banned = set(np.flatnonzero(lo).tolist()) | {other}
+                path = reroute(g, row, banned)
+                if path is None:
+                    continue
+                w = np.zeros(n)
+                for key, sign in path:
+                    w[key] = sign
+                out[(i, l)] = (row, w)
+                break
+    return out

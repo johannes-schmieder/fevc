@@ -242,3 +242,23 @@ def test_trace_estimators_are_exactly_unbiased_and_strata_dominate():
         assert plus.mean() + minus.mean() == pytest.approx(exact, rel=1e-12)
         # One draw per stratum (two applications) against one two-application draw.
         assert plus.var() + minus.var() <= two.var() * (1 + 1e-12)
+
+
+@pytest.mark.parametrize("index", range(len(FIXTURES)))
+def test_rerouted_sign_branch_pairs_are_unbiased_by_enumeration(index):
+    """Experimental third predictions: every rerouted pair product is unbiased for v_i v_l."""
+    g, X, k, sup, mu, v, p_low = FIXTURES[index]
+    case = R.pair_cases(sup)
+    third = G.third_predictions(g, sup, case)
+    for (i, l), (row, w) in third.items():
+        assert abs((w @ X) - X[row]).max() < 1e-12 and w[row] == 0 and w[i if row == l else l] == 0
+    center = 0.3
+    mean, _ = O.enumerate_moments(
+        lambda y: R.variance_estimate(y, k.C, sup, center=center, third=third).estimate,
+        mu, v, p_low)
+    assert mean == pytest.approx(R.expected_estimate(k.C, sup, mu, v, center, third=third),
+                                 rel=1e-10, abs=1e-12)
+    truth = R.true_variance(k.C, mu, v)
+    published = R.expected_estimate(k.C, sup, mu, v, center)
+    assert truth - 1e-12 <= R.expected_estimate(k.C, sup, mu, v, center, third=third)
+    assert R.expected_estimate(k.C, sup, mu, v, center, third=third) <= published + 1e-12

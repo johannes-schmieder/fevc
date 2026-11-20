@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use super::graph::{SplitPaths, WitnessStatus};
+use super::graph::{reroute, MoverGraph, SplitPaths, WitnessStatus};
 use super::kernel::KernelContext;
 use crate::error::{BackendError, ErrorCode, Result};
 use crate::parallel::compensated_sum;
@@ -355,6 +355,20 @@ fn rademacher(seed: u64, stream: u64, draw: u64, row: u64) -> f64 {
     }
 }
 
+/// Exact expected value of the split variance estimate and its sources of conservatism.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Expectation {
+    pub truth: f64,
+    pub linear: f64,
+    pub expected: f64,
+    /// 4 sum over one-split rows of E[(Cy)_i^2] (mu_i - b)^2.
+    pub missing_slack: f64,
+    /// 2 sum of C~ v v over sign-branch pairs with C~ >= 0 (their product is set to zero).
+    pub sign_dropped: f64,
+    /// Extra from replacing a variance by a centered square on pairs with C~ < 0.
+    pub sign_widened: f64,
+}
+
 /// Design-only part of the estimator: diagonals, C on the supports, the exceptional frame
 /// with its cases and C~ entries. Depends on the design and paths, not on the outcomes, so one
 /// plan serves every outcome vector (Monte Carlo replications, several outcome adjustments).
@@ -375,6 +389,10 @@ pub struct SplitPlan {
     ctilde: Vec<f64>,
     /// Row-major dense C when requested (small designs: Monte Carlo and references).
     dense: Option<Vec<f64>>,
+    /// Rerouted ordered pairs: (pair index, order 0/1, rerouted row, path).
+    third: Vec<(u32, u8, u32, Vec<(u32, i8)>)>,
+    pub rerouted_pairs: usize,
+    pub sign_branch_pairs: usize,
     pub solves: usize,
     pub pcg_iterations: usize,
     pub timings: Timings,
@@ -387,6 +405,10 @@ pub struct PlanOptions {
     /// Store the dense n x n kernel (refused above `dense_limit` rows).
     pub dense: bool,
     pub dense_limit: usize,
+    /// Experimental: give one row of each sign-branch pair (cases 4-6) a pair-specific third
+    /// prediction avoiding the other row and its leave-out support, so that the pair product
+    /// is unbiased. Off by default; the published KSS rule is the reference.
+    pub reroute: bool,
 }
 
 impl Default for PlanOptions {
@@ -396,6 +418,7 @@ impl Default for PlanOptions {
             max_pair_frame: 200_000_000,
             dense: false,
             dense_limit: 20_000,
+            reroute: false,
         }
     }
 }
@@ -567,8 +590,21 @@ impl SplitPlan {
         } else {
             None
         };
+        let mut sign_branch_pairs = 0;
+        for &(c1, c2) in &frame.cases {
+            sign_branch_pairs += (c1 >= 4) as usize + (c2 >= 4) as usize;
+        }
+        let third = if options.reroute {
+            third_predictions(ctx, &frame, &sup, n)?
+        } else {
+            Vec::new()
+        };
+        let rerouted_pairs = third.len();
         timings.total = start.elapsed().as_secs_f64();
         Ok(Self {
+            third,
+            rerouted_pairs,
+            sign_branch_pairs,
             n,
             missing: sup.missing.clone(),
             d,
@@ -584,6 +620,70 @@ impl SplitPlan {
             solves: rows.iter().map(|r| r.solves).sum(),
             pcg_iterations: rows.iter().map(|r| r.iterations).sum(),
             timings,
+        })
+    }
+
+    /// Exact expectation of the estimate for known means and variances with a fixed center b
+    /// (the estimator uses the sample mean; the difference is O(V/n)). Requires the dense
+    /// kernel. Returns the true variance and the two sources of conservatism:
+    /// E[V] = V + missing_slack + sign_slack (KSS supplement, Lemma 3.1).
+    pub fn expectation(
+        &self,
+        paths: &SplitPaths,
+        mu: &[f64],
+        v: &[f64],
+        b: f64,
+    ) -> Option<Expectation> {
+        let c = self.dense.as_deref()?;
+        let n = self.n;
+        let mut cm = vec![0.0; n];
+        let mut second = vec![0.0; n];
+        let mut quad = Vec::with_capacity(n);
+        for i in 0..n {
+            let row = &c[i * n..(i + 1) * n];
+            cm[i] = row.iter().zip(mu).map(|(x, z)| x * z).sum();
+            let q: f64 = row.iter().zip(v).map(|(x, z)| x * x * z).sum();
+            second[i] = cm[i] * cm[i] + q;
+            quad.push(2.0 * q * v[i]);
+        }
+        let linear: f64 = (0..n).map(|i| 4.0 * cm[i] * cm[i] * v[i]).sum();
+        let truth = linear + compensated_sum(&quad);
+        let missing_slack: f64 = (0..n)
+            .filter(|&i| self.missing[i])
+            .map(|i| 4.0 * second[i] * (mu[i] - b) * (mu[i] - b))
+            .sum();
+        let sq = |i: usize| v[i] + (mu[i] - b) * (mu[i] - b);
+        let (mut dropped, mut widened) = (0.0, 0.0);
+        let rerouted: std::collections::HashSet<(u32, u8)> =
+            self.third.iter().map(|t| (t.0, t.1)).collect();
+        for (idx, &(i, l)) in self.pairs.iter().enumerate() {
+            let (i, l) = (i as usize, l as usize);
+            let ct = self.ctilde[idx];
+            let (c1, c2) = self.cases[idx];
+            for (order, (case, p, q)) in [(c1, i, l), (c2, l, i)].into_iter().enumerate() {
+                if case < 4 || rerouted.contains(&(idx as u32, order as u8)) {
+                    continue;
+                }
+                if ct >= 0.0 {
+                    dropped += 2.0 * ct * v[p] * v[q];
+                } else {
+                    let e = match case {
+                        4 => v[p] * sq(q),
+                        5 => sq(p) * v[q],
+                        _ => sq(p) * sq(q),
+                    };
+                    widened += 2.0 * ct * (v[p] * v[q] - e);
+                }
+            }
+        }
+        let _ = paths;
+        Some(Expectation {
+            truth,
+            linear,
+            expected: truth + missing_slack + dropped + widened,
+            missing_slack,
+            sign_dropped: dropped,
+            sign_widened: widened,
         })
     }
 
@@ -725,6 +825,42 @@ impl SplitPlan {
                     add_sign.push(ct * prod);
                 }
             }
+        }
+        // Rerouted pairs replace their conservative product by an unbiased one.
+        for (idx, order, row, path) in &self.third {
+            let idx = *idx as usize;
+            let (i, l) = self.pairs[idx];
+            let (i, l) = (i as usize, l as usize);
+            let (p, q) = if *order == 0 { (i, l) } else { (l, i) };
+            let case = if *order == 0 {
+                self.cases[idx].0
+            } else {
+                self.cases[idx].1
+            };
+            let ct = self.ctilde[idx];
+            let row = *row as usize;
+            let other = if row == p { q } else { p };
+            let (li, ll) = self.lo2[idx];
+            let lo_of = |r: usize| -> f64 {
+                let use2 = if r == i { li } else { ll };
+                if use2 {
+                    pr.a2[r]
+                } else {
+                    pr.a1[r]
+                }
+            };
+            let pred: f64 = path.iter().map(|&(e, g)| g as f64 * y[e as usize]).sum();
+            let s3 = y[row] * (y[row] - pred);
+            let neg = ct < 0.0;
+            let old = match case {
+                4 if neg => lo_of(p) * pr.sq[q],
+                5 if neg => pr.sq[p] * lo_of(q),
+                6 if neg => pr.sq[p] * pr.sq[q],
+                _ => 0.0,
+            };
+            let new = lo_of(other) * s3;
+            add.push(ct * (new - old));
+            add_sign.push(ct * (new - old));
         }
         result.addback = compensated_sum(&add);
         result.addback_sign_branch = compensated_sum(&add_sign);
@@ -973,4 +1109,63 @@ pub fn point_estimate(
         pcg_iterations: diag.iter().map(|x| x.2).sum(),
         seconds: start.elapsed().as_secs_f64(),
     })
+}
+
+/// Pair-specific third predictions for sign-branch pairs (experimental; see PlanOptions).
+///
+/// For the ordered pair (i, l) the product sigma^2_{i,-l} sigma3^2_{l,-i} is unbiased for
+/// v_i v_l when the third prediction of l avoids l, i and the leave-out support of i; the
+/// roles are tried in that order, then exchanged. Pairs without such a path keep the rule.
+fn third_predictions(
+    ctx: &KernelContext<'_>,
+    frame: &PairFrame,
+    sup: &Supports,
+    n: usize,
+) -> Result<Vec<(u32, u8, u32, Vec<(u32, i8)>)>> {
+    let graph = MoverGraph::new(ctx.solver.n_firms(), ctx.tail.to_vec(), ctx.head.to_vec())?;
+    let mut jobs = Vec::new();
+    for (idx, (&(i, l), &(c1, c2))) in frame.pairs.iter().zip(&frame.cases).enumerate() {
+        if c1 >= 4 {
+            jobs.push((idx as u32, 0_u8, i, l));
+        }
+        if c2 >= 4 {
+            jobs.push((idx as u32, 1_u8, l, i));
+        }
+    }
+    let j = ctx.solver.n_firms();
+    let found: Vec<Option<(u32, u8, u32, Vec<(u32, i8)>)>> = jobs
+        .par_iter()
+        .map_init(
+            || {
+                (
+                    vec![0_u32; n],
+                    vec![0_u32; j],
+                    vec![(0_u32, 0_u32); j],
+                    0_u32,
+                )
+            },
+            |(banned, node_stamp, parent, epoch), &(idx, order, i, l)| {
+                for (row, other) in [(l, i), (i, l)] {
+                    let (row_u, other_u) = (row as usize, other as usize);
+                    let other_in_first = sup.contains(0, other_u, row_u);
+                    if sup.missing[other_u] && other_in_first {
+                        continue; // the other row has no prediction excluding `row`
+                    }
+                    *epoch += 1;
+                    let stamp = *epoch;
+                    for &e in sup.get(if other_in_first { 1 } else { 0 }, other_u) {
+                        banned[e as usize] = stamp;
+                    }
+                    banned[other_u] = stamp;
+                    if let Some(path) =
+                        reroute(&graph, row, banned, stamp, node_stamp, parent, stamp)
+                    {
+                        return Some((idx, order, row, path));
+                    }
+                }
+                None
+            },
+        )
+        .collect();
+    Ok(found.into_iter().flatten().collect())
 }

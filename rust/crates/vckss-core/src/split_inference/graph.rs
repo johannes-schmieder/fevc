@@ -554,3 +554,54 @@ pub fn certify_paths(graph: &MoverGraph, paths: &SplitPaths) -> Result<()> {
     }
     Ok(())
 }
+
+/// Shortest signed path joining the endpoints of `focal`, avoiding it and every edge whose
+/// `banned` stamp equals `stamp`. Used for pair-specific third predictions.
+pub fn reroute(
+    graph: &MoverGraph,
+    focal: u32,
+    banned: &[u32],
+    stamp: u32,
+    node_stamp: &mut [u32],
+    parent: &mut [(u32, u32)],
+    node_epoch: u32,
+) -> Option<Vec<(u32, i8)>> {
+    let s = graph.tail[focal as usize];
+    let t = graph.head[focal as usize];
+    node_stamp[s as usize] = node_epoch;
+    let mut queue = vec![s];
+    let mut head = 0;
+    let mut found = false;
+    'bfs: while head < queue.len() {
+        let a = queue[head];
+        head += 1;
+        let nbrs = graph.neighbours(a as usize);
+        let d = nbrs.len();
+        let off = if d > 0 { focal as usize % d } else { 0 };
+        for j in 0..d {
+            let (b, e) = nbrs[(j + off) % d];
+            if e == focal || banned[e as usize] == stamp || node_stamp[b as usize] == node_epoch {
+                continue;
+            }
+            node_stamp[b as usize] = node_epoch;
+            parent[b as usize] = (a, e);
+            if b == t {
+                found = true;
+                break 'bfs;
+            }
+            queue.push(b);
+        }
+    }
+    if !found {
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut node = t;
+    while node != s {
+        let (a, e) = parent[node as usize];
+        path.push((e, direction(graph, e, a)));
+        node = a;
+    }
+    path.reverse();
+    Some(path)
+}

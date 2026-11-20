@@ -322,6 +322,62 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
     })
 }
 
+/// Matched point-only route: identical pruning, masses and kernel, exact diagonals, no paths
+/// and no variance estimate. Returns (theta, sample, seconds).
+pub fn firm_variance_point(
+    w: &WorkerRows<'_>,
+    options: DriverOptions,
+) -> Result<(f64, SampleSummary, Vec<bool>, f64)> {
+    let start = Instant::now();
+    validate(w)?;
+    let (design, map) = mover_design(w, |_| true, |_, f| f, w.n_firms);
+    if design.tail.is_empty() {
+        return Err(BackendError::new(
+            ErrorCode::InvalidInput,
+            "split_driver",
+            "no movers in the connected set",
+        ));
+    }
+    let mut mass = vec![0.0; design.n_firms];
+    for (&a, &b) in design.tail.iter().zip(&design.head) {
+        mass[a as usize] += 1.0;
+        mass[b as usize] += 1.0;
+    }
+    let mut keep = vec![false; w.dy.len()];
+    for &r in &design.rows {
+        keep[r] = true;
+    }
+    let mut stayers = 0;
+    for i in 0..w.dy.len() {
+        if w.firm1[i] == w.firm2[i] && map[w.firm1[i] as usize] != u32::MAX {
+            mass[map[w.firm1[i] as usize] as usize] += 2.0;
+            keep[i] = true;
+            stayers += 1;
+        }
+    }
+    let solver = LaplacianSolver::new(
+        design.n_firms,
+        &design.tail,
+        &design.head,
+        options.tolerance,
+    )?;
+    let target = Target::firm_variance(mass.clone())?;
+    let ctx = KernelContext {
+        tail: &design.tail,
+        head: &design.head,
+        solver: &solver,
+        target: &target,
+    };
+    let p = super::estimator::point_estimate(&ctx, &design.dy, 1e-9)?;
+    let sample = SampleSummary {
+        movers: design.tail.len(),
+        stayers,
+        firms: design.n_firms,
+        person_years: mass.iter().sum(),
+    };
+    Ok((p.theta, sample, keep, start.elapsed().as_secs_f64()))
+}
+
 /// Test that two worker groups share the same relative firm schedule on their common firms
 /// (KSS Section 9.3). Each group's leave-one-out connected set is formed separately; firms in
 /// only one group remain as nuisance levels; the restricted fit identifies common firms.

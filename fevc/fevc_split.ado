@@ -14,7 +14,7 @@ program define fevc_split, rclass
     version 15.1
     syntax varname(numeric) [if] [in], Worker(varname) Firm(varname) Time(varname) ///
         [GROUPs(varname numeric) RMATrix(name) DRAWs(integer 32) SEED(integer 20261119) ///
-         EXACTbulk THReads(integer 0) Level(cilevel) GENerate(name) NOCOMPonent]
+         EXACTbulk THReads(integer 0) Level(cilevel) GENerate(name) NOCOMPonent POINTonly]
 
     local y `varlist'
     if `draws' < 2 {
@@ -104,8 +104,13 @@ program define fevc_split, rclass
     }
     local nworkers = _N
 
+    if "`pointonly'" != "" & ("`groups'`rmatrix'" != "" | "`nocomponent'" != "") {
+        display as error "pointonly may not be combined with tests or nocomponent"
+        exit 198
+    }
+    local cmode = cond("`pointonly'" != "", 4, 1)
     if "`nocomponent'" == "" {
-        fevc_split__call `plugin' 1 `bulk' `draws' `seed' `threads' `alpha' `nfirms'
+        fevc_split__call `plugin' `cmode' `bulk' `draws' `seed' `threads' `alpha' `nfirms'
         quietly replace __keep = __keep_new
         drop __keep_new
         tempname comp
@@ -139,6 +144,19 @@ program define fevc_split, rclass
     }
 
     display as text _n "Split-sample inference (KSS 2020), two-period differenced design"
+    if "`pointonly'" != "" {
+        display as text "Point estimate only (matched route without inference)"
+        display as text "  movers " as result %12.0fc `c_movers' as text "   stayers " as result %12.0fc `c_stayers' ///
+            as text "   firms " as result %10.0fc `c_firms'
+        display as text "  variance of firm effects " as result %12.6g `c_theta'
+        return scalar theta = `c_theta'
+        return scalar N_movers = `c_movers'
+        return scalar N_stayers = `c_stayers'
+        return scalar N_firms = `c_firms'
+        return scalar seconds = `c_seconds'
+        return scalar N_workers = `nworkers'
+        exit
+    }
     display as text "Bulk term: " cond(`bulk' == 0, "exact", "signed-stratum trace, `draws' draws per stratum")
     if "`nocomponent'" == "" {
         display as text _n "Person-year-weighted variance of firm effects, leave-one-out connected set"

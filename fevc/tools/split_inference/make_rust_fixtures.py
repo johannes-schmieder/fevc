@@ -44,6 +44,13 @@ def write_fixture(path: Path, g, mass, y, sup, k, extra: dict | None = None,
         lines.append("p1 " + (" ".join(paths_from_dense(sup.P1, i)) or "-"))
         lines.append("p2 " + (" ".join(paths_from_dense(sup.P2, i)) or "-"))
     cy = k.C @ y
+    # Known moments for the exact expectation check (independent of the outcome draw).
+    gen = np.random.default_rng(len(y) * 7919 + g.n_firms)
+    mu = g.design() @ gen.normal(size=g.n_firms)
+    v = gen.uniform(0.3, 2.0, size=g.n_edges)
+    b = float(mu.mean())
+    lines.append("mu " + " ".join(repr(float(x)) for x in mu))
+    lines.append("v " + " ".join(repr(float(x)) for x in v))
     expect = {
         "theta": float(y @ cy),
         "variance": float(vr.estimate[0]),
@@ -53,7 +60,14 @@ def write_fixture(path: Path, g, mass, y, sup, k, extra: dict | None = None,
         "addback": d["addback"],
         "exceptional_pairs": d["exceptional_pairs"],
         "missing_rows": int(sup.missing.sum()),
+        "center": b,
+        "true_variance": R.true_variance(k.C, mu, v),
+        "expected_estimate": R.expected_estimate(k.C, sup, mu, v, b),
     }
+    third = G.third_predictions(g, sup, R.pair_cases(sup))
+    expect["rerouted_pairs"] = len(third)
+    expect["variance_rerouted"] = float(R.variance_estimate(y, k.C, sup, third=third).estimate[0])
+    expect["expected_rerouted"] = R.expected_estimate(k.C, sup, mu, v, b, third=third)
     if extra:
         expect.update(extra)
     for name, value in expect.items():

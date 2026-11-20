@@ -44,6 +44,7 @@ struct Args {
     reps: usize,
     threads: usize,
     seed: u64,
+    dump: Option<String>,
 }
 
 fn parse() -> Args {
@@ -56,6 +57,7 @@ fn parse() -> Args {
         reps: 3,
         threads: 4,
         seed: 1,
+        dump: None,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     for pair in argv.chunks(2) {
@@ -69,6 +71,7 @@ fn parse() -> Args {
             "--reps" => a.reps = v.parse().unwrap(),
             "--threads" => a.threads = v.parse().unwrap(),
             "--seed" => a.seed = v.parse().unwrap(),
+            "--dump" => a.dump = Some(v.clone()),
             other => panic!("unknown option {other}"),
         }
     }
@@ -256,6 +259,31 @@ fn main() {
         })
         .collect();
     eprintln!("design: firms {nf}, movers {}", tail.len());
+    if let Some(path) = &a.dump {
+        // Two-period levels panel with the same wage changes for movers (worker effect plus
+        // firm effect; the period-2 shock carries the change) and stayers at retained firms.
+        use std::io::Write;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        writeln!(f, "worker,firm,year,y").unwrap();
+        let mut w = 0_u64;
+        for k in 0..tail.len() {
+            w += 1;
+            let alpha = rng.normal();
+            let y1 = alpha + psi[tail[k] as usize];
+            writeln!(f, "{w},{},1,{y1:.17e}", tail[k] + 1).unwrap();
+            writeln!(f, "{w},{},2,{:.17e}", head[k] + 1, y1 + y[k]).unwrap();
+        }
+        for (firm, &m) in stayer_mass.iter().enumerate() {
+            for _ in 0..(m as usize / 2) {
+                w += 1;
+                let base = rng.normal() + psi[firm];
+                writeln!(f, "{w},{},1,{:.17e}", firm + 1, base + 0.7 * rng.normal()).unwrap();
+                writeln!(f, "{w},{},2,{:.17e}", firm + 1, base + 0.7 * rng.normal()).unwrap();
+            }
+        }
+        eprintln!("panel written: {w} workers");
+        return;
+    }
     for rep in 0..a.reps {
         let order = if rep % 2 == 0 { [0, 1] } else { [1, 0] };
         for which in order {

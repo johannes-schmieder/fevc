@@ -10,8 +10,8 @@ use std::slice;
 
 use vckss_core::error::BackendError;
 use vckss_core::split_inference::driver::{
-    equal_schedules, firm_variance, user_restrictions, with_threads, ComponentOutput,
-    DriverOptions, TestOutput, WorkerRows,
+    equal_schedules, firm_variance, firm_variance_point, user_restrictions, with_threads,
+    ComponentOutput, DriverOptions, TestOutput, WorkerRows,
 };
 use vckss_core::split_inference::{BulkMode, SplitResult, Withheld};
 
@@ -95,7 +95,8 @@ fn fill_paths(out: &mut [f64], p: &vckss_core::split_inference::graph::PathTelem
 /// Run one split-sample request.
 ///
 /// mode 1: firm variance with SE; mode 2: equal firm schedules across `group` (0/1);
-/// mode 3: user restrictions given as (row, firm, weight) triplets. bulk 0 is the exact
+/// mode 3: user restrictions given as (row, firm, weight) triplets; mode 4: the matched
+/// point-only firm variance (same pruning and kernel, no inference). bulk 0 is the exact
 /// full-row bulk, bulk 1 the signed-stratum estimator with `draws` draws per stratum.
 ///
 /// # Safety
@@ -228,6 +229,16 @@ pub unsafe extern "C" fn vckss_rust_split_inference_v1(
                     let t = user_restrictions(&w, &trip, r_rows as usize, options)?;
                     fill_test(out, &t, draws);
                     Ok(t.keep)
+                }
+                4 => {
+                    let (theta, sample, keep, seconds) = firm_variance_point(&w, options)?;
+                    out[1] = theta;
+                    out[18] = sample.movers as f64;
+                    out[19] = sample.stayers as f64;
+                    out[20] = sample.firms as f64;
+                    out[21] = sample.person_years;
+                    out[38] = seconds;
+                    Ok(keep)
                 }
                 _ => Err(BackendError::invalid("split_ffi", "unknown mode")),
             }

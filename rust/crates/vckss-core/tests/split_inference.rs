@@ -23,6 +23,8 @@ struct Fixture {
     pdiag: Vec<f64>,
     bdiag: Vec<f64>,
     cy: Vec<f64>,
+    mu: Vec<f64>,
+    v: Vec<f64>,
 }
 
 fn floats(parts: &[&str]) -> Vec<f64> {
@@ -47,6 +49,8 @@ fn read(name: &str) -> Fixture {
         pdiag: vec![],
         bdiag: vec![],
         cy: vec![],
+        mu: vec![],
+        v: vec![],
     };
     let mut pending: Vec<Vec<(u32, i8)>> = Vec::new();
     for line in text.lines() {
@@ -98,6 +102,8 @@ fn read(name: &str) -> Fixture {
             "pdiag" => f.pdiag = floats(rest),
             "bdiag" => f.bdiag = floats(rest),
             "cy" => f.cy = floats(rest),
+            "mu" => f.mu = floats(rest),
+            "v" => f.v = floats(rest),
             _ => panic!("unknown tag {tag}"),
         }
     }
@@ -409,4 +415,93 @@ fn native_paths_reproduce_reference_paths_on_fixtures() {
     }
     println!("identical rows {identical} of {total}");
     assert_eq!(identical, total);
+}
+
+#[test]
+fn exact_expectation_matches_reference_derivation() {
+    use vckss_core::split_inference::{PlanOptions, SplitPlan};
+    for name in fixture_names("") {
+        let f = read(&name);
+        let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
+        let target = build_target(&f, &solver);
+        let paths = SplitPaths::from_rows(f.rows.clone(), f.tail.len()).unwrap();
+        let ctx = KernelContext {
+            tail: &f.tail,
+            head: &f.head,
+            solver: &solver,
+            target: &target,
+        };
+        let plan = SplitPlan::build(
+            &ctx,
+            &paths,
+            PlanOptions {
+                dense: true,
+                ..PlanOptions::default()
+            },
+        )
+        .unwrap();
+        let e = plan
+            .expectation(&paths, &f.mu, &f.v, f.expect["center"])
+            .unwrap();
+        close(
+            &format!("{name} true variance"),
+            e.truth,
+            f.expect["true_variance"],
+            1e-8,
+        );
+        close(
+            &format!("{name} expectation"),
+            e.expected,
+            f.expect["expected_estimate"],
+            1e-8,
+        );
+        assert!(e.missing_slack >= 0.0 && e.sign_dropped >= 0.0 && e.sign_widened >= -1e-12);
+    }
+}
+
+#[test]
+fn rerouted_pairs_match_reference() {
+    use vckss_core::split_inference::{PlanOptions, SplitPlan};
+    for name in fixture_names("") {
+        let f = read(&name);
+        let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
+        let target = build_target(&f, &solver);
+        let paths = SplitPaths::from_rows(f.rows.clone(), f.tail.len()).unwrap();
+        let ctx = KernelContext {
+            tail: &f.tail,
+            head: &f.head,
+            solver: &solver,
+            target: &target,
+        };
+        let plan = SplitPlan::build(
+            &ctx,
+            &paths,
+            PlanOptions {
+                dense: true,
+                reroute: true,
+                ..PlanOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            plan.rerouted_pairs as f64, f.expect["rerouted_pairs"],
+            "{name}"
+        );
+        let r = plan.evaluate(&ctx, &paths, &f.y, BulkMode::Exact).unwrap();
+        close(
+            &format!("{name} rerouted variance"),
+            r.variance,
+            f.expect["variance_rerouted"],
+            1e-7,
+        );
+        let e = plan
+            .expectation(&paths, &f.mu, &f.v, f.expect["center"])
+            .unwrap();
+        close(
+            &format!("{name} rerouted expectation"),
+            e.expected,
+            f.expect["expected_rerouted"],
+            1e-8,
+        );
+    }
 }

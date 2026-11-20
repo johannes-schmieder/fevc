@@ -4412,7 +4412,7 @@ static int vckss_split_inference(int argc, char *argv[])
     int status = 0;
     char name[64];
 
-    if (argc < 8 || vckss_parse_u32(argv[1], &mode) != 0 || mode < 1 || mode > 3 ||
+    if (argc < 8 || vckss_parse_u32(argv[1], &mode) != 0 || mode < 1 || mode > 4 ||
         vckss_parse_u32(argv[2], &bulk) != 0 || vckss_parse_u32(argv[3], &draws) != 0 ||
         vckss_parse_u64(argv[4], &seed) != 0 || vckss_parse_u32(argv[5], &threads) != 0 ||
         vckss_parse_double(argv[6], &alpha) != 0 || vckss_parse_u64(argv[7], &n_firms) != 0 ||

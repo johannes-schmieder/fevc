@@ -243,8 +243,8 @@ def _residual_products(y: np.ndarray, sup: SplitSupport, center):
 
 
 def variance_estimate(y: np.ndarray, C: np.ndarray, sup: SplitSupport, center=None,
-                      Ct: np.ndarray | None = None, case: np.ndarray | None = None
-                      ) -> VarianceResult:
+                      Ct: np.ndarray | None = None, case: np.ndarray | None = None,
+                      third: dict | None = None) -> VarianceResult:
     """Supplement estimator V_2 (equals Lemma 5's V when no row lacks a second split).
 
     y has shape (R, n): R outcome vectors are evaluated at once. center=None uses the sample
@@ -278,11 +278,19 @@ def variance_estimate(y: np.ndarray, C: np.ndarray, sup: SplitSupport, center=No
     prod += m5 * sq[:, :, None] * np.transpose(lo, (0, 2, 1))
     m6 = (case == 6) & neg
     prod += m6 * sq[:, :, None] * sq[:, None, :]
+    case = case.copy()
+    for (i, l), (row, w) in (third or {}).items():
+        # Experimental rerouting: one row of the pair uses a pair-specific third prediction.
+        other = l if row == i else i
+        lo_other = lo[:, other, row]
+        s3 = y[:, row] * (y[:, row] - y @ w)
+        prod[:, i, l] = lo_other * s3
+        case[i, l] = 7
     contrib = Ct[None, :, :] * prod
-    by_case = {k: 2.0 * np.sum(contrib * (case == k)[None], axis=(1, 2)) for k in range(1, 7)}
+    by_case = {k: 2.0 * np.sum(contrib * (case == k)[None], axis=(1, 2)) for k in range(1, 8)}
     pair = sum(by_case.values())
     off = ~np.eye(n, dtype=bool)
-    counts = {k: int(np.sum(case[off] == k)) for k in range(1, 7)}
+    counts = {k: int(np.sum(case[off] == k)) for k in range(1, 8)}
     return VarianceResult(
         estimate=first - pair, first_term=first, pair_term=pair, pair_term_by_case=by_case,
         case_counts=counts, missing_share=float(Q.mean()),
@@ -297,7 +305,7 @@ def true_variance(C: np.ndarray, mu: np.ndarray, v: np.ndarray) -> float:
 
 
 def expected_estimate(C: np.ndarray, sup: SplitSupport, mu: np.ndarray, v: np.ndarray,
-                      center: float) -> float:
+                      center: float, third: dict | None = None) -> float:
     """Exact E[V_2] for a design-fixed center, derived case by case (no Monte Carlo).
 
     With independent rows, E[sigma^2_{i,-l}] = v_i, E[split_i] = v_i and
@@ -325,6 +333,8 @@ def expected_estimate(C: np.ndarray, sup: SplitSupport, mu: np.ndarray, v: np.nd
     expect[m5] = np.outer(sqm, v)[m5]
     m6 = (case == 6) & neg
     expect[m6] = np.outer(sqm, sqm)[m6]
+    for (i, l) in (third or {}):
+        expect[i, l] = v[i] * v[l]
     np.fill_diagonal(expect, 0.0)
     return float(first - 2.0 * np.sum(Ct * expect))
 
