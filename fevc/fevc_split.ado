@@ -15,7 +15,7 @@ program define fevc_split, rclass
     syntax varname(numeric) [if] [in], Worker(varname) Firm(varname) Time(varname) ///
         [GROUPs(varname numeric) RMATrix(name) DRAWs(integer 32) SEED(integer 20261119) ///
          EXACTbulk THReads(integer 0) Level(cilevel) GENerate(name) NOCOMPonent POINTonly ///
-         RULE(string) PROJections(integer 0) ENTRYprobes(integer 0)]
+         RULE(string) PROJections(integer 0) ENTRYprobes(integer 0) NOYEARoffset]
 
     local y `varlist'
     if `draws' < 2 {
@@ -32,6 +32,9 @@ program define fevc_split, rclass
         exit 198
     }
     local rulecode = cond("`rule'" == "mixed", 1, 0)
+    * Bit 0: remove the full-sample year coefficient once and hold it fixed (KSS's residualized
+    * outcome, fevc's nuisance(fixedoffset)); results are conditional on it.
+    local flags = cond("`noyearoffset'" == "", 1, 0)
     if `projections' < 0 | `entryprobes' < 0 {
         display as error "projections() and entryprobes() must be nonnegative"
         exit 198
@@ -125,7 +128,7 @@ program define fevc_split, rclass
     }
     local cmode = cond("`pointonly'" != "", 4, 1)
     if "`nocomponent'" == "" {
-        fevc_split__call `plugin' `cmode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' `projections' `entryprobes'
+        fevc_split__call `plugin' `cmode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' `projections' `entryprobes' `flags'
         quietly replace __keep = __keep_new
         drop __keep_new
         tempname comp
@@ -136,13 +139,13 @@ program define fevc_split, rclass
         }
     }
     if "`groups'" != "" {
-        fevc_split__call `plugin' 2 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0
+        fevc_split__call `plugin' 2 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0 0
         drop __keep_new
         tempname gtest
         fevc_split__collect `gtest'
     }
     if "`rmatrix'" != "" {
-        fevc_split__call `plugin' 3 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0 `rm' `rrows'
+        fevc_split__call `plugin' 3 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0 0 `rm' `rrows'
         drop __keep_new
         tempname utest
         fevc_split__collect `utest'
@@ -165,6 +168,7 @@ program define fevc_split, rclass
             as text "   firms " as result %10.0fc `c_firms'
         display as text "  variance of firm effects " as result %12.6g `c_theta'
         return scalar theta = `c_theta'
+        return scalar year_offset = `c_year_offset'
         return scalar N_movers = `c_movers'
         return scalar N_stayers = `c_stayers'
         return scalar N_firms = `c_firms'
@@ -191,6 +195,7 @@ program define fevc_split, rclass
         return scalar lb = `c_lower'
         return scalar ub = `c_upper'
         return scalar V_split = `c_variance'
+        return scalar year_offset = `c_year_offset'
         return scalar withheld = `c_withheld'
         return scalar N_movers = `c_movers'
         return scalar N_stayers = `c_stayers'
@@ -229,6 +234,7 @@ program define fevc_split, rclass
     return scalar N_workers = `nworkers'
     return local bulk = cond(`bulk' == 0, "exact", "signed_strata")
     return local rule "`rule'"
+    return local year_offset_rule = cond("`noyearoffset'" == "", "fixed full-sample year coefficient", "none")
     return scalar projections = `projections'
     return scalar entryprobes = `entryprobes'
     return scalar draws = `draws'
@@ -246,26 +252,26 @@ program define fevc_split__load, rclass
         if _rc continue
         capture program fevc__split_plugin, plugin using("`file'")
         capture plugin call fevc__split_plugin, splitschemav1
-        if _rc == 0 & scalar(__fevc_split_schema) >= 2 {
+        if _rc == 0 & scalar(__fevc_split_schema) >= 3 {
             return local plugin fevc__split_plugin
             exit
         }
     }
-    display as error "fevc_split requires a native plugin with split-sample support (schema 2)"
+    display as error "fevc_split requires a native plugin with split-sample support (schema 3)"
     display as error "build one from this branch (rust/stata_backend) and place it on the adopath as fevc_split_dev.plugin"
     exit 199
 end
 
 program define fevc_split__call
-    args plugin mode bulk draws seed threads alpha nfirms rule proj entry rm rrows
+    args plugin mode bulk draws seed threads alpha nfirms rule proj entry flags rm rrows
     quietly gen byte __keep_new = 0
     if `mode' == 3 {
         plugin call `plugin' __touse __f1 __f2 __dy __grp __keep_new, ///
-            splitinferencev2 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rule' `proj' `entry' `rm' `rrows'
+            splitinferencev3 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rule' `proj' `entry' `flags' `rm' `rrows'
     }
     else {
         plugin call `plugin' __touse __f1 __f2 __dy __grp __keep_new, ///
-            splitinferencev2 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rule' `proj' `entry'
+            splitinferencev3 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rule' `proj' `entry' `flags'
     }
 end
 
@@ -275,7 +281,7 @@ program define fevc_split__collect
         addback_sign comparator cancellation min_m trace_error movers stayers firms person_years ///
         exc_pairs missing_rows rank submitted_rows common_firms solves case1 case2 case3 case4 case5 ///
         case6 max_route mean_route max_load sum_sq_load seconds seconds_rows seconds_frame draws ///
-        precision two_path_rows pcg_iterations one_path_rows
+        precision two_path_rows pcg_iterations one_path_rows year_offset reserved
     local k : word count `names'
     matrix `out' = J(1, `k', .)
     local j = 0

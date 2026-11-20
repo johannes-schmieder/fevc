@@ -15,8 +15,8 @@ use vckss_core::split_inference::driver::{
 };
 use vckss_core::split_inference::{BulkMode, PairRule, SketchOptions, SplitResult, Withheld};
 
-pub const SPLIT_OUTPUT_LEN: usize = 46;
-pub const SPLIT_SCHEMA_V1: u32 = 2;
+pub const SPLIT_OUTPUT_LEN: usize = 48;
+pub const SPLIT_SCHEMA_V1: u32 = 3;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -63,6 +63,7 @@ fn fill_component(out: &mut [f64], c: &ComponentOutput, draws: u32) {
     out[38] = c.seconds;
     out[41] = draws as f64;
     out[42] = c.interval.se_relative_mcse;
+    out[46] = c.year_offset;
 }
 
 fn fill_test(out: &mut [f64], t: &TestOutput, draws: u32) {
@@ -103,6 +104,68 @@ fn fill_paths(out: &mut [f64], p: &vckss_core::split_inference::graph::PathTelem
 /// Pointers must reference arrays of the stated lengths (`group` may be null unless mode 2;
 /// restriction arrays may be null unless mode 3); `out` holds `out_len` doubles and `keep`
 /// `rows` bytes.
+/// Version 3 adds `flags` (bit 0: remove a fixed full-sample year offset; firm variance).
+///
+/// # Safety
+/// As for `vckss_rust_split_inference_v1`.
+#[no_mangle]
+pub unsafe extern "C" fn vckss_rust_split_inference_v3(
+    mode: u32,
+    rows: u64,
+    firm1: *const u32,
+    firm2: *const u32,
+    dy: *const f64,
+    group: *const u8,
+    n_firms: u64,
+    r_count: u64,
+    r_row: *const u64,
+    r_firm: *const u32,
+    r_weight: *const f64,
+    r_rows: u64,
+    bulk: u32,
+    draws: u32,
+    seed: u64,
+    threads: u32,
+    alpha: f64,
+    rule: u32,
+    projections: u32,
+    entry_probes: u32,
+    flags: u32,
+    out: *mut f64,
+    out_len: u64,
+    keep: *mut u8,
+) -> i32 {
+    // SAFETY: forwarded under the same caller contract.
+    unsafe {
+        split_inference_impl(
+            mode,
+            rows,
+            firm1,
+            firm2,
+            dy,
+            group,
+            n_firms,
+            r_count,
+            r_row,
+            r_firm,
+            r_weight,
+            r_rows,
+            bulk,
+            draws,
+            seed,
+            threads,
+            alpha,
+            rule,
+            projections,
+            entry_probes,
+            flags,
+            out,
+            out_len,
+            keep,
+        )
+    }
+}
+
 /// Version 2 adds the pair rule (0 published, 1 mixed) and random-projection leverages and
 /// entries for the firm-variance target: `projections` > 0 selects the sketched route with
 /// that many leverage probes; `entry_probes` 0 takes the entry banks from its halves.
@@ -158,6 +221,7 @@ pub unsafe extern "C" fn vckss_rust_split_inference_v2(
             rule,
             projections,
             entry_probes,
+            0,
             out,
             out_len,
             keep,
@@ -194,7 +258,7 @@ pub unsafe extern "C" fn vckss_rust_split_inference_v1(
     unsafe {
         split_inference_impl(
             mode, rows, firm1, firm2, dy, group, n_firms, r_count, r_row, r_firm, r_weight, r_rows,
-            bulk, draws, seed, threads, alpha, 0, 0, 0, out, out_len, keep,
+            bulk, draws, seed, threads, alpha, 0, 0, 0, 0, out, out_len, keep,
         )
     }
 }
@@ -221,6 +285,7 @@ unsafe fn split_inference_impl(
     rule: u32,
     projections: u32,
     entry_probes: u32,
+    flags: u32,
     out: *mut f64,
     out_len: u64,
     keep: *mut u8,
@@ -300,6 +365,7 @@ unsafe fn split_inference_impl(
         let options = DriverOptions {
             rule,
             sketch,
+            year_offset: flags & 1 == 1,
             bulk: bulk_mode,
             alpha,
             ..DriverOptions::default()
@@ -349,7 +415,8 @@ unsafe fn split_inference_impl(
                     Ok(t.keep)
                 }
                 4 => {
-                    let (theta, sample, keep, seconds) = firm_variance_point(&w, options)?;
+                    let (theta, sample, keep, seconds, offset) = firm_variance_point(&w, options)?;
+                    out[46] = offset;
                     out[1] = theta;
                     out[18] = sample.movers as f64;
                     out[19] = sample.stayers as f64;

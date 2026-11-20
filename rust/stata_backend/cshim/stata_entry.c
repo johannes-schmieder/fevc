@@ -4396,13 +4396,13 @@ static const char *const vckss_split_names[VCKSS_SPLIT_OUTPUT_LEN] = {
     "exc_pairs", "missing_rows", "rank", "submitted_rows", "common_firms", "solves",
     "case1", "case2", "case3", "case4", "case5", "case6", "max_route", "mean_route",
     "max_load", "sum_sq_load", "seconds", "seconds_rows", "seconds_frame", "draws",
-    "precision", "two_path_rows", "pcg_iterations", "one_path_rows"
+    "precision", "two_path_rows", "pcg_iterations", "one_path_rows", "year_offset", "reserved"
 };
 
 static int vckss_split_inference(int argc, char *argv[], int version)
 {
-    uint32_t mode, bulk, draws, threads, rule = 0, projections = 0, entry_probes = 0;
-    int base = version == 2 ? 11 : 8; /* index of the restriction matrix name */
+    uint32_t mode, bulk, draws, threads, rule = 0, projections = 0, entry_probes = 0, flags = 0;
+    int base = version == 3 ? 12 : (version == 2 ? 11 : 8); /* index of the restriction matrix name */
     uint64_t seed, n_firms, rows = 0, r_rows = 0, r_count = 0, k;
     double alpha, value, out[VCKSS_SPLIT_OUTPUT_LEN];
     ST_int observation;
@@ -4417,9 +4417,10 @@ static int vckss_split_inference(int argc, char *argv[], int version)
         vckss_parse_u32(argv[2], &bulk) != 0 || vckss_parse_u32(argv[3], &draws) != 0 ||
         vckss_parse_u64(argv[4], &seed) != 0 || vckss_parse_u32(argv[5], &threads) != 0 ||
         vckss_parse_double(argv[6], &alpha) != 0 || vckss_parse_u64(argv[7], &n_firms) != 0 ||
-        (version == 2 && (vckss_parse_u32(argv[8], &rule) != 0 ||
+        (version >= 2 && (vckss_parse_u32(argv[8], &rule) != 0 ||
                           vckss_parse_u32(argv[9], &projections) != 0 ||
                           vckss_parse_u32(argv[10], &entry_probes) != 0)) ||
+        (version == 3 && vckss_parse_u32(argv[11], &flags) != 0) ||
         (mode == 3 && (argc != base + 2 || vckss_parse_u64(argv[base + 1], &r_rows) != 0)) ||
         (mode != 3 && argc != base))
         return vckss_usage("invalid split-inference request");
@@ -4484,9 +4485,9 @@ static int vckss_split_inference(int argc, char *argv[], int version)
             r_weight[i - 1] = rw;
         }
     }
-    status = vckss_rust_split_inference_v2(mode, rows, firm1, firm2, dy, group, n_firms, r_count,
+    status = vckss_rust_split_inference_v3(mode, rows, firm1, firm2, dy, group, n_firms, r_count,
                                            r_row, r_firm, r_weight, r_rows, bulk, draws, seed,
-                                           threads, alpha, rule, projections, entry_probes,
+                                           threads, alpha, rule, projections, entry_probes, flags,
                                            out, VCKSS_SPLIT_OUTPUT_LEN, keep);
     if (status != 0) {
         status = vckss_rust_failure_with_message(status, vckss_rust_last_error());
@@ -4609,8 +4610,11 @@ ST_retcode vckss_stata_call_impl(int argc, char *argv[])
     if (strcmp(argv[0], "splitinferencev2") == 0) {
         return vckss_split_inference(argc, argv, 2);
     }
+    if (strcmp(argv[0], "splitinferencev3") == 0) {
+        return vckss_split_inference(argc, argv, 3);
+    }
     if (strcmp(argv[0], "splitschemav1") == 0 && argc == 1) {
-        return vckss_save_u64("__fevc_split_schema", 2u);
+        return vckss_save_u64("__fevc_split_schema", 3u);
     }
     if (strcmp(argv[0], "prepare") == 0) {
         return vckss_prepare(argc, argv);

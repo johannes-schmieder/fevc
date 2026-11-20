@@ -14,7 +14,7 @@ uint32_t vckss_rust_projection_centering_schema_v1(void);
 int32_t vckss_rust_engine_centering_v1(uint64_t generation, uint32_t mode);
 
 /* Development split-sample inference (two-period differenced designs). */
-#define VCKSS_SPLIT_OUTPUT_LEN 46u
+#define VCKSS_SPLIT_OUTPUT_LEN 48u
 uint32_t vckss_rust_split_schema_v1(void);
 int32_t vckss_rust_split_inference_v1(
     uint32_t mode, uint64_t rows, const uint32_t *firm1, const uint32_t *firm2,
@@ -28,6 +28,13 @@ int32_t vckss_rust_split_inference_v2(
     const uint64_t *r_row, const uint32_t *r_firm, const double *r_weight, uint64_t r_rows,
     uint32_t bulk, uint32_t draws, uint64_t seed, uint32_t threads, double alpha,
     uint32_t rule, uint32_t projections, uint32_t entry_probes,
+    double *out, uint64_t out_len, uint8_t *keep);
+int32_t vckss_rust_split_inference_v3(
+    uint32_t mode, uint64_t rows, const uint32_t *firm1, const uint32_t *firm2,
+    const double *dy, const uint8_t *group, uint64_t n_firms, uint64_t r_count,
+    const uint64_t *r_row, const uint32_t *r_firm, const double *r_weight, uint64_t r_rows,
+    uint32_t bulk, uint32_t draws, uint64_t seed, uint32_t threads, double alpha,
+    uint32_t rule, uint32_t projections, uint32_t entry_probes, uint32_t flags,
     double *out, uint64_t out_len, uint8_t *keep);
 
 #define VCKSS_RUST_ABI_VERSION_V1 1u
