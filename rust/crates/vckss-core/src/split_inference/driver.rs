@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use super::estimator::{BulkMode, PairRule, PlanOptions, SketchOptions, SplitPlan, SplitResult};
-use super::graph::{certify_paths, split_paths, MoverGraph, PathTelemetry};
+use super::graph::{certify_paths, split_paths, split_paths_fast, MoverGraph, PathTelemetry};
 use super::inference::{component_interval, restriction_test, ComponentInterval, RestrictionTest};
 use super::kernel::{KernelContext, LaplacianSolver, RestrictionRank, Target};
 use crate::error::{BackendError, ErrorCode, Result};
@@ -303,7 +303,13 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
         target: &target,
     };
     let graph = MoverGraph::new(design.n_firms, design.tail.clone(), design.head.clone())?;
-    let paths = split_paths(&graph)?;
+    // Fast search (cut-pair classification, bidirectional augmentations) on the projection
+    // route; the reference search otherwise. Both are certified.
+    let paths = if options.sketch.is_some() {
+        split_paths_fast(&graph)?
+    } else {
+        split_paths(&graph)?
+    };
     certify_paths(&graph, &paths)?;
     let plan_options = PlanOptions {
         rule: options.rule,

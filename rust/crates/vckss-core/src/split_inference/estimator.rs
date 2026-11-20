@@ -845,6 +845,9 @@ impl SplitPlan {
             let (mut mean, mut var) = (0.0, 0.0);
             for (w, (outer, inner)) in weights.iter().enumerate() {
                 let stream_seed = seed ^ (w as u64).wrapping_mul(0xA24B_AED4_963E_E407);
+                // The second weight pair has a one-split inner weight (about a tenth of the
+                // rows); a quarter of the draws keeps its MCSE small relative to the first.
+                let draws = if w == 0 { draws } else { (draws / 4).max(2) };
                 let (m, mcse, solves) = match &self.dense {
                     Some(c) => signed_strata_dense(c, n, outer, inner, draws, stream_seed),
                     None => {
@@ -1315,7 +1318,7 @@ fn sketched_diagonals(
     refine_below: f64,
 ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, usize)> {
     let n = ctx.n();
-    let k = bank.k;
+    let (k, w, o) = (bank.k, bank.stride, bank.offset);
     let rk = k as f64;
     let restricted = restricted_of(ctx);
     let out: Vec<(f64, f64, f64, bool)> = (0..n)
@@ -1323,12 +1326,12 @@ fn sketched_diagonals(
         .map_init(
             || (ctx.solver.workspace(), restricted.map(|r| r.workspace())),
             |(ws, wr), m| -> Result<(f64, f64, f64, bool)> {
-                let (h, t) = (ctx.head[m] as usize * k, ctx.tail[m] as usize * k);
+                let (h, t) = (ctx.head[m] as usize * w + o, ctx.tail[m] as usize * w + o);
                 let (mut su, mut sv, mut suu, mut svv, mut suv, mut sb) =
                     (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 for q in 0..k {
                     let pq = bank.zp[h + q] - bank.zp[t + q];
-                    let r = gaussian(bank.seed, 2 * bank.stream, q as u64, m as u64);
+                    let r = gaussian(bank.seed, 2 * bank.stream, (o + q) as u64, m as u64);
                     let (u, v) = (pq * pq, (r - pq) * (r - pq));
                     su += u;
                     sv += v;
@@ -1383,8 +1386,11 @@ fn gaussian(seed: u64, stream: u64, probe: u64, index: u64) -> f64 {
 /// stored firm-major (J x k) so that x_m' z for all probes is a contiguous difference.
 struct Bank {
     k: usize,
-    zp: Vec<f64>,
-    zb: Vec<f64>,
+    zp: std::sync::Arc<Vec<f64>>,
+    zb: std::sync::Arc<Vec<f64>>,
+    /// Row stride of the shared storage and first probe of this bank (halves are views).
+    stride: usize,
+    offset: usize,
     seed: u64,
     stream: u64,
 }
@@ -1438,8 +1444,10 @@ impl Bank {
         }
         Ok(Self {
             k,
-            zp,
-            zb,
+            zp: std::sync::Arc::new(zp),
+            zb: std::sync::Arc::new(zb),
+            stride: k,
+            offset: 0,
             seed,
             stream,
         })
@@ -1447,9 +1455,9 @@ impl Bank {
 
     /// Unbiased (P_ml, B_ml) computed on the fly from the stored solves.
     fn entry_ml(&self, ctx: &KernelContext<'_>, m: usize, l: usize) -> (f64, f64) {
-        let k = self.k;
-        let (hm, tm) = (ctx.head[m] as usize * k, ctx.tail[m] as usize * k);
-        let (hl, tl) = (ctx.head[l] as usize * k, ctx.tail[l] as usize * k);
+        let (k, w, o) = (self.k, self.stride, self.offset);
+        let (hm, tm) = (ctx.head[m] as usize * w + o, ctx.tail[m] as usize * w + o);
+        let (hl, tl) = (ctx.head[l] as usize * w + o, ctx.tail[l] as usize * w + o);
         let (mut p, mut b) = (0.0, 0.0);
         for q in 0..k {
             p += (self.zp[hm + q] - self.zp[tm + q]) * (self.zp[hl + q] - self.zp[tl + q]);
@@ -1458,28 +1466,19 @@ impl Bank {
         (p / k as f64, b / k as f64)
     }
 
-    /// The first and second halves of the probes as two banks.
-    fn halves(&self, j: usize) -> (Bank, Bank) {
-        let k = self.k;
-        let h = k / 2;
-        let take = |from: usize, len: usize| -> Bank {
-            let mut zp = vec![0.0; j * len];
-            let mut zb = vec![0.0; j * len];
-            for f in 0..j {
-                zp[f * len..(f + 1) * len]
-                    .copy_from_slice(&self.zp[f * k + from..f * k + from + len]);
-                zb[f * len..(f + 1) * len]
-                    .copy_from_slice(&self.zb[f * k + from..f * k + from + len]);
-            }
-            Bank {
-                k: len,
-                zp,
-                zb,
-                seed: self.seed,
-                stream: self.stream,
-            }
+    /// The first and second halves of the probes as two banks (views, no copies).
+    fn halves(&self, _j: usize) -> (Bank, Bank) {
+        let h = self.k / 2;
+        let view = |offset: usize| Bank {
+            k: h,
+            zp: self.zp.clone(),
+            zb: self.zb.clone(),
+            stride: self.stride,
+            offset: self.offset + offset,
+            seed: self.seed,
+            stream: self.stream,
         };
-        (take(0, h), take(h, h))
+        (view(0), view(h))
     }
 }
 

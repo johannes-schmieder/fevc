@@ -12,9 +12,9 @@
 use std::time::Instant;
 
 use vckss_core::split_inference::{
-    certify_paths, point_estimate, point_estimate_sketched, split_paths, split_variance, BulkMode,
-    KernelContext, LaplacianSolver, MoverGraph, PairRule, PlanOptions, SketchOptions, SplitOptions,
-    SplitPlan, Target,
+    certify_paths, point_estimate, point_estimate_sketched, split_paths, split_paths_classified,
+    split_paths_dyads, split_paths_fast, split_variance, BulkMode, KernelContext, LaplacianSolver,
+    MoverGraph, PairRule, PlanOptions, SketchOptions, SplitOptions, SplitPlan, Target,
 };
 
 struct Rng(u64);
@@ -53,6 +53,8 @@ struct Args {
     only: String,
     noref: bool,
     refine: f64,
+    dyads: bool,
+    paths: String,
 }
 
 fn parse() -> Args {
@@ -73,6 +75,8 @@ fn parse() -> Args {
         only: "both".to_string(),
         noref: false,
         refine: 0.0,
+        dyads: false,
+        paths: "full".to_string(),
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     for pair in argv.chunks(2) {
@@ -94,6 +98,8 @@ fn parse() -> Args {
             "--only" => a.only = v.clone(),
             "--noref" => a.noref = v == "1",
             "--refine" => a.refine = v.parse().unwrap(),
+            "--dyads" => a.dyads = v == "1",
+            "--paths" => a.paths = v.clone(),
             other => panic!("unknown option {other}"),
         }
     }
@@ -384,7 +390,12 @@ fn sketch_runs(a: &Args, nf: usize, tail: &[u32], head: &[u32], mass: &[f64], y:
             target: &target,
         };
         let graph = MoverGraph::new(nf, tail.to_vec(), head.to_vec()).unwrap();
-        let paths = split_paths(&graph).unwrap();
+        let paths = match a.paths.as_str() {
+            "classified" => split_paths_classified(&graph).unwrap(),
+            "fast" => split_paths_fast(&graph).unwrap(),
+            _ if a.dyads => split_paths_dyads(&graph).unwrap(),
+            _ => split_paths(&graph).unwrap(),
+        };
         let start = Instant::now();
         let plan = SplitPlan::build(
             &ctx,
@@ -410,8 +421,30 @@ fn sketch_runs(a: &Args, nf: usize, tail: &[u32], head: &[u32], mass: &[f64], y:
             "{{\"route\":\"exact_reference\",\"rule\":\"{}\",\"movers\":{},\"firms\":{nf},\"seconds\":{:.3},\"theta\":{:.10},\"variance\":{:.8e},\"bulk_mcse\":{:.3e},\"exceptional_pairs\":{}}}",
             a.rule, tail.len(), start.elapsed().as_secs_f64(), exact.theta, exact.variance, exact.bulk_mcse, exact.exceptional_pairs
         );
+        let tel = &paths.telemetry;
+        println!(
+            "{{\"route\":\"paths\",\"dyads\":{},\"one_path\":{},\"mean_len\":{:.3},\"max_len\":{},\"cross_work\":{},\"max_slot_load\":{:?},\"sum_sq_load\":{},\"dyad_rows\":{:?},\"mutual_pairs\":{},\"sign_branch_pairs\":{},\"addback_sign_over_V\":{:.4e}}}",
+            a.dyads, tel.one_path, tel.mean_route_length, tel.max_route_length, tel.cross_support_work, tel.max_slot_load,
+            tel.sum_squared_load, tel.dyad_rows, vckss_core::split_inference::mutual_inclusions(&paths), plan.sign_branch_pairs,
+            exact.addback_sign_branch / exact.variance
+        );
         ref_theta = exact.theta;
         ref_var = exact.variance;
+    }
+    if a.paths == "classified" {
+        let graph = MoverGraph::new(nf, tail.to_vec(), head.to_vec()).unwrap();
+        let t0 = Instant::now();
+        let full = split_paths(&graph).unwrap();
+        let t_full = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        let fast = split_paths_classified(&graph).unwrap();
+        let t_fast = t1.elapsed().as_secs_f64();
+        let same = (0..tail.len()).all(|i| (0..2).all(|s| full.path(s, i) == fast.path(s, i)));
+        println!(
+            "{{\"route\":\"path_check\",\"identical\":{same},\"full_seconds\":{t_full:.4},\"classified_seconds\":{t_fast:.4},\"one_path\":{}}}",
+            fast.telemetry.one_path
+        );
+        assert!(same, "classified paths differ from the full search");
     }
     for rep in 0..a.reps {
         let seed = a.seed.wrapping_mul(1000) + rep as u64;
@@ -437,7 +470,12 @@ fn sketch_runs(a: &Args, nf: usize, tail: &[u32], head: &[u32], mass: &[f64], y:
             } else {
                 let tp = Instant::now();
                 let graph = MoverGraph::new(nf, tail.to_vec(), head.to_vec()).unwrap();
-                let paths = split_paths(&graph).unwrap();
+                let paths = match a.paths.as_str() {
+                    "classified" => split_paths_classified(&graph).unwrap(),
+                    "fast" => split_paths_fast(&graph).unwrap(),
+                    _ if a.dyads => split_paths_dyads(&graph).unwrap(),
+                    _ => split_paths(&graph).unwrap(),
+                };
                 let t_paths = tp.elapsed().as_secs_f64();
                 let plan = SplitPlan::build_sketched(
                     &ctx,

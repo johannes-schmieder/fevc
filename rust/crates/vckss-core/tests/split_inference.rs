@@ -740,3 +740,208 @@ fn mixed_rule_matches_reference_term_by_term() {
         }
     }
 }
+
+fn status_count(s: WitnessStatus) -> usize {
+    match s {
+        WitnessStatus::None => 0,
+        WitnessStatus::One => 1,
+        WitnessStatus::Two => 2,
+    }
+}
+
+#[test]
+fn dyad_fast_paths_match_exhaustive_cuts_on_multigraphs() {
+    use vckss_core::split_inference::split_paths_dyads;
+    let mut state = 0xD1AD_u64;
+    let mut next = |m: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % m
+    };
+    let mut checked = 0;
+    let mut classes = [0_usize; 4];
+    for _ in 0..150 {
+        let firms = 6;
+        let (mut tail, mut head) = (Vec::new(), Vec::new());
+        for _ in 0..(4 + next(5)) {
+            let a = next(firms) as u32;
+            let b = (a + 1 + next(firms - 1) as u32) % firms as u32;
+            // Multiplicity 1-5 with random orientations (parallel and antiparallel workers).
+            for _ in 0..(1 + next(5)) {
+                if next(2) == 0 {
+                    tail.push(a);
+                    head.push(b);
+                } else {
+                    tail.push(b);
+                    head.push(a);
+                }
+            }
+        }
+        let graph = MoverGraph::new(firms as usize, tail.clone(), head.clone()).unwrap();
+        let paths = split_paths_dyads(&graph).unwrap();
+        certify_paths(&graph, &paths).unwrap();
+        for k in 0..4 {
+            classes[k] += paths.telemetry.dyad_rows[k];
+        }
+        for focal in 0..tail.len() {
+            let want = min_cut(&tail, &head, firms as usize, focal).min(2);
+            assert_eq!(status_count(paths.status[focal]), want, "focal {focal}");
+            checked += 1;
+        }
+    }
+    assert!(
+        classes.iter().all(|&c| c > 0),
+        "every dyad class exercised: {classes:?}"
+    );
+    assert!(checked > 1000);
+}
+
+#[test]
+fn dyad_fixtures_k33_parallel_bridge_orientation() {
+    use vckss_core::split_inference::split_paths_dyads;
+    // K3,3: every mover has two disjoint alternatives although no two spanning trees exist.
+    let (mut t, mut h) = (Vec::new(), Vec::new());
+    for a in 0..3_u32 {
+        for b in 3..6_u32 {
+            t.push(a);
+            h.push(b);
+        }
+    }
+    let g = MoverGraph::new(6, t, h).unwrap();
+    let p = split_paths_dyads(&g).unwrap();
+    certify_paths(&g, &p).unwrap();
+    assert!(p.status.iter().all(|&s| s == WitnessStatus::Two));
+    // Isolated dyad with 3 workers (one reversed): all two-path, all pairs mutual.
+    let g3 = MoverGraph::new(2, vec![0, 1, 0], vec![1, 0, 1]).unwrap();
+    let p3 = split_paths_dyads(&g3).unwrap();
+    certify_paths(&g3, &p3).unwrap();
+    assert!(p3.status.iter().all(|&s| s == WitnessStatus::Two));
+    assert_eq!(p3.telemetry.mutual_peer_pairs, 6);
+    // Five workers: no mutual pairs and each worker used once per slot.
+    let g5 = MoverGraph::new(2, vec![0, 1, 0, 0, 1], vec![1, 0, 1, 1, 0]).unwrap();
+    let p5 = split_paths_dyads(&g5).unwrap();
+    certify_paths(&g5, &p5).unwrap();
+    assert_eq!(p5.telemetry.mutual_peer_pairs, 0);
+    assert_eq!(p5.telemetry.max_slot_load, [1, 1]);
+    // Antiparallel peer carries sign -1.
+    let (e, s) = p5.path(0, 1);
+    assert_eq!((e[0], s[0]), (2, -1));
+    // Two workers on a bridge of the simple graph: one prediction each.
+    let gb = MoverGraph::new(4, vec![0, 1, 2, 0, 2, 2], vec![1, 2, 0, 3, 3, 3]).unwrap();
+    // dyad (0,3) single worker 3 is joined by dyad (2,3) with two workers (4, 5); (0,3) makes
+    // the (2,3) dyad a non-bridge, so check both cases on a separate bridge graph too.
+    let pb = split_paths_dyads(&gb).unwrap();
+    certify_paths(&gb, &pb).unwrap();
+    let gbr = MoverGraph::new(4, vec![0, 1, 2, 2, 3], vec![1, 2, 0, 3, 2]).unwrap();
+    let pbr = split_paths_dyads(&gbr).unwrap();
+    certify_paths(&gbr, &pbr).unwrap();
+    assert_eq!(pbr.status[3], WitnessStatus::One);
+    assert_eq!(pbr.status[4], WitnessStatus::One);
+    assert_eq!(pbr.telemetry.dyad_rows[2], 2);
+}
+
+#[test]
+fn cut_pair_classification_matches_exhaustive_cuts_and_full_search() {
+    use vckss_core::split_inference::{cut_pair_classes, split_paths_classified};
+    let mut state = 0xC07_u64;
+    let mut next = |m: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % m
+    };
+    let mut checked = [0_usize; 3];
+    for _ in 0..200 {
+        let firms = 7;
+        let (mut tail, mut head) = (Vec::new(), Vec::new());
+        for _ in 0..(7 + next(8)) {
+            let a = next(firms) as u32;
+            let b = (a + 1 + next(firms - 1) as u32) % firms as u32;
+            for _ in 0..(1 + next(3) * next(2)) {
+                tail.push(a);
+                head.push(b);
+            }
+        }
+        let graph = MoverGraph::new(firms as usize, tail.clone(), head.clone()).unwrap();
+        let class = cut_pair_classes(&graph, 99);
+        let fast = split_paths_classified(&graph).unwrap();
+        let full = split_paths(&graph).unwrap();
+        for focal in 0..tail.len() {
+            let cut = min_cut(&tail, &head, firms as usize, focal).min(2);
+            let want = match cut {
+                0 => 2,
+                1 => 1,
+                _ => 0,
+            };
+            assert_eq!(class[focal], want, "focal {focal}");
+            checked[class[focal] as usize] += 1;
+            assert_eq!(fast.status[focal], full.status[focal]);
+            for s in 0..2 {
+                assert_eq!(fast.path(s, focal), full.path(s, focal));
+            }
+        }
+    }
+    assert!(checked.iter().all(|&c| c > 50), "{checked:?}");
+}
+
+#[test]
+fn fast_bidirectional_search_matches_exhaustive_cuts_and_certifies() {
+    use vckss_core::split_inference::split_paths_fast;
+    let mut state = 0xB1D1_u64;
+    let mut next = |m: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % m
+    };
+    let mut checked = 0;
+    for _ in 0..200 {
+        let firms = 7;
+        let (mut tail, mut head) = (Vec::new(), Vec::new());
+        for _ in 0..(7 + next(9)) {
+            let a = next(firms) as u32;
+            let b = (a + 1 + next(firms - 1) as u32) % firms as u32;
+            for _ in 0..(1 + next(3) * next(2)) {
+                if next(2) == 0 {
+                    tail.push(a);
+                    head.push(b);
+                } else {
+                    tail.push(b);
+                    head.push(a);
+                }
+            }
+        }
+        let graph = MoverGraph::new(firms as usize, tail.clone(), head.clone()).unwrap();
+        let fast = split_paths_fast(&graph).unwrap();
+        certify_paths(&graph, &fast).unwrap();
+        for focal in 0..tail.len() {
+            let want = min_cut(&tail, &head, firms as usize, focal).min(2);
+            assert_eq!(status_count(fast.status[focal]), want, "focal {focal}");
+            checked += 1;
+        }
+    }
+    // Greedy trap: the shortest first path blocks the disjoint pair; rerouting is required.
+    let edges = [
+        (0, 1),
+        (1, 2),
+        (2, 7),
+        (1, 3),
+        (3, 4),
+        (4, 7),
+        (0, 5),
+        (5, 6),
+        (6, 2),
+        (0, 7),
+    ];
+    let g = MoverGraph::new(
+        8,
+        edges.iter().map(|e| e.0).collect(),
+        edges.iter().map(|e| e.1).collect(),
+    )
+    .unwrap();
+    let p = split_paths_fast(&g).unwrap();
+    certify_paths(&g, &p).unwrap();
+    assert_eq!(p.status[9], WitnessStatus::Two);
+    assert!(checked > 1500);
+}

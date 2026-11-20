@@ -159,6 +159,13 @@ pub struct PathTelemetry {
     pub sum_squared_load: u64,
     /// sum_i |S_i1| |S_i2|: cross-support work of the H terms.
     pub cross_support_work: u64,
+    /// Largest reuse of one mover within each prediction slot.
+    pub max_slot_load: [usize; 2],
+    /// Rows by repeated-dyad class: multiplicity >= 3, two with a bypass, two on a bridge of
+    /// the simple dyad graph, and singletons (searched).
+    pub dyad_rows: [usize; 4],
+    /// Ordered row pairs that use each other on their direct peer paths (mutual inclusions).
+    pub mutual_peer_pairs: usize,
 }
 
 impl SplitPaths {
@@ -231,9 +238,11 @@ impl SplitPaths {
                 }
             }
         }
+        let mut slot_load = [vec![0_u32; n_edges], vec![0_u32; n_edges]];
         for s in 0..2 {
             for &e in &self.edges[s] {
                 load[e as usize] += 1;
+                slot_load[s][e as usize] += 1;
             }
         }
         PathTelemetry {
@@ -264,6 +273,9 @@ impl SplitPaths {
             max_column_load: load.iter().copied().max().unwrap_or(0) as usize,
             sum_squared_load: load.iter().map(|&d| (d as u64) * (d as u64)).sum(),
             cross_support_work: cross,
+            max_slot_load: [0, 1].map(|s| slot_load[s].iter().copied().max().unwrap_or(0) as usize),
+            dyad_rows: [0; 4],
+            mutual_peer_pairs: 0,
         }
     }
 }
@@ -279,6 +291,11 @@ struct Scratch {
     queue: Vec<u32>,
     stamp: u32,
     edge_epoch: u32,
+    back_stamp: Vec<u32>,
+    child_node: Vec<u32>,
+    child_edge: Vec<u32>,
+    queue_b: Vec<u32>,
+    next_level: Vec<u32>,
 }
 
 impl Scratch {
@@ -293,12 +310,18 @@ impl Scratch {
             queue: Vec::new(),
             stamp: 0,
             edge_epoch: 0,
+            back_stamp: vec![0; n_firms],
+            child_node: vec![0; n_firms],
+            child_edge: vec![0; n_firms],
+            queue_b: Vec::new(),
+            next_level: Vec::new(),
         }
     }
 
     fn next_stamp(&mut self) -> u32 {
         if self.stamp == u32::MAX {
             self.node_stamp.iter_mut().for_each(|s| *s = 0);
+            self.back_stamp.iter_mut().for_each(|s| *s = 0);
             self.stamp = 0;
         }
         self.stamp += 1;
@@ -463,13 +486,147 @@ fn decompose(graph: &MoverGraph, s: u32, t: u32, sc: &Scratch) -> Vec<Vec<(u32, 
 }
 
 fn witnesses_for(graph: &MoverGraph, focal: u32, sc: &mut Scratch) -> (Vec<Vec<(u32, i8)>>, u64) {
+    witnesses_limited(graph, focal, sc, 2)
+}
+
+/// One bidirectional BFS augmentation in the residual graph: level-synchronous searches from
+/// s (forward) and t (backward) expand the smaller frontier until they meet. A step through
+/// edge e from a to b is allowed unless e already carries flow in that direction; the
+/// backward search checks the same condition for the eventual forward traversal. An emptied
+/// frontier proves that no augmenting path exists.
+fn augment_bidirectional(
+    graph: &MoverGraph,
+    s: u32,
+    t: u32,
+    banned: u32,
+    rotate: usize,
+    sc: &mut Scratch,
+) -> (bool, u64) {
+    let stamp = sc.next_stamp();
+    sc.node_stamp[s as usize] = stamp;
+    sc.back_stamp[t as usize] = stamp;
+    sc.queue.clear();
+    sc.queue.push(s);
+    sc.queue_b.clear();
+    sc.queue_b.push(t);
+    let mut scanned = 0_u64;
+    let allowed = |sc: &Scratch, e: u32, from: u32| -> bool {
+        let dir = direction(graph, e, from);
+        let f = sc.flow_of(e);
+        !(f != 0 && f == dir)
+    };
+    let meet: Option<(u32, u32, u32)> = 'search: loop {
+        if sc.queue.is_empty() || sc.queue_b.is_empty() {
+            break 'search None;
+        }
+        let forward = sc.queue.len() <= sc.queue_b.len();
+        sc.next_level.clear();
+        let frontier = if forward {
+            std::mem::take(&mut sc.queue)
+        } else {
+            std::mem::take(&mut sc.queue_b)
+        };
+        for &x in &frontier {
+            let nbrs = graph.neighbours(x as usize);
+            let d = nbrs.len();
+            let off = if d > 0 { rotate % d } else { 0 };
+            for j in 0..d {
+                let (y, e) = nbrs[(j + off) % d];
+                scanned += 1;
+                if e == banned {
+                    continue;
+                }
+                if forward {
+                    if !allowed(sc, e, x) {
+                        continue;
+                    }
+                    if sc.back_stamp[y as usize] == stamp {
+                        break 'search Some((x, e, y));
+                    }
+                    if sc.node_stamp[y as usize] == stamp {
+                        continue;
+                    }
+                    sc.node_stamp[y as usize] = stamp;
+                    sc.parent_node[y as usize] = x;
+                    sc.parent_edge[y as usize] = e;
+                } else {
+                    // The path will traverse e from y to x.
+                    if !allowed(sc, e, y) {
+                        continue;
+                    }
+                    if sc.node_stamp[y as usize] == stamp {
+                        break 'search Some((y, e, x));
+                    }
+                    if sc.back_stamp[y as usize] == stamp {
+                        continue;
+                    }
+                    sc.back_stamp[y as usize] = stamp;
+                    sc.child_node[y as usize] = x;
+                    sc.child_edge[y as usize] = e;
+                }
+                sc.next_level.push(y);
+            }
+        }
+        let next = std::mem::take(&mut sc.next_level);
+        if forward {
+            sc.queue = next;
+        } else {
+            sc.queue_b = next;
+        }
+        sc.next_level = frontier;
+    };
+    let Some((a, e, b)) = meet else {
+        return (false, scanned);
+    };
+    let mut node = a;
+    while node != s {
+        let p = sc.parent_node[node as usize];
+        let pe = sc.parent_edge[node as usize];
+        let dir = direction(graph, pe, p);
+        sc.add_flow(pe, dir);
+        node = p;
+    }
+    let dir = direction(graph, e, a);
+    sc.add_flow(e, dir);
+    let mut node = b;
+    while node != t {
+        let c = sc.child_node[node as usize];
+        let ce = sc.child_edge[node as usize];
+        let dir = direction(graph, ce, node);
+        sc.add_flow(ce, dir);
+        node = c;
+    }
+    (true, scanned)
+}
+
+/// Residual search with at most `max` augmentations (1 skips a second search known to fail).
+fn witnesses_limited(
+    graph: &MoverGraph,
+    focal: u32,
+    sc: &mut Scratch,
+    max: usize,
+) -> (Vec<Vec<(u32, i8)>>, u64) {
+    witnesses_search(graph, focal, sc, max, false)
+}
+
+fn witnesses_search(
+    graph: &MoverGraph,
+    focal: u32,
+    sc: &mut Scratch,
+    max: usize,
+    bidirectional: bool,
+) -> (Vec<Vec<(u32, i8)>>, u64) {
     let s = graph.tail[focal as usize];
     let t = graph.head[focal as usize];
     sc.reset_flow();
     let mut scanned = 0;
     let mut found = 0;
-    for _ in 0..2 {
-        let (ok, sc_count) = augment(graph, s, t, focal, focal as usize, sc);
+    for _ in 0..max {
+        let (ok, sc_count) = if bidirectional {
+            augment_bidirectional(graph, s, t, focal, focal as usize, sc)
+        } else {
+            augment(graph, s, t, focal, focal as usize, sc)
+        };
         scanned += sc_count;
         if !ok {
             break;
@@ -604,4 +761,321 @@ pub fn reroute(
     }
     path.reverse();
     Some(path)
+}
+
+/// Two witnesses per mover with exact repeated-dyad shortcuts, falling back to the residual
+/// search. Movers on one unordered firm pair (a dyad) are independent workers whose rows of X
+/// agree up to sign:
+/// * multiplicity q >= 3: the peers at cyclic offsets +1 and +2 within the dyad (in edge
+///   order) give two length-one witnesses; for q >= 5 no two rows use each other and every
+///   worker is used exactly twice;
+/// * q = 2: the other worker, plus one bypass route per dyad avoiding both workers, which
+///   exists exactly when the dyad is not a bridge of the simple graph of occupied dyads
+///   (otherwise the mover keeps one prediction, the supplement's case);
+/// * q = 1: the residual-flow search of `split_paths`.
+/// Signs follow each focal mover's orientation, so every path telescopes to its contrast.
+pub fn split_paths_dyads(graph: &MoverGraph) -> Result<SplitPaths> {
+    let n = graph.n_edges();
+    let dyad_key = |e: usize| {
+        let (a, b) = (graph.tail[e], graph.head[e]);
+        ((a.min(b) as u64) << 32) | a.max(b) as u64
+    };
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order.sort_by_key(|&e| (dyad_key(e as usize), e));
+    // Dyad groups as ranges of `order`; position of each edge within its group.
+    let mut group_of = vec![0_u32; n];
+    let mut pos = vec![0_u32; n];
+    let mut starts = Vec::new();
+    for (k, &e) in order.iter().enumerate() {
+        if k == 0 || dyad_key(order[k - 1] as usize) != dyad_key(e as usize) {
+            starts.push(k);
+        }
+        group_of[e as usize] = (starts.len() - 1) as u32;
+        pos[e as usize] = (k - starts[starts.len() - 1]) as u32;
+    }
+    starts.push(n);
+    let n_groups = starts.len() - 1;
+    // Bridges of the simple dyad graph (one edge per occupied dyad).
+    let (st, sh): (Vec<u32>, Vec<u32>) = (0..n_groups)
+        .map(|g| {
+            let e = order[starts[g]] as usize;
+            (graph.tail[e], graph.head[e])
+        })
+        .unzip();
+    let dyad_bridge = super::driver::bridges(graph.n_firms(), &st, &sh);
+    // One bypass per two-worker non-bridge dyad, oriented from the dyad's first worker's tail.
+    let mut bypass: Vec<Option<Vec<(u32, i8)>>> = vec![None; n_groups];
+    let two: Vec<usize> = (0..n_groups)
+        .filter(|&g| starts[g + 1] - starts[g] == 2 && !dyad_bridge[g])
+        .collect();
+    let found: Vec<(usize, Option<Vec<(u32, i8)>>)> = two
+        .par_iter()
+        .map_init(
+            || {
+                (
+                    vec![0_u32; n],
+                    vec![0_u32; graph.n_firms()],
+                    vec![(0_u32, 0_u32); graph.n_firms()],
+                    0_u32,
+                )
+            },
+            |(banned, node_stamp, parent, epoch), &g| {
+                *epoch += 1;
+                let (e0, e1) = (order[starts[g]], order[starts[g] + 1]);
+                banned[e1 as usize] = *epoch;
+                (
+                    g,
+                    reroute(graph, e0, banned, *epoch, node_stamp, parent, *epoch),
+                )
+            },
+        )
+        .collect();
+    for (g, route) in found {
+        bypass[g] = route;
+    }
+    let sign_to = |e: usize, focal: usize| -> i8 {
+        if graph.tail[e] == graph.tail[focal] {
+            1
+        } else {
+            -1
+        }
+    };
+    let results: Vec<(Vec<Vec<(u32, i8)>>, u64, u8)> = (0..n as u32)
+        .into_par_iter()
+        .map_init(
+            || Scratch::new(graph.n_firms(), n),
+            |sc, focal| {
+                let f = focal as usize;
+                let g = group_of[f] as usize;
+                let q = starts[g + 1] - starts[g];
+                let p = pos[f] as usize;
+                if q >= 3 {
+                    let peer = |o: usize| order[starts[g] + (p + o) % q];
+                    let (a, b) = (peer(1), peer(2));
+                    (
+                        vec![
+                            vec![(a, sign_to(a as usize, f))],
+                            vec![(b, sign_to(b as usize, f))],
+                        ],
+                        0,
+                        0,
+                    )
+                } else if q == 2 {
+                    let other = order[starts[g] + 1 - p];
+                    let mut paths = vec![vec![(other, sign_to(other as usize, f))]];
+                    if let Some(route) = &bypass[g] {
+                        // The route runs from the tail of the dyad's first worker to its head.
+                        let first = order[starts[g]] as usize;
+                        let flip = if graph.tail[first] == graph.tail[f] {
+                            1
+                        } else {
+                            -1
+                        };
+                        paths.push(route.iter().map(|&(e, s)| (e, s * flip)).collect());
+                        (paths, 0, 1)
+                    } else if dyad_bridge[g] {
+                        (paths, 0, 2)
+                    } else {
+                        // Non-bridge without a found bypass cannot happen; search to be safe.
+                        let (paths, scanned) = witnesses_for(graph, focal, sc);
+                        (paths, scanned, 1)
+                    }
+                } else {
+                    let (paths, scanned) = witnesses_for(graph, focal, sc);
+                    (paths, scanned, 3)
+                }
+            },
+        )
+        .collect();
+    let mut rows = Vec::with_capacity(n);
+    let (mut total, mut maxs) = (0_u64, 0_u64);
+    let mut classes = [0_usize; 4];
+    for (paths, scanned, class) in results {
+        total += scanned;
+        maxs = maxs.max(scanned);
+        classes[class as usize] += 1;
+        let mut it = paths.into_iter();
+        rows.push([it.next().unwrap_or_default(), it.next().unwrap_or_default()]);
+    }
+    let mut out = SplitPaths::from_rows(rows, n)?;
+    let mut tel = out.measure(n, total, maxs);
+    tel.dyad_rows = classes;
+    tel.mutual_peer_pairs = mutual_inclusions(&out);
+    out.telemetry = tel;
+    Ok(out)
+}
+
+/// Ordered pairs (i, l) with l on a path of i and i on a path of l.
+pub fn mutual_inclusions(paths: &SplitPaths) -> usize {
+    let n = paths.rows();
+    let mut sets: Vec<Vec<u32>> = (0..n)
+        .map(|i| {
+            let mut v: Vec<u32> = (0..2)
+                .flat_map(|s| paths.path(s, i).0.iter().copied())
+                .collect();
+            v.sort_unstable();
+            v
+        })
+        .collect();
+    let mut count = 0;
+    for i in 0..n {
+        for &l in &sets[i] {
+            if sets[l as usize].binary_search(&(i as u32)).is_ok() {
+                count += 1;
+            }
+        }
+    }
+    sets.clear();
+    count
+}
+
+/// Cut-pair classification by random cycle-space labels (128-bit).
+///
+/// On a DFS forest, a non-tree edge gets a random label and a tree edge the XOR of the labels
+/// of the non-tree edges whose fundamental cycles contain it. A bridge has label zero; two
+/// edges of the same 2-edge-connected component form a 2-edge cut exactly when their labels
+/// agree, up to a collision probability below m^2 2^-129. A non-bridge mover has a single
+/// leave-one-out prediction exactly when it lies in such a cut. Returns per edge: 0 two-path,
+/// 1 one-path, 2 bridge (no prediction).
+pub fn cut_pair_classes(graph: &MoverGraph, seed: u64) -> Vec<u8> {
+    let (n, j) = (graph.n_edges(), graph.n_firms());
+    let mix = |x: u64| {
+        let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let mut tree_edge = vec![u32::MAX; j]; // edge into each vertex from its DFS parent
+    let mut parent = vec![u32::MAX; j];
+    let mut seen = vec![false; j];
+    let mut is_tree = vec![false; n];
+    let mut preorder = Vec::with_capacity(j);
+    let mut stack: Vec<u32> = Vec::new();
+    for root in 0..j {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        stack.push(root as u32);
+        while let Some(v) = stack.pop() {
+            preorder.push(v);
+            for &(w, e) in graph.neighbours(v as usize) {
+                if !seen[w as usize] {
+                    seen[w as usize] = true;
+                    parent[w as usize] = v;
+                    tree_edge[w as usize] = e;
+                    is_tree[e as usize] = true;
+                    stack.push(w);
+                }
+            }
+        }
+    }
+    let mut label = vec![(0_u64, 0_u64); n];
+    let mut sub = vec![(0_u64, 0_u64); j];
+    for e in 0..n {
+        if !is_tree[e] {
+            let l = (
+                mix(seed ^ (e as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)),
+                mix(!seed ^ e as u64),
+            );
+            label[e] = l;
+            for v in [graph.tail[e] as usize, graph.head[e] as usize] {
+                sub[v].0 ^= l.0;
+                sub[v].1 ^= l.1;
+            }
+        }
+    }
+    for &v in preorder.iter().rev() {
+        let p = parent[v as usize];
+        if p != u32::MAX {
+            let sv = sub[v as usize];
+            label[tree_edge[v as usize] as usize] = sv;
+            sub[p as usize].0 ^= sv.0;
+            sub[p as usize].1 ^= sv.1;
+        }
+    }
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order.sort_unstable_by_key(|&e| label[e as usize]);
+    let mut class = vec![0_u8; n];
+    let mut k = 0;
+    while k < n {
+        let mut end = k + 1;
+        while end < n && label[order[end] as usize] == label[order[k] as usize] {
+            end += 1;
+        }
+        let zero = label[order[k] as usize] == (0, 0);
+        for &e in &order[k..end] {
+            class[e as usize] = if zero {
+                2
+            } else if end - k >= 2 {
+                1
+            } else {
+                0
+            };
+        }
+        k = end;
+    }
+    class
+}
+
+/// `split_paths` with the doomed second augmentation skipped for movers classified one-path
+/// by `cut_pair_classes`. Two-path rows run the identical search, so the paths coincide with
+/// `split_paths` whenever the classification is right (checked by `verify_against`).
+pub fn split_paths_classified(graph: &MoverGraph) -> Result<SplitPaths> {
+    let n = graph.n_edges();
+    let class = cut_pair_classes(graph, 0x5EED_CAFE_F00D);
+    let results: Vec<(Vec<Vec<(u32, i8)>>, u64)> = (0..n as u32)
+        .into_par_iter()
+        .map_init(
+            || Scratch::new(graph.n_firms(), n),
+            |sc, focal| {
+                let max = if class[focal as usize] == 1 { 1 } else { 2 };
+                let (mut paths, scanned) = witnesses_limited(graph, focal, sc, max);
+                paths.sort_by_key(Vec::len);
+                (paths, scanned)
+            },
+        )
+        .collect();
+    let mut rows = Vec::with_capacity(n);
+    let (mut total, mut maxs) = (0_u64, 0_u64);
+    for (paths, scanned) in results {
+        total += scanned;
+        maxs = maxs.max(scanned);
+        let mut it = paths.into_iter();
+        rows.push([it.next().unwrap_or_default(), it.next().unwrap_or_default()]);
+    }
+    let mut out = SplitPaths::from_rows(rows, n)?;
+    out.telemetry = out.measure(n, total, maxs);
+    Ok(out)
+}
+
+/// Fast witness search: cut-pair classification (no failing second search for one-path
+/// movers) and bidirectional residual augmentations. Exact in which movers get one or two
+/// predictions; the chosen paths may differ from `split_paths`, all certified the same way.
+pub fn split_paths_fast(graph: &MoverGraph) -> Result<SplitPaths> {
+    let n = graph.n_edges();
+    let class = cut_pair_classes(graph, 0x5EED_CAFE_F00D);
+    let results: Vec<(Vec<Vec<(u32, i8)>>, u64)> = (0..n as u32)
+        .into_par_iter()
+        .map_init(
+            || Scratch::new(graph.n_firms(), n),
+            |sc, focal| {
+                let max = if class[focal as usize] == 1 { 1 } else { 2 };
+                let (mut paths, scanned) = witnesses_search(graph, focal, sc, max, true);
+                paths.sort_by_key(Vec::len);
+                (paths, scanned)
+            },
+        )
+        .collect();
+    let mut rows = Vec::with_capacity(n);
+    let (mut total, mut maxs) = (0_u64, 0_u64);
+    for (paths, scanned) in results {
+        total += scanned;
+        maxs = maxs.max(scanned);
+        let mut it = paths.into_iter();
+        rows.push([it.next().unwrap_or_default(), it.next().unwrap_or_default()]);
+    }
+    let mut out = SplitPaths::from_rows(rows, n)?;
+    out.telemetry = out.measure(n, total, maxs);
+    Ok(out)
 }
