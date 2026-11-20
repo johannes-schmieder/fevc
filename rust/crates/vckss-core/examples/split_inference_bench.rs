@@ -12,8 +12,9 @@
 use std::time::Instant;
 
 use vckss_core::split_inference::{
-    certify_paths, point_estimate, split_paths, split_variance, BulkMode, KernelContext,
-    LaplacianSolver, MoverGraph, SplitOptions, Target,
+    certify_paths, point_estimate, point_estimate_sketched, split_paths, split_variance, BulkMode,
+    KernelContext, LaplacianSolver, MoverGraph, PlanOptions, SketchOptions, SplitOptions,
+    SplitPlan, Target,
 };
 
 struct Rng(u64);
@@ -45,6 +46,9 @@ struct Args {
     threads: usize,
     seed: u64,
     dump: Option<String>,
+    route: String,
+    kd: usize,
+    ke: usize,
 }
 
 fn parse() -> Args {
@@ -58,6 +62,9 @@ fn parse() -> Args {
         threads: 4,
         seed: 1,
         dump: None,
+        route: "exact".to_string(),
+        kd: 200,
+        ke: 100,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     for pair in argv.chunks(2) {
@@ -72,6 +79,9 @@ fn parse() -> Args {
             "--threads" => a.threads = v.parse().unwrap(),
             "--seed" => a.seed = v.parse().unwrap(),
             "--dump" => a.dump = Some(v.clone()),
+            "--route" => a.route = v.clone(),
+            "--kd" => a.kd = v.parse().unwrap(),
+            "--ke" => a.ke = v.parse().unwrap(),
             other => panic!("unknown option {other}"),
         }
     }
@@ -284,6 +294,10 @@ fn main() {
         eprintln!("panel written: {w} workers");
         return;
     }
+    if a.route == "sketch" {
+        sketch_runs(&a, nf, &tail, &head, &mass, &y);
+        return;
+    }
     for rep in 0..a.reps {
         let order = if rep % 2 == 0 { [0, 1] } else { [1, 0] };
         for which in order {
@@ -332,6 +346,93 @@ fn main() {
                     r.comparator, r.exceptional_pairs, r.missing_rows, &r.case_counts[1..], r.solves, r.pcg_iterations,
                     tel.max_route_length, tel.mean_route_length, tel.max_column_load, tel.sum_squared_load,
                     tel.cross_support_work, tel.total_scanned, tel.max_scanned, r.min_m
+                );
+            }
+        }
+    }
+}
+
+/// JLA-matched timings and precision: point-only with a k_d-probe leverage bank (T0) against
+/// the sketched split route (same bank plus two k_e-probe entry banks and the signed-stratum
+/// bulk). The exact-route variance on the same outcomes is the precision reference.
+fn sketch_runs(a: &Args, nf: usize, tail: &[u32], head: &[u32], mass: &[f64], y: &[f64]) {
+    let solver = LaplacianSolver::new(nf, tail, head, 1e-10).unwrap();
+    let target = Target::firm_variance(mass.to_vec()).unwrap();
+    let ctx = KernelContext {
+        tail,
+        head,
+        solver: &solver,
+        target: &target,
+    };
+    let graph = MoverGraph::new(nf, tail.to_vec(), head.to_vec()).unwrap();
+    let paths = split_paths(&graph).unwrap();
+    let start = Instant::now();
+    let exact = split_variance(
+        &ctx,
+        &paths,
+        y,
+        SplitOptions {
+            bulk: BulkMode::SignedStrata {
+                draws: 256,
+                seed: 99,
+            },
+            ..SplitOptions::default()
+        },
+    )
+    .unwrap();
+    println!(
+        "{{\"route\":\"exact_reference\",\"movers\":{},\"firms\":{nf},\"seconds\":{:.3},\"theta\":{:.10},\"variance\":{:.8e},\"bulk_mcse\":{:.3e}}}",
+        tail.len(), start.elapsed().as_secs_f64(), exact.theta, exact.variance, exact.bulk_mcse
+    );
+    for rep in 0..a.reps {
+        let seed = a.seed.wrapping_mul(1000) + rep as u64;
+        for which in if rep % 2 == 0 { [0, 1] } else { [1, 0] } {
+            let start = Instant::now();
+            // Cold: rebuild the solver as a standalone command would.
+            let solver = LaplacianSolver::new(nf, tail, head, 1e-10).unwrap();
+            let ctx = KernelContext {
+                tail,
+                head,
+                solver: &solver,
+                target: &target,
+            };
+            if which == 0 {
+                let p = point_estimate_sketched(&ctx, y, a.kd, seed).unwrap();
+                println!(
+                    "{{\"rep\":{rep},\"route\":\"jla_point\",\"kd\":{},\"seconds\":{:.4},\"theta\":{:.10},\"solves\":{}}}",
+                    a.kd, start.elapsed().as_secs_f64(), p.theta, p.solves
+                );
+            } else {
+                let graph = MoverGraph::new(nf, tail.to_vec(), head.to_vec()).unwrap();
+                let paths = split_paths(&graph).unwrap();
+                let plan = SplitPlan::build_sketched(
+                    &ctx,
+                    &paths,
+                    PlanOptions::default(),
+                    SketchOptions {
+                        diagonal_probes: a.kd,
+                        entry_probes: a.ke,
+                        seed,
+                    },
+                )
+                .unwrap();
+                let r = plan
+                    .evaluate(
+                        &ctx,
+                        &paths,
+                        y,
+                        BulkMode::SignedStrata {
+                            draws: a.draws,
+                            seed: seed ^ 0xB0,
+                        },
+                    )
+                    .unwrap();
+                let se = r.variance.max(0.0).sqrt();
+                println!(
+                    "{{\"rep\":{rep},\"route\":\"jla_split\",\"kd\":{},\"ke\":{},\"draws\":{},\"seconds\":{:.4},\"plan\":{:.4},\"theta\":{:.10},\"variance\":{:.8e},\"se_rel_error\":{:.4e},\"theta_error_over_se\":{:.4e},\"first\":{:.6e},\"bulk\":{:.6e},\"bulk_mcse\":{:.3e},\"h_term\":{:.6e},\"addback\":{:.6e},\"solves\":{}}}",
+                    a.kd, a.ke, a.draws, start.elapsed().as_secs_f64(), plan.timings.total, r.theta, r.variance,
+                    se / exact.variance.sqrt() - 1.0, (r.theta - exact.theta) / exact.variance.sqrt(),
+                    r.first, r.bulk, r.bulk_mcse, r.h_term, r.addback, plan.solves + r.solves
                 );
             }
         }

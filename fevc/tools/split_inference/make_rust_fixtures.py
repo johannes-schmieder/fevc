@@ -64,6 +64,13 @@ def write_fixture(path: Path, g, mass, y, sup, k, extra: dict | None = None,
         "true_variance": R.true_variance(k.C, mu, v),
         "expected_estimate": R.expected_estimate(k.C, sup, mu, v, b),
     }
+    dm = R.pair_sum_decomposition(y, k.C, sup, rule="mixed")
+    expect["variance_mixed"] = float(R.variance_estimate(y, k.C, sup, rule="mixed").estimate[0])
+    expect["bulk_mixed"] = dm["bulk"]
+    expect["h_term_mixed"] = dm["h_term"]
+    expect["addback_mixed"] = dm["addback"]
+    expect["exceptional_pairs_mixed"] = 2 * dm["exceptional_unordered"]
+    expect["expected_mixed"] = R.expected_estimate(k.C, sup, mu, v, b, rule="mixed")
     third = G.third_predictions(g, sup, R.pair_cases(sup))
     expect["rerouted_pairs"] = len(third)
     expect["variance_rerouted"] = float(R.variance_estimate(y, k.C, sup, third=third).estimate[0])

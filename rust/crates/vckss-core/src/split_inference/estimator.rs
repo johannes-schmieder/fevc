@@ -23,6 +23,17 @@ use super::kernel::KernelContext;
 use crate::error::{BackendError, ErrorCode, Result};
 use crate::parallel::compensated_sum;
 
+/// Which unbiased product a pair of rows receives when several are available.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairRule {
+    /// The supplement's ordering (KSS Lemma 5 when every row has two predictions).
+    Published,
+    /// Kline's ordering for pairs of fully split rows (s_i x sigma_{l,-i} whenever l is on
+    /// neither path of i, then the reverse, then the two avoiding single predictions, then the
+    /// conservative branch); pairs involving a one-split row keep the supplement's rule.
+    Mixed,
+}
+
 /// How the separable bulk sum is evaluated.
 #[derive(Clone, Copy, Debug)]
 pub enum BulkMode {
@@ -143,8 +154,21 @@ impl Supports {
         false
     }
 
-    /// Supplement case (1-6) of the ordered pair (i, l), i != l.
-    fn case(&self, i: usize, l: usize) -> u8 {
+    /// Case (1-6) of the ordered pair (i, l), i != l, under `rule`.
+    fn case(&self, i: usize, l: usize, rule: PairRule) -> u8 {
+        if rule == PairRule::Mixed && !self.missing[i] && !self.missing[l] {
+            let in_i = self.contains(0, i, l) || self.contains(1, i, l);
+            let in_l = self.contains(0, l, i) || self.contains(1, l, i);
+            if !in_i {
+                return 2;
+            }
+            if !in_l {
+                return 3;
+            }
+            let lo_i = self.get(if self.contains(0, i, l) { 1 } else { 0 }, i);
+            let lo_l = self.get(if self.contains(0, l, i) { 1 } else { 0 }, l);
+            return if Self::intersects(lo_i, lo_l) { 4 } else { 1 };
+        }
         let in_i1 = self.contains(0, i, l);
         let in_i2 = self.contains(1, i, l);
         let in_l1 = self.contains(0, l, i);
@@ -183,7 +207,12 @@ fn key(i: u32, l: u32) -> u64 {
     ((a as u64) << 32) | b as u64
 }
 
-fn build_frame(paths: &SplitPaths, sup: &Supports, max_pairs: u64) -> Result<PairFrame> {
+fn build_frame(
+    paths: &SplitPaths,
+    sup: &Supports,
+    max_pairs: u64,
+    rule: PairRule,
+) -> Result<PairFrame> {
     let n = paths.rows();
     let n_edges = n;
     // Inverted lists: rows whose predictions use edge k.
@@ -193,7 +222,24 @@ fn build_frame(paths: &SplitPaths, sup: &Supports, max_pairs: u64) -> Result<Pai
             count[e as usize + 1] += 1;
         }
     }
-    let frame_bound: u64 = count.iter().map(|&d| (d as u64) * (d as u64) / 2).sum();
+    // Shared-support candidates: every pair of users of an edge (published rule), or only
+    // pairs with at least one one-split user (mixed rule: fully split pairs need inclusions only).
+    let mut q_count = vec![0_u64; n_edges + 1];
+    for i in 0..n {
+        if sup.missing[i] {
+            for &e in sup.get(0, i) {
+                q_count[e as usize + 1] += 1;
+            }
+        }
+    }
+    let frame_bound: u64 = match rule {
+        PairRule::Published => count.iter().map(|&d| (d as u64) * (d as u64) / 2).sum(),
+        PairRule::Mixed => count
+            .iter()
+            .zip(&q_count)
+            .map(|(&d, &q)| (d as u64) * q)
+            .sum(),
+    };
     if frame_bound > max_pairs {
         return Err(BackendError::new(
             ErrorCode::InvalidInput,
@@ -230,7 +276,10 @@ fn build_frame(paths: &SplitPaths, sup: &Supports, max_pairs: u64) -> Result<Pai
             let mut out = Vec::new();
             for a in 0..list.len() {
                 for b in a + 1..list.len() {
-                    if list[a] != list[b] {
+                    let keep = rule == PairRule::Published
+                        || sup.missing[list[a] as usize]
+                        || sup.missing[list[b] as usize];
+                    if list[a] != list[b] && keep {
                         out.push(key(list[a], list[b]));
                     }
                 }
@@ -248,10 +297,16 @@ fn build_frame(paths: &SplitPaths, sup: &Supports, max_pairs: u64) -> Result<Pai
         .map(|&k| {
             let i = (k >> 32) as usize;
             let l = (k & 0xffff_ffff) as usize;
-            let c1 = sup.case(i, l);
-            let c2 = sup.case(l, i);
-            let direct = sup.contains(0, i, l) || sup.contains(0, l, i);
-            if c1 != 1 || c2 != 1 || direct {
+            let c1 = sup.case(i, l, rule);
+            let c2 = sup.case(l, i, rule);
+            let both_full = !sup.missing[i] && !sup.missing[l];
+            let exceptional = if rule == PairRule::Mixed && both_full {
+                // Default s_i a_l holds for case 2 unless the avoiding prediction of l is its second.
+                !(c1 == 2 && !sup.contains(0, l, i)) || !(c2 == 2 && !sup.contains(0, i, l))
+            } else {
+                c1 != 1 || c2 != 1 || sup.contains(0, i, l) || sup.contains(0, l, i)
+            };
+            if exceptional {
                 Some(((i as u32, l as u32), (c1, c2)))
             } else {
                 None
@@ -389,6 +444,10 @@ pub struct SplitPlan {
     ctilde: Vec<f64>,
     /// Row-major dense C when requested (small designs: Monte Carlo and references).
     dense: Option<Vec<f64>>,
+    pub rule: PairRule,
+    /// Cross-bank estimate of C_ii^2 for every row when the diagonals are sketched (the kernel
+    /// is then not exactly hollow and the trace estimate includes sum a_i^2 C_ii^2).
+    diag_c2: Option<Vec<f64>>,
     /// Rerouted ordered pairs: (pair index, order 0/1, rerouted row, path).
     third: Vec<(u32, u8, u32, Vec<(u32, i8)>)>,
     pub rerouted_pairs: usize,
@@ -409,6 +468,7 @@ pub struct PlanOptions {
     /// prediction avoiding the other row and its leave-out support, so that the pair product
     /// is unbiased. Off by default; the published KSS rule is the reference.
     pub reroute: bool,
+    pub rule: PairRule,
 }
 
 impl Default for PlanOptions {
@@ -419,6 +479,7 @@ impl Default for PlanOptions {
             dense: false,
             dense_limit: 20_000,
             reroute: false,
+            rule: PairRule::Published,
         }
     }
 }
@@ -458,7 +519,7 @@ impl SplitPlan {
         let mut timings = Timings::default();
         let sup = Supports::new(paths);
         let t0 = Instant::now();
-        let frame = build_frame(paths, &sup, options.max_pair_frame)?;
+        let frame = build_frame(paths, &sup, options.max_pair_frame, options.rule)?;
         timings.frame = t0.elapsed().as_secs_f64();
         let restricted = restricted_of(ctx);
         let t2 = Instant::now();
@@ -602,6 +663,8 @@ impl SplitPlan {
         let rerouted_pairs = third.len();
         timings.total = start.elapsed().as_secs_f64();
         Ok(Self {
+            diag_c2: None,
+            rule: options.rule,
             third,
             rerouted_pairs,
             sign_branch_pairs,
@@ -720,6 +783,26 @@ impl SplitPlan {
         result.min_m = self.min_m;
         let pr = products(y, paths);
         let a = &pr.a1;
+        // Separable default product as (outer, inner) weight pairs: sum_{i != l} C~_il x_i z_l.
+        let weights: Vec<(Vec<f64>, Vec<f64>)> = match self.rule {
+            PairRule::Published => vec![(a.clone(), a.clone())],
+            PairRule::Mixed => {
+                let g: Vec<f64> = (0..n)
+                    .map(|i| if self.missing[i] { a[i] } else { pr.split[i] })
+                    .collect();
+                let fa: Vec<f64> = (0..n)
+                    .map(|i| if self.missing[i] { 0.0 } else { a[i] })
+                    .collect();
+                let qa: Vec<f64> = (0..n)
+                    .map(|i| if self.missing[i] { a[i] } else { 0.0 })
+                    .collect();
+                let mut w = vec![(g, fa)];
+                if qa.iter().any(|&x| x != 0.0) {
+                    w.push((a.clone(), qa));
+                }
+                w
+            }
+        };
         let restricted = restricted_of(ctx);
         let t3 = Instant::now();
         let cy: Vec<f64> = match (&self.dense, bulk) {
@@ -729,8 +812,15 @@ impl SplitPlan {
                     .map(|m| {
                         let row = &c[m * n..(m + 1) * n];
                         let cy: Vec<f64> = row.iter().zip(y).map(|(x, z)| x * z).collect();
-                        let bk: Vec<f64> = row.iter().zip(a).map(|(x, z)| x * x * z).collect();
-                        (compensated_sum(&cy), compensated_sum(&bk) * a[m])
+                        let bk: f64 = weights
+                            .iter()
+                            .map(|(outer, inner)| {
+                                let t: Vec<f64> =
+                                    row.iter().zip(inner).map(|(x, z)| x * x * z).collect();
+                                compensated_sum(&t) * outer[m]
+                            })
+                            .sum();
+                        (compensated_sum(&cy), bk)
                     })
                     .unzip();
                 if matches!(bulk, BulkMode::Exact) {
@@ -739,7 +829,7 @@ impl SplitPlan {
                 cy
             }
             (None, BulkMode::Exact) => {
-                let (cy, bk, solves) = exact_rows(ctx, &self.d, y, a, restricted)?;
+                let (cy, bk, solves) = exact_rows(ctx, &self.d, y, &weights, restricted)?;
                 result.bulk = bk;
                 result.solves += solves;
                 cy
@@ -752,27 +842,44 @@ impl SplitPlan {
             }
         };
         if let BulkMode::SignedStrata { draws, seed } = bulk {
-            let (mean, mcse, solves) = match &self.dense {
-                Some(c) => signed_strata_dense(c, n, a, draws, seed),
-                None => signed_strata(ctx, a, &self.d, draws, seed, restricted)?,
-            };
+            let (mut mean, mut var) = (0.0, 0.0);
+            for (w, (outer, inner)) in weights.iter().enumerate() {
+                let stream_seed = seed ^ (w as u64).wrapping_mul(0xA24B_AED4_963E_E407);
+                let (m, mcse, solves) = match &self.dense {
+                    Some(c) => signed_strata_dense(c, n, outer, inner, draws, stream_seed),
+                    None => {
+                        signed_strata(ctx, outer, inner, &self.d, draws, stream_seed, restricted)?
+                    }
+                };
+                mean += m;
+                var += mcse * mcse;
+                result.solves += solves;
+            }
             result.bulk = mean;
-            result.bulk_mcse = mcse;
-            result.solves += solves;
+            result.bulk_mcse = var.sqrt();
+        }
+        if let Some(c2) = &self.diag_c2 {
+            let diag: Vec<f64> = (0..n)
+                .map(|i| c2[i] * weights.iter().map(|(o, z)| o[i] * z[i]).sum::<f64>())
+                .collect();
+            result.bulk -= compensated_sum(&diag);
         }
         result.timings.bulk = t3.elapsed().as_secs_f64();
+        // sum_{i,l} 2 (H1'H2 + H2'H1)_il x_i z_l = 2 [(H1 x).(H2 z) + (H2 x).(H1 z)].
         let mut h = vec![0.0; n];
         for m in 0..n {
-            let mut hs = [0.0; 2];
-            for s in 0..2 {
+            let hv = |s: usize, v: &[f64]| -> f64 {
                 let (b, e) = (paths.offsets[s][m], paths.offsets[s][m + 1]);
-                for k in b..e {
-                    hs[s] += self.sup_c[s][k] * a[paths.edges[s][k] as usize];
-                }
-            }
-            h[m] = hs[0] * hs[1];
+                (b..e)
+                    .map(|k| self.sup_c[s][k] * v[paths.edges[s][k] as usize])
+                    .sum()
+            };
+            h[m] = weights
+                .iter()
+                .map(|(x, z)| 2.0 * (hv(0, x) * hv(1, z) + hv(1, x) * hv(0, z)))
+                .sum();
         }
-        result.h_term = 4.0 * compensated_sum(&h);
+        result.h_term = compensated_sum(&h);
 
         let mut add = Vec::with_capacity(2 * self.pairs.len());
         let mut add_sign = Vec::new();
@@ -820,7 +927,11 @@ impl SplitPlan {
                     6 if neg => sqp * sqq,
                     _ => 0.0,
                 };
-                add.push(ct * (prod - ap * aq));
+                let default = match self.rule {
+                    PairRule::Mixed if !self.missing[i] && !self.missing[l] => sp * aq,
+                    _ => ap * aq,
+                };
+                add.push(ct * (prod - default));
                 if case >= 4 {
                     add_sign.push(ct * prod);
                 }
@@ -895,7 +1006,7 @@ fn exact_rows(
     ctx: &KernelContext<'_>,
     d: &[f64],
     y: &[f64],
-    a: &[f64],
+    weights: &[(Vec<f64>, Vec<f64>)],
     restricted: Option<&super::kernel::LaplacianSolver>,
 ) -> Result<(Vec<f64>, f64, usize)> {
     let n = y.len();
@@ -906,7 +1017,7 @@ fn exact_rows(
             |(ws, wr), m| -> Result<(f64, f64, usize)> {
                 let row = ctx.row(m, ws, wr.as_mut())?;
                 let mut cy = Vec::with_capacity(n);
-                let mut bk = Vec::with_capacity(n);
+                let mut c2 = Vec::with_capacity(n);
                 for l in 0..n {
                     let v = if l == m {
                         0.0
@@ -915,13 +1026,16 @@ fn exact_rows(
                         b - 0.5 * mm * (d[m] + d[l])
                     };
                     cy.push(v * y[l]);
-                    bk.push(v * v * a[l]);
+                    c2.push(v * v);
                 }
-                Ok((
-                    compensated_sum(&cy),
-                    compensated_sum(&bk) * a[m],
-                    row.solves,
-                ))
+                let bk: f64 = weights
+                    .iter()
+                    .map(|(outer, inner)| {
+                        let t: Vec<f64> = c2.iter().zip(inner).map(|(x, z)| x * z).collect();
+                        compensated_sum(&t) * outer[m]
+                    })
+                    .sum();
+                Ok((compensated_sum(&cy), bk, row.solves))
             },
         )
         .collect::<Result<_>>()?;
@@ -937,14 +1051,16 @@ fn exact_rows(
 fn signed_strata_dense(
     c: &[f64],
     n: usize,
-    a: &[f64],
+    outer: &[f64],
+    inner: &[f64],
     draws: usize,
     seed: u64,
 ) -> (f64, f64, usize) {
+    let a = outer;
     let mut mean = 0.0;
     let mut var = 0.0;
     for stratum in 0..2_u64 {
-        let scale: Vec<f64> = a
+        let scale: Vec<f64> = inner
             .iter()
             .map(|&x| {
                 if stratum == 0 {
@@ -1019,14 +1135,16 @@ pub fn split_variance(
 fn signed_strata(
     ctx: &KernelContext<'_>,
     a: &[f64],
+    inner: &[f64],
     d: &[f64],
     draws: usize,
     seed: u64,
     restricted: Option<&super::kernel::LaplacianSolver>,
 ) -> Result<(f64, f64, usize)> {
     let n = a.len();
-    let sp: Vec<f64> = a.iter().map(|&x| x.max(0.0).sqrt()).collect();
-    let sm: Vec<f64> = a.iter().map(|&x| (-x).max(0.0).sqrt()).collect();
+    // Draws scale by the square roots of the inner weight's sign parts; a is the outer weight.
+    let sp: Vec<f64> = inner.iter().map(|&x| x.max(0.0).sqrt()).collect();
+    let sm: Vec<f64> = inner.iter().map(|&x| (-x).max(0.0).sqrt()).collect();
     let tasks: Vec<(usize, usize)> = (0..draws).flat_map(|r| [(0, r), (1, r)]).collect();
     let values: Vec<f64> = tasks
         .par_iter()
@@ -1168,4 +1286,299 @@ fn third_predictions(
         )
         .collect();
     Ok(found.into_iter().flatten().collect())
+}
+
+/// Options of the sketched (random-projection) plan.
+#[derive(Clone, Copy, Debug)]
+pub struct SketchOptions {
+    /// Probes of the leverage bank (the point estimate's JLA bank).
+    pub diagonal_probes: usize,
+    /// Probes of each of the two independent entry banks.
+    pub entry_probes: usize,
+    pub seed: u64,
+}
+
+/// Counter-based standard normal keyed by (seed, stream, probe, index).
+fn gaussian(seed: u64, stream: u64, probe: u64, index: u64) -> f64 {
+    let bits = |salt: u64| {
+        let mut z = seed
+            ^ stream.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ probe.wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            ^ index.wrapping_mul(0x94D0_49BB_1331_11EB)
+            ^ salt;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        ((z >> 11) as f64 + 0.5) / (1_u64 << 53) as f64
+    };
+    let (u, v) = (bits(0x51A7), bits(0xC0DE));
+    (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+}
+
+/// One JL bank for the firm-variance target: z_P = S^+ X' r and z_B = S^+ Phi' g per probe,
+/// stored firm-major (J x k) so that x_m' z for all probes is a contiguous difference.
+struct Bank {
+    k: usize,
+    zp: Vec<f64>,
+    zb: Vec<f64>,
+}
+
+impl Bank {
+    fn build(ctx: &KernelContext<'_>, k: usize, seed: u64, stream: u64) -> Result<Self> {
+        let (mass, total) = match ctx.target {
+            super::kernel::Target::FirmVariance { mass, total } => (mass, *total),
+            _ => {
+                return Err(BackendError::invalid(
+                    "split_sketch",
+                    "the sketched route supports the firm-variance target only",
+                ))
+            }
+        };
+        let j = ctx.solver.n_firms();
+        let n = ctx.n();
+        let cols: Vec<(Vec<f64>, Vec<f64>)> = (0..k)
+            .into_par_iter()
+            .map_init(
+                || ctx.solver.workspace(),
+                |ws, q| -> Result<(Vec<f64>, Vec<f64>)> {
+                    let r: Vec<f64> = (0..n)
+                        .map(|i| gaussian(seed, 2 * stream, q as u64, i as u64))
+                        .collect();
+                    let rhs = super::kernel::apply_xt(ctx.tail, ctx.head, &r, j);
+                    let (zp, _) = ctx.solver.solve(&rhs, ws)?;
+                    // Phi' g with g ~ N(0, I_N): N^{-1/2} (sqrt(n) xi - n sum(sqrt(n) xi) / N).
+                    let xi: Vec<f64> = (0..j)
+                        .map(|f| {
+                            mass[f].sqrt() * gaussian(seed, 2 * stream + 1, q as u64, f as u64)
+                        })
+                        .collect();
+                    let sum: f64 = xi.iter().sum();
+                    let scale = total.sqrt().recip();
+                    let rhs_b: Vec<f64> = (0..j)
+                        .map(|f| scale * (xi[f] - mass[f] * sum / total))
+                        .collect();
+                    let (zb, _) = ctx.solver.solve(&rhs_b, ws)?;
+                    Ok((zp, zb))
+                },
+            )
+            .collect::<Result<_>>()?;
+        let mut zp = vec![0.0; j * k];
+        let mut zb = vec![0.0; j * k];
+        for (q, (a, b)) in cols.into_iter().enumerate() {
+            for f in 0..j {
+                zp[f * k + q] = a[f];
+                zb[f * k + q] = b[f];
+            }
+        }
+        Ok(Self { k, zp, zb })
+    }
+
+    /// Embedded rows: (x_m' Z_P, x_m' Z_B) / sqrt(k).
+    fn embed(&self, ctx: &KernelContext<'_>, m: usize) -> (Vec<f64>, Vec<f64>) {
+        let (h, t) = (ctx.head[m] as usize, ctx.tail[m] as usize);
+        let k = self.k;
+        let s = (k as f64).sqrt().recip();
+        let ep = (0..k)
+            .map(|q| s * (self.zp[h * k + q] - self.zp[t * k + q]))
+            .collect();
+        let eb = (0..k)
+            .map(|q| s * (self.zb[h * k + q] - self.zb[t * k + q]))
+            .collect();
+        (ep, eb)
+    }
+
+    /// Unbiased (P_ml, B_ml) from embedded rows.
+    fn entry(e_m: &(Vec<f64>, Vec<f64>), e_l: &(Vec<f64>, Vec<f64>)) -> (f64, f64) {
+        let p = e_m.0.iter().zip(&e_l.0).map(|(a, b)| a * b).sum();
+        let b = e_m.1.iter().zip(&e_l.1).map(|(a, b)| a * b).sum();
+        (p, b)
+    }
+}
+
+impl SplitPlan {
+    /// Sketched plan (experimental): leverages from one JL bank, entries of C on the supports
+    /// and exceptional pairs from two further independent banks. Every product of two entries
+    /// (H terms, C_il^2, the H part of C~, C_ii^2) takes one factor from each entry bank, so
+    /// it is unbiased for the product given the diagonals. Solves: 2 k_d + 4 k_e.
+    pub fn build_sketched(
+        ctx: &KernelContext<'_>,
+        paths: &SplitPaths,
+        options: PlanOptions,
+        sketch: SketchOptions,
+    ) -> Result<Self> {
+        let start = Instant::now();
+        let n = ctx.n();
+        if paths.rows() != n || paths.status.iter().any(|&s| s == WitnessStatus::None) {
+            return Err(BackendError::invalid(
+                "split_sketch",
+                "rows differ or a row has no prediction",
+            ));
+        }
+        let mut timings = Timings::default();
+        let sup = Supports::new(paths);
+        let t0 = Instant::now();
+        let frame = build_frame(paths, &sup, options.max_pair_frame, options.rule)?;
+        timings.frame = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        let bank0 = Bank::build(ctx, sketch.diagonal_probes, sketch.seed, 0)?;
+        let bank_a = Bank::build(ctx, sketch.entry_probes, sketch.seed, 1)?;
+        let bank_b = Bank::build(ctx, sketch.entry_probes, sketch.seed, 2)?;
+        timings.diagonal = t1.elapsed().as_secs_f64();
+        let t2 = Instant::now();
+        let e0: Vec<(Vec<f64>, Vec<f64>)> = (0..n)
+            .into_par_iter()
+            .map(|m| bank0.embed(ctx, m))
+            .collect();
+        let p_diag: Vec<f64> = e0.iter().map(|e| Bank::entry(e, e).0).collect();
+        let b_diag: Vec<f64> = e0.iter().map(|e| Bank::entry(e, e).1).collect();
+        drop(e0);
+        let mut tmp = SplitResult::default();
+        check_margin(
+            p_diag.iter().map(|p| 1.0 - p),
+            options.leverage_margin,
+            &mut tmp,
+        )?;
+        let d: Vec<f64> = b_diag
+            .iter()
+            .zip(&p_diag)
+            .map(|(b, p)| b / (1.0 - p))
+            .collect();
+        let ea: Vec<(Vec<f64>, Vec<f64>)> = (0..n)
+            .into_par_iter()
+            .map(|m| bank_a.embed(ctx, m))
+            .collect();
+        let eb: Vec<(Vec<f64>, Vec<f64>)> = (0..n)
+            .into_par_iter()
+            .map(|m| bank_b.embed(ctx, m))
+            .collect();
+        let c_of = |emb: &[(Vec<f64>, Vec<f64>)], m: usize, l: usize| -> f64 {
+            let (p, b) = Bank::entry(&emb[m], &emb[l]);
+            let mm = if m == l { 1.0 - p } else { -p };
+            b - 0.5 * mm * (d[m] + d[l])
+        };
+        let per_row: Vec<([Vec<f64>; 2], Vec<(u32, f64)>, f64)> = (0..n)
+            .into_par_iter()
+            .map(|m| {
+                let mut cvals: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+                for s in 0..2 {
+                    let emb = if s == 0 { &ea } else { &eb };
+                    let (edges, signs) = paths.path(s, m);
+                    for (&e, &g) in edges.iter().zip(signs) {
+                        cvals[s].push(c_of(emb, m, e as usize) * g as f64);
+                    }
+                }
+                let mut hpart = Vec::new();
+                let (e0p, _) = paths.path(0, m);
+                let (e1p, _) = paths.path(1, m);
+                for (x, &u) in e0p.iter().enumerate() {
+                    for (z, &w) in e1p.iter().enumerate() {
+                        if let Some(&idx) = frame.index.get(&key(u, w)) {
+                            hpart.push((idx, cvals[0][x] * cvals[1][z]));
+                        }
+                    }
+                }
+                let c2 = c_of(&ea, m, m) * c_of(&eb, m, m);
+                (cvals, hpart, c2)
+            })
+            .collect();
+        let c_pair2: Vec<f64> = frame
+            .pairs
+            .par_iter()
+            .map(|&(i, l)| c_of(&ea, i as usize, l as usize) * c_of(&eb, i as usize, l as usize))
+            .collect();
+        let mut h_pair = vec![0.0; frame.pairs.len()];
+        for r in &per_row {
+            for &(idx, value) in &r.1 {
+                h_pair[idx as usize] += value;
+            }
+        }
+        let ctilde: Vec<f64> = c_pair2
+            .iter()
+            .zip(&h_pair)
+            .map(|(c2, h)| c2 + 2.0 * h)
+            .collect();
+        let lo2 = frame
+            .pairs
+            .iter()
+            .map(|&(i, l)| {
+                (
+                    sup.contains(0, i as usize, l as usize),
+                    sup.contains(0, l as usize, i as usize),
+                )
+            })
+            .collect();
+        let mut sup_c = [Vec::new(), Vec::new()];
+        let mut diag_c2 = Vec::with_capacity(n);
+        for r in &per_row {
+            for s in 0..2 {
+                sup_c[s].extend_from_slice(&r.0[s]);
+            }
+            diag_c2.push(r.2);
+        }
+        let mut sign_branch_pairs = 0;
+        for &(c1, c2) in &frame.cases {
+            sign_branch_pairs += (c1 >= 4) as usize + (c2 >= 4) as usize;
+        }
+        timings.rows = t2.elapsed().as_secs_f64();
+        timings.total = start.elapsed().as_secs_f64();
+        Ok(Self {
+            n,
+            missing: sup.missing.clone(),
+            d,
+            p_diag,
+            b_diag,
+            min_m: tmp.min_m,
+            sup_c,
+            pairs: frame.pairs,
+            cases: frame.cases,
+            lo2,
+            ctilde,
+            dense: None,
+            diag_c2: Some(diag_c2),
+            rule: options.rule,
+            third: Vec::new(),
+            rerouted_pairs: 0,
+            sign_branch_pairs,
+            solves: 2 * (sketch.diagonal_probes + 2 * sketch.entry_probes),
+            pcg_iterations: 0,
+            timings,
+        })
+    }
+}
+
+/// Point estimate with JLA leverages from the diagonal bank alone: the matched T0 of the
+/// sketched route (2 k_d solves for the bank, 3 for y'Cy).
+pub fn point_estimate_sketched(
+    ctx: &KernelContext<'_>,
+    y: &[f64],
+    probes: usize,
+    seed: u64,
+) -> Result<PointResult> {
+    let start = Instant::now();
+    let n = ctx.n();
+    let bank0 = Bank::build(ctx, probes, seed, 0)?;
+    let (p_diag, b_diag): (Vec<f64>, Vec<f64>) = (0..n)
+        .into_par_iter()
+        .map(|m| {
+            let e = bank0.embed(ctx, m);
+            Bank::entry(&e, &e)
+        })
+        .unzip();
+    let mut tmp = SplitResult::default();
+    check_margin(p_diag.iter().map(|p| 1.0 - p), 1e-9, &mut tmp)?;
+    let d: Vec<f64> = b_diag
+        .iter()
+        .zip(&p_diag)
+        .map(|(b, p)| b / (1.0 - p))
+        .collect();
+    let mut ws = ctx.solver.workspace();
+    let cy = ctx.apply_c(y, &d, &mut ws, None)?;
+    let theta: Vec<f64> = y.iter().zip(&cy).map(|(a, b)| a * b).collect();
+    Ok(PointResult {
+        theta: compensated_sum(&theta),
+        min_m: tmp.min_m,
+        solves: 2 * probes + 3,
+        pcg_iterations: 0,
+        seconds: start.elapsed().as_secs_f64(),
+    })
 }

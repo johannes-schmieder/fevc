@@ -262,3 +262,112 @@ def test_rerouted_sign_branch_pairs_are_unbiased_by_enumeration(index):
     published = R.expected_estimate(k.C, sup, mu, v, center)
     assert truth - 1e-12 <= R.expected_estimate(k.C, sup, mu, v, center, third=third)
     assert R.expected_estimate(k.C, sup, mu, v, center, third=third) <= published + 1e-12
+
+
+def restriction_fixtures(seed: int, count: int):
+    """Mover graphs with a rank-two contrast restriction kernel (two firm-effect differences)."""
+    rng = np.random.default_rng(seed)
+    out = []
+    while len(out) < count:
+        g = G.random_mover_graph(rng, n_firms=6, n_movers=12, parallel_share=0.25)
+        P1, P2, tel = G.split_support_from_graph(g)
+        if (tel["paths"] == 0).any():
+            continue
+        X = g.design()
+        Rm = np.zeros((2, 6))
+        Rm[0, 0], Rm[0, 1], Rm[1, 2], Rm[1, 3] = 1, -1, 1, -1
+        try:
+            k = R.restriction_kernel(X, Rm)
+        except ValueError:
+            continue
+        sup = R.SplitSupport(P1, P2)
+        mu = X @ rng.normal(size=6)
+        v = rng.uniform(0.3, 2.0, size=g.n_edges)
+        p_low = rng.uniform(0.2, 0.8, size=g.n_edges)
+        out.append((g, X, k, sup, mu, v, p_low))
+    return out
+
+
+ALL_FIXTURES = FIXTURES + restriction_fixtures(20261123, 6)
+
+
+def test_mixed_rule_fixtures_have_one_split_rows_and_rule_differences():
+    differ = 0
+    missing = 0
+    for _, _, _, sup, *_ in ALL_FIXTURES:
+        differ += int(np.sum(R.pair_cases(sup, "mixed") != R.pair_cases(sup, "published")))
+        missing += int(sup.missing.sum())
+    assert differ > 0 and missing > 0
+
+
+@pytest.mark.parametrize("index", range(len(ALL_FIXTURES)))
+def test_mixed_rule_exact_expectation_by_enumeration(index):
+    """Kline's ordering on fully split pairs, supplement elsewhere: exact moments."""
+    g, X, k, sup, mu, v, p_low = ALL_FIXTURES[index]
+    center = 0.3
+    mean, _ = O.enumerate_moments(
+        lambda y: R.variance_estimate(y, k.C, sup, center=center, rule="mixed").estimate,
+        mu, v, p_low)
+    mixed = R.expected_estimate(k.C, sup, mu, v, center, rule="mixed")
+    assert mean == pytest.approx(mixed, rel=1e-10, abs=1e-12)
+    # Same conservative set on fully split pairs, same supplement elsewhere: equal expectations.
+    published = R.expected_estimate(k.C, sup, mu, v, center)
+    assert mixed == pytest.approx(published, rel=1e-12, abs=1e-14)
+    assert mixed >= R.true_variance(k.C, mu, v) - 1e-12
+
+
+@pytest.mark.parametrize("index", range(len(ALL_FIXTURES)))
+def test_mixed_rule_every_unbiased_pair_product_by_enumeration(index):
+    """Pair by pair: every case 1-3 product under the mixed rule has mean v_i v_l."""
+    g, X, k, sup, mu, v, p_low = ALL_FIXTURES[index]
+    case = R.pair_cases(sup, "mixed")
+    Ct = R.ctilde(k.C, sup)
+    y, prob = O.enumerate_outcomes(mu, v, p_low)
+    worst = 0.0
+    for i in range(sup.n):
+        for l in range(sup.n):
+            if i == l or case[i, l] > 3:
+                continue
+            # A unit C~ isolates the product; the scalar oracle picks the product by case.
+            vals = np.array([_mixed_product(row, i, l, sup, case, Ct) for row in y])
+            worst = max(worst, abs(prob @ vals - v[i] * v[l]))
+    assert worst < 1e-12
+
+
+def _mixed_product(y, i, l, sup, case, Ct):
+    p1, p2 = sup.P1 @ y, sup.P2 @ y
+    a1, a2 = y * (y - p1), y * (y - p2)
+    split = (y - p1) * (y - p2)
+    lo_i = a2[i] if sup.S1[i, l] else a1[i]
+    lo_l = a2[l] if sup.S1[l, i] else a1[l]
+    c = case[i, l]
+    return {1: lo_i * lo_l, 2: split[i] * lo_l, 3: lo_i * split[l]}[c]
+
+
+@pytest.mark.parametrize("index", range(len(ALL_FIXTURES)))
+def test_mixed_rule_sparse_decomposition_matches_dense(index):
+    g, X, k, sup, mu, v, _ = ALL_FIXTURES[index]
+    rng = np.random.default_rng(300 + index)
+    for _ in range(3):
+        y = mu + rng.normal(size=len(mu)) * np.sqrt(v)
+        for rule in R.RULES:
+            d = R.pair_sum_decomposition(y, k.C, sup, rule=rule)
+            assert d["direct"] == pytest.approx(d["bulk"] + d["h_term"] + d["addback"],
+                                                rel=1e-11, abs=1e-12)
+            dense = R.variance_estimate(y, k.C, sup, rule=rule)
+            assert dense.first_term[0] - 2 * d["direct"] == pytest.approx(dense.estimate[0],
+                                                                          rel=1e-11, abs=1e-12)
+
+
+def test_mixed_rule_frame_is_inclusion_pairs_for_fully_split_rows():
+    for _, _, k, sup, mu, v, _ in ALL_FIXTURES:
+        y = mu + np.sqrt(v)
+        d = R.pair_sum_decomposition(y, k.C, sup, rule="mixed")
+        F = ~sup.missing
+        inc = (sup.S1 | sup.S2)
+        inc = inc | inc.T
+        FF = F[:, None] & F[None, :]
+        np.fill_diagonal(FF, False)
+        case = R.pair_cases(sup, "mixed")
+        ff_exceptional = FF & ~((case == 2) & ~sup.S1.T)
+        assert not np.any(ff_exceptional & ~inc)

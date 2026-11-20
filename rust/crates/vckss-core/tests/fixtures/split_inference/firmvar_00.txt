@@ -41,6 +41,12 @@ expect missing_rows 0
 expect center -0.018202893247056335
 expect true_variance 0.03396371675331857
 expect expected_estimate 0.07610656093090158
+expect variance_mixed 0.02335312359573782
+expect bulk_mixed 0.0003591408490297937
+expect h_term_mixed 0.00027954222383798843
+expect addback_mixed -0.0006610340206886617
+expect exceptional_pairs_mixed 46
+expect expected_mixed 0.07610656093090158
 expect rerouted_pairs 18
 expect variance_rerouted 0.017896550882146606
 expect expected_rerouted 0.03728999618769144

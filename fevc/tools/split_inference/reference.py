@@ -189,8 +189,21 @@ CASE_LABELS = {
 }
 
 
-def pair_cases(sup: SplitSupport) -> np.ndarray:
-    """Case number (1-6) for every ordered pair i != l; zero on the diagonal."""
+RULES = ("published", "mixed")
+
+
+def pair_cases(sup: SplitSupport, rule: str = "published") -> np.ndarray:
+    """Case number (1-6) for every ordered pair i != l; zero on the diagonal.
+
+    rule="published" is the supplement's ordering (KSS Lemma 5 when no row is missing a split).
+    rule="mixed" applies Kline's ordering to pairs of fully split rows: s_i x sigma_{l,-i}
+    (case 2) whenever l is on neither path of i, else sigma_{i,-l} x s_l (case 3) when i is on
+    neither path of l, else the two avoiding single predictions (case 1) if their supports are
+    disjoint, else the conservative case 4. Pairs involving a one-split row keep the supplement.
+    The product formulas of cases 1-4 are the same under both rules.
+    """
+    if rule not in RULES:
+        raise ValueError(f"unknown pair rule {rule}")
     n = sup.n
     S1, S2, Q = sup.S1, sup.S2, sup.missing
     in_i = S1 | S2  # in_i[i, l]: l is in a prediction of i
@@ -198,9 +211,20 @@ def pair_cases(sup: SplitSupport) -> np.ndarray:
     lo = sup.leave_out_support()
     shared = np.einsum("ilm,lim->il", lo.astype(np.int64), lo.astype(np.int64)) > 0
     case = np.zeros((n, n), dtype=np.int8)
+    full = ~Q
     for i in range(n):
         for l in range(n):
             if i == l:
+                continue
+            if rule == "mixed" and full[i] and full[l]:
+                if not in_i[i, l]:
+                    case[i, l] = 2
+                elif not in_i[l, i]:
+                    case[i, l] = 3
+                elif not shared[i, l]:
+                    case[i, l] = 1
+                else:
+                    case[i, l] = 4
                 continue
             if not shared[i, l] and not Qil[i, l] and not Qil[l, i]:
                 case[i, l] = 1
@@ -244,7 +268,7 @@ def _residual_products(y: np.ndarray, sup: SplitSupport, center):
 
 def variance_estimate(y: np.ndarray, C: np.ndarray, sup: SplitSupport, center=None,
                       Ct: np.ndarray | None = None, case: np.ndarray | None = None,
-                      third: dict | None = None) -> VarianceResult:
+                      third: dict | None = None, rule: str = "published") -> VarianceResult:
     """Supplement estimator V_2 (equals Lemma 5's V when no row lacks a second split).
 
     y has shape (R, n): R outcome vectors are evaluated at once. center=None uses the sample
@@ -255,7 +279,7 @@ def variance_estimate(y: np.ndarray, C: np.ndarray, sup: SplitSupport, center=No
     if Ct is None:
         Ct = ctilde(C, sup)
     if case is None:
-        case = pair_cases(sup)
+        case = pair_cases(sup, rule)
     a1, a2, split, sq = _residual_products(y, sup, center)
     Q = sup.missing
     s2 = np.where(Q[None, :], sq, split)
@@ -305,7 +329,7 @@ def true_variance(C: np.ndarray, mu: np.ndarray, v: np.ndarray) -> float:
 
 
 def expected_estimate(C: np.ndarray, sup: SplitSupport, mu: np.ndarray, v: np.ndarray,
-                      center: float, third: dict | None = None) -> float:
+                      center: float, third: dict | None = None, rule: str = "published") -> float:
     """Exact E[V_2] for a design-fixed center, derived case by case (no Monte Carlo).
 
     With independent rows, E[sigma^2_{i,-l}] = v_i, E[split_i] = v_i and
@@ -314,7 +338,7 @@ def expected_estimate(C: np.ndarray, sup: SplitSupport, mu: np.ndarray, v: np.nd
     """
     n = len(mu)
     Ct = ctilde(C, sup)
-    case = pair_cases(sup)
+    case = pair_cases(sup, rule)
     Q = sup.missing
     sqm = v + (mu - center) ** 2
     cm = C @ mu
@@ -390,8 +414,8 @@ def bulk_signed_strata(C: np.ndarray, a: np.ndarray, zp: np.ndarray, zm: np.ndar
     return np.sum(a[:, None] * up**2, axis=0) - np.sum(a[:, None] * um**2, axis=0)
 
 
-def pair_sum_decomposition(y: np.ndarray, C: np.ndarray, sup: SplitSupport, center=None
-                           ) -> dict:
+def pair_sum_decomposition(y: np.ndarray, C: np.ndarray, sup: SplitSupport, center=None,
+                           rule: str = "published") -> dict:
     """Split sum_{i != l} C~_il pi_il into a separable bulk and an exceptional add-back.
 
     With a_i = y_i (y_i - P1[i] y), pi_il = a_i a_l except on the exceptional set E of pairs
@@ -404,7 +428,7 @@ def pair_sum_decomposition(y: np.ndarray, C: np.ndarray, sup: SplitSupport, cent
     """
     y = np.asarray(y, dtype=float)
     Ct = ctilde(C, sup)
-    case = pair_cases(sup)
+    case = pair_cases(sup, rule)
     a1, a2, split, sq = (arr[0] for arr in _residual_products(y[None, :], sup, center))
     a = a1
     use2 = sup.leave_out_choice()
@@ -419,17 +443,33 @@ def pair_sum_decomposition(y: np.ndarray, C: np.ndarray, sup: SplitSupport, cent
     pi += ((case == 6) & neg) * sq[:, None] * sq[None, :]
     np.fill_diagonal(pi, 0.0)
     off = ~np.eye(sup.n, dtype=bool)
-    E = ((case != 1) | sup.S1 | sup.S1.T) & off
-    H1a = (C * sup.P1) @ a
-    H2a = (C * sup.P2) @ a
-    bulk = bulk_exact(C, a)
-    h_term = 4.0 * float(H1a @ H2a)
-    addback = float(np.sum((Ct * (pi - np.outer(a, a)))[E]))
+    H1, H2 = C * sup.P1, C * sup.P2
+    if rule == "published":
+        E = ((case != 1) | sup.S1 | sup.S1.T) & off
+        default = np.outer(a, a)
+        bulk = bulk_exact(C, a)
+        h_term = 4.0 * float((H1 @ a) @ (H2 @ a))
+    else:
+        # Default product: s_i a_l for two fully split rows, a_i a_l otherwise. With
+        # g = F s + Q a it is separable in the inner weight: sum_l a_l [F_l g_i + Q_l a_i].
+        F = ~sup.missing
+        FF = F[:, None] & F[None, :]
+        E = ((FF & ~((case == 2) & ~sup.S1.T)) | (~FF & ((case != 1) | sup.S1 | sup.S1.T))) & off
+        default = np.where(FF, np.outer(split, a), np.outer(a, a))
+        g = np.where(F, split, a)
+        fa, qa = np.where(F, a, 0.0), np.where(F, 0.0, a)
+        W = C * C
+        np.fill_diagonal(W, 0.0)
+        bulk = float(g @ W @ fa + a @ W @ qa)
+        h_term = 2.0 * float((H1 @ g) @ (H2 @ fa) + (H2 @ g) @ (H1 @ fa)
+                             + (H1 @ a) @ (H2 @ qa) + (H2 @ a) @ (H1 @ qa))
+    addback = float(np.sum((Ct * (pi - default))[E]))
     return {
         "direct": float(np.sum(Ct * pi)),
         "bulk": bulk,
         "h_term": h_term,
         "addback": addback,
         "exceptional_pairs": int(E.sum()),
+        "exceptional_unordered": int(np.sum(np.triu(E | E.T))),
         "a": a,
     }

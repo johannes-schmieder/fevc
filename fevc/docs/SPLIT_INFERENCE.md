@@ -97,14 +97,19 @@ moves, leave-one-out pruned), Apple M-series, 16 threads, cold runs including
 solver construction, interleaved pairs, same binary (`065156e4`), 32 draws per
 stratum.
 
-| Movers | Firms | Point-only (s) | With split SE (s) | Ratio | Solves (point / split) |
-|---:|---:|---:|---:|---:|---:|
-| 19,235 | 4,913 | 5.57 (5 runs, ±0.01) | 11.32 (5 runs, ±0.01) | **2.03** | 19,238 / 38,665 |
-| 57,337 | 14,237 | 52.6 | 105.5 | **2.01** | 57,340 / 114,869 |
-| 143,526 | 35,773 | TBD | TBD | TBD | |
+| Movers | Firms | Pairs | Point-only, median (s) | With split SE, median (s) | Median ratio | Worst pair | Solves (point / split) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 19,235 | 4,913 | 5 | 5.57 | 11.32 | **2.03** | 2.04 | 19,238 / 38,665 |
+| 57,337 | 14,237 | 5 | 51.9 | 105.4 | **2.03** | 2.07 | 57,340 / 114,869 |
+| 143,526 | 35,773 | 3 | 386.4 | 810.8 | **2.10** | 2.11 | 143,529 / 287,247 |
+
+One-split movers were 10.0%, 10.8% and 10.8% of rows; the exceptional frames
+held 0.12, 0.45 and 1.50 million unordered pairs. Part of the first 143k split
+run overlapped a four-thread development job. Raw records:
+`.local/split-inference-impl-20261119/bench/` (untracked).
 
 Witness paths and the pair frame take under 2% of the extra time at every size
-(0.03 s and 0.01 s at 19k movers; 1.8 s at 144k); the extra time is the second
+(0.03 s and 0.01 s at 19k movers; 1.8 s and 0.15 s at 144k); the extra time is the second
 solve per row. The ratio therefore stays at the solve-count ratio, about two.
 
 **Scope of the 2× result.** It holds against a point estimate with **exact**

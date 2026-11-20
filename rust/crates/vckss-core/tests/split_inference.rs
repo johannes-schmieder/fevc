@@ -613,3 +613,129 @@ fn leave_one_out_set_matches_brute_force() {
         assert_eq!(kt.len(), best);
     }
 }
+
+#[test]
+fn sketched_plan_converges_to_exact_variance() {
+    use vckss_core::split_inference::{PlanOptions, SketchOptions, SplitPlan};
+    for name in fixture_names("firmvar_") {
+        let f = read(&name);
+        let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
+        let target = build_target(&f, &solver);
+        let paths = SplitPaths::from_rows(f.rows.clone(), f.tail.len()).unwrap();
+        let ctx = KernelContext {
+            tail: &f.tail,
+            head: &f.head,
+            solver: &solver,
+            target: &target,
+        };
+        let plan = SplitPlan::build_sketched(
+            &ctx,
+            &paths,
+            PlanOptions::default(),
+            SketchOptions {
+                diagonal_probes: 20_000,
+                entry_probes: 20_000,
+                seed: 11,
+            },
+        )
+        .unwrap();
+        let r = plan
+            .evaluate(
+                &ctx,
+                &paths,
+                &f.y,
+                BulkMode::SignedStrata {
+                    draws: 4000,
+                    seed: 3,
+                },
+            )
+            .unwrap();
+        let rel = (r.variance - f.expect["variance"]).abs() / f.expect["variance"].abs();
+        println!(
+            "{name}: sketched {:.6e} exact {:.6e} rel {:.3e} theta rel {:.3e}",
+            r.variance,
+            f.expect["variance"],
+            rel,
+            (r.theta - f.expect["theta"]).abs() / f.expect["theta"].abs()
+        );
+        assert!(rel < 0.05, "{name}: relative error {rel}");
+    }
+}
+
+#[test]
+fn mixed_rule_matches_reference_term_by_term() {
+    use vckss_core::split_inference::{PairRule, PlanOptions, SplitPlan};
+    for name in fixture_names("") {
+        let f = read(&name);
+        let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
+        let target = build_target(&f, &solver);
+        let paths = SplitPaths::from_rows(f.rows.clone(), f.tail.len()).unwrap();
+        let ctx = KernelContext {
+            tail: &f.tail,
+            head: &f.head,
+            solver: &solver,
+            target: &target,
+        };
+        for dense in [false, true] {
+            let plan = SplitPlan::build(
+                &ctx,
+                &paths,
+                PlanOptions {
+                    dense,
+                    rule: PairRule::Mixed,
+                    ..PlanOptions::default()
+                },
+            )
+            .unwrap();
+            let r = plan.evaluate(&ctx, &paths, &f.y, BulkMode::Exact).unwrap();
+            for (label, got) in [
+                ("variance", r.variance),
+                ("bulk", r.bulk),
+                ("h_term", r.h_term),
+                ("addback", r.addback),
+            ] {
+                let want = f.expect[&format!("{label}_mixed")];
+                close(
+                    &format!("{name} mixed dense={dense} {label}"),
+                    got,
+                    want,
+                    1e-7,
+                );
+            }
+            assert_eq!(
+                2.0 * r.exceptional_pairs as f64,
+                f.expect["exceptional_pairs_mixed"],
+                "{name} mixed frame"
+            );
+            if dense {
+                let e = plan
+                    .expectation(&paths, &f.mu, &f.v, f.expect["center"])
+                    .unwrap();
+                close(
+                    &format!("{name} mixed expectation"),
+                    e.expected,
+                    f.expect["expected_mixed"],
+                    1e-8,
+                );
+            }
+            let s = plan
+                .evaluate(
+                    &ctx,
+                    &paths,
+                    &f.y,
+                    BulkMode::SignedStrata {
+                        draws: 4000,
+                        seed: 5,
+                    },
+                )
+                .unwrap();
+            assert!(
+                (s.bulk - f.expect["bulk_mixed"]).abs() <= 5.0 * s.bulk_mcse + 1e-9,
+                "{name} mixed strata bulk {} vs {} (mcse {})",
+                s.bulk,
+                f.expect["bulk_mixed"],
+                s.bulk_mcse
+            );
+        }
+    }
+}
