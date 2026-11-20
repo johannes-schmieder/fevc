@@ -287,15 +287,100 @@ the slack on sparse networks, because the heaviest pairs sit at bottlenecks
 where no third path exists. It is off by default and is not part of the
 published method.
 
+## Known-DGP evaluation on the older Veneto networks (development)
+
+Private-data development run on SCC (aggregates only; the campaign record and
+job receipts are kept with the private campaign, not in this repository). The
+two older-worker networks (leave-two-out: 21,066 movers, all with two disjoint
+paths; leave-one-out: 35,465 movers, 7,751 with one) are fixed; outcomes are
+the known KSS §9.5 DGP with t5 noise; the oracle variance uses the DGP's mean
+changes and noise variances with exact leverages.
+
+**Across draws (leave-two-out, the 105 draws of the prior KSS campaign; mixed rule).**
+`V̂/V` has mean 1.11 and SD 1.39, with 7.6% of draws nonpositive and 86.7%
+coverage. On the same draws KSS's split estimator (disjoint-subgraph
+predictions) has mean 1.26, SD 1.17, no nonpositive draws and 97.1% coverage,
+and FEVC's model-based SE has mean 0.92, SD 0.68 and 96.2% coverage. These are
+the projection route's figures (fast paths, 200 projections, 16 strata draws).
+The exact-leverage route (full search paths, 256 strata draws) does worse on the
+same draws: mean 0.91, 13.3% nonpositive, 84.8% coverage. On the
+leave-one-out network `V̂/V` is about 1.9 (one-path conservatism) and coverage is
+100%.
+
+**Path construction (exact `D`, exact entries, exact bulk; 100 paired native draws).**
+
+| Paths | Mean support | `V̂/V` mean | SD | 5th pct. | Median | ≤ 0 | Coverage |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| full search | 2.2 | 1.15 | 1.62 | 0.08 | 0.87 | 0.04 | 0.87 |
+| fast search | 2.2 | 1.29 | 1.47 | −0.06 | 0.83 | 0.06 | 0.86 |
+| up to 4 paths, averaged | 4.0 | 1.39 | 2.48 | 0.14 | 0.76 | 0.00 | 0.89 |
+| up to 8 paths, averaged | 6.4 | 1.37 | 2.69 | 0.23 | 0.86 | 0.03 | 0.92 |
+
+Draw-level correlation of `V̂` between the fast search and the alternatives is
+0.49–0.63: two valid path sets give materially different estimates for the
+same outcome. On the observed outcome the exact fast-path and full-path
+estimates differ by a factor of 8 in `V̂`. Averaging over more disjoint paths
+improves the lower tail but does not reach the KSS replication code's
+behaviour; their predictors are least-squares fits on disjoint subgraphs.
+
+**Fixed-outcome numerical accuracy (observed outcome, fixed paths, one ingredient varied).**
+On the leave-one-out network every projected ingredient at the shipped setting
+(200 projections, 16 strata draws) stays within about ±12% of the exact `V̂`.
+On the leave-two-out network the observed-outcome `V̂` is about 6% of its first
+term, so ingredient error that is small relative to the components is large
+relative to `V̂`:
+- 16 strata draws give `V̂` between −2.6 and 1.0 times the exact value across
+  seeds;
+- 200-probe leave-out ratios give 0.63–1.09;
+- 1,000 probes give 0.95.
+
+The shipped projection SE is therefore not precision-qualified on that
+network. The bulk Monte Carlo SE is reported (`r(bulk_mcse)`), and a production
+precision gate should compare it with `V̂`.
+
+**Production precision ladder (observed outcome, `fevc_split`, 16 threads).** SE
+across three seeds per setting, relative to the exact-leverage, exact-bulk route
+of the same command. That route uses full-search paths, so it is a different
+valid estimator from the projection route (fast-search paths). `2·mcse/V̂` is
+the reported bulk Monte Carlo error relative to the estimate.
+
+| Network | Projections / strata draws | SE / exact-route SE (3 seeds) | `2·mcse/V̂` | Wall / matched point-only | Wall / public levels point-only |
+|---|---|---|---|---:|---:|
+| leave-one-out | 200 / 16 (shipped) | 1.05, 1.07, 1.03 | 0.02–0.04 | 1.24 | 0.10 |
+| leave-one-out | 200 / 256 | 1.01, 1.07, 1.03 | 0.01 | 2.08 | 0.18 |
+| leave-one-out | 4,000 / 1,024 | 1.03, 1.04 | 0.00 | 10.96 | 0.93 |
+| leave-one-out | exact leverages / 256 | 1.00 | 0.01 | 38.7 | 3.27 |
+| leave-two-out | 200 / 16 (shipped) | 0.67, nonpositive, 0.33 | 0.26, −7.8, 1.98 | 1.21 | 0.10 |
+| leave-two-out | 1,000 / 256 | 0.38, 0.44, 0.22 | 0.33–1.15 | 2.14 | 0.17 |
+| leave-two-out | 4,000 / 1,024 | 0.36, 0.34 | 0.22–0.25 | 5.57 | 0.44 |
+| leave-two-out | exact leverages / 256 | 0.99 | 0.06 | 12.0 | 0.95 |
+
+On the leave-one-out network the shipped setting is precision-qualified at
+about ±3% in SE and meets the 2× target (1.24× its matched point-only run). On
+the leave-two-out network the projection route converges, as precision rises,
+to its own exact fast-path value (about 0.35× the full-path exact SE). No
+setting under 2× is precise; the shipped SE there is Monte Carlo noise. The 31%
+gap between the shipped and exact-route SEs therefore combines projection noise
+with path choice. Both are visible to a gate on `2·mcse/V̂` and on the sign of
+`V̂`, but such a gate does not cover leave-out-ratio error.
+
+**Common fixed offset.** Levels FEVC on the wage net of the fixed full-sample
+year offset (no year regressor) returns the same model-based SE as the public
+default with a jointly estimated d2001, to 4 digits on both networks. Under
+`nuisance(fixedoffset)` FEVC withholds the SE and states the reason.
+
+The 2× whole-command target is met with qualified precision on the
+leave-one-out network only.
+
 ## Open extensions and items not done
 
 - `q = 1` weak-identification intervals with the split-sample joint covariance
   (KSS Lemma 6 and supplement) — not implemented; intervals are normal only.
 - Replication pilot on the six KSS Table IV samples and Figure 1 (published
-  `z = 3.95`): requires the private Veneto data on SCC; not run. The published
-  disjoint-subgraph prediction weights of the replication code are not
-  implemented; the short-path predictors here can give a different SE on the
-  same data.
+  `z = 3.95`): not run. The published disjoint-subgraph prediction weights of
+  the replication code are not implemented; the short-path and averaged
+  multi-path predictors here give a more dispersed SE on the same data (see the
+  known-DGP evaluation above).
 - The projection route covers the firm-variance target only; restriction
   tests use exact leverages. Its accuracy is development evidence on
   synthetic designs (seeds, sizes above), not a qualified error bound.
