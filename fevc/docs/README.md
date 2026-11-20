@@ -38,6 +38,8 @@ and the installed `help fevc`.
   [individual inference interface](INDIVIDUAL_INFERENCE_INTERFACE.md): design
   records of the structured models removed in 0.6.0.
 - [Backend capabilities](RUST_MATA_PARITY.md).
+- [Split-sample inference prototype](SPLIT_INFERENCE.md): branch record of the KSS
+  split-sample SE and many-restriction test for two-period differenced designs.
 - [Design decisions](DECISIONS.md).
 
 The dated validation, installation and qualification reports below retain

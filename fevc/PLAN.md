@@ -1,3 +1,17 @@
+# Branch checkpoint: split-sample inference prototype — November 19, 2026
+
+Branch `claude/fevc-split-inference` (from `89ff518a`) implements the first
+stage of the split-sample inference plan for the two-period differenced
+design: a dense reference with exact oracles, a native module with witness
+paths, the KSS Lemma 5 estimator with the supplement's missing-split rule,
+firm-variance, group-equality and user-restriction targets, a
+`splitinferencev1` plugin command and the separate prototype command
+`fevc_split`. Status, evidence (timing against matched point-only runs, a
+development Monte Carlo) and open items are in
+[the split-inference record](docs/SPLIT_INFERENCE.md). Nothing here changes
+`fevc`, the package manifest or the distributed plugins; merging and any
+default are owner decisions.
+
 # 0.6.1 published — November 18, 2026
 
 Release [v0.6.1](https://github.com/johannes-schmieder/fevc/releases/tag/v0.6.1)

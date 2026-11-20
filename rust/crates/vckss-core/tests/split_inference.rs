@@ -505,3 +505,111 @@ fn rerouted_pairs_match_reference() {
         );
     }
 }
+
+/// Brute-force 2-edge-connected classes: edges e, f share a class iff each lies on a cycle
+/// with the other (equivalently, removing any single edge keeps their endpoints connected).
+fn connected_without(
+    tail: &[u32],
+    head: &[u32],
+    firms: usize,
+    removed: usize,
+    a: u32,
+    b: u32,
+) -> bool {
+    let mut seen = vec![false; firms];
+    let mut stack = vec![a];
+    seen[a as usize] = true;
+    while let Some(v) = stack.pop() {
+        for k in 0..tail.len() {
+            if k == removed {
+                continue;
+            }
+            for (x, y) in [(tail[k], head[k]), (head[k], tail[k])] {
+                if x == v && !seen[y as usize] {
+                    seen[y as usize] = true;
+                    stack.push(y);
+                }
+            }
+        }
+    }
+    seen[b as usize]
+}
+
+#[test]
+fn leave_one_out_set_matches_brute_force() {
+    use vckss_core::split_inference::driver::leave_one_out_set;
+    let mut state = 0xC0FFEE_u64;
+    let mut next = |m: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % m
+    };
+    for _ in 0..200 {
+        let firms = 8;
+        let (mut tail, mut head) = (Vec::new(), Vec::new());
+        for _ in 0..(6 + next(8)) {
+            let a = next(firms) as u32;
+            let b = (a + 1 + next(firms - 1) as u32) % firms as u32;
+            tail.push(a);
+            head.push(b);
+        }
+        let (keep, map, n) = leave_one_out_set(firms as usize, &tail, &head);
+        // Bridges by brute force.
+        let bridge: Vec<bool> = (0..tail.len())
+            .map(|k| !connected_without(&tail, &head, firms as usize, k, tail[k], head[k]))
+            .collect();
+        for k in 0..tail.len() {
+            if keep[k] {
+                assert!(!bridge[k], "kept a bridge");
+            }
+        }
+        // Kept edges form one connected bridge-free set; no non-bridge edge attached to it is dropped.
+        let kt: Vec<u32> = (0..tail.len())
+            .filter(|&k| keep[k])
+            .map(|k| map[tail[k] as usize])
+            .collect();
+        let kh: Vec<u32> = (0..tail.len())
+            .filter(|&k| keep[k])
+            .map(|k| map[head[k] as usize])
+            .collect();
+        if kt.is_empty() {
+            continue;
+        }
+        for k in 0..kt.len() {
+            assert!(connected_without(&kt, &kh, n, usize::MAX, kt[0], kt[k]));
+            assert!(
+                connected_without(&kt, &kh, n, k, kt[k], kh[k]),
+                "pruned set has a bridge"
+            );
+        }
+        // Largest by edges among the 2-edge-connected classes: compare with every class size.
+        let mut best = 0;
+        for k in 0..tail.len() {
+            if bridge[k] {
+                continue;
+            }
+            let class = (0..tail.len())
+                .filter(|&f| {
+                    !bridge[f]
+                        && connected_without(
+                            &(0..tail.len())
+                                .filter(|&g| !bridge[g])
+                                .map(|g| tail[g])
+                                .collect::<Vec<_>>(),
+                            &(0..tail.len())
+                                .filter(|&g| !bridge[g])
+                                .map(|g| head[g])
+                                .collect::<Vec<_>>(),
+                            firms as usize,
+                            usize::MAX,
+                            tail[k],
+                            tail[f],
+                        )
+                })
+                .count();
+            best = best.max(class);
+        }
+        assert_eq!(kt.len(), best);
+    }
+}
