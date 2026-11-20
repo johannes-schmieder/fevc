@@ -139,6 +139,8 @@ pub struct SplitPaths {
     pub offsets: [Vec<usize>; 2],
     pub edges: [Vec<u32>; 2],
     pub signs: [Vec<i8>; 2],
+    /// Prediction weights (sign times averaging weight); +-1 for single-path predictions.
+    pub weights: [Vec<f64>; 2],
     pub status: Vec<WitnessStatus>,
     pub telemetry: PathTelemetry,
 }
@@ -179,6 +181,40 @@ impl SplitPaths {
         (&self.edges[s][a..b], &self.signs[s][a..b])
     }
 
+    /// Prediction weights of support `s` of row `i`, aligned with `path(s, i)`.
+    pub fn weights_of(&self, s: usize, i: usize) -> &[f64] {
+        &self.weights[s][self.offsets[s][i]..self.offsets[s][i + 1]]
+    }
+
+    /// Build from weighted supports: each prediction is sum_e w_e y_e (weights of one row's
+    /// prediction sum, with orientation signs, to the focal contrast; checked by certify).
+    pub fn from_weighted_rows(rows: Vec<[Vec<(u32, f64)>; 2]>, n_edges: usize) -> Result<Self> {
+        let signed: Vec<[Vec<(u32, i8)>; 2]> = rows
+            .iter()
+            .map(|r| {
+                [0, 1].map(|s| {
+                    r[s].iter()
+                        .map(|&(e, w)| (e, if w > 0.0 { 1 } else { -1 }))
+                        .collect()
+                })
+            })
+            .collect();
+        let mut out = Self::from_rows(signed, n_edges)?;
+        for s in 0..2 {
+            out.weights[s] = rows
+                .iter()
+                .flat_map(|r| r[s].iter().map(|&(_, w)| w))
+                .collect();
+            if out.weights[s].iter().any(|w| !w.is_finite() || *w == 0.0) {
+                return Err(BackendError::invalid(
+                    "split_paths",
+                    "invalid prediction weight",
+                ));
+            }
+        }
+        Ok(out)
+    }
+
     /// Build from explicit per-row paths (used by fixtures and tests).
     pub fn from_rows(rows: Vec<[Vec<(u32, i8)>; 2]>, n_edges: usize) -> Result<Self> {
         let mut offsets = [vec![0_usize], vec![0_usize]];
@@ -208,10 +244,12 @@ impl SplitPaths {
                 }
             });
         }
+        let weights = [0, 1].map(|s| signs[s].iter().map(|&g| g as f64).collect());
         let mut paths = Self {
             offsets,
             edges,
             signs,
+            weights,
             status,
             telemetry: PathTelemetry::default(),
         };
@@ -672,14 +710,15 @@ pub fn split_paths(graph: &MoverGraph) -> Result<SplitPaths> {
 /// path telescopes to the focal contrast (so each prediction is unbiased for x_i' beta).
 pub fn certify_paths(graph: &MoverGraph, paths: &SplitPaths) -> Result<()> {
     let mut mark = vec![u32::MAX; graph.n_edges()];
-    let mut net = vec![0_i64; graph.n_firms()];
+    let mut net = vec![0.0_f64; graph.n_firms()];
     for i in 0..paths.rows() {
         for s in 0..2 {
-            let (edges, signs) = paths.path(s, i);
+            let (edges, _) = paths.path(s, i);
+            let weights = paths.weights_of(s, i);
             if edges.is_empty() {
                 continue;
             }
-            for (&e, &g) in edges.iter().zip(signs) {
+            for (&e, &w) in edges.iter().zip(weights) {
                 if e as usize == i || mark[e as usize] == i as u32 {
                     return Err(BackendError::invalid(
                         "split_paths",
@@ -687,26 +726,31 @@ pub fn certify_paths(graph: &MoverGraph, paths: &SplitPaths) -> Result<()> {
                     ));
                 }
                 mark[e as usize] = i as u32;
-                net[graph.head[e as usize] as usize] += g as i64;
-                net[graph.tail[e as usize] as usize] -= g as i64;
+                net[graph.head[e as usize] as usize] += w;
+                net[graph.tail[e as usize] as usize] -= w;
             }
             let (h, t) = (graph.head[i] as usize, graph.tail[i] as usize);
-            net[h] -= 1;
-            net[t] += 1;
+            net[h] -= 1.0;
+            net[t] += 1.0;
+            let mut bad = false;
             for &e in edges {
-                let (a, b) = (
+                for v in [
                     graph.head[e as usize] as usize,
                     graph.tail[e as usize] as usize,
-                );
-                if net[a] != 0 || net[b] != 0 {
-                    return Err(BackendError::invalid(
-                        "split_paths",
-                        format!("row {i}: path does not telescope to the focal contrast"),
-                    ));
+                ] {
+                    bad |= net[v].abs() > 1e-9;
+                    net[v] = 0.0;
                 }
             }
-            net[h] = 0;
-            net[t] = 0;
+            bad |= net[h].abs() > 1e-9 || net[t].abs() > 1e-9;
+            net[h] = 0.0;
+            net[t] = 0.0;
+            if bad {
+                return Err(BackendError::invalid(
+                    "split_paths",
+                    format!("row {i}: prediction does not reproduce the focal contrast"),
+                ));
+            }
         }
     }
     Ok(())
@@ -1078,5 +1122,62 @@ pub fn split_paths_fast(graph: &MoverGraph) -> Result<SplitPaths> {
     }
     let mut out = SplitPaths::from_rows(rows, n)?;
     out.telemetry = out.measure(n, total, maxs);
+    Ok(out)
+}
+
+/// Averaged multi-path predictions: up to `max_paths` edge-disjoint witnesses per mover
+/// (bidirectional residual augmentations; one augmentation for movers classified one-path),
+/// dealt into two groups with balanced lengths (snake order over paths sorted by length).
+/// Each prediction is the weighted average of its group's paths with weights proportional to
+/// 1/length (the inverse noise variance of a path sum under equal noise), so it stays
+/// unbiased for the focal contrast and the two supports stay disjoint. With max_paths = 2
+/// this is `split_paths_fast`. Averaging shrinks the prediction weights toward +-1/m and with
+/// them the H part of C~, which governs the cancellation in the variance estimate.
+pub fn split_paths_multi(graph: &MoverGraph, max_paths: usize) -> Result<SplitPaths> {
+    let n = graph.n_edges();
+    let max_paths = max_paths.max(2);
+    let class = cut_pair_classes(graph, 0x5EED_CAFE_F00D);
+    let results: Vec<(Vec<Vec<(u32, i8)>>, u64)> = (0..n as u32)
+        .into_par_iter()
+        .map_init(
+            || Scratch::new(graph.n_firms(), n),
+            |sc, focal| {
+                let max = if class[focal as usize] == 1 {
+                    1
+                } else {
+                    max_paths
+                };
+                let (mut paths, scanned) = witnesses_search(graph, focal, sc, max, true);
+                paths.sort_by_key(Vec::len);
+                (paths, scanned)
+            },
+        )
+        .collect();
+    let mut rows = Vec::with_capacity(n);
+    let (mut total, mut maxs) = (0_u64, 0_u64);
+    for (paths, scanned) in results {
+        total += scanned;
+        maxs = maxs.max(scanned);
+        let mut groups: [Vec<Vec<(u32, i8)>>; 2] = [Vec::new(), Vec::new()];
+        for (k, p) in paths.into_iter().enumerate() {
+            // Snake order A B B A A B ... balances total length between the groups.
+            let g = if k % 4 == 0 || k % 4 == 3 { 0 } else { 1 };
+            groups[g].push(p);
+        }
+        let row = [0, 1].map(|g| {
+            let inv: f64 = groups[g].iter().map(|p| 1.0 / p.len() as f64).sum();
+            groups[g]
+                .iter()
+                .flat_map(|p| {
+                    let w = (1.0 / p.len() as f64) / inv;
+                    p.iter().map(move |&(e, s)| (e, s as f64 * w))
+                })
+                .collect::<Vec<(u32, f64)>>()
+        });
+        rows.push(row);
+    }
+    let mut out = SplitPaths::from_weighted_rows(rows, n)?;
+    let tel = out.measure(n, total, maxs);
+    out.telemetry = tel;
     Ok(out)
 }

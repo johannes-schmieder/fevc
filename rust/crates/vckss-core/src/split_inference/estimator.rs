@@ -345,11 +345,11 @@ fn products(y: &[f64], paths: &SplitPaths) -> Products {
     let n = y.len();
     let ybar = compensated_sum(y) / n as f64;
     let pred = |s: usize, i: usize| -> f64 {
-        let (edges, signs) = paths.path(s, i);
+        let (edges, _) = paths.path(s, i);
         edges
             .iter()
-            .zip(signs)
-            .map(|(&e, &g)| g as f64 * y[e as usize])
+            .zip(paths.weights_of(s, i))
+            .map(|(&e, &w)| w * y[e as usize])
             .sum()
     };
     let mut out = Products {
@@ -605,9 +605,10 @@ impl SplitPlan {
             .map(|m| {
                 let mut cvals: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
                 for s in 0..2 {
-                    let (edges, signs) = paths.path(s, m);
+                    let (edges, _) = paths.path(s, m);
+                    let signs = paths.weights_of(s, m);
                     for (k, (&e, &g)) in edges.iter().zip(signs).enumerate() {
-                        cvals[s].push(centry(m, e as usize, rows[m].sup[s][k]) * g as f64);
+                        cvals[s].push(centry(m, e as usize, rows[m].sup[s][k]) * g);
                     }
                 }
                 let mut hpart = Vec::new();
@@ -1594,9 +1595,10 @@ impl SplitPlan {
                 let mut cvals: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
                 for s in 0..2 {
                     let emb = if s == 0 { ea } else { eb };
-                    let (edges, signs) = paths.path(s, m);
+                    let (edges, _) = paths.path(s, m);
+                    let signs = paths.weights_of(s, m);
                     for (&e, &g) in edges.iter().zip(signs) {
-                        cvals[s].push(c_of(emb, m, e as usize) * g as f64);
+                        cvals[s].push(c_of(emb, m, e as usize) * g);
                     }
                 }
                 let mut hpart = Vec::new();

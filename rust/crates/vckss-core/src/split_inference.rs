@@ -20,7 +20,7 @@ pub use estimator::{
 };
 pub use graph::{
     certify_paths, cut_pair_classes, mutual_inclusions, split_paths, split_paths_classified,
-    split_paths_dyads, split_paths_fast, MoverGraph, SplitPaths, WitnessStatus,
+    split_paths_dyads, split_paths_fast, split_paths_multi, MoverGraph, SplitPaths, WitnessStatus,
 };
 pub use inference::{
     component_interval, restriction_test, ComponentInterval, RestrictionTest, Withheld,
