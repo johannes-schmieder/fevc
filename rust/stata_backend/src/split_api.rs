@@ -13,10 +13,10 @@ use vckss_core::split_inference::driver::{
     equal_schedules, firm_variance, firm_variance_point, user_restrictions, with_threads,
     ComponentOutput, DriverOptions, TestOutput, WorkerRows,
 };
-use vckss_core::split_inference::{BulkMode, SplitResult, Withheld};
+use vckss_core::split_inference::{BulkMode, PairRule, SketchOptions, SplitResult, Withheld};
 
 pub const SPLIT_OUTPUT_LEN: usize = 46;
-pub const SPLIT_SCHEMA_V1: u32 = 1;
+pub const SPLIT_SCHEMA_V1: u32 = 2;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -103,6 +103,70 @@ fn fill_paths(out: &mut [f64], p: &vckss_core::split_inference::graph::PathTelem
 /// Pointers must reference arrays of the stated lengths (`group` may be null unless mode 2;
 /// restriction arrays may be null unless mode 3); `out` holds `out_len` doubles and `keep`
 /// `rows` bytes.
+/// Version 2 adds the pair rule (0 published, 1 mixed) and random-projection leverages and
+/// entries for the firm-variance target: `projections` > 0 selects the sketched route with
+/// that many leverage probes; `entry_probes` 0 takes the entry banks from its halves.
+///
+/// # Safety
+/// As for `vckss_rust_split_inference_v1`.
+#[no_mangle]
+pub unsafe extern "C" fn vckss_rust_split_inference_v2(
+    mode: u32,
+    rows: u64,
+    firm1: *const u32,
+    firm2: *const u32,
+    dy: *const f64,
+    group: *const u8,
+    n_firms: u64,
+    r_count: u64,
+    r_row: *const u64,
+    r_firm: *const u32,
+    r_weight: *const f64,
+    r_rows: u64,
+    bulk: u32,
+    draws: u32,
+    seed: u64,
+    threads: u32,
+    alpha: f64,
+    rule: u32,
+    projections: u32,
+    entry_probes: u32,
+    out: *mut f64,
+    out_len: u64,
+    keep: *mut u8,
+) -> i32 {
+    // SAFETY: forwarded under the same caller contract.
+    unsafe {
+        split_inference_impl(
+            mode,
+            rows,
+            firm1,
+            firm2,
+            dy,
+            group,
+            n_firms,
+            r_count,
+            r_row,
+            r_firm,
+            r_weight,
+            r_rows,
+            bulk,
+            draws,
+            seed,
+            threads,
+            alpha,
+            rule,
+            projections,
+            entry_probes,
+            out,
+            out_len,
+            keep,
+        )
+    }
+}
+
+/// # Safety
+/// See `vckss_rust_split_inference_v2`.
 #[no_mangle]
 pub unsafe extern "C" fn vckss_rust_split_inference_v1(
     mode: u32,
@@ -122,6 +186,41 @@ pub unsafe extern "C" fn vckss_rust_split_inference_v1(
     seed: u64,
     threads: u32,
     alpha: f64,
+    out: *mut f64,
+    out_len: u64,
+    keep: *mut u8,
+) -> i32 {
+    // SAFETY: forwarded under the same caller contract.
+    unsafe {
+        split_inference_impl(
+            mode, rows, firm1, firm2, dy, group, n_firms, r_count, r_row, r_firm, r_weight, r_rows,
+            bulk, draws, seed, threads, alpha, 0, 0, 0, out, out_len, keep,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn split_inference_impl(
+    mode: u32,
+    rows: u64,
+    firm1: *const u32,
+    firm2: *const u32,
+    dy: *const f64,
+    group: *const u8,
+    n_firms: u64,
+    r_count: u64,
+    r_row: *const u64,
+    r_firm: *const u32,
+    r_weight: *const f64,
+    r_rows: u64,
+    bulk: u32,
+    draws: u32,
+    seed: u64,
+    threads: u32,
+    alpha: f64,
+    rule: u32,
+    projections: u32,
+    entry_probes: u32,
     out: *mut f64,
     out_len: u64,
     keep: *mut u8,
@@ -181,7 +280,26 @@ pub unsafe extern "C" fn vckss_rust_split_inference_v1(
                 "alpha must lie in (0, 1)",
             ));
         }
+        let rule = match rule {
+            0 => PairRule::Published,
+            1 => PairRule::Mixed,
+            _ => return Err(BackendError::invalid("split_ffi", "unknown pair rule")),
+        };
+        let sketch = (projections > 0).then_some(SketchOptions {
+            diagonal_probes: projections as usize,
+            entry_probes: entry_probes as usize,
+            seed: seed ^ 0x5EED_0F_5EED,
+            refine_sd: 0.0,
+        });
+        if sketch.is_some() && mode != 1 && mode != 4 {
+            return Err(BackendError::invalid(
+                "split_ffi",
+                "projections apply to the firm-variance target only",
+            ));
+        }
         let options = DriverOptions {
+            rule,
+            sketch,
             bulk: bulk_mode,
             alpha,
             ..DriverOptions::default()

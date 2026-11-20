@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use vckss_core::split_inference::{
     certify_paths, point_estimate, point_estimate_sketched, split_paths, split_variance, BulkMode,
-    KernelContext, LaplacianSolver, MoverGraph, PlanOptions, SketchOptions, SplitOptions,
+    KernelContext, LaplacianSolver, MoverGraph, PairRule, PlanOptions, SketchOptions, SplitOptions,
     SplitPlan, Target,
 };
 
@@ -49,6 +49,10 @@ struct Args {
     route: String,
     kd: usize,
     ke: usize,
+    rule: String,
+    only: String,
+    noref: bool,
+    refine: f64,
 }
 
 fn parse() -> Args {
@@ -65,6 +69,10 @@ fn parse() -> Args {
         route: "exact".to_string(),
         kd: 200,
         ke: 100,
+        rule: "published".to_string(),
+        only: "both".to_string(),
+        noref: false,
+        refine: 0.0,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     for pair in argv.chunks(2) {
@@ -82,6 +90,10 @@ fn parse() -> Args {
             "--route" => a.route = v.clone(),
             "--kd" => a.kd = v.parse().unwrap(),
             "--ke" => a.ke = v.parse().unwrap(),
+            "--rule" => a.rule = v.clone(),
+            "--only" => a.only = v.clone(),
+            "--noref" => a.noref = v == "1",
+            "--refine" => a.refine = v.parse().unwrap(),
             other => panic!("unknown option {other}"),
         }
     }
@@ -353,40 +365,60 @@ fn main() {
 }
 
 /// JLA-matched timings and precision: point-only with a k_d-probe leverage bank (T0) against
-/// the sketched split route (same bank plus two k_e-probe entry banks and the signed-stratum
-/// bulk). The exact-route variance on the same outcomes is the precision reference.
+/// the sketched split route (same bank plus the entry banks and the signed-stratum bulk). The
+/// exact-leverage route under the same pair rule on the same outcomes is the precision reference.
 fn sketch_runs(a: &Args, nf: usize, tail: &[u32], head: &[u32], mass: &[f64], y: &[f64]) {
-    let solver = LaplacianSolver::new(nf, tail, head, 1e-10).unwrap();
-    let target = Target::firm_variance(mass.to_vec()).unwrap();
-    let ctx = KernelContext {
-        tail,
-        head,
-        solver: &solver,
-        target: &target,
+    let rule = if a.rule == "mixed" {
+        PairRule::Mixed
+    } else {
+        PairRule::Published
     };
-    let graph = MoverGraph::new(nf, tail.to_vec(), head.to_vec()).unwrap();
-    let paths = split_paths(&graph).unwrap();
-    let start = Instant::now();
-    let exact = split_variance(
-        &ctx,
-        &paths,
-        y,
-        SplitOptions {
-            bulk: BulkMode::SignedStrata {
-                draws: 256,
-                seed: 99,
+    let target = Target::firm_variance(mass.to_vec()).unwrap();
+    let (mut ref_theta, mut ref_var) = (f64::NAN, f64::NAN);
+    if !a.noref {
+        let solver = LaplacianSolver::new(nf, tail, head, 1e-10).unwrap();
+        let ctx = KernelContext {
+            tail,
+            head,
+            solver: &solver,
+            target: &target,
+        };
+        let graph = MoverGraph::new(nf, tail.to_vec(), head.to_vec()).unwrap();
+        let paths = split_paths(&graph).unwrap();
+        let start = Instant::now();
+        let plan = SplitPlan::build(
+            &ctx,
+            &paths,
+            PlanOptions {
+                rule,
+                ..PlanOptions::default()
             },
-            ..SplitOptions::default()
-        },
-    )
-    .unwrap();
-    println!(
-        "{{\"route\":\"exact_reference\",\"movers\":{},\"firms\":{nf},\"seconds\":{:.3},\"theta\":{:.10},\"variance\":{:.8e},\"bulk_mcse\":{:.3e}}}",
-        tail.len(), start.elapsed().as_secs_f64(), exact.theta, exact.variance, exact.bulk_mcse
-    );
+        )
+        .unwrap();
+        let exact = plan
+            .evaluate(
+                &ctx,
+                &paths,
+                y,
+                BulkMode::SignedStrata {
+                    draws: 256,
+                    seed: 99,
+                },
+            )
+            .unwrap();
+        println!(
+            "{{\"route\":\"exact_reference\",\"rule\":\"{}\",\"movers\":{},\"firms\":{nf},\"seconds\":{:.3},\"theta\":{:.10},\"variance\":{:.8e},\"bulk_mcse\":{:.3e},\"exceptional_pairs\":{}}}",
+            a.rule, tail.len(), start.elapsed().as_secs_f64(), exact.theta, exact.variance, exact.bulk_mcse, exact.exceptional_pairs
+        );
+        ref_theta = exact.theta;
+        ref_var = exact.variance;
+    }
     for rep in 0..a.reps {
         let seed = a.seed.wrapping_mul(1000) + rep as u64;
         for which in if rep % 2 == 0 { [0, 1] } else { [1, 0] } {
+            if (which == 0 && a.only == "split") || (which == 1 && a.only == "point") {
+                continue;
+            }
             let start = Instant::now();
             // Cold: rebuild the solver as a standalone command would.
             let solver = LaplacianSolver::new(nf, tail, head, 1e-10).unwrap();
@@ -397,22 +429,28 @@ fn sketch_runs(a: &Args, nf: usize, tail: &[u32], head: &[u32], mass: &[f64], y:
                 target: &target,
             };
             if which == 0 {
-                let p = point_estimate_sketched(&ctx, y, a.kd, seed).unwrap();
+                let p = point_estimate_sketched(&ctx, y, a.kd, seed, a.refine).unwrap();
                 println!(
-                    "{{\"rep\":{rep},\"route\":\"jla_point\",\"kd\":{},\"seconds\":{:.4},\"theta\":{:.10},\"solves\":{}}}",
-                    a.kd, start.elapsed().as_secs_f64(), p.theta, p.solves
+                    "{{\"rep\":{rep},\"route\":\"jla_point\",\"kd\":{},\"seconds\":{:.4},\"theta\":{:.10},\"theta_error_over_se\":{:.4e},\"solves\":{},\"refined\":{}}}",
+                    a.kd, start.elapsed().as_secs_f64(), p.theta, (p.theta - ref_theta) / ref_var.sqrt(), p.solves, p.pcg_iterations
                 );
             } else {
+                let tp = Instant::now();
                 let graph = MoverGraph::new(nf, tail.to_vec(), head.to_vec()).unwrap();
                 let paths = split_paths(&graph).unwrap();
+                let t_paths = tp.elapsed().as_secs_f64();
                 let plan = SplitPlan::build_sketched(
                     &ctx,
                     &paths,
-                    PlanOptions::default(),
+                    PlanOptions {
+                        rule,
+                        ..PlanOptions::default()
+                    },
                     SketchOptions {
                         diagonal_probes: a.kd,
                         entry_probes: a.ke,
                         seed,
+                        refine_sd: a.refine,
                     },
                 )
                 .unwrap();
@@ -429,10 +467,11 @@ fn sketch_runs(a: &Args, nf: usize, tail: &[u32], head: &[u32], mass: &[f64], y:
                     .unwrap();
                 let se = r.variance.max(0.0).sqrt();
                 println!(
-                    "{{\"rep\":{rep},\"route\":\"jla_split\",\"kd\":{},\"ke\":{},\"draws\":{},\"seconds\":{:.4},\"plan\":{:.4},\"theta\":{:.10},\"variance\":{:.8e},\"se_rel_error\":{:.4e},\"theta_error_over_se\":{:.4e},\"first\":{:.6e},\"bulk\":{:.6e},\"bulk_mcse\":{:.3e},\"h_term\":{:.6e},\"addback\":{:.6e},\"solves\":{}}}",
-                    a.kd, a.ke, a.draws, start.elapsed().as_secs_f64(), plan.timings.total, r.theta, r.variance,
-                    se / exact.variance.sqrt() - 1.0, (r.theta - exact.theta) / exact.variance.sqrt(),
-                    r.first, r.bulk, r.bulk_mcse, r.h_term, r.addback, plan.solves + r.solves
+                    "{{\"rep\":{rep},\"route\":\"jla_split\",\"rule\":\"{}\",\"kd\":{},\"ke\":{},\"draws\":{},\"seconds\":{:.4},\"paths\":{t_paths:.4},\"frame\":{:.4},\"banks\":{:.4},\"entries\":{:.4},\"evaluate\":{:.4},\"bulk_time\":{:.4},\"theta\":{:.10},\"variance\":{:.8e},\"se_rel_error\":{:.4e},\"theta_error_over_se\":{:.4e},\"first\":{:.6e},\"bulk\":{:.6e},\"bulk_mcse\":{:.3e},\"h_term\":{:.6e},\"addback\":{:.6e},\"exceptional_pairs\":{},\"missing_rows\":{},\"solves\":{}}}",
+                    a.rule, a.kd, a.ke, a.draws, start.elapsed().as_secs_f64(), plan.timings.frame, plan.timings.diagonal,
+                    plan.timings.rows, r.timings.total, r.timings.bulk, r.theta, r.variance,
+                    se / ref_var.sqrt() - 1.0, (r.theta - ref_theta) / ref_var.sqrt(),
+                    r.first, r.bulk, r.bulk_mcse, r.h_term, r.addback, r.exceptional_pairs, r.missing_rows, plan.solves + r.solves
                 );
             }
         }

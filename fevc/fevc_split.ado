@@ -14,7 +14,8 @@ program define fevc_split, rclass
     version 15.1
     syntax varname(numeric) [if] [in], Worker(varname) Firm(varname) Time(varname) ///
         [GROUPs(varname numeric) RMATrix(name) DRAWs(integer 32) SEED(integer 20261119) ///
-         EXACTbulk THReads(integer 0) Level(cilevel) GENerate(name) NOCOMPonent POINTonly]
+         EXACTbulk THReads(integer 0) Level(cilevel) GENerate(name) NOCOMPonent POINTonly ///
+         RULE(string) PROJections(integer 0) ENTRYprobes(integer 0)]
 
     local y `varlist'
     if `draws' < 2 {
@@ -25,6 +26,20 @@ program define fevc_split, rclass
     if `threads' <= 0 local threads = c(processors)
     local bulk = cond("`exactbulk'" != "", 0, 1)
     local alpha = 1 - `level' / 100
+    if "`rule'" == "" local rule published
+    if !inlist("`rule'", "published", "mixed") {
+        display as error "rule() must be published or mixed"
+        exit 198
+    }
+    local rulecode = cond("`rule'" == "mixed", 1, 0)
+    if `projections' < 0 | `entryprobes' < 0 {
+        display as error "projections() and entryprobes() must be nonnegative"
+        exit 198
+    }
+    if `projections' > 0 & ("`groups'`rmatrix'" != "") {
+        display as error "projections() applies to the firm-variance component only"
+        exit 198
+    }
 
     fevc_split__load
     local plugin `r(plugin)'
@@ -110,7 +125,7 @@ program define fevc_split, rclass
     }
     local cmode = cond("`pointonly'" != "", 4, 1)
     if "`nocomponent'" == "" {
-        fevc_split__call `plugin' `cmode' `bulk' `draws' `seed' `threads' `alpha' `nfirms'
+        fevc_split__call `plugin' `cmode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' `projections' `entryprobes'
         quietly replace __keep = __keep_new
         drop __keep_new
         tempname comp
@@ -121,13 +136,13 @@ program define fevc_split, rclass
         }
     }
     if "`groups'" != "" {
-        fevc_split__call `plugin' 2 `bulk' `draws' `seed' `threads' `alpha' `nfirms'
+        fevc_split__call `plugin' 2 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0
         drop __keep_new
         tempname gtest
         fevc_split__collect `gtest'
     }
     if "`rmatrix'" != "" {
-        fevc_split__call `plugin' 3 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rm' `rrows'
+        fevc_split__call `plugin' 3 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0 `rm' `rrows'
         drop __keep_new
         tempname utest
         fevc_split__collect `utest'
@@ -157,7 +172,8 @@ program define fevc_split, rclass
         return scalar N_workers = `nworkers'
         exit
     }
-    display as text "Bulk term: " cond(`bulk' == 0, "exact", "signed-stratum trace, `draws' draws per stratum")
+    display as text "Bulk term: " cond(`bulk' == 0, "exact", "signed-stratum trace, `draws' draws per stratum") ///
+        "; pair rule: `rule'; leverages: " cond(`projections' > 0, "`projections' random projections", "exact")
     if "`nocomponent'" == "" {
         display as text _n "Person-year-weighted variance of firm effects, leave-one-out connected set"
         display as text "  movers " as result %12.0fc `c_movers' as text "   stayers " as result %12.0fc `c_stayers' ///
@@ -212,6 +228,9 @@ program define fevc_split, rclass
     }
     return scalar N_workers = `nworkers'
     return local bulk = cond(`bulk' == 0, "exact", "signed_strata")
+    return local rule "`rule'"
+    return scalar projections = `projections'
+    return scalar entryprobes = `entryprobes'
     return scalar draws = `draws'
 end
 
@@ -227,26 +246,26 @@ program define fevc_split__load, rclass
         if _rc continue
         capture program fevc__split_plugin, plugin using("`file'")
         capture plugin call fevc__split_plugin, splitschemav1
-        if _rc == 0 & scalar(__fevc_split_schema) == 1 {
+        if _rc == 0 & scalar(__fevc_split_schema) >= 2 {
             return local plugin fevc__split_plugin
             exit
         }
     }
-    display as error "fevc_split requires a native plugin with split-sample support (schema 1)"
+    display as error "fevc_split requires a native plugin with split-sample support (schema 2)"
     display as error "build one from this branch (rust/stata_backend) and place it on the adopath as fevc_split_dev.plugin"
     exit 199
 end
 
 program define fevc_split__call
-    args plugin mode bulk draws seed threads alpha nfirms rm rrows
+    args plugin mode bulk draws seed threads alpha nfirms rule proj entry rm rrows
     quietly gen byte __keep_new = 0
     if `mode' == 3 {
         plugin call `plugin' __touse __f1 __f2 __dy __grp __keep_new, ///
-            splitinferencev1 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rm' `rrows'
+            splitinferencev2 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rule' `proj' `entry' `rm' `rrows'
     }
     else {
         plugin call `plugin' __touse __f1 __f2 __dy __grp __keep_new, ///
-            splitinferencev1 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms'
+            splitinferencev2 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rule' `proj' `entry'
     }
 end
 

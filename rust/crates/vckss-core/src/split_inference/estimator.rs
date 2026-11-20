@@ -1293,9 +1293,73 @@ fn third_predictions(
 pub struct SketchOptions {
     /// Probes of the leverage bank (the point estimate's JLA bank).
     pub diagonal_probes: usize,
-    /// Probes of each of the two independent entry banks.
+    /// Probes of each of the two independent entry banks; zero takes the two entry banks
+    /// from the halves of the diagonal bank (no extra solves; entries then share probes with
+    /// the leverages, so products are unbiased only given the diagonals' own probe error).
     pub entry_probes: usize,
     pub seed: u64,
+    /// Rows whose paired residual share M_bar is at or below this value get exact leverages
+    /// (zero disables); the matched point estimate uses the same rule.
+    pub refine_sd: f64,
+}
+
+/// Leverages from a JL bank with FEVC's paired projection treatment
+/// (docs/JLA_FINITE_PROJECTION.md): U = (Pq)_i^2 and V = (Mq)_i^2 from the same probes,
+/// M_bar = M_hat / (P_hat + M_hat), and the second-order finite-projection multiplier
+/// 1 - V_i / M_bar^2 + B_i / M_bar on the leave-out ratio, so D_i = B_hat_ii / M_bar times it.
+/// M_bar is always in (0, 1). Rows with M_bar at or below `refine_below` get exact leverages.
+/// Returns (P_bar, B_hat, D, refined).
+fn sketched_diagonals(
+    ctx: &KernelContext<'_>,
+    bank: &Bank,
+    refine_below: f64,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, usize)> {
+    let n = ctx.n();
+    let k = bank.k;
+    let rk = k as f64;
+    let restricted = restricted_of(ctx);
+    let out: Vec<(f64, f64, f64, bool)> = (0..n)
+        .into_par_iter()
+        .map_init(
+            || (ctx.solver.workspace(), restricted.map(|r| r.workspace())),
+            |(ws, wr), m| -> Result<(f64, f64, f64, bool)> {
+                let (h, t) = (ctx.head[m] as usize * k, ctx.tail[m] as usize * k);
+                let (mut su, mut sv, mut suu, mut svv, mut suv, mut sb) =
+                    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                for q in 0..k {
+                    let pq = bank.zp[h + q] - bank.zp[t + q];
+                    let r = gaussian(bank.seed, 2 * bank.stream, q as u64, m as u64);
+                    let (u, v) = (pq * pq, (r - pq) * (r - pq));
+                    su += u;
+                    sv += v;
+                    suu += u * u;
+                    svv += v * v;
+                    suv += u * v;
+                    let bq = bank.zb[h + q] - bank.zb[t + q];
+                    sb += bq * bq;
+                }
+                let (ph, mh, bh) = (su / rk, sv / rk, sb / rk);
+                let mbar = mh / (ph + mh);
+                let pbar = 1.0 - mbar;
+                if mbar <= refine_below {
+                    let (pe, be, _) = ctx.diagonal(m, ws, wr.as_mut())?;
+                    return Ok((pe, be, be / (1.0 - pe), true));
+                }
+                let (mpp, mmm, mpm) = (suu / rk, svv / rk, suv / rk);
+                let bias = (mbar * mpp - pbar * mmm + (mbar - pbar) * mpm) / rk;
+                let var = (mbar * mbar * mpp + pbar * pbar * mmm - 2.0 * pbar * mbar * mpm) / rk;
+                let multiplier = 1.0 - var / (mbar * mbar) + bias / mbar;
+                Ok((pbar, bh, bh / mbar * multiplier, false))
+            },
+        )
+        .collect::<Result<_>>()?;
+    let refined = out.iter().filter(|x| x.3).count();
+    Ok((
+        out.iter().map(|x| x.0).collect(),
+        out.iter().map(|x| x.1).collect(),
+        out.iter().map(|x| x.2).collect(),
+        refined,
+    ))
 }
 
 /// Counter-based standard normal keyed by (seed, stream, probe, index).
@@ -1321,6 +1385,8 @@ struct Bank {
     k: usize,
     zp: Vec<f64>,
     zb: Vec<f64>,
+    seed: u64,
+    stream: u64,
 }
 
 impl Bank {
@@ -1370,28 +1436,50 @@ impl Bank {
                 zb[f * k + q] = b[f];
             }
         }
-        Ok(Self { k, zp, zb })
+        Ok(Self {
+            k,
+            zp,
+            zb,
+            seed,
+            stream,
+        })
     }
 
-    /// Embedded rows: (x_m' Z_P, x_m' Z_B) / sqrt(k).
-    fn embed(&self, ctx: &KernelContext<'_>, m: usize) -> (Vec<f64>, Vec<f64>) {
-        let (h, t) = (ctx.head[m] as usize, ctx.tail[m] as usize);
+    /// Unbiased (P_ml, B_ml) computed on the fly from the stored solves.
+    fn entry_ml(&self, ctx: &KernelContext<'_>, m: usize, l: usize) -> (f64, f64) {
         let k = self.k;
-        let s = (k as f64).sqrt().recip();
-        let ep = (0..k)
-            .map(|q| s * (self.zp[h * k + q] - self.zp[t * k + q]))
-            .collect();
-        let eb = (0..k)
-            .map(|q| s * (self.zb[h * k + q] - self.zb[t * k + q]))
-            .collect();
-        (ep, eb)
+        let (hm, tm) = (ctx.head[m] as usize * k, ctx.tail[m] as usize * k);
+        let (hl, tl) = (ctx.head[l] as usize * k, ctx.tail[l] as usize * k);
+        let (mut p, mut b) = (0.0, 0.0);
+        for q in 0..k {
+            p += (self.zp[hm + q] - self.zp[tm + q]) * (self.zp[hl + q] - self.zp[tl + q]);
+            b += (self.zb[hm + q] - self.zb[tm + q]) * (self.zb[hl + q] - self.zb[tl + q]);
+        }
+        (p / k as f64, b / k as f64)
     }
 
-    /// Unbiased (P_ml, B_ml) from embedded rows.
-    fn entry(e_m: &(Vec<f64>, Vec<f64>), e_l: &(Vec<f64>, Vec<f64>)) -> (f64, f64) {
-        let p = e_m.0.iter().zip(&e_l.0).map(|(a, b)| a * b).sum();
-        let b = e_m.1.iter().zip(&e_l.1).map(|(a, b)| a * b).sum();
-        (p, b)
+    /// The first and second halves of the probes as two banks.
+    fn halves(&self, j: usize) -> (Bank, Bank) {
+        let k = self.k;
+        let h = k / 2;
+        let take = |from: usize, len: usize| -> Bank {
+            let mut zp = vec![0.0; j * len];
+            let mut zb = vec![0.0; j * len];
+            for f in 0..j {
+                zp[f * len..(f + 1) * len]
+                    .copy_from_slice(&self.zp[f * k + from..f * k + from + len]);
+                zb[f * len..(f + 1) * len]
+                    .copy_from_slice(&self.zb[f * k + from..f * k + from + len]);
+            }
+            Bank {
+                k: len,
+                zp,
+                zb,
+                seed: self.seed,
+                stream: self.stream,
+            }
+        };
+        (take(0, h), take(h, h))
     }
 }
 
@@ -1421,38 +1509,27 @@ impl SplitPlan {
         timings.frame = t0.elapsed().as_secs_f64();
         let t1 = Instant::now();
         let bank0 = Bank::build(ctx, sketch.diagonal_probes, sketch.seed, 0)?;
-        let bank_a = Bank::build(ctx, sketch.entry_probes, sketch.seed, 1)?;
-        let bank_b = Bank::build(ctx, sketch.entry_probes, sketch.seed, 2)?;
+        let (bank_a, bank_b) = if sketch.entry_probes == 0 {
+            bank0.halves(ctx.solver.n_firms())
+        } else {
+            (
+                Bank::build(ctx, sketch.entry_probes, sketch.seed, 1)?,
+                Bank::build(ctx, sketch.entry_probes, sketch.seed, 2)?,
+            )
+        };
         timings.diagonal = t1.elapsed().as_secs_f64();
         let t2 = Instant::now();
-        let e0: Vec<(Vec<f64>, Vec<f64>)> = (0..n)
-            .into_par_iter()
-            .map(|m| bank0.embed(ctx, m))
-            .collect();
-        let p_diag: Vec<f64> = e0.iter().map(|e| Bank::entry(e, e).0).collect();
-        let b_diag: Vec<f64> = e0.iter().map(|e| Bank::entry(e, e).1).collect();
-        drop(e0);
+        let (p_diag, b_diag, d, refined) = sketched_diagonals(ctx, &bank0, sketch.refine_sd)?;
         let mut tmp = SplitResult::default();
         check_margin(
             p_diag.iter().map(|p| 1.0 - p),
             options.leverage_margin,
             &mut tmp,
         )?;
-        let d: Vec<f64> = b_diag
-            .iter()
-            .zip(&p_diag)
-            .map(|(b, p)| b / (1.0 - p))
-            .collect();
-        let ea: Vec<(Vec<f64>, Vec<f64>)> = (0..n)
-            .into_par_iter()
-            .map(|m| bank_a.embed(ctx, m))
-            .collect();
-        let eb: Vec<(Vec<f64>, Vec<f64>)> = (0..n)
-            .into_par_iter()
-            .map(|m| bank_b.embed(ctx, m))
-            .collect();
-        let c_of = |emb: &[(Vec<f64>, Vec<f64>)], m: usize, l: usize| -> f64 {
-            let (p, b) = Bank::entry(&emb[m], &emb[l]);
+        // Entries are computed on the fly from the stored solves (no n x k embeddings).
+        let (ea, eb) = (&bank_a, &bank_b);
+        let c_of = |bank: &Bank, m: usize, l: usize| -> f64 {
+            let (p, b) = bank.entry_ml(ctx, m, l);
             let mm = if m == l { 1.0 - p } else { -p };
             b - 0.5 * mm * (d[m] + d[l])
         };
@@ -1461,7 +1538,7 @@ impl SplitPlan {
             .map(|m| {
                 let mut cvals: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
                 for s in 0..2 {
-                    let emb = if s == 0 { &ea } else { &eb };
+                    let emb = if s == 0 { ea } else { eb };
                     let (edges, signs) = paths.path(s, m);
                     for (&e, &g) in edges.iter().zip(signs) {
                         cvals[s].push(c_of(emb, m, e as usize) * g as f64);
@@ -1477,14 +1554,14 @@ impl SplitPlan {
                         }
                     }
                 }
-                let c2 = c_of(&ea, m, m) * c_of(&eb, m, m);
+                let c2 = c_of(ea, m, m) * c_of(eb, m, m);
                 (cvals, hpart, c2)
             })
             .collect();
         let c_pair2: Vec<f64> = frame
             .pairs
             .par_iter()
-            .map(|&(i, l)| c_of(&ea, i as usize, l as usize) * c_of(&eb, i as usize, l as usize))
+            .map(|&(i, l)| c_of(ea, i as usize, l as usize) * c_of(eb, i as usize, l as usize))
             .collect();
         let mut h_pair = vec![0.0; frame.pairs.len()];
         for r in &per_row {
@@ -1539,7 +1616,7 @@ impl SplitPlan {
             third: Vec::new(),
             rerouted_pairs: 0,
             sign_branch_pairs,
-            solves: 2 * (sketch.diagonal_probes + 2 * sketch.entry_probes),
+            solves: 2 * (sketch.diagonal_probes + 2 * sketch.entry_probes) + refined,
             pcg_iterations: 0,
             timings,
         })
@@ -1553,32 +1630,22 @@ pub fn point_estimate_sketched(
     y: &[f64],
     probes: usize,
     seed: u64,
+    refine_sd: f64,
 ) -> Result<PointResult> {
     let start = Instant::now();
-    let n = ctx.n();
     let bank0 = Bank::build(ctx, probes, seed, 0)?;
-    let (p_diag, b_diag): (Vec<f64>, Vec<f64>) = (0..n)
-        .into_par_iter()
-        .map(|m| {
-            let e = bank0.embed(ctx, m);
-            Bank::entry(&e, &e)
-        })
-        .unzip();
+    let (p_diag, b_diag, d, refined) = sketched_diagonals(ctx, &bank0, refine_sd)?;
     let mut tmp = SplitResult::default();
     check_margin(p_diag.iter().map(|p| 1.0 - p), 1e-9, &mut tmp)?;
-    let d: Vec<f64> = b_diag
-        .iter()
-        .zip(&p_diag)
-        .map(|(b, p)| b / (1.0 - p))
-        .collect();
+    let _ = &b_diag;
     let mut ws = ctx.solver.workspace();
     let cy = ctx.apply_c(y, &d, &mut ws, None)?;
     let theta: Vec<f64> = y.iter().zip(&cy).map(|(a, b)| a * b).collect();
     Ok(PointResult {
         theta: compensated_sum(&theta),
         min_m: tmp.min_m,
-        solves: 2 * probes + 3,
-        pcg_iterations: 0,
+        solves: 2 * probes + 3 + refined,
+        pcg_iterations: refined,
         seconds: start.elapsed().as_secs_f64(),
     })
 }

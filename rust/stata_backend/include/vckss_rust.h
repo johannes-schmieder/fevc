@@ -22,6 +22,13 @@ int32_t vckss_rust_split_inference_v1(
     const uint64_t *r_row, const uint32_t *r_firm, const double *r_weight, uint64_t r_rows,
     uint32_t bulk, uint32_t draws, uint64_t seed, uint32_t threads, double alpha,
     double *out, uint64_t out_len, uint8_t *keep);
+int32_t vckss_rust_split_inference_v2(
+    uint32_t mode, uint64_t rows, const uint32_t *firm1, const uint32_t *firm2,
+    const double *dy, const uint8_t *group, uint64_t n_firms, uint64_t r_count,
+    const uint64_t *r_row, const uint32_t *r_firm, const double *r_weight, uint64_t r_rows,
+    uint32_t bulk, uint32_t draws, uint64_t seed, uint32_t threads, double alpha,
+    uint32_t rule, uint32_t projections, uint32_t entry_probes,
+    double *out, uint64_t out_len, uint8_t *keep);
 
 #define VCKSS_RUST_ABI_VERSION_V1 1u
 #define VCKSS_DELETION_MATCH 1u

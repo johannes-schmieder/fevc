@@ -636,6 +636,7 @@ fn sketched_plan_converges_to_exact_variance() {
                 diagonal_probes: 20_000,
                 entry_probes: 20_000,
                 seed: 11,
+                refine_sd: 0.0,
             },
         )
         .unwrap();

@@ -4399,9 +4399,10 @@ static const char *const vckss_split_names[VCKSS_SPLIT_OUTPUT_LEN] = {
     "precision", "two_path_rows", "pcg_iterations", "one_path_rows"
 };
 
-static int vckss_split_inference(int argc, char *argv[])
+static int vckss_split_inference(int argc, char *argv[], int version)
 {
-    uint32_t mode, bulk, draws, threads;
+    uint32_t mode, bulk, draws, threads, rule = 0, projections = 0, entry_probes = 0;
+    int base = version == 2 ? 11 : 8; /* index of the restriction matrix name */
     uint64_t seed, n_firms, rows = 0, r_rows = 0, r_count = 0, k;
     double alpha, value, out[VCKSS_SPLIT_OUTPUT_LEN];
     ST_int observation;
@@ -4412,13 +4413,16 @@ static int vckss_split_inference(int argc, char *argv[])
     int status = 0;
     char name[64];
 
-    if (argc < 8 || vckss_parse_u32(argv[1], &mode) != 0 || mode < 1 || mode > 4 ||
+    if (argc < base || vckss_parse_u32(argv[1], &mode) != 0 || mode < 1 || mode > 4 ||
         vckss_parse_u32(argv[2], &bulk) != 0 || vckss_parse_u32(argv[3], &draws) != 0 ||
         vckss_parse_u64(argv[4], &seed) != 0 || vckss_parse_u32(argv[5], &threads) != 0 ||
         vckss_parse_double(argv[6], &alpha) != 0 || vckss_parse_u64(argv[7], &n_firms) != 0 ||
-        (mode == 3 && (argc != 10 || vckss_parse_u64(argv[9], &r_rows) != 0)) ||
-        (mode != 3 && argc != 8))
-        return vckss_usage("invalid splitinferencev1 request");
+        (version == 2 && (vckss_parse_u32(argv[8], &rule) != 0 ||
+                          vckss_parse_u32(argv[9], &projections) != 0 ||
+                          vckss_parse_u32(argv[10], &entry_probes) != 0)) ||
+        (mode == 3 && (argc != base + 2 || vckss_parse_u64(argv[base + 1], &r_rows) != 0)) ||
+        (mode != 3 && argc != base))
+        return vckss_usage("invalid split-inference request");
     if (SF_nvars() != 6)
         return vckss_usage("splitinferencev1 expects touse f1 f2 dy group keep");
     for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
@@ -4457,7 +4461,7 @@ static int vckss_split_inference(int argc, char *argv[])
         ++k;
     }
     if (mode == 3) {
-        ST_int nr = SF_row(argv[8]), nc = SF_col(argv[8]), i;
+        ST_int nr = SF_row(argv[base]), nc = SF_col(argv[base]), i;
         if (nr < 1 || nc != 3) { status = vckss_usage("restriction matrix must have three columns"); goto cleanup; }
         r_count = (uint64_t)nr;
         r_row = (uint64_t *)vckss_calloc((size_t)r_count, sizeof(uint64_t));
@@ -4469,8 +4473,8 @@ static int vckss_split_inference(int argc, char *argv[])
         }
         for (i = 1; i <= nr; ++i) {
             double rr, rf, rw;
-            if (SF_mat_el(argv[8], i, 1, &rr) != 0 || SF_mat_el(argv[8], i, 2, &rf) != 0 ||
-                SF_mat_el(argv[8], i, 3, &rw) != 0 || rr < 1.0 || rr > (double)r_rows ||
+            if (SF_mat_el(argv[base], i, 1, &rr) != 0 || SF_mat_el(argv[base], i, 2, &rf) != 0 ||
+                SF_mat_el(argv[base], i, 3, &rw) != 0 || rr < 1.0 || rr > (double)r_rows ||
                 rf < 1.0 || rf > (double)n_firms) {
                 status = vckss_usage("invalid restriction triplet");
                 goto cleanup;
@@ -4480,9 +4484,10 @@ static int vckss_split_inference(int argc, char *argv[])
             r_weight[i - 1] = rw;
         }
     }
-    status = vckss_rust_split_inference_v1(mode, rows, firm1, firm2, dy, group, n_firms, r_count,
+    status = vckss_rust_split_inference_v2(mode, rows, firm1, firm2, dy, group, n_firms, r_count,
                                            r_row, r_firm, r_weight, r_rows, bulk, draws, seed,
-                                           threads, alpha, out, VCKSS_SPLIT_OUTPUT_LEN, keep);
+                                           threads, alpha, rule, projections, entry_probes,
+                                           out, VCKSS_SPLIT_OUTPUT_LEN, keep);
     if (status != 0) {
         status = vckss_rust_failure_with_message(status, vckss_rust_last_error());
         goto cleanup;
@@ -4599,10 +4604,13 @@ ST_retcode vckss_stata_call_impl(int argc, char *argv[])
         return rc==0 ? 0 : vckss_rust_failure(rc);
     }
     if (strcmp(argv[0], "splitinferencev1") == 0) {
-        return vckss_split_inference(argc, argv);
+        return vckss_split_inference(argc, argv, 1);
+    }
+    if (strcmp(argv[0], "splitinferencev2") == 0) {
+        return vckss_split_inference(argc, argv, 2);
     }
     if (strcmp(argv[0], "splitschemav1") == 0 && argc == 1) {
-        return vckss_save_u64("__fevc_split_schema", vckss_rust_split_schema_v1());
+        return vckss_save_u64("__fevc_split_schema", 2u);
     }
     if (strcmp(argv[0], "prepare") == 0) {
         return vckss_prepare(argc, argv);

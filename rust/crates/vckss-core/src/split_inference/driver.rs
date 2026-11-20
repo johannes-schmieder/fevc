@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use super::estimator::{BulkMode, PlanOptions, SplitPlan, SplitResult};
+use super::estimator::{BulkMode, PairRule, PlanOptions, SketchOptions, SplitPlan, SplitResult};
 use super::graph::{certify_paths, split_paths, MoverGraph, PathTelemetry};
 use super::inference::{component_interval, restriction_test, ComponentInterval, RestrictionTest};
 use super::kernel::{KernelContext, LaplacianSolver, RestrictionRank, Target};
@@ -28,6 +28,9 @@ pub struct DriverOptions {
     pub tolerance: f64,
     pub alpha: f64,
     pub component: bool,
+    pub rule: PairRule,
+    /// Random-projection leverages and entries (firm variance only); None uses exact solves.
+    pub sketch: Option<SketchOptions>,
 }
 
 impl Default for DriverOptions {
@@ -40,6 +43,8 @@ impl Default for DriverOptions {
             tolerance: 1e-10,
             alpha: 0.05,
             component: true,
+            rule: PairRule::Published,
+            sketch: None,
         }
     }
 }
@@ -300,7 +305,14 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
     let graph = MoverGraph::new(design.n_firms, design.tail.clone(), design.head.clone())?;
     let paths = split_paths(&graph)?;
     certify_paths(&graph, &paths)?;
-    let plan = SplitPlan::build(&ctx, &paths, PlanOptions::default())?;
+    let plan_options = PlanOptions {
+        rule: options.rule,
+        ..PlanOptions::default()
+    };
+    let plan = match options.sketch {
+        Some(sketch) => SplitPlan::build_sketched(&ctx, &paths, plan_options, sketch)?,
+        None => SplitPlan::build(&ctx, &paths, plan_options)?,
+    };
     let mut result = plan.evaluate(&ctx, &paths, &design.dy, options.bulk)?;
     result.solves += plan.solves;
     result.pcg_iterations += plan.pcg_iterations;
@@ -368,7 +380,16 @@ pub fn firm_variance_point(
         solver: &solver,
         target: &target,
     };
-    let p = super::estimator::point_estimate(&ctx, &design.dy, 1e-9)?;
+    let p = match options.sketch {
+        Some(s) => super::estimator::point_estimate_sketched(
+            &ctx,
+            &design.dy,
+            s.diagonal_probes,
+            s.seed,
+            s.refine_sd,
+        )?,
+        None => super::estimator::point_estimate(&ctx, &design.dy, 1e-9)?,
+    };
     let sample = SampleSummary {
         movers: design.tail.len(),
         stayers,
@@ -462,7 +483,14 @@ pub fn equal_schedules(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Tes
     let graph = MoverGraph::new(n_unres, tail.clone(), head.clone())?;
     let paths = split_paths(&graph)?;
     certify_paths(&graph, &paths)?;
-    let plan = SplitPlan::build(&ctx, &paths, PlanOptions::default())?;
+    let plan = SplitPlan::build(
+        &ctx,
+        &paths,
+        PlanOptions {
+            rule: options.rule,
+            ..PlanOptions::default()
+        },
+    )?;
     let trace: f64 = plan.b_diag.iter().sum::<f64>() * rank as f64;
     let trace_error = (trace - rank as f64).abs();
     let bulk = match options.bulk {
@@ -546,7 +574,14 @@ pub fn user_restrictions(
     };
     let paths = split_paths(&graph)?;
     certify_paths(&graph, &paths)?;
-    let plan = SplitPlan::build(&ctx, &paths, PlanOptions::default())?;
+    let plan = SplitPlan::build(
+        &ctx,
+        &paths,
+        PlanOptions {
+            rule: options.rule,
+            ..PlanOptions::default()
+        },
+    )?;
     let trace: f64 = plan.b_diag.iter().sum::<f64>() * rank.rank as f64;
     let bulk = match options.bulk {
         BulkMode::SignedStrata { draws, seed } => BulkMode::SignedStrata {
