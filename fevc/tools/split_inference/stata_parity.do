@@ -1,5 +1,5 @@
 * fevc_split end to end against the dense Python reference (development prototype).
-* Usage: do test_fevc_split_parity.do DATADIR PLUGINDIR REPODIR
+* Usage: do fevc/tools/split_inference/stata_parity.do DATADIR PLUGINDIR REPODIR
 *   DATADIR from: python fevc/tools/split_inference/stata_parity.py DATADIR
 *   PLUGINDIR holds fevc_split_dev.plugin built from rust/stata_backend on this branch.
 version 15.1
