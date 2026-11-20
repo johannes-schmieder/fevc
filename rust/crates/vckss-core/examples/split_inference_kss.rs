@@ -29,7 +29,7 @@ use rayon::prelude::*;
 use vckss_core::split_inference::driver::leave_one_out_set;
 use vckss_core::split_inference::{
     exact_ratios, split_paths, split_paths_fast, BulkMode, KernelContext, LaplacianSolver,
-    MoverGraph, PairRule, PlanOptions, SplitPaths, SplitPlan, SplitResult, Target,
+    MoverGraph, PairRule, PlanOptions, SketchOptions, SplitPaths, SplitPlan, SplitResult, Target,
 };
 
 type Workers = BTreeMap<i64, [Option<(i64, f64)>; 2]>;
@@ -361,6 +361,58 @@ fn main() {
         plans.iter().map(|p| format!("{:.2}", p.3)).collect::<Vec<_>>().join(",")
     );
 
+    if mode == "sketch" {
+        // Projection route on KSS's archived weights (and the fast paths), observed outcome:
+        // projected leave-out ratios and entry banks, signed-strata bulk; seeds 0..2.
+        let y = &obs.y;
+        for (label, paths) in [("kss", &kss_paths), ("fast", &fast)] {
+            let mut exact = plan(paths, PairRule::Published).0;
+            exact.own_term_correction = true;
+            let ref_v = exact.evaluate(&ctx, paths, y, BulkMode::Exact).unwrap();
+            for rule in [PairRule::Published, PairRule::Mixed] {
+                for (kd, b) in [(200_usize, 16_usize), (1000, 64), (4000, 256)] {
+                    for s in 0..3_u64 {
+                        let t0 = Instant::now();
+                        let sk = SketchOptions {
+                            diagonal_probes: kd,
+                            entry_probes: 0,
+                            seed: 77 + s,
+                            refine_sd: 0.0,
+                        };
+                        let mut p = SplitPlan::build_sketched(
+                            &ctx,
+                            paths,
+                            PlanOptions {
+                                rule,
+                                ..PlanOptions::default()
+                            },
+                            sk,
+                        )
+                        .unwrap();
+                        p.center = Some(center);
+                        p.missing_center = Some(0.0);
+                        let build = t0.elapsed().as_secs_f64();
+                        let r = p
+                            .evaluate(
+                                &ctx,
+                                paths,
+                                y,
+                                BulkMode::SignedStrata {
+                                    draws: b,
+                                    seed: 3000 + s,
+                                },
+                            )
+                            .unwrap();
+                        println!(
+                            "{{\"config\":\"sketch_{label}\",\"rule\":\"{rule:?}\",\"kd\":{kd},\"draws\":{b},\"seed\":{s},\"V\":{:.10e},\"V_exact_published\":{:.10e},\"bulk_mcse\":{:.3e},\"theta\":{:.12e},\"build_seconds\":{build:.2},\"total_seconds\":{:.2}}}",
+                            r.variance, ref_v.variance, r.bulk_mcse, r.theta, t0.elapsed().as_secs_f64()
+                        );
+                    }
+                }
+            }
+        }
+        return;
+    }
     if mode == "observed" {
         let y = &obs.y;
         // KSS stores C NT, C~ NT^2 and its variance pieces times NT^2 (NT person-years).
