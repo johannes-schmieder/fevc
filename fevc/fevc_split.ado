@@ -251,11 +251,18 @@ program define fevc_split__load, rclass
         capture findfile `file'
         if _rc continue
         capture program fevc__split_plugin, plugin using("`file'")
+        capture scalar drop __fevc_split_schema
         capture plugin call fevc__split_plugin, splitschemav1
-        if _rc == 0 & scalar(__fevc_split_schema) >= 3 {
-            return local plugin fevc__split_plugin
-            exit
+        if _rc == 0 {
+            capture confirm scalar __fevc_split_schema
+            if _rc == 0 {
+                if scalar(__fevc_split_schema) >= 3 {
+                    return local plugin fevc__split_plugin
+                    exit
+                }
+            }
         }
+        capture program drop fevc__split_plugin
     }
     display as error "fevc_split requires a native plugin with split-sample support (schema 3)"
     display as error "build one from this branch (rust/stata_backend) and place it on the adopath as fevc_split_dev.plugin"
