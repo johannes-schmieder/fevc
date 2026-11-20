@@ -1,0 +1,177 @@
+"""Reference mover graph, two edge-disjoint witness paths and differenced designs (NumPy only).
+
+In the first-differenced two-period AKM model a mover is an edge between the firms of the two
+periods, with x_i = e_{f2} - e_{f1}. The signed sum of wage changes along a path from f1 to f2
+is an unbiased prediction of psi_{f2} - psi_{f1}; two edge-disjoint paths avoiding mover i give
+the two split predictions of KSS (Section 5.2, design requirements). Paths are found by two
+breadth-first augmentations in the residual graph, so the second search may reroute the first
+path (greedy deletion can miss a second path that exists).
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class MoverGraph:
+    """Undirected multigraph over firms; edge i is mover i oriented from tail to head."""
+
+    tail: np.ndarray
+    head: np.ndarray
+    n_firms: int
+
+    def __post_init__(self) -> None:
+        self.adj: list[list[tuple[int, int, int]]] = [[] for _ in range(self.n_firms)]
+        for k, (a, b) in enumerate(zip(self.tail.tolist(), self.head.tolist())):
+            if a == b:
+                raise ValueError("a mover edge must join two different firms")
+            self.adj[a].append((b, k, 1))
+            self.adj[b].append((a, k, -1))
+
+    @property
+    def n_edges(self) -> int:
+        return len(self.tail)
+
+    def design(self) -> np.ndarray:
+        X = np.zeros((self.n_edges, self.n_firms))
+        X[np.arange(self.n_edges), self.head] = 1.0
+        X[np.arange(self.n_edges), self.tail] = -1.0
+        return X
+
+
+def _augment(g: MoverGraph, s: int, t: int, banned: int, flow: dict, rotate: int):
+    """One BFS augmentation in the residual graph; returns (found, scanned)."""
+    parent = {s: None}
+    queue = deque([s])
+    scanned = 0
+    while queue and t not in parent:
+        a = queue.popleft()
+        nbrs = g.adj[a]
+        d = len(nbrs)
+        off = rotate % d if d else 0
+        for j in range(d):
+            b, key, direction = nbrs[(j + off) % d]
+            scanned += 1
+            if key == banned or b in parent:
+                continue
+            f = flow.get(key, 0)
+            # Edge capacity one in either direction; existing flow can only be cancelled.
+            if f != 0 and f == direction:
+                continue
+            parent[b] = (a, key, direction)
+            if b == t:
+                break
+            queue.append(b)
+    if t not in parent:
+        return False, scanned
+    node = t
+    while node != s:
+        a, key, direction = parent[node]
+        flow[key] = flow.get(key, 0) + direction
+        node = a
+    return True, scanned
+
+
+def _decompose(g: MoverGraph, s: int, t: int, flow: dict) -> list[list[tuple[int, int]]]:
+    """Split a unit-capacity s-t flow into edge-disjoint simple paths of (edge, sign)."""
+    out_edges: dict[int, list[tuple[int, int, int]]] = {}
+    for key, f in flow.items():
+        if f == 0:
+            continue
+        a, b = (g.tail[key], g.head[key]) if f == 1 else (g.head[key], g.tail[key])
+        out_edges.setdefault(int(a), []).append((int(b), key, f))
+    paths = []
+    while out_edges.get(s):
+        path: list[tuple[int, int]] = []
+        nodes = [s]
+        node = s
+        while node != t:
+            b, key, f = out_edges[node].pop()
+            if b in nodes:  # drop a cycle: its signed sum is zero and it only adds noise
+                cut = nodes.index(b)
+                nodes = nodes[: cut + 1]
+                path = path[:cut]
+            else:
+                nodes.append(b)
+                path.append((key, f))
+            node = b
+        paths.append(path)
+    return paths
+
+
+def two_witnesses(g: MoverGraph, focal: int, rotate: int | None = None):
+    """Up to two edge-disjoint signed paths joining the endpoints of `focal`, avoiding it."""
+    s, t = int(g.tail[focal]), int(g.head[focal])
+    flow: dict[int, int] = {}
+    scanned = 0
+    found = 0
+    rot = focal if rotate is None else rotate
+    for _ in range(2):
+        ok, sc = _augment(g, s, t, focal, flow, rot)
+        scanned += sc
+        if not ok:
+            break
+        found += 1
+    return _decompose(g, s, t, flow) if found else [], scanned
+
+
+def split_support_from_graph(g: MoverGraph):
+    """Dense P1, P2 prediction weights and telemetry for every mover."""
+    n = g.n_edges
+    P1 = np.zeros((n, n))
+    P2 = np.zeros((n, n))
+    counts = np.zeros(n, dtype=int)
+    scans = np.zeros(n, dtype=int)
+    for i in range(n):
+        paths, scanned = two_witnesses(g, i)
+        scans[i] = scanned
+        counts[i] = len(paths)
+        paths.sort(key=len)
+        for P, path in zip((P1, P2), paths):
+            for key, sign in path:
+                P[i, key] = sign
+    return P1, P2, {"paths": counts, "scanned": scans}
+
+
+def random_mover_graph(rng: np.random.Generator, n_firms: int, n_movers: int,
+                       blocks: int = 1, bridges: int = 1, parallel_share: float = 0.2):
+    """Small random multigraph with optional bottleneck blocks and repeated firm pairs."""
+    block = np.arange(n_firms) % blocks
+    tails, heads = [], []
+    while len(tails) < n_movers:
+        if tails and rng.random() < parallel_share:
+            k = rng.integers(len(tails))
+            tails.append(tails[k])
+            heads.append(heads[k])
+            continue
+        b = rng.integers(blocks)
+        firms = np.flatnonzero(block == b)
+        a, c = rng.choice(firms, 2, replace=False)
+        tails.append(int(a))
+        heads.append(int(c))
+    for _ in range(bridges if blocks > 1 else 0):
+        b = rng.integers(blocks - 1)
+        a = rng.choice(np.flatnonzero(block == b))
+        c = rng.choice(np.flatnonzero(block == b + 1))
+        tails.append(int(a))
+        heads.append(int(c))
+    return MoverGraph(np.array(tails), np.array(heads), n_firms)
+
+
+def firm_variance_target(g: MoverGraph, stayer_years: np.ndarray | None = None) -> np.ndarray:
+    """Person-year-weighted firm variance A = (diag(n) - n n'/N) / N in firm coordinates.
+
+    Each mover contributes one person-year at each endpoint; stayer_years[f] adds stayer
+    person-years at firm f (two per two-period stayer).
+    """
+    nf = np.zeros(g.n_firms)
+    np.add.at(nf, g.tail, 1.0)
+    np.add.at(nf, g.head, 1.0)
+    if stayer_years is not None:
+        nf = nf + stayer_years
+    N = nf.sum()
+    return (np.diag(nf) - np.outer(nf, nf) / N) / N

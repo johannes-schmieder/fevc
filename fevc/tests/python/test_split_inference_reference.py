@@ -1,0 +1,244 @@
+"""Milestone 1 checks of the dense split-sample reference against independent oracles."""
+
+from __future__ import annotations
+
+import sys
+from itertools import product
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+
+from split_inference import graph_reference as G  # noqa: E402
+from split_inference import oracle as O  # noqa: E402
+from split_inference import reference as R  # noqa: E402
+
+
+def graph_fixtures(seed: int, count: int, n_firms: int = 5, n_movers: int = 11):
+    """Small leave-one-out connected mover graphs with their kernel and split supports."""
+    rng = np.random.default_rng(seed)
+    out = []
+    while len(out) < count:
+        g = G.random_mover_graph(rng, n_firms=n_firms, n_movers=n_movers, parallel_share=0.25)
+        P1, P2, tel = G.split_support_from_graph(g)
+        if (tel["paths"] == 0).any():
+            continue  # a bridge mover has no leave-one-out prediction: outside the design
+        X = g.design()
+        A = G.firm_variance_target(g, stayer_years=rng.integers(0, 4, g.n_firms) * 2.0)
+        try:
+            k = R.target_kernel(X, A)
+        except ValueError:
+            continue
+        sup = R.SplitSupport(P1, P2)
+        sup.validate(X)
+        mu = X @ rng.normal(size=g.n_firms)
+        v = rng.uniform(0.3, 2.0, size=g.n_edges)
+        p_low = rng.uniform(0.2, 0.8, size=g.n_edges)
+        out.append((g, X, k, sup, mu, v, p_low))
+    return out
+
+
+FIXTURES = graph_fixtures(20261119, 12)
+
+
+def test_fixtures_exercise_every_pair_case_and_missing_splits():
+    counts = np.zeros(7, dtype=int)
+    missing = 0
+    for _, _, _, sup, *_ in FIXTURES:
+        case = R.pair_cases(sup)
+        counts += np.bincount(case.ravel(), minlength=7)
+        missing += int(sup.missing.sum())
+    assert missing > 0
+    assert np.all(counts[1:] > 0), counts
+
+
+@pytest.mark.parametrize("index", range(len(FIXTURES)))
+def test_exact_expectation_and_variance_by_enumeration(index):
+    g, X, k, sup, mu, v, p_low = FIXTURES[index]
+    center = 0.3
+    est_mean, _ = O.enumerate_moments(
+        lambda y: R.variance_estimate(y, k.C, sup, center=center).estimate, mu, v, p_low)
+    analytic = R.expected_estimate(k.C, sup, mu, v, center)
+    assert est_mean == pytest.approx(analytic, rel=1e-10, abs=1e-12)
+    th_mean, th_var = O.enumerate_moments(lambda y: R.theta_hat(y, k.C), mu, v, p_low)
+    truth = R.true_variance(k.C, mu, v)
+    assert th_var == pytest.approx(truth, rel=1e-10)
+    # Point unbiasedness: E[y'Cy] = mu'B mu (the target) for hollow C.
+    assert th_mean == pytest.approx(float(mu @ k.B @ mu), rel=1e-10, abs=1e-12)
+    # The supplement's adjustment is conservative in expectation with a fixed center.
+    assert analytic >= truth - 1e-12
+
+
+def test_unbiased_when_every_pair_is_in_cases_one_to_three():
+    """Repeated-cell design with cyclic peers: no sign branch, so E[V] equals the truth."""
+    groups, size = 3, 4
+    n = groups * size
+    labels = np.arange(n) // size
+    X = np.eye(groups)[labels]
+    A = np.eye(groups) - np.ones((groups, groups)) / groups
+    k = R.target_kernel(X, A)
+    ids = np.arange(n)
+    j1 = labels * size + (ids % size + 1) % size
+    j2 = labels * size + (ids % size + 2) % size
+    sup = R.SplitSupport(np.eye(n)[j1], np.eye(n)[j2])
+    sup.validate(X)
+    case = R.pair_cases(sup)
+    assert case.max() <= 3
+    rng = np.random.default_rng(5)
+    mu = X @ np.array([-1.0, 0.5, 1.7])
+    v = 0.4 + 0.09 * ids
+    p_low = rng.uniform(0.25, 0.75, size=n)
+    mean, _ = O.enumerate_moments(
+        lambda y: R.variance_estimate(y, k.C, sup, center=0.0).estimate, mu, v, p_low)
+    assert mean == pytest.approx(R.true_variance(k.C, mu, v), rel=1e-10)
+
+
+@pytest.mark.parametrize("index", range(len(FIXTURES)))
+def test_vectorised_estimator_matches_scalar_set_implementation(index):
+    g, X, k, sup, mu, v, _ = FIXTURES[index]
+    rng = np.random.default_rng(index)
+    Ct = R.ctilde(k.C, sup)
+    for _ in range(3):
+        y = mu + rng.normal(size=len(mu)) * np.sqrt(v)
+        for center in (None, 0.7):
+            vec = R.variance_estimate(y, k.C, sup, center=center).estimate[0]
+            scal = O.variance_estimate_scalar(y, k.C, sup.P1, sup.P2, Ct, center=center)
+            assert vec == pytest.approx(scal, rel=1e-12, abs=1e-12)
+
+
+@pytest.mark.parametrize("index", range(len(FIXTURES)))
+def test_pair_sum_decomposition_is_exact(index):
+    g, X, k, sup, mu, v, _ = FIXTURES[index]
+    y = mu + np.random.default_rng(100 + index).normal(size=len(mu)) * np.sqrt(v)
+    d = R.pair_sum_decomposition(y, k.C, sup)
+    assert d["direct"] == pytest.approx(d["bulk"] + d["h_term"] + d["addback"],
+                                        rel=1e-12, abs=1e-12)
+
+
+def test_two_witnesses_match_exhaustive_cuts():
+    rng = np.random.default_rng(119)
+    calls = 0
+    for _ in range(60):
+        n_firms = 6
+        tails, heads = [], []
+        for _ in range(10):
+            a, b = rng.choice(n_firms, 2, replace=False)
+            tails.append(a)
+            heads.append(b)
+        g = G.MoverGraph(np.array(tails), np.array(heads), n_firms)
+        edges = list(zip(tails, heads))
+        for focal in range(len(edges)):
+            paths, _ = G.two_witnesses(g, focal)
+            assert len(paths) == min(2, O.min_cut_after_removal(edges, focal))
+            used = [key for p in paths for key, _ in p]
+            assert focal not in used and len(used) == len(set(used))
+            for p in paths:  # each path telescopes to the focal contrast
+                contrast = np.zeros(n_firms)
+                for key, sign in p:
+                    contrast[heads[key]] += sign
+                    contrast[tails[key]] -= sign
+                target = np.zeros(n_firms)
+                target[heads[focal]] += 1
+                target[tails[focal]] -= 1
+                assert np.array_equal(contrast, target)
+            calls += 1
+    assert calls == 600
+
+
+def test_residual_rerouting_finds_second_path_greedy_deletion_misses():
+    edges = [(0, 1), (1, 2), (2, 7), (1, 3), (3, 4), (4, 7), (0, 5), (5, 6), (6, 2), (0, 7)]
+    g = G.MoverGraph(np.array([a for a, _ in edges]), np.array([b for _, b in edges]), 8)
+    paths, _ = G.two_witnesses(g, len(edges) - 1)
+    assert len(paths) == 2
+
+
+def two_group_design(seed: int = 3):
+    """Two groups sharing firms 0-3; group 2 also uses firm 4. Equal schedules under H0."""
+    rng = np.random.default_rng(seed)
+    blocks = []
+    for firms, n_movers in ((range(4), 9), (range(5), 11)):
+        J = len(firms)
+        rows = []
+        for i in range(n_movers):
+            a, b = (i % J, (i + 1 + i // J) % J) if i < 2 * J else rng.choice(J, 2, replace=False)
+            if a == b:
+                b = (a + 1) % J
+            r = np.zeros(J)
+            r[b] += 1
+            r[a] -= 1
+            rows.append(r)
+        blocks.append(np.array(rows))
+    X = np.zeros((sum(b.shape[0] for b in blocks), 9))
+    X[: blocks[0].shape[0], :4] = blocks[0]
+    X[blocks[0].shape[0]:, 4:] = blocks[1]
+    # (psi1_f - psi1_0) - (psi2_f - psi2_0) = 0 for shared firms f = 1, 2, 3.
+    Rm = np.zeros((3, 9))
+    for f in range(1, 4):
+        Rm[f - 1, f], Rm[f - 1, 0] = 1, -1
+        Rm[f - 1, 4 + f], Rm[f - 1, 4] = -1, 1
+    return X, Rm
+
+
+def test_restriction_kernel_two_routes_and_null_algebra():
+    X, Rm = two_group_design()
+    k = R.restriction_kernel(X, Rm)
+    assert k.rank == 3
+    assert k.nested_max_diff < 1e-12
+    assert np.abs(k.Q @ k.Q - k.Q).max() < 1e-12
+    assert np.trace(k.Q) == pytest.approx(3.0)
+    assert np.all(np.diag(k.Q) <= np.diag(k.P) + 1e-12)
+    assert np.abs(np.diag(k.C)).max() == 0.0
+    rng = np.random.default_rng(8)
+    psi = rng.normal(size=4)
+    beta = np.concatenate([psi, psi + 0.0, [rng.normal()]]) + np.r_[np.zeros(4), 2.0 * np.ones(5)]
+    mu = X @ beta  # group 2 shifted by a constant: still in H0
+    assert np.abs(Rm @ beta).max() < 1e-12
+    assert np.abs(k.B @ mu).max() < 1e-12
+    assert np.abs(k.C @ mu).max() > 1e-6  # C mu = -M D mu / 2 survives under the null
+    y = mu + rng.normal(size=(50, len(mu)))
+    assert np.allclose(R.restriction_statistic(y, k), R.theta_hat(y, k.C), atol=1e-12)
+
+
+def test_restriction_kernel_rejects_nonestimable_rows():
+    X, Rm = two_group_design()
+    bad = np.zeros((1, 9))
+    bad[0, 1] = 1.0  # a single anchored firm effect is not identified in differences
+    with pytest.raises(ValueError):
+        R.restriction_kernel(X, bad)
+
+
+def test_restriction_invariant_to_row_scaling_order_and_redundancy():
+    X, Rm = two_group_design()
+    base = R.restriction_kernel(X, Rm)
+    alt = np.vstack([3.0 * Rm[2], -Rm[0], Rm[1], Rm[0] + Rm[1]])  # redundant fourth row
+    k = R.restriction_kernel(X, alt)
+    assert k.rank == base.rank
+    assert np.abs(k.C - base.C).max() < 1e-12
+
+
+def rademacher_columns(n: int) -> np.ndarray:
+    return np.array(list(product((-1.0, 1.0), repeat=n))).T
+
+
+def test_trace_estimators_are_exactly_unbiased_and_strata_dominate():
+    rng = np.random.default_rng(93817)
+    n = 8
+    Z = rademacher_columns(n)
+    for _ in range(5):
+        C = rng.normal(size=(n, n))
+        C = (C + C.T) / 2
+        np.fill_diagonal(C, 0.0)
+        a = rng.normal(size=n)
+        exact = R.bulk_exact(C, a)
+        two = R.bulk_two_application(C, a, Z)
+        assert two.mean() == pytest.approx(exact, rel=1e-12)
+        # Each stratum is enumerated separately (outer weights stay the signed a).
+        plus = R.bulk_signed_strata(C, a, Z, 0 * Z)
+        minus = R.bulk_signed_strata(C, a, 0 * Z, Z)
+        both = R.bulk_signed_strata(C, a, Z, Z[:, ::-1])
+        assert both.mean() == pytest.approx(exact, rel=1e-12)
+        assert plus.mean() + minus.mean() == pytest.approx(exact, rel=1e-12)
+        # One draw per stratum (two applications) against one two-application draw.
+        assert plus.var() + minus.var() <= two.var() * (1 + 1e-12)
