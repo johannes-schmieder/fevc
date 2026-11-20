@@ -7,6 +7,7 @@
 //! Development prototype: not reachable from the plugin ABI or the Stata command. The dense
 //! reference and its oracles live in `fevc/tools/split_inference/`.
 
+pub mod driver;
 pub mod estimator;
 pub mod graph;
 pub mod inference;

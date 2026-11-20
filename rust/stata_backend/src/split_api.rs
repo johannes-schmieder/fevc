@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: MIT
+
+//! Development ABI for split-sample inference on two-period differenced designs.
+//!
+//! One call runs the whole reference path (pruning, paths, plan, evaluation, reported
+//! inference) and returns a fixed-layout result vector. The layout is shared with the C shim's
+//! scalar names (`vckss_split_names` in cshim/stata_entry.c); append only.
+
+use std::slice;
+
+use vckss_core::error::BackendError;
+use vckss_core::split_inference::driver::{
+    equal_schedules, firm_variance, user_restrictions, with_threads, ComponentOutput,
+    DriverOptions, TestOutput, WorkerRows,
+};
+use vckss_core::split_inference::{BulkMode, SplitResult, Withheld};
+
+pub const SPLIT_OUTPUT_LEN: usize = 46;
+pub const SPLIT_SCHEMA_V1: u32 = 1;
+
+fn withheld_code(w: Option<Withheld>) -> f64 {
+    match w {
+        None => 0.0,
+        Some(Withheld::NonpositiveVariance) => 1.0,
+        Some(Withheld::NumericallyUnresolved) => 2.0,
+    }
+}
+
+fn common(out: &mut [f64], r: &SplitResult) {
+    out[1] = r.theta;
+    out[2] = r.variance;
+    out[8] = r.first;
+    out[9] = r.bulk;
+    out[10] = r.bulk_mcse;
+    out[11] = r.h_term;
+    out[12] = r.addback;
+    out[13] = r.addback_sign_branch;
+    out[14] = r.comparator;
+    out[15] = r.cancellation();
+    out[16] = r.min_m;
+    out[22] = r.exceptional_pairs as f64;
+    out[23] = r.missing_rows as f64;
+    out[27] = r.solves as f64;
+    for c in 1..=6 {
+        out[27 + c] = r.case_counts[c] as f64;
+    }
+    out[39] = r.timings.rows;
+    out[40] = r.timings.frame;
+    out[44] = r.pcg_iterations as f64;
+}
+
+fn fill_component(out: &mut [f64], c: &ComponentOutput, draws: u32) {
+    common(out, &c.result);
+    out[0] = withheld_code(c.interval.withheld);
+    out[3] = c.interval.se.unwrap_or(f64::NAN);
+    out[4] = c.interval.lower.unwrap_or(f64::NAN);
+    out[5] = c.interval.upper.unwrap_or(f64::NAN);
+    out[18] = c.sample.movers as f64;
+    out[19] = c.sample.stayers as f64;
+    out[20] = c.sample.firms as f64;
+    out[21] = c.sample.person_years;
+    fill_paths(out, &c.paths);
+    out[38] = c.seconds;
+    out[41] = draws as f64;
+    out[42] = c.interval.se_relative_mcse;
+}
+
+fn fill_test(out: &mut [f64], t: &TestOutput, draws: u32) {
+    common(out, &t.result);
+    out[0] = withheld_code(t.test.withheld);
+    out[3] = t.test.se.unwrap_or(f64::NAN);
+    out[6] = t.test.z.unwrap_or(f64::NAN);
+    out[7] = t.test.p_upper.unwrap_or(f64::NAN);
+    out[17] = t.trace_error;
+    out[18] = t.sample.movers as f64;
+    out[20] = t.sample.firms as f64;
+    out[24] = t.rank.rank as f64;
+    out[25] = t.rank.submitted_rows as f64;
+    out[26] = t.common_firms as f64;
+    fill_paths(out, &t.paths);
+    out[38] = t.seconds;
+    out[41] = draws as f64;
+    out[42] = t.test.leading_share;
+}
+
+fn fill_paths(out: &mut [f64], p: &vckss_core::split_inference::graph::PathTelemetry) {
+    out[34] = p.max_route_length as f64;
+    out[35] = p.mean_route_length;
+    out[36] = p.max_column_load as f64;
+    out[37] = p.sum_squared_load as f64;
+    out[43] = p.two_paths as f64;
+    out[45] = p.one_path as f64;
+}
+
+/// Run one split-sample request.
+///
+/// mode 1: firm variance with SE; mode 2: equal firm schedules across `group` (0/1);
+/// mode 3: user restrictions given as (row, firm, weight) triplets. bulk 0 is the exact
+/// full-row bulk, bulk 1 the signed-stratum estimator with `draws` draws per stratum.
+///
+/// # Safety
+/// Pointers must reference arrays of the stated lengths (`group` may be null unless mode 2;
+/// restriction arrays may be null unless mode 3); `out` holds `out_len` doubles and `keep`
+/// `rows` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn vckss_rust_split_inference_v1(
+    mode: u32,
+    rows: u64,
+    firm1: *const u32,
+    firm2: *const u32,
+    dy: *const f64,
+    group: *const u8,
+    n_firms: u64,
+    r_count: u64,
+    r_row: *const u64,
+    r_firm: *const u32,
+    r_weight: *const f64,
+    r_rows: u64,
+    bulk: u32,
+    draws: u32,
+    seed: u64,
+    threads: u32,
+    alpha: f64,
+    out: *mut f64,
+    out_len: u64,
+    keep: *mut u8,
+) -> i32 {
+    crate::ffi_status(|| {
+        let n = rows as usize;
+        if out.is_null()
+            || keep.is_null()
+            || firm1.is_null()
+            || firm2.is_null()
+            || dy.is_null()
+            || n == 0
+        {
+            return Err(BackendError::invalid("split_ffi", "null or empty input"));
+        }
+        if out_len as usize != SPLIT_OUTPUT_LEN {
+            return Err(BackendError::invalid(
+                "split_ffi",
+                "result layout length mismatch",
+            ));
+        }
+        // SAFETY: lengths are guaranteed by the caller contract above.
+        let (f1, f2, y, out, keep) = unsafe {
+            (
+                slice::from_raw_parts(firm1, n),
+                slice::from_raw_parts(firm2, n),
+                slice::from_raw_parts(dy, n),
+                slice::from_raw_parts_mut(out, SPLIT_OUTPUT_LEN),
+                slice::from_raw_parts_mut(keep, n),
+            )
+        };
+        let groups = if mode == 2 {
+            if group.is_null() {
+                return Err(BackendError::invalid("split_ffi", "group column required"));
+            }
+            // SAFETY: as above.
+            Some(unsafe { slice::from_raw_parts(group, n) })
+        } else {
+            None
+        };
+        let bulk_mode = match bulk {
+            0 => BulkMode::Exact,
+            1 if draws >= 2 => BulkMode::SignedStrata {
+                draws: draws as usize,
+                seed,
+            },
+            _ => {
+                return Err(BackendError::invalid(
+                    "split_ffi",
+                    "invalid bulk mode or draws",
+                ))
+            }
+        };
+        if !(alpha > 0.0 && alpha < 1.0) {
+            return Err(BackendError::invalid(
+                "split_ffi",
+                "alpha must lie in (0, 1)",
+            ));
+        }
+        let options = DriverOptions {
+            bulk: bulk_mode,
+            alpha,
+            ..DriverOptions::default()
+        };
+        let w = WorkerRows {
+            firm1: f1,
+            firm2: f2,
+            dy: y,
+            group: groups,
+            n_firms: n_firms as usize,
+        };
+        out.iter_mut().for_each(|v| *v = f64::NAN);
+        let mut trip: Vec<(usize, u32, f64)> = Vec::new();
+        if mode == 3 {
+            let m = r_count as usize;
+            if m == 0 || r_row.is_null() || r_firm.is_null() || r_weight.is_null() {
+                return Err(BackendError::invalid(
+                    "split_ffi",
+                    "restriction triplets required",
+                ));
+            }
+            // SAFETY: lengths are guaranteed by the caller contract above.
+            let (rr, rf, rw) = unsafe {
+                (
+                    slice::from_raw_parts(r_row, m),
+                    slice::from_raw_parts(r_firm, m),
+                    slice::from_raw_parts(r_weight, m),
+                )
+            };
+            trip = (0..m).map(|k| (rr[k] as usize, rf[k], rw[k])).collect();
+        }
+        let mask = with_threads(threads as usize, || -> Result<Vec<bool>, BackendError> {
+            match mode {
+                1 => {
+                    let c = firm_variance(&w, options)?;
+                    fill_component(out, &c, draws);
+                    Ok(c.keep)
+                }
+                2 => {
+                    let t = equal_schedules(&w, options)?;
+                    fill_test(out, &t, draws);
+                    Ok(t.keep)
+                }
+                3 => {
+                    let t = user_restrictions(&w, &trip, r_rows as usize, options)?;
+                    fill_test(out, &t, draws);
+                    Ok(t.keep)
+                }
+                _ => Err(BackendError::invalid("split_ffi", "unknown mode")),
+            }
+        })??;
+        for (k, m) in keep.iter_mut().zip(mask) {
+            *k = m as u8;
+        }
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn vckss_rust_split_schema_v1() -> u32 {
+    SPLIT_SCHEMA_V1
+}

@@ -1,0 +1,286 @@
+*! version 0.1.0-dev  fevc_split: KSS split-sample inference for two-period differenced designs
+* SPDX-License-Identifier: MIT
+*
+* Development prototype of the split-sample plan (KSS 2020, Section 5.2 and the supplement's
+* missing-split adjustment). It runs the first-differenced two-period reference path: the
+* person-year-weighted firm variance in the leave-one-out connected set with its split-sample
+* standard error, and optionally the KSS Remark 6 test of equal firm schedules across two
+* worker groups or of user restrictions on firm effects. It is separate from fevc: its point
+* estimand is the differenced leave-one-out estimator, not fevc's levels estimator.
+*
+* Requires a native plugin with the splitinferencev1 command (schema 1).
+
+program define fevc_split, rclass
+    version 15.1
+    syntax varname(numeric) [if] [in], Worker(varname) Firm(varname) Time(varname) ///
+        [GROUPs(varname numeric) RMATrix(name) DRAWs(integer 32) SEED(integer 20261119) ///
+         EXACTbulk THReads(integer 0) Level(cilevel) GENerate(name) NOCOMPonent]
+
+    local y `varlist'
+    if `draws' < 2 {
+        display as error "draws() must be at least 2"
+        exit 198
+    }
+    if "`generate'" != "" confirm new variable `generate'
+    if `threads' <= 0 local threads = c(processors)
+    local bulk = cond("`exactbulk'" != "", 0, 1)
+    local alpha = 1 - `level' / 100
+
+    fevc_split__load
+    local plugin `r(plugin)'
+
+    marksample touse
+    markout `touse' `worker' `firm' `time'
+    if "`groups'" != "" markout `touse' `groups'
+
+    tempfile retained
+    tempvar fid
+    preserve
+    quietly {
+        keep if `touse'
+        keep `y' `worker' `firm' `time' `groups'
+        levelsof `time', local(periods)
+        if `: word count `periods'' != 2 {
+            noisily display as error "time() must take exactly two values in the sample"
+            exit 459
+        }
+        local t1 : word 1 of `periods'
+        local t2 : word 2 of `periods'
+        bysort `worker' `time': gen byte __dup = _N > 1
+        count if __dup
+        if r(N) {
+            noisily display as error "workers must have one observation per period"
+            exit 459
+        }
+        drop __dup
+        bysort `worker': keep if _N == 2
+        egen long `fid' = group(`firm')
+        summarize `fid', meanonly
+        local nfirms = r(max)
+        if "`rmatrix'" != "" {
+            capture confirm matrix `rmatrix'
+            if _rc {
+                noisily display as error "rmatrix(): matrix `rmatrix' not found"
+                exit 111
+            }
+            if colsof(`rmatrix') != 3 {
+                noisily display as error "rmatrix() needs three columns: restriction id, firm id, weight"
+                exit 503
+            }
+            capture confirm numeric variable `firm'
+            if _rc {
+                noisily display as error "rmatrix() requires a numeric firm() variable"
+                exit 109
+            }
+            tempname rm
+            mata: fevc_split_map("`rmatrix'", "`rm'", "`firm'", "`fid'")
+            local rrows = `__fevc_split_rrows'
+        }
+        if "`groups'" != "" {
+            bysort `worker' (`groups'): gen byte __g = `groups'[1] != `groups'[_N]
+            count if __g
+            if r(N) {
+                noisily display as error "groups() must be constant within worker"
+                exit 459
+            }
+            drop __g
+            levelsof `groups', local(glev)
+            if `: word count `glev'' != 2 {
+                noisily display as error "groups() must take exactly two values"
+                exit 459
+            }
+            local g0 : word 1 of `glev'
+            gen byte __grp = `groups' != `g0'
+        }
+        else gen byte __grp = 0
+        sort `worker' `time'
+        by `worker': gen long __f1 = `fid'[1]
+        by `worker': gen long __f2 = `fid'[2]
+        by `worker': gen double __dy = `y'[2] - `y'[1]
+        by `worker': keep if _n == 1
+        keep `worker' __f1 __f2 __dy __grp
+        gen byte __touse = 1
+        gen byte __keep = 0
+    }
+    local nworkers = _N
+
+    if "`nocomponent'" == "" {
+        fevc_split__call `plugin' 1 `bulk' `draws' `seed' `threads' `alpha' `nfirms'
+        quietly replace __keep = __keep_new
+        drop __keep_new
+        tempname comp
+        fevc_split__collect `comp'
+        local cnames : colnames `comp'
+        foreach n of local cnames {
+            local c_`n' = `comp'[1, colnumb(`comp', "`n'")]
+        }
+    }
+    if "`groups'" != "" {
+        fevc_split__call `plugin' 2 `bulk' `draws' `seed' `threads' `alpha' `nfirms'
+        drop __keep_new
+        tempname gtest
+        fevc_split__collect `gtest'
+    }
+    if "`rmatrix'" != "" {
+        fevc_split__call `plugin' 3 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rm' `rrows'
+        drop __keep_new
+        tempname utest
+        fevc_split__collect `utest'
+    }
+    if "`generate'" != "" {
+        keep `worker' __keep
+        rename __keep `generate'
+        quietly save `retained'
+    }
+    restore
+    if "`generate'" != "" {
+        quietly merge m:1 `worker' using `retained', nogenerate keep(master match)
+        quietly replace `generate' = 0 if missing(`generate')
+    }
+
+    display as text _n "Split-sample inference (KSS 2020), two-period differenced design"
+    display as text "Bulk term: " cond(`bulk' == 0, "exact", "signed-stratum trace, `draws' draws per stratum")
+    if "`nocomponent'" == "" {
+        display as text _n "Person-year-weighted variance of firm effects, leave-one-out connected set"
+        display as text "  movers " as result %12.0fc `c_movers' as text "   stayers " as result %12.0fc `c_stayers' ///
+            as text "   firms " as result %10.0fc `c_firms'
+        display as text "  estimate " as result %12.6g `c_theta' _c
+        if `c_withheld' == 0 {
+            display as text "   SE " as result %10.6g `c_se' as text "   `level'% CI [" ///
+                as result %10.6g `c_lower' as text ", " as result %10.6g `c_upper' as text "]"
+        }
+        else display as text "   SE withheld (" cond(`c_withheld' == 1, "nonpositive variance estimate", "numerically unresolved") ")"
+        display as text "  movers with one split prediction: " as result %6.2f 100 * `c_one_path_rows' / `c_movers' as text "%" ///
+            as text "   exceptional pairs: " as result %12.0fc `c_exc_pairs'
+        return scalar theta = `c_theta'
+        return scalar se = `c_se'
+        return scalar lb = `c_lower'
+        return scalar ub = `c_upper'
+        return scalar V_split = `c_variance'
+        return scalar withheld = `c_withheld'
+        return scalar N_movers = `c_movers'
+        return scalar N_stayers = `c_stayers'
+        return scalar N_firms = `c_firms'
+        return scalar N_one_split = `c_one_path_rows'
+        return scalar exc_pairs = `c_exc_pairs'
+        return scalar comparator = `c_comparator'
+        return scalar bulk_mcse = `c_bulk_mcse'
+        return scalar seconds = `c_seconds'
+        return matrix ledger = `comp'
+    }
+    foreach which in gtest utest {
+        if "``which''" == "" continue
+        local label = cond("`which'" == "gtest", "Equal firm schedules across groups(`groups')", "User restrictions rmatrix(`rmatrix')")
+        tempname m
+        matrix `m' = ``which''
+        local stat = `m'[1, colnumb(`m', "theta")]
+        local se = `m'[1, colnumb(`m', "se")]
+        local z = `m'[1, colnumb(`m', "z")]
+        local p = `m'[1, colnumb(`m', "p_upper")]
+        local rank = `m'[1, colnumb(`m', "rank")]
+        local wh = `m'[1, colnumb(`m', "withheld")]
+        display as text _n "`label' (KSS Remark 6, upper tail)"
+        display as text "  rank " as result %8.0f `rank' as text "   statistic " as result %12.6g `stat' _c
+        if `wh' == 0 display as text "   SE " as result %10.6g `se' as text "   z " as result %8.3f `z' as text "   p " as result %8.4f `p'
+        else display as text "   p-value withheld (" cond(`wh' == 1, "nonpositive variance estimate", "numerically unresolved") ")"
+        local pre = cond("`which'" == "gtest", "group", "r")
+        return scalar `pre'_stat = `stat'
+        return scalar `pre'_se = `se'
+        return scalar `pre'_z = `z'
+        return scalar `pre'_p = `p'
+        return scalar `pre'_rank = `rank'
+        return scalar `pre'_withheld = `wh'
+        return matrix `pre'_ledger = `m'
+    }
+    return scalar N_workers = `nworkers'
+    return local bulk = cond(`bulk' == 0, "exact", "signed_strata")
+    return scalar draws = `draws'
+end
+
+program define fevc_split__load, rclass
+    local candidates fevc_split_dev.plugin
+    if c(os) == "MacOSX" {
+        local candidates `candidates' fevc_rust_macos_arm64.plugin fevc_rust_macos_x86_64.plugin
+    }
+    else if c(os) == "Unix" local candidates `candidates' fevc_rust_linux_x64.plugin
+    else local candidates `candidates' fevc_rust_windows_x64.plugin
+    foreach file of local candidates {
+        capture findfile `file'
+        if _rc continue
+        capture program fevc__split_plugin, plugin using("`file'")
+        capture plugin call fevc__split_plugin, splitschemav1
+        if _rc == 0 & scalar(__fevc_split_schema) == 1 {
+            return local plugin fevc__split_plugin
+            exit
+        }
+    }
+    display as error "fevc_split requires a native plugin with split-sample support (schema 1)"
+    display as error "build one from this branch (rust/stata_backend) and place it on the adopath as fevc_split_dev.plugin"
+    exit 199
+end
+
+program define fevc_split__call
+    args plugin mode bulk draws seed threads alpha nfirms rm rrows
+    quietly gen byte __keep_new = 0
+    if `mode' == 3 {
+        plugin call `plugin' __touse __f1 __f2 __dy __grp __keep_new, ///
+            splitinferencev1 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rm' `rrows'
+    }
+    else {
+        plugin call `plugin' __touse __f1 __f2 __dy __grp __keep_new, ///
+            splitinferencev1 `mode' `bulk' `draws' `seed' `threads' `alpha' `nfirms'
+    }
+end
+
+program define fevc_split__collect
+    args out
+    local names withheld theta variance se lower upper z p_upper first bulk bulk_mcse h_term addback ///
+        addback_sign comparator cancellation min_m trace_error movers stayers firms person_years ///
+        exc_pairs missing_rows rank submitted_rows common_firms solves case1 case2 case3 case4 case5 ///
+        case6 max_route mean_route max_load sum_sq_load seconds seconds_rows seconds_frame draws ///
+        precision two_path_rows pcg_iterations one_path_rows
+    local k : word count `names'
+    matrix `out' = J(1, `k', .)
+    local j = 0
+    foreach n of local names {
+        local ++j
+        matrix `out'[1, `j'] = scalar(__fevc_split_`n')
+        scalar drop __fevc_split_`n'
+    }
+    matrix colnames `out' = `names'
+end
+
+* Map a user matrix (restriction id, firm value, weight) to internal firm indices.
+mata:
+void fevc_split_map(string scalar user, string scalar out, string scalar firmvar,
+                    string scalar fidvar)
+{
+    real matrix U, R
+    real colvector F, I, ids
+    real scalar k, j
+    transmorphic A, B
+
+    U = st_matrix(user)
+    F = st_data(., firmvar)
+    I = st_data(., fidvar)
+    A = asarray_create("real")
+    for (k = 1; k <= rows(F); k++) asarray(A, F[k], I[k])
+    ids = uniqrows(U[., 1])
+    B = asarray_create("real")
+    for (j = 1; j <= rows(ids); j++) asarray(B, ids[j], j)
+    R = J(rows(U), 3, .)
+    for (k = 1; k <= rows(U); k++) {
+        if (!asarray_contains(A, U[k, 2])) {
+            errprintf("rmatrix() references firm id %g, which is not in the estimation sample\n", U[k, 2])
+            exit(459)
+        }
+        if (missing(U[k, 3])) {
+            errprintf("rmatrix() has a missing weight\n")
+            exit(459)
+        }
+        R[k, .] = (asarray(B, U[k, 1]), asarray(A, U[k, 2]), U[k, 3])
+    }
+    st_matrix(out, R)
+    st_local("__fevc_split_rrows", strofreal(rows(ids)))
+}
+end

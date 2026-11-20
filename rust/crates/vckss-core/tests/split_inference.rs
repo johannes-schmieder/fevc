@@ -384,3 +384,29 @@ fn restriction_test_withholds_nonpositive_and_unresolved_variances() {
     assert_eq!(t.withheld, Some(Withheld::NumericallyUnresolved));
     assert!(t.p_upper.is_none());
 }
+
+#[test]
+fn native_paths_reproduce_reference_paths_on_fixtures() {
+    let mut identical = 0;
+    let mut total = 0;
+    for name in fixture_names("") {
+        let f = read(&name);
+        let graph = MoverGraph::new(f.firms, f.tail.clone(), f.head.clone()).unwrap();
+        let paths = split_paths(&graph).unwrap();
+        for (i, row) in f.rows.iter().enumerate() {
+            total += 1;
+            let mut same = true;
+            for s in 0..2 {
+                let (e, g) = paths.path(s, i);
+                let mut native: Vec<(u32, i8)> = e.iter().copied().zip(g.iter().copied()).collect();
+                let mut want = row[s].clone();
+                native.sort();
+                want.sort();
+                same &= native == want;
+            }
+            identical += same as usize;
+        }
+    }
+    println!("identical rows {identical} of {total}");
+    assert_eq!(identical, total);
+}

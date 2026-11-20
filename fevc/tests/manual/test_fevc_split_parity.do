@@ -1,0 +1,32 @@
+* fevc_split end to end against the dense Python reference (development prototype).
+* Usage: do test_fevc_split_parity.do DATADIR PLUGINDIR REPODIR
+*   DATADIR from: python fevc/tools/split_inference/stata_parity.py DATADIR
+*   PLUGINDIR holds fevc_split_dev.plugin built from rust/stata_backend on this branch.
+version 15.1
+args datadir plugindir repodir
+adopath ++ "`repodir'/fevc"
+adopath ++ "`plugindir'"
+clear
+import delimited using "`datadir'/panel.csv", clear asdouble
+do "`datadir'/expected.do"
+
+* Exact bulk: every term matches the dense reference.
+fevc_split wage, worker(worker) firm(firm) time(year) groups(group) rmatrix(userR) ///
+    exactbulk threads(4) generate(insample)
+assert reldif(r(theta), exp_theta) < 1e-8
+assert reldif(r(V_split), exp_V) < 1e-7
+assert r(N_movers) == exp_movers & r(N_firms) == exp_firms & r(N_one_split) == exp_one_split
+assert reldif(r(group_stat), exp_g_stat) < 1e-8
+assert reldif(r(group_se)^2, exp_g_V) < 1e-7 | (r(group_withheld) == 1 & exp_g_V <= 0)
+assert r(group_rank) == exp_g_rank
+assert reldif(r(r_stat), exp_r_stat) < 1e-8
+assert reldif(r(r_se)^2, exp_r_V) < 1e-7 | (r(r_withheld) == 1 & exp_r_V <= 0)
+assert r(r_rank) == exp_r_rank
+quietly count if insample
+assert r(N) > 0
+
+* Randomized bulk: identical point estimate, variance within its numerical error.
+fevc_split wage, worker(worker) firm(firm) time(year) draws(2000) threads(4)
+assert reldif(r(theta), exp_theta) < 1e-8
+assert abs(r(V_split) - exp_V) <= 8 * 2 * r(bulk_mcse) + 1e-10
+display as result "fevc_split parity: PASS"

@@ -18,6 +18,7 @@ pub mod progress_api;
 pub mod session;
 #[path = "../../crates/vckss-plugin/src/session_retained.rs"]
 pub mod session_retained;
+pub mod split_api;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CString};

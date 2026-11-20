@@ -4388,6 +4388,128 @@ static int vckss_snapshot(void)
 
 #include "stata_progress.h"
 
+/* Development split-sample inference: one call, fixed result layout (see split_api.rs). */
+static const char *const vckss_split_names[VCKSS_SPLIT_OUTPUT_LEN] = {
+    "withheld", "theta", "variance", "se", "lower", "upper", "z", "p_upper",
+    "first", "bulk", "bulk_mcse", "h_term", "addback", "addback_sign", "comparator",
+    "cancellation", "min_m", "trace_error", "movers", "stayers", "firms", "person_years",
+    "exc_pairs", "missing_rows", "rank", "submitted_rows", "common_firms", "solves",
+    "case1", "case2", "case3", "case4", "case5", "case6", "max_route", "mean_route",
+    "max_load", "sum_sq_load", "seconds", "seconds_rows", "seconds_frame", "draws",
+    "precision", "two_path_rows", "pcg_iterations", "one_path_rows"
+};
+
+static int vckss_split_inference(int argc, char *argv[])
+{
+    uint32_t mode, bulk, draws, threads;
+    uint64_t seed, n_firms, rows = 0, r_rows = 0, r_count = 0, k;
+    double alpha, value, out[VCKSS_SPLIT_OUTPUT_LEN];
+    ST_int observation;
+    uint32_t *firm1 = NULL, *firm2 = NULL, *r_firm = NULL;
+    uint64_t *r_row = NULL;
+    double *dy = NULL, *r_weight = NULL;
+    uint8_t *group = NULL, *keep = NULL;
+    int status = 0;
+    char name[64];
+
+    if (argc < 8 || vckss_parse_u32(argv[1], &mode) != 0 || mode < 1 || mode > 3 ||
+        vckss_parse_u32(argv[2], &bulk) != 0 || vckss_parse_u32(argv[3], &draws) != 0 ||
+        vckss_parse_u64(argv[4], &seed) != 0 || vckss_parse_u32(argv[5], &threads) != 0 ||
+        vckss_parse_double(argv[6], &alpha) != 0 || vckss_parse_u64(argv[7], &n_firms) != 0 ||
+        (mode == 3 && (argc != 10 || vckss_parse_u64(argv[9], &r_rows) != 0)) ||
+        (mode != 3 && argc != 8))
+        return vckss_usage("invalid splitinferencev1 request");
+    if (SF_nvars() != 6)
+        return vckss_usage("splitinferencev1 expects touse f1 f2 dy group keep");
+    for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
+        if (!SF_ifobs(observation)) continue;
+        if (SF_vdata(1, observation, &value) != 0) return vckss_usage("could not read touse");
+        if (value != 0.0) ++rows;
+    }
+    if (rows == 0) return vckss_usage("no observations");
+    firm1 = (uint32_t *)vckss_calloc((size_t)rows, sizeof(uint32_t));
+    firm2 = (uint32_t *)vckss_calloc((size_t)rows, sizeof(uint32_t));
+    dy = (double *)vckss_calloc((size_t)rows, sizeof(double));
+    group = (uint8_t *)vckss_calloc((size_t)rows, sizeof(uint8_t));
+    keep = (uint8_t *)vckss_calloc((size_t)rows, sizeof(uint8_t));
+    if (firm1 == NULL || firm2 == NULL || dy == NULL || group == NULL || keep == NULL) {
+        status = vckss_usage("could not allocate split-inference buffers");
+        goto cleanup;
+    }
+    k = 0;
+    for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
+        double touse, a, b, c, g;
+        if (!SF_ifobs(observation)) continue;
+        if (SF_vdata(1, observation, &touse) != 0) { status = vckss_usage("could not read touse"); goto cleanup; }
+        if (touse == 0.0) continue;
+        if (SF_vdata(2, observation, &a) != 0 || SF_vdata(3, observation, &b) != 0 ||
+            SF_vdata(4, observation, &c) != 0 || SF_vdata(5, observation, &g) != 0 ||
+            SF_is_missing(a) || SF_is_missing(b) || SF_is_missing(c) || SF_is_missing(g) ||
+            a < 1.0 || b < 1.0 || a > (double)n_firms || b > (double)n_firms ||
+            a != (double)(uint32_t)a || b != (double)(uint32_t)b || (g != 0.0 && g != 1.0)) {
+            status = vckss_usage("invalid firm index, outcome or group in split-inference data");
+            goto cleanup;
+        }
+        firm1[k] = (uint32_t)a - 1u;
+        firm2[k] = (uint32_t)b - 1u;
+        dy[k] = c;
+        group[k] = (uint8_t)g;
+        ++k;
+    }
+    if (mode == 3) {
+        ST_int nr = SF_row(argv[8]), nc = SF_col(argv[8]), i;
+        if (nr < 1 || nc != 3) { status = vckss_usage("restriction matrix must have three columns"); goto cleanup; }
+        r_count = (uint64_t)nr;
+        r_row = (uint64_t *)vckss_calloc((size_t)r_count, sizeof(uint64_t));
+        r_firm = (uint32_t *)vckss_calloc((size_t)r_count, sizeof(uint32_t));
+        r_weight = (double *)vckss_calloc((size_t)r_count, sizeof(double));
+        if (r_row == NULL || r_firm == NULL || r_weight == NULL) {
+            status = vckss_usage("could not allocate restriction buffers");
+            goto cleanup;
+        }
+        for (i = 1; i <= nr; ++i) {
+            double rr, rf, rw;
+            if (SF_mat_el(argv[8], i, 1, &rr) != 0 || SF_mat_el(argv[8], i, 2, &rf) != 0 ||
+                SF_mat_el(argv[8], i, 3, &rw) != 0 || rr < 1.0 || rr > (double)r_rows ||
+                rf < 1.0 || rf > (double)n_firms) {
+                status = vckss_usage("invalid restriction triplet");
+                goto cleanup;
+            }
+            r_row[i - 1] = (uint64_t)rr - 1u;
+            r_firm[i - 1] = (uint32_t)rf - 1u;
+            r_weight[i - 1] = rw;
+        }
+    }
+    status = vckss_rust_split_inference_v1(mode, rows, firm1, firm2, dy, group, n_firms, r_count,
+                                           r_row, r_firm, r_weight, r_rows, bulk, draws, seed,
+                                           threads, alpha, out, VCKSS_SPLIT_OUTPUT_LEN, keep);
+    if (status != 0) {
+        status = vckss_rust_failure_with_message(status, vckss_rust_last_error());
+        goto cleanup;
+    }
+    k = 0;
+    for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
+        double touse;
+        if (!SF_ifobs(observation)) continue;
+        if (SF_vdata(1, observation, &touse) != 0) { status = vckss_usage("could not reread touse"); goto cleanup; }
+        if (touse == 0.0) continue;
+        if (SF_vstore(6, observation, (ST_double)keep[k]) != 0) { status = vckss_usage("could not store keep"); goto cleanup; }
+        ++k;
+    }
+    for (k = 0; k < VCKSS_SPLIT_OUTPUT_LEN; ++k) {
+        (void)snprintf(name, sizeof(name), "__fevc_split_%s", vckss_split_names[k]);
+        /* Names are at most 32 characters: the 13-character prefix plus names of at most 19. */
+        if (SF_scal_save(name, out[k] == out[k] ? out[k] : SV_missval) != 0) {
+            status = vckss_usage("could not save a split-inference scalar");
+            goto cleanup;
+        }
+    }
+cleanup:
+    free(firm1); free(firm2); free(dy); free(group); free(keep);
+    free(r_row); free(r_firm); free(r_weight);
+    return status;
+}
+
 ST_retcode vckss_stata_call_impl(int argc, char *argv[])
 {
     uint64_t generation;
@@ -4475,6 +4597,12 @@ ST_retcode vckss_stata_call_impl(int argc, char *argv[])
             return vckss_usage("invalid centering request");
         int rc=vckss_rust_engine_centering_v1(centering_generation,mode);
         return rc==0 ? 0 : vckss_rust_failure(rc);
+    }
+    if (strcmp(argv[0], "splitinferencev1") == 0) {
+        return vckss_split_inference(argc, argv);
+    }
+    if (strcmp(argv[0], "splitschemav1") == 0 && argc == 1) {
+        return vckss_save_u64("__fevc_split_schema", vckss_rust_split_schema_v1());
     }
     if (strcmp(argv[0], "prepare") == 0) {
         return vckss_prepare(argc, argv);

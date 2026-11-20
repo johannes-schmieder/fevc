@@ -77,28 +77,32 @@ def _augment(g: MoverGraph, s: int, t: int, banned: int, flow: dict, rotate: int
 
 
 def _decompose(g: MoverGraph, s: int, t: int, flow: dict) -> list[list[tuple[int, int]]]:
-    """Split a unit-capacity s-t flow into edge-disjoint simple paths of (edge, sign)."""
-    out_edges: dict[int, list[tuple[int, int, int]]] = {}
-    for key, f in flow.items():
-        if f == 0:
-            continue
-        a, b = (g.tail[key], g.head[key]) if f == 1 else (g.head[key], g.tail[key])
-        out_edges.setdefault(int(a), []).append((int(b), key, f))
+    """Split a unit-capacity s-t flow into edge-disjoint simple paths of (edge, sign).
+
+    Deterministic rule shared with the native code: at each node take the unused outgoing
+    flow edge with the smallest edge index; a revisited node closes a cycle, which is dropped.
+    """
+    out = sorted((int(g.tail[k] if f == 1 else g.head[k]), int(k), f)
+                 for k, f in flow.items() if f != 0)
+    used = [False] * len(out)
     paths = []
-    while out_edges.get(s):
+    while any(o[0] == s and not used[j] for j, o in enumerate(out)):
         path: list[tuple[int, int]] = []
         nodes = [s]
         node = s
         while node != t:
-            b, key, f = out_edges[node].pop()
-            if b in nodes:  # drop a cycle: its signed sum is zero and it only adds noise
-                cut = nodes.index(b)
+            j = next(j for j, o in enumerate(out) if o[0] == node and not used[j])
+            used[j] = True
+            _, key, f = out[j]
+            nxt = int(g.head[key] if f == 1 else g.tail[key])
+            if nxt in nodes:  # drop a cycle: its signed sum is zero and it only adds noise
+                cut = nodes.index(nxt)
                 nodes = nodes[: cut + 1]
                 path = path[:cut]
             else:
-                nodes.append(b)
+                nodes.append(nxt)
                 path.append((key, f))
-            node = b
+            node = nxt
         paths.append(path)
     return paths
 
