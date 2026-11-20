@@ -316,6 +316,64 @@ fn main() {
         sketch_runs(&a, nf, &tail, &head, &mass, &y);
         return;
     }
+    if a.route == "driver_reference" {
+        // Exact-leverage reference on the design exactly as the Stata driver sees it: worker
+        // order, firm relabeling by first appearance, fast paths and the requested rule.
+        let (keep, map, nfr) =
+            vckss_core::split_inference::driver::leave_one_out_set(nf, &tail, &head);
+        assert!(keep.iter().all(|&k| k));
+        let t2: Vec<u32> = tail.iter().map(|&f| map[f as usize]).collect();
+        let h2: Vec<u32> = head.iter().map(|&f| map[f as usize]).collect();
+        let mut m2 = vec![0.0; nfr];
+        for f in 0..nf {
+            if map[f] != u32::MAX {
+                m2[map[f] as usize] = mass[f];
+            }
+        }
+        let solver = LaplacianSolver::new(nfr, &t2, &h2, 1e-10).unwrap();
+        let target = Target::firm_variance(m2).unwrap();
+        let ctx = KernelContext {
+            tail: &t2,
+            head: &h2,
+            solver: &solver,
+            target: &target,
+        };
+        let graph = MoverGraph::new(nfr, t2.clone(), h2.clone()).unwrap();
+        let paths = split_paths_fast(&graph).unwrap();
+        certify_paths(&graph, &paths).unwrap();
+        let rule = if a.rule == "mixed" {
+            PairRule::Mixed
+        } else {
+            PairRule::Published
+        };
+        let start = Instant::now();
+        let plan = SplitPlan::build(
+            &ctx,
+            &paths,
+            PlanOptions {
+                rule,
+                ..PlanOptions::default()
+            },
+        )
+        .unwrap();
+        let r = plan
+            .evaluate(
+                &ctx,
+                &paths,
+                &y,
+                BulkMode::SignedStrata {
+                    draws: 512,
+                    seed: 99,
+                },
+            )
+            .unwrap();
+        println!(
+            "{{\"route\":\"driver_reference\",\"rule\":\"{}\",\"movers\":{},\"firms\":{nfr},\"seconds\":{:.2},\"theta\":{:.12},\"variance\":{:.10e},\"se\":{:.10e},\"bulk_mcse\":{:.3e},\"one_path\":{},\"exceptional_pairs\":{}}}",
+            a.rule, t2.len(), start.elapsed().as_secs_f64(), r.theta, r.variance, r.variance.sqrt(), r.bulk_mcse,
+            paths.telemetry.one_path, r.exceptional_pairs
+        );
+        return;
+    }
     for rep in 0..a.reps {
         let order = if rep % 2 == 0 { [0, 1] } else { [1, 0] };
         for which in order {

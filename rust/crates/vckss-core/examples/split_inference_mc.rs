@@ -12,8 +12,8 @@
 
 use vckss_core::split_inference::driver::leave_one_out_set;
 use vckss_core::split_inference::{
-    certify_paths, split_paths, BulkMode, KernelContext, LaplacianSolver, MoverGraph, PlanOptions,
-    SplitPlan, Target,
+    certify_paths, split_paths, BulkMode, KernelContext, LaplacianSolver, MoverGraph, PairRule,
+    PlanOptions, SplitPlan, Target,
 };
 
 struct Rng(u64);
@@ -201,6 +201,7 @@ fn main() {
     let mut movers_n = 1500;
     let mut firms_n = 500;
     let mut reroute = false;
+    let mut rule = PairRule::Published;
     for pair in argv.chunks(2) {
         match pair[0].as_str() {
             "--reps" => reps = pair[1].parse().unwrap(),
@@ -208,6 +209,13 @@ fn main() {
             "--movers" => movers_n = pair[1].parse().unwrap(),
             "--firms" => firms_n = pair[1].parse().unwrap(),
             "--reroute" => reroute = pair[1] == "1",
+            "--rule" => {
+                rule = if pair[1] == "mixed" {
+                    PairRule::Mixed
+                } else {
+                    PairRule::Published
+                }
+            }
             o => panic!("unknown option {o}"),
         }
     }
@@ -263,6 +271,7 @@ fn main() {
         PlanOptions {
             dense: true,
             reroute,
+            rule,
             ..PlanOptions::default()
         },
     )
@@ -347,6 +356,7 @@ fn main() {
         PlanOptions {
             dense: true,
             reroute,
+            rule,
             ..PlanOptions::default()
         },
     )

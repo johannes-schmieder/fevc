@@ -240,3 +240,45 @@ def third_predictions(g: MoverGraph, sup, case: np.ndarray) -> dict:
                 out[(i, l)] = (row, w)
                 break
     return out
+
+
+def dyad_split_support(g: MoverGraph):
+    """Repeated-dyad witnesses (cyclic peers +1/+2 for q >= 3; peer plus a bypass avoiding the
+    whole dyad for q = 2 unless the dyad is a bridge of the simple graph); search otherwise."""
+    n = g.n_edges
+    key = [(min(a, b), max(a, b)) for a, b in zip(g.tail.tolist(), g.head.tolist())]
+    groups: dict = {}
+    for e in range(n):
+        groups.setdefault(key[e], []).append(e)
+    simple = list(groups)
+    simple_graph = MoverGraph(np.array([a for a, _ in simple]), np.array([b for _, b in simple]),
+                              g.n_firms)
+    def is_bridge(k):
+        a, b = simple[k]
+        banned_graph_paths = reroute(simple_graph, k, set())
+        return banned_graph_paths is None
+    P1 = np.zeros((n, n))
+    P2 = np.zeros((n, n))
+    for (a, b), members in groups.items():
+        q = len(members)
+        for p, f in enumerate(members):
+            sign = lambda e: 1.0 if g.tail[e] == g.tail[f] else -1.0
+            if q >= 3:
+                for P, off in ((P1, 1), (P2, 2)):
+                    e = members[(p + off) % q]
+                    P[f, e] = sign(e)
+            elif q == 2:
+                other = members[1 - p]
+                P1[f, other] = sign(other)
+                if not is_bridge(simple.index((a, b))):
+                    route = reroute(g, members[0], {members[1]})
+                    flip = 1.0 if g.tail[members[0]] == g.tail[f] else -1.0
+                    for e, s in route:
+                        P2[f, e] = s * flip
+            else:
+                paths, _ = two_witnesses(g, f)
+                paths.sort(key=len)
+                for P, path in zip((P1, P2), paths):
+                    for e, s in path:
+                        P[f, e] = s
+    return P1, P2

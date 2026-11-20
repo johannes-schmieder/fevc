@@ -371,3 +371,81 @@ def test_mixed_rule_frame_is_inclusion_pairs_for_fully_split_rows():
         case = R.pair_cases(sup, "mixed")
         ff_exceptional = FF & ~((case == 2) & ~sup.S1.T)
         assert not np.any(ff_exceptional & ~inc)
+
+
+def dyad_fixtures(seed: int, count: int):
+    rng = np.random.default_rng(seed)
+    out = []
+    while len(out) < count:
+        base = G.random_mover_graph(rng, n_firms=5, n_movers=6, parallel_share=0.0)
+        tails, heads = [], []
+        for a, b in zip(base.tail.tolist(), base.head.tolist()):
+            for _ in range(int(rng.integers(1, 4))):  # multiplicity 1-3, random orientation
+                if rng.random() < 0.5:
+                    tails.append(a)
+                    heads.append(b)
+                else:
+                    tails.append(b)
+                    heads.append(a)
+        if len(tails) > 13:
+            continue
+        g = G.MoverGraph(np.array(tails), np.array(heads), 5)
+        _, _, tel = G.split_support_from_graph(g)
+        if (tel["paths"] == 0).any():
+            continue
+        P1, P2 = G.dyad_split_support(g)
+        X = g.design()
+        sup = R.SplitSupport(P1, P2)
+        sup.validate(X)
+        assert np.array_equal((~sup.missing).astype(int) + 1, tel["paths"])
+        A = G.firm_variance_target(g)
+        try:
+            k = R.target_kernel(X, A)
+        except ValueError:
+            continue
+        mu = X @ rng.normal(size=5)
+        v = rng.uniform(0.3, 2.0, size=g.n_edges)
+        p_low = rng.uniform(0.2, 0.8, size=g.n_edges)
+        out.append((g, X, k, sup, mu, v, p_low))
+    return out
+
+
+DYAD_FIXTURES = dyad_fixtures(20261124, 6)
+
+
+@pytest.mark.parametrize("index", range(len(DYAD_FIXTURES)))
+def test_dyad_paths_mixed_rule_exact_expectation(index):
+    """Repeated-dyad witnesses keep the mixed rule's exact moments under skewed noise."""
+    g, X, k, sup, mu, v, p_low = DYAD_FIXTURES[index]
+    mean, _ = O.enumerate_moments(
+        lambda y: R.variance_estimate(y, k.C, sup, center=0.3, rule="mixed").estimate, mu, v, p_low)
+    assert mean == pytest.approx(R.expected_estimate(k.C, sup, mu, v, 0.3, rule="mixed"),
+                                 rel=1e-10, abs=1e-12)
+    # Same-dyad entries of the exact hollow kernel: C_ij = +-D_i for distinct parallel workers.
+    key = [tuple(sorted(e)) for e in zip(g.tail.tolist(), g.head.tolist())]
+    for i in range(g.n_edges):
+        for j in range(g.n_edges):
+            if i != j and key[i] == key[j]:
+                s = 1.0 if g.tail[i] == g.tail[j] else -1.0
+                assert k.C[i, j] == pytest.approx(s * k.D[i], rel=1e-9, abs=1e-12)
+
+
+def test_same_dyad_entry_gap_equals_diagonal_error_under_projected_D():
+    """With exact P, B and a projected ratio D_hat (equal within a dyad), the same-dyad entry of
+    C = B - (D_hat M + M D_hat)/2 is +-(D_hat + C_ii), so reusing +-D_hat misses |B_ii - M_ii D_hat|."""
+    rng = np.random.default_rng(7)
+    g, X, k, *_ = DYAD_FIXTURES[0]
+    key = [tuple(sorted(e)) for e in zip(g.tail.tolist(), g.head.tolist())]
+    noise = {kk: 1 + 0.1 * rng.normal() for kk in set(key)}
+    Dh = k.D * np.array([noise[kk] for kk in key])
+    C = k.B - 0.5 * (Dh[:, None] * k.M + k.M * Dh[None, :])
+    checked = 0
+    for i in range(g.n_edges):
+        for j in range(g.n_edges):
+            if i != j and key[i] == key[j]:
+                s = 1.0 if g.tail[i] == g.tail[j] else -1.0
+                gap = abs(C[i, j] - s * Dh[i])
+                assert gap == pytest.approx(abs(k.B[i, i] - k.M[i, i] * Dh[i]), rel=1e-9, abs=1e-14)
+                assert C[i, j] == pytest.approx(s * (Dh[i] + C[i, i]), rel=1e-9, abs=1e-14)
+                checked += 1
+    assert checked > 0
