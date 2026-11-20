@@ -19,6 +19,7 @@ struct Fixture {
     restricted: Option<(usize, usize, Vec<u32>)>,
     rmatrix: Option<(usize, usize, Vec<(usize, usize, f64)>)>,
     rows: Vec<[Vec<(u32, i8)>; 2]>,
+    wrows: Vec<[Vec<(u32, f64)>; 2]>,
     expect: HashMap<String, f64>,
     pdiag: Vec<f64>,
     bdiag: Vec<f64>,
@@ -45,6 +46,7 @@ fn read(name: &str) -> Fixture {
         restricted: None,
         rmatrix: None,
         rows: vec![],
+        wrows: vec![],
         expect: HashMap::new(),
         pdiag: vec![],
         bdiag: vec![],
@@ -52,7 +54,7 @@ fn read(name: &str) -> Fixture {
         mu: vec![],
         v: vec![],
     };
-    let mut pending: Vec<Vec<(u32, i8)>> = Vec::new();
+    let mut pending: Vec<Vec<(u32, f64)>> = Vec::new();
     for line in text.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let (tag, rest) = (parts[0], &parts[1..]);
@@ -78,7 +80,7 @@ fn read(name: &str) -> Fixture {
                 rest[2].parse().unwrap(),
             )),
             "p1" | "p2" => {
-                let path: Vec<(u32, i8)> = if rest == ["-"] {
+                let path: Vec<(u32, f64)> = if rest == ["-"] {
                     vec![]
                 } else {
                     rest.iter()
@@ -92,7 +94,13 @@ fn read(name: &str) -> Fixture {
                 if tag == "p2" {
                     let p2 = pending.pop().unwrap();
                     let p1 = pending.pop().unwrap();
-                    f.rows.push([p1, p2]);
+                    let sign = |p: &Vec<(u32, f64)>| -> Vec<(u32, i8)> {
+                        p.iter()
+                            .map(|&(e, w)| (e, if w > 0.0 { 1 } else { -1 }))
+                            .collect()
+                    };
+                    f.rows.push([sign(&p1), sign(&p2)]);
+                    f.wrows.push([p1, p2]);
                 }
             }
             "expect" => {
@@ -123,7 +131,8 @@ fn fixture_names(prefix: &str) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| n.starts_with(prefix))
+        // Weighted (averaged) fixtures are not single-path supports; only their own tests read them.
+        .filter(|n| n.starts_with(prefix) && (prefix == "wmulti_" || !n.starts_with("wmulti_")))
         .collect();
     names.sort();
     assert!(!names.is_empty());
@@ -967,4 +976,140 @@ fn oracle_true_variance_matches_dense_reference() {
             1e-8,
         );
     }
+}
+
+#[test]
+fn weighted_predictions_match_dense_reference_term_by_term() {
+    use vckss_core::split_inference::{PairRule, PlanOptions, SplitPlan};
+    for name in fixture_names("wmulti_") {
+        let f = read(&name);
+        let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
+        let target = build_target(&f, &solver);
+        let graph = MoverGraph::new(f.firms, f.tail.clone(), f.head.clone()).unwrap();
+        let paths = SplitPaths::from_weighted_rows(f.wrows.clone(), f.tail.len()).unwrap();
+        certify_paths(&graph, &paths).unwrap();
+        assert!(
+            paths.weights[0].iter().any(|w| w.abs() < 1.0),
+            "{name} not averaged"
+        );
+        let ctx = KernelContext {
+            tail: &f.tail,
+            head: &f.head,
+            solver: &solver,
+            target: &target,
+        };
+        for (rule, suffix) in [(PairRule::Published, ""), (PairRule::Mixed, "_mixed")] {
+            for dense in [false, true] {
+                let plan = SplitPlan::build(
+                    &ctx,
+                    &paths,
+                    PlanOptions {
+                        dense,
+                        rule,
+                        ..PlanOptions::default()
+                    },
+                )
+                .unwrap();
+                let r = plan.evaluate(&ctx, &paths, &f.y, BulkMode::Exact).unwrap();
+                close(&format!("{name} theta"), r.theta, f.expect["theta"], 1e-8);
+                for label in ["variance", "bulk", "h_term", "addback"] {
+                    let got = match label {
+                        "variance" => r.variance,
+                        "bulk" => r.bulk,
+                        "h_term" => r.h_term,
+                        _ => r.addback,
+                    };
+                    let want = f.expect[&format!("{label}{suffix}")];
+                    close(
+                        &format!("{name}{suffix} dense={dense} {label}"),
+                        got,
+                        want,
+                        1e-7,
+                    );
+                }
+                if suffix.is_empty() {
+                    close(&format!("{name} first"), r.first, f.expect["first"], 1e-7);
+                }
+                if dense {
+                    let e = plan
+                        .expectation(&paths, &f.mu, &f.v, f.expect["center"])
+                        .unwrap();
+                    let key = if suffix.is_empty() {
+                        "expected_estimate"
+                    } else {
+                        "expected_mixed"
+                    };
+                    close(
+                        &format!("{name}{suffix} expectation"),
+                        e.expected,
+                        f.expect[key],
+                        1e-8,
+                    );
+                    close(
+                        &format!("{name} truth"),
+                        e.truth,
+                        f.expect["true_variance"],
+                        1e-8,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn multi_path_predictions_certify_and_reduce_to_fast_search() {
+    use vckss_core::split_inference::{split_paths_fast, split_paths_multi};
+    let mut state = 0x3417_u64;
+    let mut next = |m: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % m
+    };
+    let mut averaged = 0;
+    for _ in 0..100 {
+        let firms = 6;
+        let (mut tail, mut head) = (Vec::new(), Vec::new());
+        for _ in 0..(10 + next(14)) {
+            let a = next(firms) as u32;
+            let b = (a + 1 + next(firms - 1) as u32) % firms as u32;
+            tail.push(a);
+            head.push(b);
+        }
+        let graph = MoverGraph::new(firms as usize, tail.clone(), head.clone()).unwrap();
+        let fast = split_paths_fast(&graph).unwrap();
+        // Two paths: identical supports and unit weights.
+        let two = split_paths_multi(&graph, 2).unwrap();
+        for i in 0..tail.len() {
+            assert_eq!(two.status[i], fast.status[i]);
+            for s in 0..2 {
+                let mut a: Vec<(u32, i8)> = {
+                    let (e, g) = two.path(s, i);
+                    e.iter().copied().zip(g.iter().copied()).collect()
+                };
+                let mut b: Vec<(u32, i8)> = {
+                    let (e, g) = fast.path(s, i);
+                    e.iter().copied().zip(g.iter().copied()).collect()
+                };
+                a.sort();
+                b.sort();
+                assert_eq!(a, b, "row {i} slot {s}");
+                assert!(two.weights_of(s, i).iter().all(|w| w.abs() == 1.0));
+            }
+        }
+        for k in [3, 5, 8] {
+            let multi = split_paths_multi(&graph, k).unwrap();
+            certify_paths(&graph, &multi).unwrap();
+            for i in 0..tail.len() {
+                // Same witness classification as the two-path search.
+                assert_eq!(multi.status[i], fast.status[i]);
+                for s in 0..2 {
+                    let w = multi.weights_of(s, i);
+                    averaged += w.iter().any(|x| x.abs() < 1.0) as usize;
+                }
+            }
+        }
+    }
+    assert!(averaged > 100, "{averaged}");
 }

@@ -449,3 +449,28 @@ def test_same_dyad_entry_gap_equals_diagonal_error_under_projected_D():
                 assert C[i, j] == pytest.approx(s * (Dh[i] + C[i, i]), rel=1e-9, abs=1e-14)
                 checked += 1
     assert checked > 0
+
+
+def test_averaged_multi_path_supports_are_valid_and_unbiased():
+    """Averaged predictions keep P_s X = X, zero own weight and disjoint supports, and the
+    split estimate keeps E[V-hat] >= V with the exact expectation matching simulation."""
+    from split_inference import graph_reference as G
+    from split_inference import reference as R
+
+    rng = np.random.default_rng(41)
+    g = G.random_mover_graph(rng, n_firms=6, n_movers=24, parallel_share=0.3)
+    P1, P2 = G.split_support_multi(g, 5)
+    X = g.design()
+    sup = R.SplitSupport(P1, P2)
+    sup.validate(X)
+    assert (np.abs(P1[P1 != 0]) < 1).any()
+    A = G.firm_variance_target(g)
+    k = R.target_kernel(X, A)
+    mu = X @ rng.normal(size=g.n_firms)
+    v = rng.uniform(0.3, 1.5, size=g.n_edges)
+    truth = R.true_variance(k.C, mu, v)
+    expected = R.expected_estimate(k.C, sup, mu, v, float(mu.mean()))
+    assert expected >= truth - 1e-12
+    draws = mu + rng.normal(size=(40000, g.n_edges)) * np.sqrt(v)
+    est = R.variance_estimate(draws, k.C, sup, center=float(mu.mean())).estimate
+    assert abs(est.mean() - expected) < 4 * est.std() / np.sqrt(len(est))

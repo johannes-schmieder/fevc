@@ -123,6 +123,39 @@ def two_witnesses(g: MoverGraph, focal: int, rotate: int | None = None):
     return _decompose(g, s, t, flow) if found else [], scanned
 
 
+def multi_witnesses(g: MoverGraph, focal: int, k: int):
+    """Up to k edge-disjoint signed paths joining the endpoints of `focal`, avoiding it."""
+    s, t = int(g.tail[focal]), int(g.head[focal])
+    flow: dict[int, int] = {}
+    found = 0
+    for _ in range(k):
+        ok, _ = _augment(g, s, t, focal, flow, focal)
+        if not ok:
+            break
+        found += 1
+    return _decompose(g, s, t, flow) if found else []
+
+
+def split_support_multi(g: MoverGraph, k: int):
+    """Averaged predictions: up to k disjoint paths dealt into two groups in snake order by
+    length (A B B A ...), each group averaged with weights proportional to 1/length."""
+    n = g.n_edges
+    P1, P2 = np.zeros((n, n)), np.zeros((n, n))
+    for i in range(n):
+        paths = sorted(multi_witnesses(g, i, k), key=len)
+        groups = ([], [])
+        for j, path in enumerate(paths):
+            groups[0 if j % 4 in (0, 3) else 1].append(path)
+        for P, group in zip((P1, P2), groups):
+            if not group:
+                continue
+            inv = sum(1.0 / len(path) for path in group)
+            for path in group:
+                for key, sign in path:
+                    P[i, key] = sign * (1.0 / len(path)) / inv
+    return P1, P2
+
+
 def split_support_from_graph(g: MoverGraph):
     """Dense P1, P2 prediction weights and telemetry for every mover."""
     n = g.n_edges

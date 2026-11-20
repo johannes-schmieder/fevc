@@ -21,7 +21,8 @@ from split_inference import reference as R  # noqa: E402
 
 
 def paths_from_dense(P: np.ndarray, i: int) -> list[str]:
-    return [f"{k}:{int(P[i, k])}" for k in np.flatnonzero(P[i])]
+    return [f"{k}:{int(P[i, k])}" if abs(P[i, k]) == 1.0 else f"{k}:{float(P[i, k])!r}"
+            for k in np.flatnonzero(P[i])]
 
 
 def write_fixture(path: Path, g, mass, y, sup, k, extra: dict | None = None,
@@ -205,12 +206,42 @@ def lowrank_fixtures(outdir: Path, count: int, seed: int) -> None:
         made += 1
 
 
+def weighted_fixtures(outdir: Path, count: int, seed: int) -> None:
+    """Averaged multi-path predictions (non-unit weights) on dense multigraphs."""
+    rng = np.random.default_rng(seed)
+    made = 0
+    while made < count:
+        n_firms = int(rng.integers(5, 7))
+        g = G.random_mover_graph(rng, n_firms=n_firms, n_movers=int(rng.integers(20, 28)),
+                                 parallel_share=0.3)
+        P1, P2 = G.split_support_multi(g, 5)
+        if not (P2 != 0).any(axis=1).all():
+            continue
+        if not (np.abs(P1[P1 != 0]) < 1).any():
+            continue
+        X = g.design()
+        stayers = rng.integers(0, 5, g.n_firms) * 2.0
+        A = G.firm_variance_target(g, stayer_years=stayers)
+        try:
+            k = R.target_kernel(X, A)
+        except ValueError:
+            continue
+        sup = R.SplitSupport(P1, P2)
+        sup.validate(X)
+        mass = np.bincount(g.tail, minlength=n_firms) + np.bincount(g.head, minlength=n_firms)
+        mass = mass + stayers
+        y = X @ rng.normal(size=n_firms) + rng.normal(size=g.n_edges) * rng.uniform(0.5, 1.5)
+        write_fixture(outdir / f"wmulti_{made:02d}.txt", g, mass, y, sup, k)
+        made += 1
+
+
 def main() -> None:
     outdir = Path(sys.argv[1])
     outdir.mkdir(parents=True, exist_ok=True)
     firm_variance_fixtures(outdir, 6, 20261119)
     equality_fixtures(outdir, 4, 20261120)
     lowrank_fixtures(outdir, 3, 20261121)
+    weighted_fixtures(outdir, 3, 20261122)
 
 
 if __name__ == "__main__":
