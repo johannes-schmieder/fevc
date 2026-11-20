@@ -25,7 +25,7 @@ def paths_from_dense(P: np.ndarray, i: int) -> list[str]:
 
 
 def write_fixture(path: Path, g, mass, y, sup, k, extra: dict | None = None,
-                  restricted_map=None, restricted_firms=None, rank=None) -> None:
+                  restricted_map=None, restricted_firms=None, rank=None, rmatrix=None) -> None:
     d = R.pair_sum_decomposition(y, k.C, sup)
     vr = R.variance_estimate(y, k.C, sup)
     lines = [f"firms {g.n_firms}", f"edges {g.n_edges}",
@@ -36,6 +36,10 @@ def write_fixture(path: Path, g, mass, y, sup, k, extra: dict | None = None,
     if restricted_map is not None:
         lines.append(f"restricted {restricted_firms} {rank}")
         lines.append("map " + " ".join(map(str, restricted_map)))
+    if rmatrix is not None:
+        lines.append(f"rrows {rmatrix.shape[0]} {rank}")
+        for r, f in zip(*np.nonzero(rmatrix)):
+            lines.append(f"rtrip {r} {f} {float(rmatrix[r, f])!r}")
     for i in range(g.n_edges):
         lines.append("p1 " + (" ".join(paths_from_dense(sup.P1, i)) or "-"))
         lines.append("p2 " + (" ".join(paths_from_dense(sup.P2, i)) or "-"))
@@ -147,11 +151,45 @@ def equality_fixtures(outdir: Path, count: int, seed: int) -> None:
         made += 1
 
 
+def lowrank_fixtures(outdir: Path, count: int, seed: int) -> None:
+    """General user restrictions: random zero-sum contrasts plus a redundant row."""
+    rng = np.random.default_rng(seed)
+    made = 0
+    while made < count:
+        n_firms = int(rng.integers(6, 9))
+        g = G.random_mover_graph(rng, n_firms=n_firms, n_movers=int(rng.integers(14, 22)),
+                                 parallel_share=0.25)
+        P1, P2, tel = G.split_support_from_graph(g)
+        if (tel["paths"] == 0).any():
+            continue
+        X = g.design()
+        rows = []
+        for _ in range(3):
+            r = np.zeros(n_firms)
+            idx = rng.choice(n_firms, 3, replace=False)
+            r[idx] = np.round(rng.normal(size=3), 3)
+            r[idx[0]] -= r.sum()
+            rows.append(r)
+        rows.append(2.0 * rows[0] - rows[1])  # redundant: effective rank 3 of 4 rows
+        Rm = np.array(rows)
+        try:
+            k = R.restriction_kernel(X, Rm)
+        except ValueError:
+            continue
+        sup = R.SplitSupport(P1, P2)
+        sup.validate(X)
+        y = X @ rng.normal(size=n_firms) + rng.normal(size=g.n_edges)
+        write_fixture(outdir / f"lowrank_{made:02d}.txt", g, np.ones(n_firms), y, sup, k,
+                      rank=k.rank, rmatrix=Rm)
+        made += 1
+
+
 def main() -> None:
     outdir = Path(sys.argv[1])
     outdir.mkdir(parents=True, exist_ok=True)
     firm_variance_fixtures(outdir, 6, 20261119)
     equality_fixtures(outdir, 4, 20261120)
+    lowrank_fixtures(outdir, 3, 20261121)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ struct Fixture {
     mass: Vec<f64>,
     y: Vec<f64>,
     restricted: Option<(usize, usize, Vec<u32>)>,
+    rmatrix: Option<(usize, usize, Vec<(usize, usize, f64)>)>,
     rows: Vec<[Vec<(u32, i8)>; 2]>,
     expect: HashMap<String, f64>,
     pdiag: Vec<f64>,
@@ -40,6 +41,7 @@ fn read(name: &str) -> Fixture {
         mass: vec![],
         y: vec![],
         restricted: None,
+        rmatrix: None,
         rows: vec![],
         expect: HashMap::new(),
         pdiag: vec![],
@@ -63,6 +65,14 @@ fn read(name: &str) -> Fixture {
             "map" => {
                 f.restricted.as_mut().unwrap().2 = rest.iter().map(|x| x.parse().unwrap()).collect()
             }
+            "rrows" => {
+                f.rmatrix = Some((rest[0].parse().unwrap(), rest[1].parse().unwrap(), vec![]))
+            }
+            "rtrip" => f.rmatrix.as_mut().unwrap().2.push((
+                rest[0].parse().unwrap(),
+                rest[1].parse().unwrap(),
+                rest[2].parse().unwrap(),
+            )),
             "p1" | "p2" => {
                 let path: Vec<(u32, i8)> = if rest == ["-"] {
                     vec![]
@@ -114,9 +124,16 @@ fn fixture_names(prefix: &str) -> Vec<String> {
     names
 }
 
-fn run(f: &Fixture, bulk: BulkMode) -> vckss_core::split_inference::SplitResult {
-    let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
-    let target = match &f.restricted {
+fn build_target(f: &Fixture, solver: &LaplacianSolver) -> Target {
+    if let Some((rows, rank, trip)) = &f.rmatrix {
+        let graph = MoverGraph::new(f.firms, f.tail.clone(), f.head.clone()).unwrap();
+        let (component, _) = graph.components();
+        let (target, info) = Target::low_rank(solver, &component, trip, *rows, 1e-10).unwrap();
+        assert_eq!(info.rank, *rank, "effective rank");
+        assert_eq!(info.submitted_rows, *rows);
+        return target;
+    }
+    match &f.restricted {
         None => Target::firm_variance(f.mass.clone()).unwrap(),
         Some((firms, rank, map)) => {
             let rt: Vec<u32> = f.tail.iter().map(|&a| map[a as usize]).collect();
@@ -127,7 +144,12 @@ fn run(f: &Fixture, bulk: BulkMode) -> vckss_core::split_inference::SplitResult 
                 rank: *rank,
             }
         }
-    };
+    }
+}
+
+fn run(f: &Fixture, bulk: BulkMode) -> vckss_core::split_inference::SplitResult {
+    let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
+    let target = build_target(f, &solver);
     let graph = MoverGraph::new(f.firms, f.tail.clone(), f.head.clone()).unwrap();
     let paths = SplitPaths::from_rows(f.rows.clone(), f.tail.len()).unwrap();
     certify_paths(&graph, &paths).unwrap();
@@ -285,4 +307,80 @@ fn native_witnesses_match_exhaustive_cuts_and_certify() {
         }
     }
     assert_eq!(checked, 960);
+}
+
+#[test]
+fn dense_plan_matches_streaming_route_and_reference() {
+    use vckss_core::split_inference::{PlanOptions, SplitPlan};
+    for name in fixture_names("") {
+        let f = read(&name);
+        let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
+        let target = build_target(&f, &solver);
+        let paths = SplitPaths::from_rows(f.rows.clone(), f.tail.len()).unwrap();
+        let ctx = KernelContext {
+            tail: &f.tail,
+            head: &f.head,
+            solver: &solver,
+            target: &target,
+        };
+        let plan = SplitPlan::build(
+            &ctx,
+            &paths,
+            PlanOptions {
+                dense: true,
+                ..PlanOptions::default()
+            },
+        )
+        .unwrap();
+        let r = plan.evaluate(&ctx, &paths, &f.y, BulkMode::Exact).unwrap();
+        for (label, got) in [
+            ("theta", r.theta),
+            ("variance", r.variance),
+            ("bulk", r.bulk),
+        ] {
+            close(&format!("{name} dense {label}"), got, f.expect[label], 1e-7);
+        }
+    }
+}
+
+#[test]
+fn general_restrictions_match_dense_reference_term_by_term() {
+    for name in fixture_names("lowrank_") {
+        check_exact(&name);
+    }
+}
+
+#[test]
+fn nonestimable_restriction_is_refused() {
+    let f = read("firmvar_00.txt");
+    let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
+    let graph = MoverGraph::new(f.firms, f.tail.clone(), f.head.clone()).unwrap();
+    let (component, _) = graph.components();
+    // A single firm effect is not identified in differences.
+    assert!(Target::low_rank(&solver, &component, &[(0, 1, 1.0)], 1, 1e-10).is_err());
+}
+
+#[test]
+fn restriction_test_withholds_nonpositive_and_unresolved_variances() {
+    use vckss_core::split_inference::{restriction_test, SplitResult, Withheld};
+    let mut r = SplitResult {
+        theta: 2.0,
+        variance: -1.0,
+        ..SplitResult::default()
+    };
+    let t = restriction_test(&r, 10, 0.05);
+    assert_eq!(t.withheld, Some(Withheld::NonpositiveVariance));
+    assert!(t.p_upper.is_none() && t.se.is_none());
+    r.variance = 1.0;
+    let t = restriction_test(&r, 10, 0.05);
+    assert!(t.withheld.is_none());
+    assert!((t.z.unwrap() - 2.0).abs() < 1e-12);
+    assert!((t.p_upper.unwrap() - 0.022_750_13).abs() < 1e-6);
+    // z = 1.7 at V = 1.38; a bulk MCSE band of +-0.4 in V straddles 1.645.
+    r.theta = 1.7 * 1.38_f64.sqrt();
+    r.variance = 1.38;
+    r.bulk_mcse = 0.1;
+    let t = restriction_test(&r, 10, 0.05);
+    assert_eq!(t.withheld, Some(Withheld::NumericallyUnresolved));
+    assert!(t.p_upper.is_none());
 }

@@ -390,3 +390,109 @@ impl KernelContext<'_> {
             .collect())
     }
 }
+
+/// Submitted and effective rank of a user restriction, with its estimability check.
+#[derive(Clone, Debug)]
+pub struct RestrictionRank {
+    pub submitted_rows: usize,
+    pub rank: usize,
+    /// Largest component sum of a restriction row relative to its absolute sum.
+    pub max_component_imbalance: f64,
+}
+
+impl Target {
+    /// General restrictions H0: R beta = 0 on firm effects, from triplets (row, firm, weight).
+    ///
+    /// Estimable rows annihilate the unidentified directions of the differenced design, which
+    /// are the constants on each connected component; such rows sum to zero within every
+    /// component. Redundant rows are allowed; the rank of R S^+ R' is the effective rank.
+    pub fn low_rank(
+        solver: &LaplacianSolver,
+        component: &[u32],
+        triplets: &[(usize, usize, f64)],
+        rows: usize,
+        rtol: f64,
+    ) -> Result<(Self, RestrictionRank)> {
+        let j = solver.n_firms();
+        if rows == 0 {
+            return Err(BackendError::invalid(
+                "split_restriction",
+                "no restriction rows",
+            ));
+        }
+        let mut dense = vec![0.0; rows * j];
+        for &(r, f, w) in triplets {
+            if r >= rows || f >= j || !w.is_finite() {
+                return Err(BackendError::invalid(
+                    "split_restriction",
+                    "invalid restriction triplet",
+                ));
+            }
+            dense[r * j + f] += w;
+        }
+        let n_comp = component.iter().map(|&c| c as usize + 1).max().unwrap_or(0);
+        let mut imbalance = 0.0_f64;
+        for r in 0..rows {
+            let mut sums = vec![0.0; n_comp];
+            let mut abs = 0.0;
+            for f in 0..j {
+                sums[component[f] as usize] += dense[r * j + f];
+                abs += dense[r * j + f].abs();
+            }
+            if abs == 0.0 {
+                continue;
+            }
+            for s in sums {
+                imbalance = imbalance.max(s.abs() / abs);
+            }
+        }
+        if imbalance > 1e-10 {
+            return Err(BackendError::new(
+                ErrorCode::InvalidInput,
+                "split_restriction",
+                format!("restriction is not estimable (component imbalance {imbalance:.3e})"),
+            ));
+        }
+        let mut ws = solver.workspace();
+        let mut z = vec![0.0; j * rows];
+        for r in 0..rows {
+            let (col, _) = solver.solve(&dense[r * j..(r + 1) * j], &mut ws)?;
+            for f in 0..j {
+                z[f * rows + r] = col[f];
+            }
+        }
+        let mut g = vec![0.0; rows * rows];
+        for a in 0..rows {
+            for b in 0..rows {
+                g[a * rows + b] = (0..j).map(|f| dense[a * j + f] * z[f * rows + b]).sum();
+            }
+        }
+        for a in 0..rows {
+            for b in a + 1..rows {
+                let v = 0.5 * (g[a * rows + b] + g[b * rows + a]);
+                g[a * rows + b] = v;
+                g[b * rows + a] = v;
+            }
+        }
+        let (ginv, rank) = super::inference::symmetric_pinv(&g, rows, rtol);
+        if rank == 0 {
+            return Err(BackendError::invalid(
+                "split_restriction",
+                "restriction has rank zero",
+            ));
+        }
+        Ok((
+            Self::LowRank {
+                z,
+                ginv,
+                r: rows,
+                rank,
+            },
+            RestrictionRank {
+                submitted_rows: rows,
+                rank,
+                max_component_imbalance: imbalance,
+            },
+        ))
+    }
+}

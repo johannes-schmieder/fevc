@@ -9,10 +9,15 @@
 
 pub mod estimator;
 pub mod graph;
+pub mod inference;
 pub mod kernel;
 
 pub use estimator::{
-    point_estimate, split_variance, BulkMode, PointResult, SplitOptions, SplitResult,
+    point_estimate, split_variance, BulkMode, PlanOptions, PointResult, SplitOptions, SplitPlan,
+    SplitResult,
 };
 pub use graph::{certify_paths, split_paths, MoverGraph, SplitPaths, WitnessStatus};
-pub use kernel::{KernelContext, LaplacianSolver, Target};
+pub use inference::{
+    component_interval, restriction_test, ComponentInterval, RestrictionTest, Withheld,
+};
+pub use kernel::{KernelContext, LaplacianSolver, RestrictionRank, Target};
