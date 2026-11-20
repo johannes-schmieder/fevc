@@ -372,6 +372,51 @@ default with a jointly estimated d2001, to 4 digits on both networks. Under
 The 2× whole-command target is met with qualified precision on the
 leave-one-out network only.
 
+## Replay of KSS's archived prediction weights (development)
+
+`split_inference_kss` evaluates the split estimator on the prediction weights
+stored in KSS's own Table IV workspaces for the two older networks. It maps
+them by worker id, uses exact ingredients, and follows KSS's conventions:
+uncorrected `(Cy)²`, squares centred at the mean of all differenced rows, and
+`y²` for movers without a second prediction. The estimate is reported raw and
+after KSS's replacement (first piece, then `4Σ(Cy)²(y−ȳ)²`). Each prior draw is
+regenerated from its stored seed and checksum-matched. Coverage counts every
+attempted draw, and a withheld interval counts as a miss.
+
+**Parity on observed wages.** KSS's weights are unbiased, disjoint and
+complete (no stayer contributors). Our outcome, C entries (relative error
+≤ 7e-6, KSS's pcg tolerance 1e-5) and pair frame match KSS's records exactly.
+On leave-two-out every variance piece agrees, and the V gap is KSS's 1000-draw
+Hutchinson trace (1.3 trace SD). On leave-one-out the H and first pieces agree.
+The add-back differs on 5,129 ordered pairs of a fully split mover with a
+one-path mover, where each is in the other's first prediction. There the
+replication code uses `yᵢ(yᵢ−ŷ₂ᵢ)·yⱼ(yⱼ−ŷ₁ⱼ)` (its selection tests `i ∈ A_j2`
+rather than `i ∈ A_j1`) and the supplement's rule takes the sign branch. The
+gap is 2% of V.
+
+**Older leave-two-out, the 105 prior draws** (exact ingredients; MCSE about 2 pp):
+
+| Prediction weights / rule | Withheld | Coverage raw | Coverage with KSS fallback | Mean `V̂/V` | Median abs. SE gap to KSS's own |
+|---|---:|---:|---:|---:|---:|
+| fast short paths / published | 13.3% | 82.9% | 95.2% | 1.35 | 21% |
+| full short paths / published | 12.4% | 81.9% | 94.3% | 1.24 | 19% |
+| KSS archived / published | 6.7% | 90.5% | 97.1% | 1.20 | 3% |
+| KSS archived / Pat's rule | 6.7% | 87.6% | 94.3% | 1.21 | 5% |
+| KSS replication code (prior run) | — | — | 97.1% | 1.26 | — |
+| FEVC model-based (prior run) | — | 96.2% | — | 0.92 | — |
+
+Across all 200 prior draws, coverage with fallback is 93.0% (fast paths),
+96.0% (KSS weights, published), 94.0% (KSS weights, Pat's rule), against 95.5%
+for KSS's code. On older leave-one-out (100 draws) nothing is withheld, every
+split treatment covers 99–100%, and `V̂/V` is about 1.9–2.0.
+
+On observed leave-two-out wages, KSS's weights also make the projection route
+usable. At 200 projections and 16 strata draws, three seeds give 0.84–1.07 of
+the exact value on the same weights, in 1.4 s native (1,000/64: 0.93–1.01).
+On the fast short paths the exact value is itself negative on this outcome.
+The weights are reused from the archive; building them natively is not
+implemented.
+
 ## Open extensions and items not done
 
 - `q = 1` weak-identification intervals with the split-sample joint covariance
