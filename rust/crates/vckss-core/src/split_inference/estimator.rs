@@ -333,6 +333,17 @@ fn build_frame(
     })
 }
 
+/// One ordered exceptional pair's replacement product.
+#[derive(Clone, Copy, Debug)]
+pub struct OrderedProduct {
+    pub p: u32,
+    pub q: u32,
+    pub case: u8,
+    pub ctilde: f64,
+    pub product: f64,
+    pub default: f64,
+}
+
 /// Outcome-dependent residual products of every row.
 struct Products {
     a1: Vec<f64>,
@@ -791,6 +802,53 @@ impl SplitPlan {
         })
     }
 
+    /// Each ordered exceptional pair (p, q) with its case, C~ and the product replacing the
+    /// default a_p a_q (unrerouted). One function serves `evaluate` and the diagnostics.
+    fn ordered_products(&self, pr: &Products, a: &[f64]) -> Vec<OrderedProduct> {
+        let mut out = Vec::with_capacity(2 * self.pairs.len());
+        for (idx, &(i, l)) in self.pairs.iter().enumerate() {
+            let (i, l) = (i as usize, l as usize);
+            let ct = self.ctilde[idx];
+            let (c1, c2) = self.cases[idx];
+            let (li, ll) = self.lo2[idx];
+            let lo_i = if li { pr.a2[i] } else { pr.a1[i] };
+            let lo_l = if ll { pr.a2[l] } else { pr.a1[l] };
+            let neg = ct < 0.0;
+            // Ordered (i, l) then (l, i); lo values are sigma^2_{i,-l} and sigma^2_{l,-i}.
+            for (p, q, case, lp, lq) in [(i, l, c1, lo_i, lo_l), (l, i, c2, lo_l, lo_i)] {
+                let (sp, sq, sqp, sqq) = (pr.split[p], pr.split[q], pr.sq[p], pr.sq[q]);
+                let product = match case {
+                    1 => lp * lq,
+                    2 => sp * lq,
+                    3 => lp * sq,
+                    4 if neg => lp * sqq,
+                    5 if neg => sqp * lq,
+                    6 if neg => sqp * sqq,
+                    _ => 0.0,
+                };
+                let default = match self.rule {
+                    PairRule::Mixed if !self.missing[i] && !self.missing[l] => sp * a[q],
+                    _ => a[p] * a[q],
+                };
+                out.push(OrderedProduct {
+                    p: p as u32,
+                    q: q as u32,
+                    case,
+                    ctilde: ct,
+                    product,
+                    default,
+                });
+            }
+        }
+        out
+    }
+
+    /// Ordered exceptional-pair products for one outcome (diagnostics and replications).
+    pub fn pair_products(&self, paths: &SplitPaths, y: &[f64]) -> Vec<OrderedProduct> {
+        let pr = products(y, paths, self.center);
+        self.ordered_products(&pr, &pr.a1)
+    }
+
     pub fn exceptional_pairs(&self) -> usize {
         self.pairs.len()
     }
@@ -932,58 +990,11 @@ impl SplitPlan {
 
         let mut add = Vec::with_capacity(2 * self.pairs.len());
         let mut add_sign = Vec::new();
-        for (idx, &(i, l)) in self.pairs.iter().enumerate() {
-            let (i, l) = (i as usize, l as usize);
-            let ct = self.ctilde[idx];
-            let (c1, c2) = self.cases[idx];
-            let (li, ll) = self.lo2[idx];
-            let lo_i = if li { pr.a2[i] } else { pr.a1[i] };
-            let lo_l = if ll { pr.a2[l] } else { pr.a1[l] };
-            result.case_counts[c1 as usize] += 1;
-            result.case_counts[c2 as usize] += 1;
-            let neg = ct < 0.0;
-            // Ordered (i, l) then (l, i); lo values are sigma^2_{i,-l} and sigma^2_{l,-i}.
-            for (case, lp, lq, sp, sq, sqp, sqq, ap, aq) in [
-                (
-                    c1,
-                    lo_i,
-                    lo_l,
-                    pr.split[i],
-                    pr.split[l],
-                    pr.sq[i],
-                    pr.sq[l],
-                    a[i],
-                    a[l],
-                ),
-                (
-                    c2,
-                    lo_l,
-                    lo_i,
-                    pr.split[l],
-                    pr.split[i],
-                    pr.sq[l],
-                    pr.sq[i],
-                    a[l],
-                    a[i],
-                ),
-            ] {
-                let prod = match case {
-                    1 => lp * lq,
-                    2 => sp * lq,
-                    3 => lp * sq,
-                    4 if neg => lp * sqq,
-                    5 if neg => sqp * lq,
-                    6 if neg => sqp * sqq,
-                    _ => 0.0,
-                };
-                let default = match self.rule {
-                    PairRule::Mixed if !self.missing[i] && !self.missing[l] => sp * aq,
-                    _ => ap * aq,
-                };
-                add.push(ct * (prod - default));
-                if case >= 4 {
-                    add_sign.push(ct * prod);
-                }
+        for t in self.ordered_products(&pr, a) {
+            result.case_counts[t.case as usize] += 1;
+            add.push(t.ctilde * (t.product - t.default));
+            if t.case >= 4 {
+                add_sign.push(t.ctilde * t.product);
             }
         }
         // Rerouted pairs replace their conservative product by an unbiased one.

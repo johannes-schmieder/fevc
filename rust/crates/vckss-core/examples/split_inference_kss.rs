@@ -363,6 +363,8 @@ fn main() {
 
     if mode == "observed" {
         let y = &obs.y;
+        // KSS stores C NT, C~ NT^2 and its variance pieces times NT^2 (NT person-years).
+        let nt = 2.0 * (n + d.stayer_ids.len()) as f64;
         let ydiff = y
             .iter()
             .zip(&kss_y)
@@ -373,10 +375,10 @@ fn main() {
         let vdiff = cy
             .iter()
             .zip(&kss_vec)
-            .map(|(a, b)| (a - b).abs())
+            .map(|(a, b)| (a * nt - b).abs())
             .fold(0.0, f64::max);
         let vmax = kss_vec.iter().map(|v| v.abs()).fold(0.0, f64::max);
-        println!("{{\"config\":\"outcome_parity\",\"max_abs_y_minus_kss\":{ydiff:.3e},\"max_abs_cy_minus_kss_vec\":{vdiff:.3e},\"max_abs_kss_vec\":{vmax:.3e}}}");
+        println!("{{\"config\":\"outcome_parity\",\"NT\":{nt},\"max_abs_y_minus_kss\":{ydiff:.3e},\"max_abs_cy_minus_kss_vec\":{vdiff:.3e},\"max_abs_kss_vec\":{vmax:.3e}}}");
         // Pair records: C_ij against ours and membership in our published frame.
         let kplan = &plans[2].2;
         let (pairs, cases, ctil) = kplan.frame();
@@ -406,7 +408,7 @@ fn main() {
                     let row = ctx.row(i as usize, ws, None).unwrap();
                     list.iter().fold((0.0_f64, 0.0_f64), |acc, &(j, c)| {
                         let (b, m) = ctx.entries(&row, i as usize, j as usize);
-                        let ours = b - 0.5 * m * (dexact[i as usize] + dexact[j as usize]);
+                        let ours = nt * (b - 0.5 * m * (dexact[i as usize] + dexact[j as usize]));
                         (acc.0.max((ours - c).abs()), acc.1.max(c.abs()))
                     })
                 },
@@ -424,7 +426,7 @@ fn main() {
             match index.get(&k) {
                 Some(&idx) => {
                     in_frame += 1;
-                    mag_err = mag_err.max((ctil[idx] - mag).abs());
+                    mag_err = mag_err.max((nt * nt * ctil[idx] - mag).abs());
                     mag_scale = mag_scale.max(mag.abs());
                     sign_agree += ((ctil[idx] < 0.0) == (mag < 0.0)) as usize;
                 }
@@ -445,6 +447,55 @@ fn main() {
         println!(
             "{{\"config\":\"pair_parity\",\"kss_records\":{},\"kss_unordered\":{},\"in_our_frame\":{in_frame},\"our_frame_unordered\":{},\"our_extra_ordered_cases\":{extra_cases:?},\"max_abs_cij_err\":{cmax:.3e},\"max_abs_cij\":{cscale:.3e},\"max_abs_ctilde_err\":{mag_err:.3e},\"max_abs_ctilde\":{mag_scale:.3e},\"ctilde_sign_agree\":{sign_agree},\"abs_ctilde_outside_frame\":{out_mag:.3e},\"kss_tags\":{:?}}}",
             recs.len(), kss_keys.len(), pairs.len(), tags
+        );
+        // Products: ours per ordered pair against KSS's stored sigma_product, by KSS tag and
+        // our case; fourth-piece contributions in our units.
+        let prods: Vec<f64> = tsv(&format!("{kss}/pairs.tsv"))
+            .into_iter()
+            .map(|f| f[4].parse().unwrap())
+            .collect();
+        let mut cells: BTreeMap<(i64, u8), (usize, usize, f64, f64, f64, f64)> = BTreeMap::new();
+        let ours: HashMap<(u32, u32), vckss_core::split_inference::OrderedProduct> = kplan
+            .pair_products(&kss_paths, y)
+            .into_iter()
+            .map(|t| ((t.p, t.q), t))
+            .collect();
+        let a1: Vec<f64> = (0..n)
+            .map(|i| {
+                let p: f64 = kss_paths
+                    .path(0, i)
+                    .0
+                    .iter()
+                    .zip(kss_paths.weights_of(0, i))
+                    .map(|(&e, &w)| w * y[e as usize])
+                    .sum();
+                y[i] * (y[i] - p)
+            })
+            .collect();
+        for (&(i, j, _, mag, tag), &kp) in recs.iter().zip(&prods) {
+            let t = ours[&(i, j)];
+            let c = cells
+                .entry((tag, t.case))
+                .or_insert((0, 0, 0.0, 0.0, 0.0, 0.0));
+            c.0 += 1;
+            c.1 += ((kp - t.product).abs() > 1e-12 * (1.0 + kp.abs())) as usize;
+            c.2 += 2.0 * mag * (kp - a1[i as usize] * a1[j as usize]) / (nt * nt);
+            c.3 += 2.0 * t.ctilde * (t.product - t.default);
+            c.4 = c.4.max((kp - t.product).abs());
+            c.5 += 2.0 * mag * (kp - t.product) / (nt * nt);
+        }
+        let cell_json: Vec<String> = cells
+            .iter()
+            .map(|(&(tag, case), c)| {
+                format!(
+                    "{{\"kss_tag\":{tag},\"our_case\":{case},\"n\":{},\"n_product_differs\":{},\"kss_fourth\":{:.6e},\"our_2addback\":{:.6e},\"max_abs_product_diff\":{:.3e},\"fourth_from_product_diff\":{:.6e}}}",
+                    c.0, c.1, c.2, c.3, c.4, c.5
+                )
+            })
+            .collect();
+        println!(
+            "{{\"config\":\"product_parity\",\"cells\":[{}]}}",
+            cell_json.join(",")
         );
         // Sampling SD of one Gaussian Hutchinson term x'C S C S x (S = diag(y(y - yhat1)) with
         // KSS's weights); KSS averages 1000 such terms and doubles the mean.
