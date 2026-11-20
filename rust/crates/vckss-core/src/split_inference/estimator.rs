@@ -1648,3 +1648,48 @@ pub fn point_estimate_sketched(
         seconds: start.elapsed().as_secs_f64(),
     })
 }
+
+/// Exact sampling variance of y'Cy for known means `mu` and noise variances `v` (independent
+/// rows, any distribution): theta = mu'C mu, linear = 4 sum (C mu)_i^2 v_i and
+/// quadratic = 2 sum_{i != l} C_il^2 v_i v_l, from exact leverages and full rows of C
+/// (3 solves per row). The oracle of known-DGP simulations.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TrueVariance {
+    pub theta: f64,
+    pub linear: f64,
+    pub quadratic: f64,
+    pub variance: f64,
+    pub seconds: f64,
+}
+
+pub fn true_variance(ctx: &KernelContext<'_>, mu: &[f64], v: &[f64]) -> Result<TrueVariance> {
+    let start = Instant::now();
+    let n = ctx.n();
+    if mu.len() != n || v.len() != n {
+        return Err(BackendError::invalid("split_oracle", "lengths differ"));
+    }
+    let restricted = restricted_of(ctx);
+    let diag: Vec<(f64, f64, usize)> = (0..n)
+        .into_par_iter()
+        .map_init(
+            || (ctx.solver.workspace(), restricted.map(|r| r.workspace())),
+            |(ws, wr), m| ctx.diagonal(m, ws, wr.as_mut()),
+        )
+        .collect::<Result<_>>()?;
+    let mut tmp = SplitResult::default();
+    check_margin(diag.iter().map(|x| 1.0 - x.0), 1e-9, &mut tmp)?;
+    let d: Vec<f64> = diag.iter().map(|x| x.1 / (1.0 - x.0)).collect();
+    let weights = vec![(v.to_vec(), v.to_vec())];
+    let (cmu, quad, _) = exact_rows(ctx, &d, mu, &weights, restricted)?;
+    let lin: Vec<f64> = (0..n).map(|i| 4.0 * cmu[i] * cmu[i] * v[i]).collect();
+    let th: Vec<f64> = (0..n).map(|i| mu[i] * cmu[i]).collect();
+    let linear = compensated_sum(&lin);
+    let quadratic = 2.0 * quad;
+    Ok(TrueVariance {
+        theta: compensated_sum(&th),
+        linear,
+        quadratic,
+        variance: linear + quadratic,
+        seconds: start.elapsed().as_secs_f64(),
+    })
+}

@@ -945,3 +945,26 @@ fn fast_bidirectional_search_matches_exhaustive_cuts_and_certifies() {
     assert_eq!(p.status[9], WitnessStatus::Two);
     assert!(checked > 1500);
 }
+
+#[test]
+fn oracle_true_variance_matches_dense_reference() {
+    use vckss_core::split_inference::true_variance;
+    for name in fixture_names("") {
+        let f = read(&name);
+        let solver = LaplacianSolver::new(f.firms, &f.tail, &f.head, 1e-13).unwrap();
+        let target = build_target(&f, &solver);
+        let ctx = KernelContext {
+            tail: &f.tail,
+            head: &f.head,
+            solver: &solver,
+            target: &target,
+        };
+        let r = true_variance(&ctx, &f.mu, &f.v).unwrap();
+        close(
+            &format!("{name} oracle variance"),
+            r.variance,
+            f.expect["true_variance"],
+            1e-8,
+        );
+    }
+}
