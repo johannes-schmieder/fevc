@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: MIT
+
+//! Paired point-only / split-inference timings on synthetic two-period mover networks.
+//!
+//! Each repetition runs, in alternating order, a cold point-only estimate (solver build, exact
+//! diagonals, y'Cy) and a cold estimate with split inference (solver build, witness paths, pair
+//! frame, one pass of two solves per row, signed-stratum bulk). Output: one JSON object per run.
+//!
+//! cargo run --release -p vckss-core --example split_inference_bench -- \
+//!     --movers 100000 --firms 30000 --regions 8 --draws 32 --reps 5 --threads 8
+
+use std::time::Instant;
+
+use vckss_core::split_inference::{
+    certify_paths, point_estimate, split_paths, split_variance, BulkMode, KernelContext,
+    LaplacianSolver, MoverGraph, SplitOptions, Target,
+};
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn uniform(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1_u64 << 53) as f64
+    }
+    fn normal(&mut self) -> f64 {
+        let (u, v) = (self.uniform().max(1e-300), self.uniform());
+        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+    }
+}
+
+struct Args {
+    movers: usize,
+    firms: usize,
+    regions: usize,
+    cross: f64,
+    draws: usize,
+    reps: usize,
+    threads: usize,
+    seed: u64,
+}
+
+fn parse() -> Args {
+    let mut a = Args {
+        movers: 20_000,
+        firms: 6_000,
+        regions: 4,
+        cross: 0.02,
+        draws: 32,
+        reps: 3,
+        threads: 4,
+        seed: 1,
+    };
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    for pair in argv.chunks(2) {
+        let v = &pair[1];
+        match pair[0].as_str() {
+            "--movers" => a.movers = v.parse().unwrap(),
+            "--firms" => a.firms = v.parse().unwrap(),
+            "--regions" => a.regions = v.parse().unwrap(),
+            "--cross" => a.cross = v.parse().unwrap(),
+            "--draws" => a.draws = v.parse().unwrap(),
+            "--reps" => a.reps = v.parse().unwrap(),
+            "--threads" => a.threads = v.parse().unwrap(),
+            "--seed" => a.seed = v.parse().unwrap(),
+            other => panic!("unknown option {other}"),
+        }
+    }
+    a
+}
+
+/// Firms with Pareto sizes in regions; movers pick both firms by size, mostly within region.
+fn generate(a: &Args, rng: &mut Rng) -> (usize, Vec<u32>, Vec<u32>, Vec<f64>) {
+    let size: Vec<f64> = (0..a.firms)
+        .map(|_| (1.0 - rng.uniform()).powf(-1.0 / 1.3).min(500.0))
+        .collect();
+    let region: Vec<usize> = (0..a.firms).map(|f| f % a.regions).collect();
+    let mut cum: Vec<Vec<(f64, u32)>> = vec![Vec::new(); a.regions];
+    for f in 0..a.firms {
+        let c = &mut cum[region[f]];
+        let prev = c.last().map_or(0.0, |x| x.0);
+        c.push((prev + size[f], f as u32));
+    }
+    let pick = |rng: &mut Rng, r: usize| -> u32 {
+        let c = &cum[r];
+        let target = rng.uniform() * c.last().unwrap().0;
+        c[c.partition_point(|x| x.0 < target).min(c.len() - 1)].1
+    };
+    let (mut tail, mut head) = (Vec::new(), Vec::new());
+    while tail.len() < a.movers {
+        let r = (rng.next() % a.regions as u64) as usize;
+        let r2 = if rng.uniform() < a.cross {
+            (rng.next() % a.regions as u64) as usize
+        } else {
+            r
+        };
+        let (x, y) = (pick(rng, r), pick(rng, r2));
+        if x != y {
+            tail.push(x);
+            head.push(y);
+        }
+    }
+    let stayer_mass: Vec<f64> = size.iter().map(|s| 2.0 * (4.0 * s).round()).collect();
+    (a.firms, tail, head, stayer_mass)
+}
+
+/// Bridges of an undirected multigraph (iterative Tarjan with edge identities).
+fn bridges(n: usize, tail: &[u32], head: &[u32]) -> Vec<bool> {
+    let mut adj: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
+    for (k, (&a, &b)) in tail.iter().zip(head).enumerate() {
+        adj[a as usize].push((b, k as u32));
+        adj[b as usize].push((a, k as u32));
+    }
+    let mut disc = vec![u32::MAX; n];
+    let mut low = vec![0_u32; n];
+    let mut is_bridge = vec![false; tail.len()];
+    let mut time = 0_u32;
+    for root in 0..n {
+        if disc[root] != u32::MAX {
+            continue;
+        }
+        let mut stack: Vec<(u32, u32, usize)> = vec![(root as u32, u32::MAX, 0)];
+        disc[root] = time;
+        low[root] = time;
+        time += 1;
+        while let Some(&mut (v, pe, ref mut it)) = stack.last_mut() {
+            if *it < adj[v as usize].len() {
+                let (w, e) = adj[v as usize][*it];
+                *it += 1;
+                if e == pe {
+                    continue;
+                }
+                if disc[w as usize] == u32::MAX {
+                    disc[w as usize] = time;
+                    low[w as usize] = time;
+                    time += 1;
+                    stack.push((w, e, 0));
+                } else {
+                    low[v as usize] = low[v as usize].min(disc[w as usize]);
+                }
+            } else {
+                stack.pop();
+                if let Some(&(p, _, _)) = stack.last() {
+                    low[p as usize] = low[p as usize].min(low[v as usize]);
+                    if low[v as usize] > disc[p as usize] {
+                        is_bridge[pe as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    is_bridge
+}
+
+/// Leave-one-out connected set: drop bridges, keep the largest component, repeat.
+fn prune(
+    n: usize,
+    mut tail: Vec<u32>,
+    mut head: Vec<u32>,
+    mass: Vec<f64>,
+) -> (usize, Vec<u32>, Vec<u32>, Vec<f64>) {
+    let mut firms: Vec<u32> = (0..n as u32).collect();
+    let mut n = n;
+    let mut mass = mass;
+    loop {
+        let br = bridges(n, &tail, &head);
+        let keep: Vec<usize> = (0..tail.len()).filter(|&k| !br[k]).collect();
+        let t2: Vec<u32> = keep.iter().map(|&k| tail[k]).collect();
+        let h2: Vec<u32> = keep.iter().map(|&k| head[k]).collect();
+        let g = MoverGraph::new(n, t2.clone(), h2.clone()).unwrap();
+        let (label, count) = g.components();
+        let mut sizes = vec![0_usize; count];
+        for (&a, _) in t2.iter().zip(&h2) {
+            sizes[label[a as usize] as usize] += 1;
+        }
+        let big = (0..count).max_by_key(|&c| sizes[c]).unwrap() as u32;
+        let mut newid = vec![u32::MAX; n];
+        let mut next = 0_u32;
+        let mut nf = Vec::new();
+        let mut nm = Vec::new();
+        for f in 0..n {
+            if label[f] == big {
+                let has_edge = true;
+                if has_edge {
+                    newid[f] = next;
+                    next += 1;
+                    nf.push(firms[f]);
+                    nm.push(mass[f]);
+                }
+            }
+        }
+        let (mut t3, mut h3) = (Vec::new(), Vec::new());
+        for (&a, &b) in t2.iter().zip(&h2) {
+            if label[a as usize] == big {
+                t3.push(newid[a as usize]);
+                h3.push(newid[b as usize]);
+            }
+        }
+        // Remove firms of the component that lost every edge (isolated after bridge removal).
+        let mut deg = vec![0_usize; next as usize];
+        for (&a, &b) in t3.iter().zip(&h3) {
+            deg[a as usize] += 1;
+            deg[b as usize] += 1;
+        }
+        let done = t3.len() == tail.len();
+        let mut id2 = vec![u32::MAX; next as usize];
+        let mut k = 0_u32;
+        let mut nf2 = Vec::new();
+        let mut nm2 = Vec::new();
+        for f in 0..next as usize {
+            if deg[f] > 0 {
+                id2[f] = k;
+                k += 1;
+                nf2.push(nf[f]);
+                nm2.push(nm[f]);
+            }
+        }
+        tail = t3.iter().map(|&a| id2[a as usize]).collect();
+        head = h3.iter().map(|&a| id2[a as usize]).collect();
+        firms = nf2;
+        mass = nm2;
+        n = k as usize;
+        if done {
+            return (n, tail, head, mass);
+        }
+    }
+}
+
+fn main() {
+    let a = parse();
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(a.threads)
+        .build_global()
+        .unwrap();
+    let mut rng = Rng(a.seed);
+    let (n0, t0, h0, stayers) = generate(&a, &mut rng);
+    let (nf, tail, head, stayer_mass) = prune(n0, t0, h0, stayers);
+    let mut mass = stayer_mass.clone();
+    for (&x, &y) in tail.iter().zip(&head) {
+        mass[x as usize] += 1.0;
+        mass[y as usize] += 1.0;
+    }
+    let psi: Vec<f64> = (0..nf).map(|_| rng.normal()).collect();
+    let y: Vec<f64> = tail
+        .iter()
+        .zip(&head)
+        .map(|(&x, &z)| {
+            let sd = 0.5 + 0.5 * (1.0 / (1.0 + mass[z as usize].min(mass[x as usize]) / 20.0));
+            psi[z as usize] - psi[x as usize] + sd * rng.normal()
+        })
+        .collect();
+    eprintln!("design: firms {nf}, movers {}", tail.len());
+    for rep in 0..a.reps {
+        let order = if rep % 2 == 0 { [0, 1] } else { [1, 0] };
+        for which in order {
+            let start = Instant::now();
+            let solver = LaplacianSolver::new(nf, &tail, &head, 1e-10).unwrap();
+            let t_solver = start.elapsed().as_secs_f64();
+            let target = Target::firm_variance(mass.clone()).unwrap();
+            let ctx = KernelContext {
+                tail: &tail,
+                head: &head,
+                solver: &solver,
+                target: &target,
+            };
+            if which == 0 {
+                let p = point_estimate(&ctx, &y, 1e-9).unwrap();
+                let total = start.elapsed().as_secs_f64();
+                println!(
+                    "{{\"rep\":{rep},\"route\":\"point\",\"firms\":{nf},\"movers\":{},\"threads\":{},\"seconds\":{total:.4},\"solver_build\":{t_solver:.4},\"theta\":{:.10},\"solves\":{},\"pcg_iterations\":{}}}",
+                    tail.len(), a.threads, p.theta, p.solves, p.pcg_iterations
+                );
+            } else {
+                let tp = Instant::now();
+                let graph = MoverGraph::new(nf, tail.clone(), head.clone()).unwrap();
+                let paths = split_paths(&graph).unwrap();
+                certify_paths(&graph, &paths).unwrap();
+                let t_paths = tp.elapsed().as_secs_f64();
+                let r = split_variance(
+                    &ctx,
+                    &paths,
+                    &y,
+                    SplitOptions {
+                        bulk: BulkMode::SignedStrata {
+                            draws: a.draws,
+                            seed: a.seed ^ rep as u64,
+                        },
+                        ..SplitOptions::default()
+                    },
+                )
+                .unwrap();
+                let total = start.elapsed().as_secs_f64();
+                let tel = &paths.telemetry;
+                println!(
+                    "{{\"rep\":{rep},\"route\":\"split\",\"firms\":{nf},\"movers\":{},\"threads\":{},\"draws\":{},\"seconds\":{total:.4},\"solver_build\":{t_solver:.4},\"paths\":{t_paths:.4},\"frame\":{:.4},\"rows\":{:.4},\"bulk_time\":{:.4},\"theta\":{:.10},\"variance\":{:.6e},\"se\":{:.6e},\"first\":{:.6e},\"bulk\":{:.6e},\"bulk_mcse\":{:.3e},\"h_term\":{:.6e},\"addback\":{:.6e},\"addback_sign\":{:.6e},\"comparator\":{:.6e},\"exceptional_pairs\":{},\"missing_rows\":{},\"cases\":{:?},\"solves\":{},\"pcg_iterations\":{},\"max_route\":{},\"mean_route\":{:.2},\"max_load\":{},\"sum_sq_load\":{},\"cross_work\":{},\"scanned\":{},\"max_scanned\":{},\"min_m\":{:.3e}}}",
+                    tail.len(), a.threads, a.draws, r.timings.frame, r.timings.rows, r.timings.bulk, r.theta, r.variance,
+                    r.variance.max(0.0).sqrt(), r.first, r.bulk, r.bulk_mcse, r.h_term, r.addback, r.addback_sign_branch,
+                    r.comparator, r.exceptional_pairs, r.missing_rows, &r.case_counts[1..], r.solves, r.pcg_iterations,
+                    tel.max_route_length, tel.mean_route_length, tel.max_column_load, tel.sum_squared_load,
+                    tel.cross_support_work, tel.total_scanned, tel.max_scanned, r.min_m
+                );
+            }
+        }
+    }
+}

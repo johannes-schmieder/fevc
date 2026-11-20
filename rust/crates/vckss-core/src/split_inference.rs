@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: MIT
+
+//! Split-sample (KSS 2020, Section 5.2) inference for the first-differenced two-period
+//! mover design: witness paths, leave-out kernels for component and restriction targets, and
+//! the variance estimator of Lemma 5 with the supplement's missing-split adjustment.
+//!
+//! Development prototype: not reachable from the plugin ABI or the Stata command. The dense
+//! reference and its oracles live in `fevc/tools/split_inference/`.
+
+pub mod estimator;
+pub mod graph;
+pub mod kernel;
+
+pub use estimator::{
+    point_estimate, split_variance, BulkMode, PointResult, SplitOptions, SplitResult,
+};
+pub use graph::{certify_paths, split_paths, MoverGraph, SplitPaths, WitnessStatus};
+pub use kernel::{KernelContext, LaplacianSolver, Target};
