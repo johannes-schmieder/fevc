@@ -332,3 +332,26 @@ def test_weak_direction_keeps_the_bound_but_not_coverage():
     T = np.outer(grid, grid)
     covered = np.abs(T - 1.0) <= 1.959963984540054 * np.sqrt(2.0) * np.abs(T)
     assert abs(float(w @ covered @ w) - 0.7171) < 2e-3
+
+
+def test_public_settings_keep_the_signal_but_not_always_hollowness():
+    """Audit of actual point operators (see match_audit.py): which settings stay admissible."""
+    from split_inference import match_audit as AU
+
+    rows = {name: {label: (sig, within, bias) for label, sig, within, bias in table}
+            for name, table in AU.audit(1).items()}
+    for name, table in rows.items():
+        # The signal identity survives every setting.
+        assert all(sig <= 1e-9 for sig, _, _ in table.values()), name
+        # Exact uncentered and a jointly estimated year control are match-hollow.
+        for label in ("none (exact, uncentered)", "joint year control", "copies, whole-match repair"):
+            assert table[label][1] <= 1e-12 and abs(table[label][2]) <= 1e-12, (name, label)
+        # A fixed offset, projected leverages and frequency copies are not.
+        for label in ("fixed year offset", "projections (200), RMS over seeds",
+                      "copies (weight 2 on one mover record)"):
+            assert table[label][1] > 1e-3, (name, label)
+            assert abs(table[label][2]) < 0.05, (name, label)  # small here; not a general bound
+    # Default centering leaves the two-period firm variance unchanged (the correction weight
+    # is constant within a worker) and is not exactly hollow for the covariance.
+    assert rows["firm"]["centering(mean)"][1] <= 1e-12
+    assert 1e-8 < rows["sorting"]["centering(mean)"][1] < 1e-3
