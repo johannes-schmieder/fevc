@@ -1,3 +1,31 @@
+# Branch plan: match-independent bounds — November 21, 2026
+
+Owner decision: errors are independent across full worker–firm matches
+(return spells included); wages within a match may be arbitrarily dependent.
+The match is the independence unit even when the computational deletion unit
+is a spell, record or custom `deletionid()`.
+
+Plan, in order (opt-in only; the repeat-measurement model stays the default):
+
+1. Dense reference and tests: certificates for the actual point operator
+   (`X'CX = A`, `C_gg = 0` at the true match), the eligibility test, the
+   fine-deletion repair, the bound `U = 4 Σ_g [(Cy)_g'(y_g − b_g)]²` with a
+   whole-match leave-out predictor and prespecified shrinkage, the joint
+   matrix, and the two-match refinement.
+2. Native two-period levels route, exact and uncentered: firm variance and
+   worker–firm covariance on all records with eligible stayers; worker
+   variance, firm variance, covariance and their sum on movers.
+3. Opt-in Stata path, labelled as an estimated conservative scale with its
+   population and eligibility.
+4. Audit default centering, controls, weights and randomized projections
+   before any equivalence claim for public settings.
+5. Older Veneto networks with persistent within-match shocks: FEVC
+   model-based against this route and the known-DGP truth, with paired
+   whole-command times.
+
+The raw two-prediction product is not shipped as a bound. A single-match
+stayer cannot supply an unbiased quadratic worker-variance contribution.
+
 # Branch checkpoint: split-sample inference prototype — November 21, 2026
 
 Branch `claude/fevc-split-inference` (from `89ff518a`) implements the KSS
