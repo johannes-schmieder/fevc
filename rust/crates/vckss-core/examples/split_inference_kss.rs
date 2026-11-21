@@ -28,8 +28,9 @@ use std::time::Instant;
 use rayon::prelude::*;
 use vckss_core::split_inference::driver::leave_one_out_set;
 use vckss_core::split_inference::{
-    exact_ratios, split_paths, split_paths_fast, BulkMode, KernelContext, LaplacianSolver,
-    MoverGraph, PairRule, PlanOptions, SketchOptions, SplitPaths, SplitPlan, SplitResult, Target,
+    exact_pair_forms, exact_ratios, split_paths, split_paths_fast, BulkMode, KernelContext,
+    LaplacianSolver, MoverGraph, PairRule, PlanOptions, SketchOptions, SplitPaths, SplitPlan,
+    SplitResult, Target,
 };
 
 type Workers = BTreeMap<i64, [Option<(i64, f64)>; 2]>;
@@ -316,6 +317,130 @@ fn main() {
     let full_seconds = t0.elapsed().as_secs_f64();
     let obs = outcome(&workers, &d, &ctx);
     let center = obs.grand_mean;
+    if mode == "folds" {
+        // Design-only: with movers dealt at random into K folds, which movers have a
+        // prediction from another fold (endpoints connected within that fold) and from their
+        // own fold without themselves (not a bridge of the fold's graph)?
+        for k in [2_usize, 3, 4] {
+            for seed in 0..3_u64 {
+                let fold: Vec<usize> = (0..n)
+                    .map(|i| {
+                        let mut z = (seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                            ^ (i as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                        ((z ^ (z >> 31)) % k as u64) as usize
+                    })
+                    .collect();
+                let mut comp: Vec<Vec<u32>> = Vec::new();
+                let mut own = vec![false; n];
+                for h in 0..k {
+                    let idx: Vec<usize> = (0..n).filter(|&i| fold[i] == h).collect();
+                    let g = MoverGraph::new(
+                        d.nf,
+                        idx.iter().map(|&i| d.tail[i]).collect(),
+                        idx.iter().map(|&i| d.head[i]).collect(),
+                    )
+                    .unwrap();
+                    comp.push(g.components().0);
+                    let sp = split_paths_fast(&g).unwrap();
+                    for (j, &i) in idx.iter().enumerate() {
+                        own[i] = !sp.path(0, j).0.is_empty();
+                    }
+                }
+                let mut hist = vec![0_usize; k];
+                let (mut two_others, mut two_total, mut one_total, mut own_n) =
+                    (0_usize, 0_usize, 0_usize, 0_usize);
+                for i in 0..n {
+                    let (t, h) = (d.tail[i] as usize, d.head[i] as usize);
+                    let others = (0..k)
+                        .filter(|&f| f != fold[i] && comp[f][t] == comp[f][h])
+                        .count();
+                    hist[others] += 1;
+                    own_n += own[i] as usize;
+                    two_others += (others >= 2) as usize;
+                    two_total += (others + own[i] as usize >= 2) as usize;
+                    one_total += (others + own[i] as usize >= 1) as usize;
+                }
+                println!(
+                    "{{\"config\":\"folds\",\"K\":{k},\"seed\":{seed},\"movers\":{n},\"other_fold_predictions_hist\":{hist:?},\"own_fold_share\":{:.4},\"two_from_other_folds_share\":{:.4},\"two_any_share\":{:.4},\"one_any_share\":{:.4}}}",
+                    own_n as f64 / n as f64, two_others as f64 / n as f64, two_total as f64 / n as f64, one_total as f64 / n as f64
+                );
+            }
+        }
+        return;
+    }
+    if mode == "ceiling" {
+        // Infeasible benchmarks on known-DGP draws: the true mean changes give the errors, so
+        // "predictions" are perfect. B1 = 4 sum (Cy)^2 e^2 - 2 sum C^2 e_i^2 e_l^2 (unbiased);
+        // B1y uses y e in the pair term; B0 also knows C mu. One-path first-term squares:
+        // true sigma^2, (y - mean)^2, y^2 and the squared single-prediction residual.
+        let mut mu = vec![f64::NAN; n];
+        let mut sg = vec![f64::NAN; n];
+        for f in tsv(&argv[5]) {
+            let id = f[0].trim().parse::<f64>().unwrap() as i64;
+            if let Some(&r) = row_of.get(&id) {
+                mu[r as usize] = f[3].trim().parse().unwrap();
+                sg[r as usize] = f[4].trim().parse().unwrap();
+            }
+        }
+        assert!(
+            mu.iter().chain(&sg).all(|v| v.is_finite()),
+            "DGP rows missing"
+        );
+        let mut ws = ctx.solver.workspace();
+        let cmu = ctx.apply_c(&mu, &dexact, &mut ws, None).unwrap();
+        let q_kss: Vec<usize> = (0..n).filter(|&i| rows[i][1].is_empty()).collect();
+        let q_fast: Vec<usize> = (0..n).filter(|&i| fast.path(1, i).0.is_empty()).collect();
+        let pred1 = |p: &SplitPaths, i: usize, y: &[f64]| -> f64 {
+            p.path(0, i)
+                .0
+                .iter()
+                .zip(p.weights_of(0, i))
+                .map(|(&e, &w)| w * y[e as usize])
+                .sum()
+        };
+        let mut draws = Vec::new();
+        let mut weights: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
+        for spec in &argv[6..] {
+            let (tag, file) = spec.split_once('=').unwrap();
+            let w = read_cs(file);
+            let o = outcome(&w, &d, &ctx);
+            let eps: Vec<f64> = (0..n).map(|i| o.y[i] + o.offset - mu[i]).collect();
+            let cy = ctx.apply_c(&o.y, &dexact, &mut ws, None).unwrap();
+            let e2: Vec<f64> = eps.iter().map(|e| e * e).collect();
+            let ye: Vec<f64> = (0..n).map(|i| o.y[i] * eps[i]).collect();
+            weights.push((e2.clone(), e2));
+            weights.push((ye.clone(), ye));
+            draws.push((tag.to_owned(), o, eps, cy));
+        }
+        let (_, forms) = exact_pair_forms(&ctx, &dexact, &draws[0].1.y, &weights).unwrap();
+        for (k, (tag, o, eps, cy)) in draws.iter().enumerate() {
+            let y = &o.y;
+            let theta: f64 = (0..n).map(|i| y[i] * cy[i]).sum();
+            let first: f64 = (0..n).map(|i| 4.0 * cy[i] * cy[i] * eps[i] * eps[i]).sum();
+            let lin: f64 = (0..n)
+                .map(|i| 4.0 * cmu[i] * cmu[i] * eps[i] * eps[i])
+                .sum();
+            let (fee, fyy) = (forms[2 * k], forms[2 * k + 1]);
+            let one = |q: &[usize], p: &SplitPaths| -> String {
+                let (mut ssig, mut smean, mut szero, mut spred) = (0.0, 0.0, 0.0, 0.0);
+                for &i in q {
+                    let c = 4.0 * cy[i] * cy[i];
+                    ssig += c * sg[i];
+                    smean += c * (y[i] - o.grand_mean).powi(2);
+                    szero += c * y[i] * y[i];
+                    spred += c * (y[i] - pred1(p, i, y)).powi(2);
+                }
+                format!("{{\"n\":{},\"sigma\":{ssig:.8e},\"mean\":{smean:.8e},\"zero\":{szero:.8e},\"pred\":{spred:.8e}}}", q.len())
+            };
+            println!(
+                "{{\"config\":\"ceiling\",\"outcome\":\"{tag}\",\"theta\":{theta:.12e},\"B0\":{:.10e},\"B1\":{:.10e},\"B1y\":{:.10e},\"first_e2\":{first:.10e},\"lin_oracle\":{lin:.10e},\"F_ee\":{fee:.10e},\"F_yy\":{fyy:.10e},\"one_path_kss\":{},\"one_path_fast\":{}}}",
+                lin + 2.0 * fee, first - 2.0 * fee, first - 2.0 * fyy, one(&q_kss, &kss_paths), one(&q_fast, &fast)
+            );
+        }
+        return;
+    }
     let plan = |paths: &SplitPaths, rule: PairRule| -> (SplitPlan, f64) {
         let t0 = Instant::now();
         let mut p = SplitPlan::build_with_d(

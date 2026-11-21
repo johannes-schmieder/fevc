@@ -934,7 +934,7 @@ impl SplitPlan {
             }
             (None, BulkMode::Exact) => {
                 let (cy, bk, solves) = exact_rows(ctx, &self.d, y, &weights, restricted)?;
-                result.bulk = bk;
+                result.bulk = bk.iter().sum();
                 result.solves += solves;
                 cy
             }
@@ -1076,13 +1076,13 @@ fn exact_rows(
     y: &[f64],
     weights: &[(Vec<f64>, Vec<f64>)],
     restricted: Option<&super::kernel::LaplacianSolver>,
-) -> Result<(Vec<f64>, f64, usize)> {
+) -> Result<(Vec<f64>, Vec<f64>, usize)> {
     let n = y.len();
-    let out: Vec<(f64, f64, usize)> = (0..n)
+    let out: Vec<(f64, Vec<f64>, usize)> = (0..n)
         .into_par_iter()
         .map_init(
             || (ctx.solver.workspace(), restricted.map(|r| r.workspace())),
-            |(ws, wr), m| -> Result<(f64, f64, usize)> {
+            |(ws, wr), m| -> Result<(f64, Vec<f64>, usize)> {
                 let row = ctx.row(m, ws, wr.as_mut())?;
                 let mut cy = Vec::with_capacity(n);
                 let mut c2 = Vec::with_capacity(n);
@@ -1096,23 +1096,37 @@ fn exact_rows(
                     cy.push(v * y[l]);
                     c2.push(v * v);
                 }
-                let bk: f64 = weights
+                let bk: Vec<f64> = weights
                     .iter()
                     .map(|(outer, inner)| {
                         let t: Vec<f64> = c2.iter().zip(inner).map(|(x, z)| x * z).collect();
                         compensated_sum(&t) * outer[m]
                     })
-                    .sum();
+                    .collect();
                 Ok((compensated_sum(&cy), bk, row.solves))
             },
         )
         .collect::<Result<_>>()?;
-    let bulk: Vec<f64> = out.iter().map(|x| x.1).collect();
+    let forms: Vec<f64> = (0..weights.len())
+        .map(|w| compensated_sum(&out.iter().map(|x| x.1[w]).collect::<Vec<f64>>()))
+        .collect();
     Ok((
         out.iter().map(|x| x.0).collect(),
-        compensated_sum(&bulk),
+        forms,
         out.iter().map(|x| x.2).sum(),
     ))
+}
+
+/// Exact C y and the pair forms sum_{i != l} C_il^2 outer_i inner_l, one per weight pair, in a
+/// single pass over the rows of C (diagnostics and infeasible benchmarks).
+pub fn exact_pair_forms(
+    ctx: &KernelContext<'_>,
+    d: &[f64],
+    y: &[f64],
+    weights: &[(Vec<f64>, Vec<f64>)],
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let (cy, forms, _) = exact_rows(ctx, d, y, weights, restricted_of(ctx))?;
+    Ok((cy, forms))
 }
 
 /// Signed-stratum estimator on a dense kernel (Monte Carlo of the randomized route).
@@ -1772,7 +1786,7 @@ pub fn true_variance(ctx: &KernelContext<'_>, mu: &[f64], v: &[f64]) -> Result<T
     let lin: Vec<f64> = (0..n).map(|i| 4.0 * cmu[i] * cmu[i] * v[i]).collect();
     let th: Vec<f64> = (0..n).map(|i| mu[i] * cmu[i]).collect();
     let linear = compensated_sum(&lin);
-    let quadratic = 2.0 * quad;
+    let quadratic = 2.0 * quad[0];
     Ok(TrueVariance {
         theta: compensated_sum(&th),
         linear,
