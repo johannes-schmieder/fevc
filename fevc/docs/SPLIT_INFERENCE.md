@@ -518,6 +518,37 @@ as KSS's, while FEVC's model-based intervals are close to oracle width. A
 correction to an earlier note: KSS's first path draws one mover per firm pair at
 random, so the archived weights need not equal the ones each prior draw used.
 
+## Levels designs and the other components: exact small-design checks (November 21, 2026)
+
+Dense-reference expectations (no Monte Carlo) on a design of 62 workers and 6
+firms with independent heteroskedastic units of mean `α_w + ψ_j`. The targets
+are the unit-weighted variances of worker and firm effects and their
+covariance; the estimator is Lemma 5 with the supplement's rule. Predictions
+use a worker's other units, plus a parallel mover's contrast where the other
+unit is at a different firm.
+
+| Units per worker | Units with one prediction | `E[V̂]/V` firm variance | Worker variance | Covariance |
+|---|---:|---:|---:|---:|
+| 2 | 100% | 5.42 | 11.95 | 6.13 |
+| 3 (movers 2 + 1) | 0 | 1.01 | 1.12 | 1.01 |
+| 4 (movers 2 + 2) | 0 | 1.00 | 1.00 | 1.00 |
+
+A unit's mean contains its worker effect, which only the worker's other units
+carry. So a unit has two independent predictions only when its worker has at
+least three units. With two units per worker the firm-variance estimate
+depends on each worker only through the difference of its two units. A
+worker-level shift changes it by 7e-18, also with unequal unit weights. It
+equals the contrast (first-difference) estimate to 12 digits, and the split
+estimate on contrasts has `E[V̂]/V = 1.00`. The worker-variance and covariance
+estimates depend on the worker's level. With two units, products such as
+`σ_a²σ_b²` and `σ_a²μ_b` within a worker are not unbiasedly estimable without
+knowledge of higher moments, so only bounds are available. In the same design
+the first-term mass over `V` for worker variance is 1.16 with the true
+variances, 11.97 with `(y − ȳ)²`, and 3.07 with the cross-fit square of the
+worker's own contrast (Monte Carlo, Gaussian errors; not a proven bound).
+Scripts are kept with the development files (`levels_explore.py`,
+`levels_bound.py`).
+
 ## Open extensions and items not done
 
 - `q = 1` weak-identification intervals with the split-sample joint covariance
