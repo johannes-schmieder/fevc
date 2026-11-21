@@ -19,8 +19,9 @@ use vckss_core::split_inference::{
 
 pub const SPLIT_OUTPUT_LEN: usize = 56;
 /// Schema 4: 56 slots (raw estimate, fallback code and prediction-set telemetry appended) and
-/// `flags` bits 1 (KSS predictions) and 2 (KSS's negative-variance replacement).
-pub const SPLIT_SCHEMA_V1: u32 = 4;
+/// `flags` bits 1 (KSS predictions) and 2 (KSS's negative-variance replacement). Schema 5 adds
+/// the match-bound entry (`matchboundv1`).
+pub const SPLIT_SCHEMA_V1: u32 = 5;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -465,4 +466,129 @@ unsafe fn split_inference_impl(
 #[no_mangle]
 pub extern "C" fn vckss_rust_split_schema_v1() -> u32 {
     SPLIT_SCHEMA_V1
+}
+
+pub const MATCH_OUTPUT_LEN: usize = 64;
+
+/// Match-independent bounds for the two-period levels design (opt-in prototype).
+///
+/// Layout of `out` (64 doubles), kernel order firm (all), sorting (all), worker, firm and
+/// sorting (movers), worker (all; reference point only): 0-5 estimates; 6-11 estimated
+/// conservative scale sqrt(U_kk) (missing for the reference point and when point-only);
+/// 12-17 within-match coefficient; 18-23 eligibility (1 or 0); 24-48 joint bound (5 x 5,
+/// row-major); 49-50 variance of the sum on movers and its bound; 51 critical value; 52-54
+/// movers, stayers, firms; 55 year offset; 56 signal-identity error; 57-61 seconds (design,
+/// diagonals, scores, bound, total); 62 solves; 63 reserved.
+///
+/// `center`: 0 coworker mean, 1 grand mean. `flags` bit 0: remove a fixed full-sample year
+/// coefficient; bit 1: point estimates only.
+///
+/// # Safety
+/// `firm1`, `firm2`, `y1`, `y2` and `keep` hold `rows` elements and `out` holds `out_len`.
+#[no_mangle]
+pub unsafe extern "C" fn vckss_rust_match_bounds_v1(
+    rows: u64,
+    firm1: *const u32,
+    firm2: *const u32,
+    y1: *const f64,
+    y2: *const f64,
+    n_firms: u64,
+    threads: u32,
+    alpha: f64,
+    fit_weight: f64,
+    center: u32,
+    eta: f64,
+    flags: u32,
+    out: *mut f64,
+    out_len: u64,
+    keep: *mut u8,
+) -> i32 {
+    use vckss_core::split_inference::levels::BOUNDED;
+    use vckss_core::split_inference::{match_bounds, Center, LevelRows, MatchBoundOptions};
+    crate::ffi_status(|| {
+        let n = rows as usize;
+        if out.is_null()
+            || keep.is_null()
+            || firm1.is_null()
+            || firm2.is_null()
+            || y1.is_null()
+            || y2.is_null()
+            || n == 0
+        {
+            return Err(BackendError::invalid("match_ffi", "null or empty input"));
+        }
+        if out_len as usize != MATCH_OUTPUT_LEN {
+            return Err(BackendError::invalid(
+                "match_ffi",
+                "result layout length mismatch",
+            ));
+        }
+        if !(alpha > 0.0 && alpha < 1.0) {
+            return Err(BackendError::invalid(
+                "match_ffi",
+                "alpha must lie in (0, 1)",
+            ));
+        }
+        let center = match center {
+            0 => Center::Coworker,
+            1 => Center::Grand,
+            _ => return Err(BackendError::invalid("match_ffi", "unknown center")),
+        };
+        // SAFETY: lengths are guaranteed by the caller contract above.
+        let (f1, f2, a, b, out, keep) = unsafe {
+            (
+                slice::from_raw_parts(firm1, n),
+                slice::from_raw_parts(firm2, n),
+                slice::from_raw_parts(y1, n),
+                slice::from_raw_parts(y2, n),
+                slice::from_raw_parts_mut(out, MATCH_OUTPUT_LEN),
+                slice::from_raw_parts_mut(keep, n),
+            )
+        };
+        let w = LevelRows {
+            firm1: f1,
+            firm2: f2,
+            y1: a,
+            y2: b,
+            n_firms: n_firms as usize,
+        };
+        let options = MatchBoundOptions {
+            year_offset: flags & 1 == 1,
+            point_only: flags & 2 == 2,
+            fit_weight,
+            center,
+            eta,
+            alpha,
+            ..MatchBoundOptions::default()
+        };
+        let r = with_threads(threads as usize, || match_bounds(&w, options))??;
+        out.iter_mut().for_each(|v| *v = f64::NAN);
+        for k in 0..6 {
+            out[k] = r.estimate[k];
+            out[12 + k] = r.within_match[k];
+            out[18 + k] = r.eligible[k] as u8 as f64;
+        }
+        for k in 0..BOUNDED {
+            out[6 + k] = r.bound[k * BOUNDED + k].sqrt();
+        }
+        out[24..49].copy_from_slice(&r.bound);
+        out[49] = r.sum_movers.0;
+        out[50] = r.sum_movers.1;
+        out[51] = r.critical;
+        out[52] = r.movers as f64;
+        out[53] = r.stayers as f64;
+        out[54] = r.firms as f64;
+        out[55] = r.year_offset;
+        out[56] = r.signal_error;
+        out[57] = r.seconds_design;
+        out[58] = r.seconds_diagonals;
+        out[59] = r.seconds_scores;
+        out[60] = r.seconds_bound;
+        out[61] = r.seconds;
+        out[62] = r.solves as f64;
+        for (k, m) in keep.iter_mut().zip(&r.keep) {
+            *k = *m as u8;
+        }
+        Ok(())
+    })
 }

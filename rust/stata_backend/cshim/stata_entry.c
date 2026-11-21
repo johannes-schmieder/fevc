@@ -4518,6 +4518,89 @@ cleanup:
     return status;
 }
 
+/* Match-independent bounds, two-period levels design: touse f1 f2 y1 y2 keep. */
+static int vckss_match_bounds(int argc, char *argv[])
+{
+    uint32_t threads, center, flags;
+    uint64_t n_firms, rows = 0, k;
+    double alpha, fit_weight, eta, value, out[VCKSS_MATCH_OUTPUT_LEN];
+    ST_int observation;
+    uint32_t *firm1 = NULL, *firm2 = NULL;
+    double *y1 = NULL, *y2 = NULL;
+    uint8_t *keep = NULL;
+    int status = 0;
+    char name[64];
+
+    if (argc != 8 || vckss_parse_u32(argv[1], &threads) != 0 ||
+        vckss_parse_double(argv[2], &alpha) != 0 || vckss_parse_u64(argv[3], &n_firms) != 0 ||
+        vckss_parse_double(argv[4], &fit_weight) != 0 || vckss_parse_u32(argv[5], &center) != 0 ||
+        vckss_parse_double(argv[6], &eta) != 0 || vckss_parse_u32(argv[7], &flags) != 0)
+        return vckss_usage("invalid match-bound request");
+    if (SF_nvars() != 6)
+        return vckss_usage("matchboundv1 expects touse f1 f2 y1 y2 keep");
+    for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
+        if (!SF_ifobs(observation)) continue;
+        if (SF_vdata(1, observation, &value) != 0) return vckss_usage("could not read touse");
+        if (value != 0.0) ++rows;
+    }
+    if (rows == 0) return vckss_usage("no observations");
+    firm1 = (uint32_t *)vckss_calloc((size_t)rows, sizeof(uint32_t));
+    firm2 = (uint32_t *)vckss_calloc((size_t)rows, sizeof(uint32_t));
+    y1 = (double *)vckss_calloc((size_t)rows, sizeof(double));
+    y2 = (double *)vckss_calloc((size_t)rows, sizeof(double));
+    keep = (uint8_t *)vckss_calloc((size_t)rows, sizeof(uint8_t));
+    if (firm1 == NULL || firm2 == NULL || y1 == NULL || y2 == NULL || keep == NULL) {
+        status = vckss_usage("could not allocate match-bound buffers");
+        goto cleanup;
+    }
+    k = 0;
+    for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
+        double touse, a, b, c, d;
+        if (!SF_ifobs(observation)) continue;
+        if (SF_vdata(1, observation, &touse) != 0) { status = vckss_usage("could not read touse"); goto cleanup; }
+        if (touse == 0.0) continue;
+        if (SF_vdata(2, observation, &a) != 0 || SF_vdata(3, observation, &b) != 0 ||
+            SF_vdata(4, observation, &c) != 0 || SF_vdata(5, observation, &d) != 0 ||
+            SF_is_missing(a) || SF_is_missing(b) || SF_is_missing(c) || SF_is_missing(d) ||
+            a < 1.0 || b < 1.0 || a > (double)n_firms || b > (double)n_firms ||
+            a != (double)(uint32_t)a || b != (double)(uint32_t)b) {
+            status = vckss_usage("invalid firm index or outcome in match-bound data");
+            goto cleanup;
+        }
+        firm1[k] = (uint32_t)a - 1u;
+        firm2[k] = (uint32_t)b - 1u;
+        y1[k] = c;
+        y2[k] = d;
+        ++k;
+    }
+    status = vckss_rust_match_bounds_v1(rows, firm1, firm2, y1, y2, n_firms, threads, alpha,
+                                        fit_weight, center, eta, flags, out,
+                                        VCKSS_MATCH_OUTPUT_LEN, keep);
+    if (status != 0) {
+        status = vckss_rust_failure_with_message(status, vckss_rust_last_error());
+        goto cleanup;
+    }
+    k = 0;
+    for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
+        double touse;
+        if (!SF_ifobs(observation)) continue;
+        if (SF_vdata(1, observation, &touse) != 0) { status = vckss_usage("could not reread touse"); goto cleanup; }
+        if (touse == 0.0) continue;
+        if (SF_vstore(6, observation, (ST_double)keep[k]) != 0) { status = vckss_usage("could not store keep"); goto cleanup; }
+        ++k;
+    }
+    for (k = 0; k < VCKSS_MATCH_OUTPUT_LEN; ++k) {
+        (void)snprintf(name, sizeof(name), "__fevc_match_%u", (unsigned)k);
+        if (SF_scal_save(name, out[k] == out[k] ? out[k] : SV_missval) != 0) {
+            status = vckss_usage("could not save a match-bound scalar");
+            goto cleanup;
+        }
+    }
+cleanup:
+    free(firm1); free(firm2); free(y1); free(y2); free(keep);
+    return status;
+}
+
 ST_retcode vckss_stata_call_impl(int argc, char *argv[])
 {
     uint64_t generation;
@@ -4614,6 +4697,9 @@ ST_retcode vckss_stata_call_impl(int argc, char *argv[])
     }
     if (strcmp(argv[0], "splitinferencev3") == 0) {
         return vckss_split_inference(argc, argv, 3);
+    }
+    if (strcmp(argv[0], "matchboundv1") == 0) {
+        return vckss_match_bounds(argc, argv);
     }
     if (strcmp(argv[0], "splitschemav1") == 0 && argc == 1) {
         return vckss_save_u64("__fevc_split_schema", (uint64_t)vckss_rust_split_schema_v1());
