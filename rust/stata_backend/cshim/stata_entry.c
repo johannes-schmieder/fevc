@@ -4396,7 +4396,9 @@ static const char *const vckss_split_names[VCKSS_SPLIT_OUTPUT_LEN] = {
     "exc_pairs", "missing_rows", "rank", "submitted_rows", "common_firms", "solves",
     "case1", "case2", "case3", "case4", "case5", "case6", "max_route", "mean_route",
     "max_load", "sum_sq_load", "seconds", "seconds_rows", "seconds_frame", "draws",
-    "precision", "two_path_rows", "pcg_iterations", "one_path_rows", "year_offset", "reserved"
+    "precision", "two_path_rows", "pcg_iterations", "one_path_rows", "year_offset",
+    "variance_raw", "fallback", "pred_size1", "pred_size2", "pred_size_max", "pred_paths",
+    "seconds_predict", "predictions", "reserved"
 };
 
 static int vckss_split_inference(int argc, char *argv[], int version)
@@ -4614,7 +4616,7 @@ ST_retcode vckss_stata_call_impl(int argc, char *argv[])
         return vckss_split_inference(argc, argv, 3);
     }
     if (strcmp(argv[0], "splitschemav1") == 0 && argc == 1) {
-        return vckss_save_u64("__fevc_split_schema", 3u);
+        return vckss_save_u64("__fevc_split_schema", (uint64_t)vckss_rust_split_schema_v1());
     }
     if (strcmp(argv[0], "prepare") == 0) {
         return vckss_prepare(argc, argv);

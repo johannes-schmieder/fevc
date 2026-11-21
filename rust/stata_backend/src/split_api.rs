@@ -11,12 +11,16 @@ use std::slice;
 use vckss_core::error::BackendError;
 use vckss_core::split_inference::driver::{
     equal_schedules, firm_variance, firm_variance_point, user_restrictions, with_threads,
-    ComponentOutput, DriverOptions, TestOutput, WorkerRows,
+    ComponentOutput, DriverOptions, Predictions, TestOutput, WorkerRows,
 };
-use vckss_core::split_inference::{BulkMode, PairRule, SketchOptions, SplitResult, Withheld};
+use vckss_core::split_inference::{
+    BulkMode, GroupOptions, PairRule, SketchOptions, SplitResult, Withheld,
+};
 
-pub const SPLIT_OUTPUT_LEN: usize = 48;
-pub const SPLIT_SCHEMA_V1: u32 = 3;
+pub const SPLIT_OUTPUT_LEN: usize = 56;
+/// Schema 4: 56 slots (raw estimate, fallback code and prediction-set telemetry appended) and
+/// `flags` bits 1 (KSS predictions) and 2 (KSS's negative-variance replacement).
+pub const SPLIT_SCHEMA_V1: u32 = 4;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -64,6 +68,20 @@ fn fill_component(out: &mut [f64], c: &ComponentOutput, draws: u32) {
     out[41] = draws as f64;
     out[42] = c.interval.se_relative_mcse;
     out[46] = c.year_offset;
+    out[47] = c.variance_raw;
+    out[48] = c.fallback as f64;
+    if let Some(g) = &c.groups {
+        out[49] = g.mean_size[0];
+        out[50] = g.mean_size[1];
+        out[51] = g.max_size as f64;
+        let rows: usize = g.paths_hist.iter().sum();
+        let used: usize = g.paths_hist.iter().enumerate().map(|(k, c)| k * c).sum();
+        out[52] = used as f64 / rows.max(1) as f64;
+        out[53] = g.seconds;
+        out[54] = 1.0;
+    } else {
+        out[54] = 0.0;
+    }
 }
 
 fn fill_test(out: &mut [f64], t: &TestOutput, draws: u32) {
@@ -104,7 +122,9 @@ fn fill_paths(out: &mut [f64], p: &vckss_core::split_inference::graph::PathTelem
 /// Pointers must reference arrays of the stated lengths (`group` may be null unless mode 2;
 /// restriction arrays may be null unless mode 3); `out` holds `out_len` doubles and `keep`
 /// `rows` bytes.
-/// Version 3 adds `flags` (bit 0: remove a fixed full-sample year offset; firm variance).
+/// Version 3 adds `flags` (bit 0: remove a fixed full-sample year offset; firm variance;
+/// bit 1: KSS predictions, local least-squares fits on two disjoint sets of movers; bit 2:
+/// KSS's replacement of a nonpositive firm-variance estimate).
 ///
 /// # Safety
 /// As for `vckss_rust_split_inference_v1`.
@@ -362,10 +382,17 @@ unsafe fn split_inference_impl(
                 "projections apply to the firm-variance target only",
             ));
         }
+        let predictions = if flags & 2 == 2 {
+            Predictions::Kss(GroupOptions::default())
+        } else {
+            Predictions::ShortPaths
+        };
         let options = DriverOptions {
             rule,
             sketch,
             year_offset: flags & 1 == 1,
+            predictions,
+            fallback: flags & 4 == 4,
             bulk: bulk_mode,
             alpha,
             ..DriverOptions::default()

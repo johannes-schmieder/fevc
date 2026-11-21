@@ -7,10 +7,22 @@
 use std::time::Instant;
 
 use super::estimator::{BulkMode, PairRule, PlanOptions, SketchOptions, SplitPlan, SplitResult};
-use super::graph::{certify_paths, split_paths, split_paths_fast, MoverGraph, PathTelemetry};
+use super::graph::{
+    certify_paths, split_paths, split_paths_fast, MoverGraph, PathTelemetry, SplitPaths,
+};
 use super::inference::{component_interval, restriction_test, ComponentInterval, RestrictionTest};
 use super::kernel::{KernelContext, LaplacianSolver, RestrictionRank, Target};
+use super::predictions::{kss_predictions, GroupOptions, GroupTelemetry};
 use crate::error::{BackendError, ErrorCode, Result};
+
+/// How the two split-sample predictions of each mover are built.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Predictions {
+    /// Two edge-disjoint witness paths with unit weights.
+    ShortPaths,
+    /// KSS's construction: local least-squares fits on two disjoint sets of movers.
+    Kss(GroupOptions),
+}
 
 /// One row per worker: firms in the two periods, wage change and group (0 or 1).
 #[derive(Clone, Debug)]
@@ -36,6 +48,10 @@ pub struct DriverOptions {
     /// every leave-out fit: FEVC's nuisance(fixedoffset), KSS's residualized outcome. Results
     /// are conditional on the offset.
     pub year_offset: bool,
+    pub predictions: Predictions,
+    /// KSS's replacement of a negative variance estimate: the first (plug-in) term, then the
+    /// conservative 4 sum_i (Cy)_i^2 (y_i - ybar)^2 if that is negative too. Off: withheld.
+    pub fallback: bool,
 }
 
 impl Default for DriverOptions {
@@ -51,6 +67,8 @@ impl Default for DriverOptions {
             rule: PairRule::Published,
             sketch: None,
             year_offset: false,
+            predictions: Predictions::ShortPaths,
+            fallback: false,
         }
     }
 }
@@ -73,6 +91,13 @@ pub struct ComponentOutput {
     pub seconds: f64,
     /// Fixed year offset removed from the wage changes (zero when not requested).
     pub year_offset: f64,
+    /// The split estimate before any replacement (`result.variance` is the reported value).
+    pub variance_raw: f64,
+    /// 0: raw estimate reported; 1: replaced by the first term; 2: by the conservative
+    /// comparator. Zero when the fallback is off.
+    pub fallback: u8,
+    /// Set telemetry of KSS predictions (None for short paths).
+    pub groups: Option<GroupTelemetry>,
 }
 
 #[derive(Clone, Debug)]
@@ -341,14 +366,7 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
     };
     let dy: Vec<f64> = design.dy.iter().map(|v| v - offset).collect();
     let graph = MoverGraph::new(design.n_firms, design.tail.clone(), design.head.clone())?;
-    // Fast search (cut-pair classification, bidirectional augmentations) on the projection
-    // route; the reference search otherwise. Both are certified.
-    let paths = if options.sketch.is_some() {
-        split_paths_fast(&graph)?
-    } else {
-        split_paths(&graph)?
-    };
-    certify_paths(&graph, &paths)?;
+    let (paths, groups) = build_predictions(&graph, &options)?;
     let plan_options = PlanOptions {
         rule: options.rule,
         ..PlanOptions::default()
@@ -362,6 +380,7 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
     result.pcg_iterations += plan.pcg_iterations;
     result.timings.frame = plan.timings.frame;
     result.timings.rows = plan.timings.rows;
+    let (variance_raw, fallback) = apply_fallback(&mut result, options.fallback);
     let interval = component_interval(&result, options.alpha);
     Ok(ComponentOutput {
         interval,
@@ -376,7 +395,45 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
         result,
         seconds: start.elapsed().as_secs_f64(),
         year_offset: offset,
+        variance_raw,
+        fallback,
+        groups,
     })
+}
+
+/// KSS's replacement of a nonpositive split estimate (replication code, `finish_SE`): the
+/// first term, then the conservative comparator. Returns the raw estimate and the code
+/// (0 none, 1 first term, 2 comparator); `result.variance` becomes the reported value.
+pub fn apply_fallback(result: &mut SplitResult, enabled: bool) -> (f64, u8) {
+    let raw = result.variance;
+    if !enabled || raw > 0.0 {
+        return (raw, 0);
+    }
+    if result.first > 0.0 {
+        result.variance = result.first;
+        (raw, 1)
+    } else {
+        result.variance = result.comparator;
+        (raw, 2)
+    }
+}
+
+/// Predictions for every mover, certified (unbiased, disjoint, no own weight). Short paths
+/// use the fast search on the projection route and the reference search otherwise.
+fn build_predictions(
+    graph: &MoverGraph,
+    options: &DriverOptions,
+) -> Result<(SplitPaths, Option<GroupTelemetry>)> {
+    let (paths, groups) = match options.predictions {
+        Predictions::ShortPaths if options.sketch.is_some() => (split_paths_fast(graph)?, None),
+        Predictions::ShortPaths => (split_paths(graph)?, None),
+        Predictions::Kss(g) => {
+            let (p, t) = kss_predictions(graph, g)?;
+            (p, Some(t))
+        }
+    };
+    certify_paths(graph, &paths)?;
+    Ok((paths, groups))
 }
 
 /// Matched point-only route: identical pruning, masses and kernel, exact diagonals, no paths
@@ -534,8 +591,7 @@ pub fn equal_schedules(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Tes
         target: &target,
     };
     let graph = MoverGraph::new(n_unres, tail.clone(), head.clone())?;
-    let paths = split_paths(&graph)?;
-    certify_paths(&graph, &paths)?;
+    let (paths, _) = build_predictions(&graph, &options)?;
     let plan = SplitPlan::build(
         &ctx,
         &paths,
@@ -625,8 +681,7 @@ pub fn user_restrictions(
         solver: &solver,
         target: &target,
     };
-    let paths = split_paths(&graph)?;
-    certify_paths(&graph, &paths)?;
+    let (paths, _) = build_predictions(&graph, &options)?;
     let plan = SplitPlan::build(
         &ctx,
         &paths,
@@ -676,4 +731,41 @@ pub fn with_threads<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> Re
         .build()
         .map_err(|e| BackendError::invalid("split_driver", format!("thread pool: {e}")))?;
     Ok(pool.install(f))
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_replaces_only_nonpositive_estimates_in_kss_order() {
+        let base = SplitResult {
+            variance: 2.0,
+            first: 3.0,
+            comparator: 5.0,
+            ..SplitResult::default()
+        };
+        let mut r = base.clone();
+        assert_eq!(apply_fallback(&mut r, true), (2.0, 0));
+        assert_eq!(r.variance, 2.0);
+        let mut r = SplitResult {
+            variance: -1.0,
+            ..base.clone()
+        };
+        assert_eq!(apply_fallback(&mut r, true), (-1.0, 1));
+        assert_eq!(r.variance, 3.0);
+        let mut r = SplitResult {
+            variance: 0.0,
+            first: -0.5,
+            ..base.clone()
+        };
+        assert_eq!(apply_fallback(&mut r, true), (0.0, 2));
+        assert_eq!(r.variance, 5.0);
+        let mut r = SplitResult {
+            variance: -1.0,
+            ..base
+        };
+        assert_eq!(apply_fallback(&mut r, false), (-1.0, 0));
+        assert_eq!(r.variance, -1.0);
+    }
 }

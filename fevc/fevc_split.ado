@@ -1,4 +1,4 @@
-*! version 0.1.0-dev  fevc_split: KSS split-sample inference for two-period differenced designs
+*! version 0.2.0-dev  fevc_split: KSS split-sample inference for two-period differenced designs
 * SPDX-License-Identifier: MIT
 *
 * Development prototype of the split-sample plan (KSS 2020, Section 5.2 and the supplement's
@@ -8,14 +8,22 @@
 * worker groups or of user restrictions on firm effects. It is separate from fevc: its point
 * estimand is the differenced leave-one-out estimator, not fevc's levels estimator.
 *
-* Requires a native plugin with the splitinferencev1 command (schema 1).
+* Predictions (default predictions(kss)): for each mover, local least-squares fits of the firm
+* effects on two disjoint sets of other movers, built from edge-disjoint shortest paths in the
+* mobility network as in KSS's replication code (the first two paths from a residual-flow
+* search, so a second prediction exists whenever Menger's condition holds). predictions(paths)
+* uses the two witness paths with unit weights. A nonpositive variance estimate is replaced as
+* in KSS's replication code (first term, then the conservative comparator) unless nofallback.
+*
+* Requires a native plugin with the splitinferencev3 command (schema 4).
 
 program define fevc_split, rclass
     version 15.1
     syntax varname(numeric) [if] [in], Worker(varname) Firm(varname) Time(varname) ///
         [GROUPs(varname numeric) RMATrix(name) DRAWs(integer 32) SEED(integer 20261119) ///
          EXACTbulk THReads(integer 0) Level(cilevel) GENerate(name) NOCOMPonent POINTonly ///
-         RULE(string) PROJections(integer 0) ENTRYprobes(integer 0) NOYEARoffset]
+         RULE(string) PROJections(integer 0) ENTRYprobes(integer 0) NOYEARoffset ///
+         PREDictions(string) NOFALLback]
 
     local y `varlist'
     if `draws' < 2 {
@@ -32,9 +40,16 @@ program define fevc_split, rclass
         exit 198
     }
     local rulecode = cond("`rule'" == "mixed", 1, 0)
+    if "`predictions'" == "" local predictions kss
+    if !inlist("`predictions'", "kss", "paths") {
+        display as error "predictions() must be kss or paths"
+        exit 198
+    }
     * Bit 0: remove the full-sample year coefficient once and hold it fixed (KSS's residualized
     * outcome, fevc's nuisance(fixedoffset)); results are conditional on it.
-    local flags = cond("`noyearoffset'" == "", 1, 0)
+    * Bit 1: KSS predictions; bit 2: KSS's replacement of a nonpositive variance estimate.
+    local pflag = cond("`predictions'" == "kss", 2, 0)
+    local flags = cond("`noyearoffset'" == "", 1, 0) + `pflag' + cond("`nofallback'" == "", 4, 0)
     if `projections' < 0 | `entryprobes' < 0 {
         display as error "projections() and entryprobes() must be nonnegative"
         exit 198
@@ -139,13 +154,13 @@ program define fevc_split, rclass
         }
     }
     if "`groups'" != "" {
-        fevc_split__call `plugin' 2 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0 0
+        fevc_split__call `plugin' 2 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0 `pflag'
         drop __keep_new
         tempname gtest
         fevc_split__collect `gtest'
     }
     if "`rmatrix'" != "" {
-        fevc_split__call `plugin' 3 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0 0 `rm' `rrows'
+        fevc_split__call `plugin' 3 `bulk' `draws' `seed' `threads' `alpha' `nfirms' `rulecode' 0 0 `pflag' `rm' `rrows'
         drop __keep_new
         tempname utest
         fevc_split__collect `utest'
@@ -178,6 +193,7 @@ program define fevc_split, rclass
     }
     display as text "Bulk term: " cond(`bulk' == 0, "exact", "signed-stratum trace, `draws' draws per stratum") ///
         "; pair rule: `rule'; leverages: " cond(`projections' > 0, "`projections' random projections", "exact")
+    display as text "Predictions: " cond("`predictions'" == "kss", "local least-squares fits on two disjoint sets of movers (KSS)", "two witness paths")
     if "`nocomponent'" == "" {
         display as text _n "Person-year-weighted variance of firm effects, leave-one-out connected set"
         display as text "  movers " as result %12.0fc `c_movers' as text "   stayers " as result %12.0fc `c_stayers' ///
@@ -188,13 +204,21 @@ program define fevc_split, rclass
                 as result %10.6g `c_lower' as text ", " as result %10.6g `c_upper' as text "]"
         }
         else display as text "   SE withheld (" cond(`c_withheld' == 1, "nonpositive variance estimate", "numerically unresolved") ")"
+        if `c_fallback' == 1 display as text "  split estimate nonpositive (" as result %10.3g `c_variance_raw' as text "); SE from the first term (KSS replacement)"
+        if `c_fallback' == 2 display as text "  split estimate nonpositive (" as result %10.3g `c_variance_raw' as text "); SE from the conservative comparator (KSS replacement)"
         display as text "  movers with one split prediction: " as result %6.2f 100 * `c_one_path_rows' / `c_movers' as text "%" ///
             as text "   exceptional pairs: " as result %12.0fc `c_exc_pairs'
+        if `c_predictions' == 1 {
+            display as text "  movers per prediction: " as result %6.1f `c_pred_size1' as text " / " as result %6.1f `c_pred_size2' ///
+                as text "   paths per mover: " as result %4.2f `c_pred_paths'
+        }
         return scalar theta = `c_theta'
         return scalar se = `c_se'
         return scalar lb = `c_lower'
         return scalar ub = `c_upper'
         return scalar V_split = `c_variance'
+        return scalar V_raw = `c_variance_raw'
+        return scalar fallback = `c_fallback'
         return scalar year_offset = `c_year_offset'
         return scalar withheld = `c_withheld'
         return scalar N_movers = `c_movers'
@@ -205,6 +229,12 @@ program define fevc_split, rclass
         return scalar comparator = `c_comparator'
         return scalar bulk_mcse = `c_bulk_mcse'
         return scalar seconds = `c_seconds'
+        if `c_predictions' == 1 {
+            return scalar pred_size1 = `c_pred_size1'
+            return scalar pred_size2 = `c_pred_size2'
+            return scalar pred_paths = `c_pred_paths'
+            return scalar seconds_predict = `c_seconds_predict'
+        }
         return matrix ledger = `comp'
     }
     foreach which in gtest utest {
@@ -234,6 +264,8 @@ program define fevc_split, rclass
     return scalar N_workers = `nworkers'
     return local bulk = cond(`bulk' == 0, "exact", "signed_strata")
     return local rule "`rule'"
+    return local predictions "`predictions'"
+    return local fallback_rule = cond("`nofallback'" == "", "kss", "withhold")
     return local year_offset_rule = cond("`noyearoffset'" == "", "fixed full-sample year coefficient", "none")
     return scalar projections = `projections'
     return scalar entryprobes = `entryprobes'
@@ -256,7 +288,7 @@ program define fevc_split__load, rclass
         if _rc == 0 {
             capture confirm scalar __fevc_split_schema
             if _rc == 0 {
-                if scalar(__fevc_split_schema) >= 3 {
+                if scalar(__fevc_split_schema) >= 4 {
                     return local plugin fevc__split_plugin
                     exit
                 }
@@ -264,7 +296,7 @@ program define fevc_split__load, rclass
         }
         capture program drop fevc__split_plugin
     }
-    display as error "fevc_split requires a native plugin with split-sample support (schema 3)"
+    display as error "fevc_split requires a native plugin with split-sample support (schema 4)"
     display as error "build one from this branch (rust/stata_backend) and place it on the adopath as fevc_split_dev.plugin"
     exit 199
 end
@@ -288,7 +320,8 @@ program define fevc_split__collect
         addback_sign comparator cancellation min_m trace_error movers stayers firms person_years ///
         exc_pairs missing_rows rank submitted_rows common_firms solves case1 case2 case3 case4 case5 ///
         case6 max_route mean_route max_load sum_sq_load seconds seconds_rows seconds_frame draws ///
-        precision two_path_rows pcg_iterations one_path_rows year_offset reserved
+        precision two_path_rows pcg_iterations one_path_rows year_offset variance_raw fallback ///
+        pred_size1 pred_size2 pred_size_max pred_paths seconds_predict predictions reserved
     local k : word count `names'
     matrix `out' = J(1, `k', .)
     local j = 0

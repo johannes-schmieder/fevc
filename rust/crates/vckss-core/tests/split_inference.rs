@@ -1113,3 +1113,197 @@ fn multi_path_predictions_certify_and_reduce_to_fast_search() {
     }
     assert!(averaged > 100, "{averaged}");
 }
+
+fn random_multigraph(
+    state: &mut u64,
+    firms: u64,
+    edges: u64,
+    parallel: u64,
+) -> (Vec<u32>, Vec<u32>) {
+    let mut next = |m: u64| {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (*state >> 33) % m
+    };
+    let (mut tail, mut head) = (Vec::new(), Vec::new());
+    for _ in 0..edges {
+        let a = next(firms) as u32;
+        let b = (a + 1 + next(firms - 1) as u32) % firms as u32;
+        for _ in 0..(1 + next(parallel + 1) * next(2)) {
+            if next(2) == 0 {
+                tail.push(a);
+                head.push(b);
+            } else {
+                tail.push(b);
+                head.push(a);
+            }
+        }
+    }
+    (tail, head)
+}
+
+#[test]
+fn kss_predictions_are_local_least_squares_fits_on_disjoint_sets() {
+    use vckss_core::split_inference::{kss_predictions, split_paths_fast, GroupOptions};
+    let mut state = 0x4B55_u64;
+    let (mut averaged, mut rows_checked) = (0_usize, 0_usize);
+    for trial in 0..120 {
+        let firms = 5 + trial as u64 % 6;
+        let (tail, head) = random_multigraph(&mut state, firms, 8 + trial as u64 % 17, 4);
+        let graph = MoverGraph::new(firms as usize, tail.clone(), head.clone()).unwrap();
+        let options = GroupOptions::default();
+        let (paths, tel) = kss_predictions(&graph, options).unwrap();
+        // Unbiased, disjoint, no own weight.
+        certify_paths(&graph, &paths).unwrap();
+        // Deterministic.
+        let (again, _) = kss_predictions(&graph, options).unwrap();
+        assert_eq!(paths.edges, again.edges);
+        assert_eq!(paths.weights, again.weights);
+        let fast = split_paths_fast(&graph).unwrap();
+        assert!(tel.paths_hist.len() == options.max_paths + 1);
+        for i in 0..tail.len() {
+            rows_checked += 1;
+            // A second prediction exists exactly when the witness search finds one (Menger).
+            assert_eq!(paths.status[i], fast.status[i], "trial {trial} row {i}");
+            for s in 0..2 {
+                let (edges, _) = paths.path(s, i);
+                let w = paths.weights_of(s, i);
+                if edges.is_empty() {
+                    continue;
+                }
+                assert!(w.iter().all(|x| x.abs() <= 1.0 + 1e-12));
+                averaged += w.iter().any(|x| x.abs() < 1.0 - 1e-12) as usize;
+                // Gradient form on the support: potentials u with w_e = u_head - u_tail. With
+                // the unbiasedness above this is the least-squares fit on the support.
+                let mut u: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
+                u.insert(tail[i], 0.0);
+                let mut changed = true;
+                while changed {
+                    changed = false;
+                    for (&e, &we) in edges.iter().zip(w) {
+                        let (a, b) = (tail[e as usize], head[e as usize]);
+                        match (u.get(&a).copied(), u.get(&b).copied()) {
+                            (Some(ua), None) => {
+                                u.insert(b, ua + we);
+                                changed = true;
+                            }
+                            (None, Some(ub)) => {
+                                u.insert(a, ub - we);
+                                changed = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                for (&e, &we) in edges.iter().zip(w) {
+                    let (a, b) = (tail[e as usize], head[e as usize]);
+                    let gap = u[&b] - u[&a] - we;
+                    assert!(
+                        gap.abs() < 1e-9,
+                        "trial {trial} row {i} slot {s}: not a gradient ({gap})"
+                    );
+                }
+            }
+            // A one-witness row keeps its witness path with unit weights.
+            if paths.path(1, i).0.is_empty() && !paths.path(0, i).0.is_empty() {
+                let mut a: Vec<(u32, i8)> = {
+                    let (e, g) = paths.path(0, i);
+                    e.iter().copied().zip(g.iter().copied()).collect()
+                };
+                let mut b: Vec<(u32, i8)> = {
+                    let (e, g) = fast.path(0, i);
+                    e.iter().copied().zip(g.iter().copied()).collect()
+                };
+                a.sort();
+                b.sort();
+                assert_eq!(a, b);
+            }
+        }
+    }
+    assert!(averaged > rows_checked / 4, "{averaged} of {rows_checked}");
+}
+
+#[test]
+fn kss_predictions_take_every_parallel_mover_on_the_second_path() {
+    use vckss_core::split_inference::{kss_predictions, GroupOptions};
+    // Five parallel movers between firms 0 and 1, plus a detour 0-2-1 with one mover each way.
+    let mut tail = vec![0, 0, 1, 0, 1];
+    let mut head = vec![1, 1, 0, 1, 0];
+    tail.extend([0, 2]);
+    head.extend([2, 1]);
+    let graph = MoverGraph::new(3, tail.clone(), head.clone()).unwrap();
+    let (paths, tel) = kss_predictions(&graph, GroupOptions::default()).unwrap();
+    certify_paths(&graph, &paths).unwrap();
+    // Focal 0: first witness one parallel mover, the second set holds every other parallel
+    // mover on (0, 1), and the detour joins a set as a further path.
+    let (e1, _) = paths.path(0, 0);
+    let (e2, _) = paths.path(1, 0);
+    let mut all: Vec<u32> = e1.iter().chain(e2).copied().collect();
+    all.sort();
+    assert_eq!(all, vec![1, 2, 3, 4, 5, 6], "{e1:?} {e2:?}");
+    assert!(e1.len() == 1 || e2.len() >= 3);
+    assert_eq!(tel.no_path, 0);
+}
+
+#[test]
+fn kss_predictions_keep_the_estimator_conservative_in_expectation() {
+    use vckss_core::split_inference::{
+        kss_predictions, GroupOptions, PairRule, PlanOptions, SplitPlan,
+    };
+    let mut state = 0xC0_5E_u64;
+    let mut checked = 0;
+    for trial in 0..40 {
+        let firms = 5 + trial as u64 % 4;
+        let (tail, head) = random_multigraph(&mut state, firms, 10 + trial as u64 % 9, 3);
+        let n = tail.len();
+        let graph = MoverGraph::new(firms as usize, tail.clone(), head.clone()).unwrap();
+        let (paths, _) = kss_predictions(&graph, GroupOptions::default()).unwrap();
+        if paths.status.iter().any(|s| *s == WitnessStatus::None) {
+            continue;
+        }
+        let solver = match LaplacianSolver::new(firms as usize, &tail, &head, 1e-13) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let mut mass = vec![1.0; firms as usize];
+        for (&a, &b) in tail.iter().zip(&head) {
+            mass[a as usize] += 1.0;
+            mass[b as usize] += 1.0;
+        }
+        let target = Target::firm_variance(mass).unwrap();
+        let ctx = KernelContext {
+            tail: &tail,
+            head: &head,
+            solver: &solver,
+            target: &target,
+        };
+        let mu: Vec<f64> = (0..n)
+            .map(|k| ((k * 7 + 3) % 11) as f64 / 11.0 - 0.4)
+            .collect();
+        let v: Vec<f64> = (0..n).map(|k| 0.3 + ((k * 5) % 7) as f64 / 7.0).collect();
+        for rule in [PairRule::Published, PairRule::Mixed] {
+            let plan = match SplitPlan::build(
+                &ctx,
+                &paths,
+                PlanOptions {
+                    dense: true,
+                    rule,
+                    ..PlanOptions::default()
+                },
+            ) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            let e = plan.expectation(&paths, &mu, &v, 0.1).unwrap();
+            assert!(
+                e.expected >= e.truth - 1e-10 * e.truth.abs().max(1.0),
+                "trial {trial} {rule:?}: {} < {}",
+                e.expected,
+                e.truth
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 30, "{checked}");
+}

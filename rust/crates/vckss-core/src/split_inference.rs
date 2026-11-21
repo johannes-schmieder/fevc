@@ -12,6 +12,7 @@ pub mod estimator;
 pub mod graph;
 pub mod inference;
 pub mod kernel;
+pub mod predictions;
 
 pub use estimator::{
     exact_pair_forms, exact_ratios, point_estimate, point_estimate_sketched, projected_ratios,
@@ -26,3 +27,4 @@ pub use inference::{
     component_interval, restriction_test, ComponentInterval, RestrictionTest, Withheld,
 };
 pub use kernel::{KernelContext, LaplacianSolver, RestrictionRank, Target};
+pub use predictions::{kss_predictions, GroupOptions, GroupTelemetry};

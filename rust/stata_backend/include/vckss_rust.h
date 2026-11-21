@@ -14,7 +14,7 @@ uint32_t vckss_rust_projection_centering_schema_v1(void);
 int32_t vckss_rust_engine_centering_v1(uint64_t generation, uint32_t mode);
 
 /* Development split-sample inference (two-period differenced designs). */
-#define VCKSS_SPLIT_OUTPUT_LEN 48u
+#define VCKSS_SPLIT_OUTPUT_LEN 56u
 uint32_t vckss_rust_split_schema_v1(void);
 int32_t vckss_rust_split_inference_v1(
     uint32_t mode, uint64_t rows, const uint32_t *firm1, const uint32_t *firm2,
