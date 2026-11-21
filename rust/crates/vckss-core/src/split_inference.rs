@@ -12,6 +12,7 @@ pub mod estimator;
 pub mod graph;
 pub mod inference;
 pub mod kernel;
+pub mod levels;
 pub mod predictions;
 
 pub use estimator::{
@@ -27,4 +28,5 @@ pub use inference::{
     component_interval, restriction_test, ComponentInterval, RestrictionTest, Withheld,
 };
 pub use kernel::{KernelContext, LaplacianSolver, RestrictionRank, Target};
+pub use levels::{match_bounds, Center, LevelRows, MatchBoundOptions, MatchBoundOutput};
 pub use predictions::{kss_predictions, GroupOptions, GroupTelemetry};
