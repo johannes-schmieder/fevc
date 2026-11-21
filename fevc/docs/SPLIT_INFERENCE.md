@@ -417,6 +417,35 @@ On the fast short paths the exact value is itself negative on this outcome.
 The weights are reused from the archive; building them natively is not
 implemented.
 
+## How good can a split-sample SE be here? (development)
+
+Two infeasible benchmarks on the same prior draws use the true mean changes, so
+every prediction is perfect: `B1 = 4Σ(Cy)²e² − 2ΣC²eᵢ²eₗ²` keeps the split
+estimator's structure, and `B0` also knows `Cμ`. `V̂/V` and normal-interval
+coverage (a nonpositive estimate counts as a miss):
+
+| | Leave-two-out: SD | ≤ 0 | Coverage | Leave-one-out: mean | SD | Coverage | Width / oracle |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `B0` | 0.43 | 0 | 95.0% | 0.99 | 0.29 | 97% | 0.99 |
+| `B1` perfect predictions | 0.93 | 3.0% | 89.5% | 1.04 | 0.51 | 97% | 0.99 |
+| KSS weights, published rule, raw | 1.43 | 7.5% | 88.5% | 1.99 | 0.91 | 100% | 1.38 |
+| FEVC repeat-measurement model | 0.73 | 0 | 94.5% | 1.06 | 0.35 | 99% | 1.02 |
+
+On leave-two-out the linear part is 39% of `V`, and even perfect predictions
+leave the split estimate noisier than the fitted-variance model: 3% of draws
+are nonpositive and the raw normal interval covers 89.5%. Better prediction
+weights therefore cannot close the gap there. On leave-one-out the ceiling is
+close to the model, and the feasible estimate is twice `V` for two reasons of
+about equal size:
+- the 22% of movers with one prediction carry 63% of the first-term mass, and
+  their bound `(y−ȳ)²` adds 0.52 `V`. The squared single-prediction residual is
+  far worse (10 `V`);
+- the conservative pair products add about 0.47 `V`.
+
+Replacing only the one-path first-term squares by the true variances gives
+`V̂/V` 1.47 and width 1.19. Random K-fold partitions of movers give two
+fold-wise predictions to 55–84% of movers, against 78–100% for adaptive paths.
+
 ## Open extensions and items not done
 
 - `q = 1` weak-identification intervals with the split-sample joint covariance
