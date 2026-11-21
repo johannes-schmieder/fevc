@@ -446,6 +446,78 @@ Replacing only the one-path first-term squares by the true variances gives
 `V̂/V` 1.47 and width 1.19. Random K-fold partitions of movers give two
 fold-wise predictions to 55–84% of movers, against 78–100% for adaptive paths.
 
+## KSS predictions in `fevc_split` (default since November 21, 2026)
+
+**Construction.** For each mover `i` the two predictions `x_i′β̂_{−i,s}` are
+least-squares fits of the firm effects on two disjoint sets of other movers.
+KSS's Lemma 5 requires only that the weights be unbiased, disjoint and of
+bounded load. The sets follow KSS's replication code:
+
+- The first path keeps one mover per firm pair; the second takes every unused
+  mover on its firm pairs.
+- Further shortest paths (fewest firm pairs) avoiding every mover used so far
+  are added alternately to the two sets. Each brings every unused mover on its
+  pairs. This stops when a search fails, after six paths, or when both sets
+  hold 100 movers.
+- A mover with one witness keeps its single path.
+- On each set the fitted weight of mover `e` is the unit electrical current
+  `u_head(e) − u_tail(e)` between the focal firms (`L_s u = x_i`). So
+  `|w_e| ≤ 1`, the weights reproduce the focal contrast exactly, and they are
+  the minimum-norm such weights on the set.
+
+There are two deliberate departures, both choices the paper leaves open:
+
+- The first two paths are the residual-flow witnesses, so a second prediction
+  exists exactly under Menger's condition. KSS's greedy second search misses it
+  for 4 of 35,465 movers on the older leave-one-out network.
+- Ties are broken deterministically. KSS's first path keeps a randomly chosen
+  mover per firm pair.
+
+The variance estimator is Lemma 5 with the supplement's pair cases (`rule(published)`).
+A nonpositive estimate is replaced as in KSS's replication code: first the
+plug-in term, then `4Σ(Cy)²(y−ȳ)²`. The raw value is returned in `r(V_raw)` and
+the replacement in `r(fallback)`; `nofallback` withholds instead, and
+`predictions(paths)` keeps the witness paths. Native regressions check that the
+predictions certify, that the weights are gradients of a potential on their
+support, the parallel-mover rule, determinism, and `E[V̂] ≥ V` by exact
+expectation. The Stata parity harness checks the point estimate, the
+fallback bookkeeping and the projection route.
+
+**Older Veneto networks, known-DGP draws** (prior campaign seeds, checksum
+matched; coverage over every attempted draw; MCSE about 1.5 percentage points
+on leave-two-out):
+
+| Route | Leave-two-out coverage (raw) | Withheld raw | Width / oracle | Leave-one-out coverage | Width / oracle |
+|---|---:|---:|---:|---:|---:|
+| `fevc_split` default (1,000 projections, 64 draws) | 95.0% (90.0%) | 5.0% | 1.07 | 100% | 1.38 |
+| `fevc_split`, 200 projections, 16 draws | 96.0% (90.0%) | 6.0% | 1.08 | 98% | 1.39 |
+| `fevc_split`, exact leverages and trace | 95.5% (90.5%) | 5.0% | 1.07 | 100% | 1.37 |
+| KSS replication code (prior run) | 95.5% | — | 1.08 | 100% | 1.38 |
+| FEVC repeat-measurement model (prior run) | 94.5% | — | 0.93 | 99% | 1.02 |
+
+Prediction sets on observed wages:
+- Leave-two-out: 14.5 and 62.2 movers, against 13.6 and 61.2 for KSS's archived
+  weights. Paths per mover: 3.87 for both.
+- Leave-one-out: 12.4 and 52.3, against 11.1 and 41.4.
+
+Projection-route SE error against the exact route on the same predictions
+(median / 90th percentile):
+- 1,000 projections and 64 draws: 1.6% / 9.0% (leave-two-out), 2.5% / 8.6% (leave-one-out).
+- 200 projections and 16 draws: 3.3% / 14.8% and 6.5% / 36%. That is too noisy
+  for a default.
+
+Whole-command time on 16 slots:
+
+| | Matched point-only | Default | Ratio | Public `fevc` levels point-only | Ratio | Exact route |
+|---|---:|---:|---:|---:|---:|---:|
+| Leave-two-out | 0.98–1.04 s | 4.9–5.0 s | 4.9× | 13.1 s | 0.38× | 25 s |
+| Leave-one-out | 1.6 s | 8.2–8.4 s | 5.0× | 19.9 s | 0.41× | 111 s |
+
+Building the predictions takes 0.44 s and 1.1 s. The intervals are as wide
+as KSS's, while FEVC's model-based intervals are close to oracle width. A
+correction to an earlier note: KSS's first path draws one mover per firm pair at
+random, so the archived weights need not equal the ones each prior draw used.
+
 ## Open extensions and items not done
 
 - `q = 1` weak-identification intervals with the split-sample joint covariance

@@ -1,21 +1,23 @@
-# Branch checkpoint: split-sample inference prototype — November 20, 2026
+# Branch checkpoint: split-sample inference prototype — November 21, 2026
 
-Branch `claude/fevc-split-inference` (from `89ff518a`) implements the
-split-sample inference plan for the two-period differenced design: a dense
-reference with exact oracles; a native module with witness paths (reference,
-repeated-dyad, and classified bidirectional searches), the KSS Lemma 5
-estimator with the supplement's missing-split rule and Kline's mixed pair
-ordering for fully split movers; firm-variance, group-equality and
-user-restriction targets; an exact-leverage route and a projection route
-with FEVC's paired P/M leverages; a `splitinferencev2` plugin command and
-the separate prototype command `fevc_split`. In the whole-command pilot the
-projection route with the mixed rule took 1.23–1.31× a matched differenced
-JLA point-only run and 0.14–0.15× public `fevc` levels point-only on
-synthetic panels of 19k–144k movers, with SEs within 4% (19k) and 1%
-(57k, 144k) of exact references. Status, evidence and open items are in
-[the split-inference record](docs/SPLIT_INFERENCE.md). Nothing here changes
-`fevc`, the package manifest or the distributed plugins; merging and any
-default are owner decisions.
+Branch `claude/fevc-split-inference` (from `89ff518a`) implements the KSS
+(2020, Section 5.2) split-sample standard error for the two-period
+differenced design in the separate command `fevc_split` (plugin schema 4).
+By default each mover's two predictions are local least-squares fits on two
+disjoint sets of other movers, built as in KSS's replication code: a second
+prediction exists whenever Menger's condition holds, and the choices are
+deterministic. A nonpositive estimate gets KSS's replacement. The route uses
+1,000 random projections. The module also has a dense reference with exact
+oracles, witness-path predictions, the supplement's missing-split rule,
+Kline's mixed pair ordering, and restriction tests.
+
+On 200 and 100 known-DGP draws on the older Veneto networks the default
+route covers 95.0% and 100%, against 95.5% and 100% for KSS's own code and
+94.5% and 99% for FEVC's model-based SE. The command takes 4.9–5.0× a
+matched point-only run and 0.38–0.41× public `fevc` levels point-only. Status, evidence and open
+items are in [the split-inference record](docs/SPLIT_INFERENCE.md). Nothing
+here changes `fevc`, the package manifest or the distributed plugins; merging
+and any default are owner decisions.
 
 # 0.6.1 published — November 18, 2026
 

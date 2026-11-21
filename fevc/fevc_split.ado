@@ -15,14 +15,18 @@
 * uses the two witness paths with unit weights. A nonpositive variance estimate is replaced as
 * in KSS's replication code (first term, then the conservative comparator) unless nofallback.
 *
+* The firm-variance SE uses 1,000 random projections and a 64-draw signed-stratum trace by
+* default (numerical SE error about 2% at the median on the older Veneto networks);
+* projections(0) exactbulk gives the exact-leverage, exact-trace route.
+*
 * Requires a native plugin with the splitinferencev3 command (schema 4).
 
 program define fevc_split, rclass
     version 15.1
     syntax varname(numeric) [if] [in], Worker(varname) Firm(varname) Time(varname) ///
-        [GROUPs(varname numeric) RMATrix(name) DRAWs(integer 32) SEED(integer 20261119) ///
+        [GROUPs(varname numeric) RMATrix(name) DRAWs(integer 64) SEED(integer 20261119) ///
          EXACTbulk THReads(integer 0) Level(cilevel) GENerate(name) NOCOMPonent POINTonly ///
-         RULE(string) PROJections(integer 0) ENTRYprobes(integer 0) NOYEARoffset ///
+         RULE(string) PROJections(integer -1) ENTRYprobes(integer 0) NOYEARoffset ///
          PREDictions(string) NOFALLback]
 
     local y `varlist'
@@ -50,6 +54,9 @@ program define fevc_split, rclass
     * Bit 1: KSS predictions; bit 2: KSS's replacement of a nonpositive variance estimate.
     local pflag = cond("`predictions'" == "kss", 2, 0)
     local flags = cond("`noyearoffset'" == "", 1, 0) + `pflag' + cond("`nofallback'" == "", 4, 0)
+    * Default: 1,000 random projections for the firm-variance leverages and entries (exact
+    * solves for the restriction tests); projections(0) asks for exact leverages.
+    if `projections' == -1 local projections = cond("`groups'`rmatrix'" == "", 1000, 0)
     if `projections' < 0 | `entryprobes' < 0 {
         display as error "projections() and entryprobes() must be nonnegative"
         exit 198
