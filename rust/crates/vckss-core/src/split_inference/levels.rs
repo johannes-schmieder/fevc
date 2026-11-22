@@ -373,57 +373,92 @@ fn diagonals(dz: &Design<'_>) -> Result<Diagonals> {
     let (nm, ns, nf) = (dz.nm(), dz.ns(), dz.nf);
     let mass = [dz.mass(Pop::All), dz.mass(Pop::Movers)];
     let n_pop = [dz.n_pop(Pop::All), dz.n_pop(Pop::Movers)];
-    // Per mover: leverage and the twelve diagonals (6 kernels x 2 records).
-    let rows: Vec<Result<(f64, [f64; 12])>> = (0..nm)
-        .into_par_iter()
+    // Movers on one firm pair share the solve g = L^+ (e_b - e_a) up to sign: one solve per
+    // distinct pair, in the orientation a < b.
+    let mut pairs: Vec<(u32, u32)> = (0..nm)
+        .map(|m| (dz.t[m].min(dz.h[m]), dz.t[m].max(dz.h[m])))
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    // Per pair: leverage p, (g_a + g_b) / 2, sum_j n_stay_j g_j^2, and for each population
+    // sum_j m_j g_j and sum_j m_j g_j^2.
+    let solved: Vec<Result<[f64; 7]>> = pairs
+        .par_iter()
         .map_init(
             || (dz.solver.workspace(), vec![0.0; nf]),
-            |(ws, rhs), m| -> Result<(f64, [f64; 12])> {
-                let (t, h) = (dz.t[m] as usize, dz.h[m] as usize);
-                rhs[h] = 1.0;
-                rhs[t] = -1.0;
+            |(ws, rhs), &(a, b)| -> Result<[f64; 7]> {
+                let (a, b) = (a as usize, b as usize);
+                rhs[b] = 1.0;
+                rhs[a] = -1.0;
                 let (g, _) = dz.solver.solve(rhs, ws)?;
-                rhs[h] = 0.0;
-                rhs[t] = 0.0;
-                let p = g[h] - g[t];
+                rhs[b] = 0.0;
+                rhs[a] = 0.0;
+                let p = g[b] - g[a];
                 if !(p < 1.0 - 1e-9) {
                     return Err(BackendError::invalid(
                         "match_bound",
                         "a mover has no leave-one-out prediction (bridge)",
                     ));
                 }
-                let qg = 0.5 * (g[t] + g[h]);
-                // sum over movers of ((g_t + g_h) / 2)^2. With L g = x_m, g'L g = p and
-                // sum_k g_t g_h = (sum_j m_j g_j^2 - p) / 2, so the sum needs O(firms) work.
-                let mg2_mov: f64 = dz.m_mov.iter().zip(&g).map(|(a, b)| a * b * b).sum();
-                let cross = 0.5 * mg2_mov - 0.25 * p;
                 let stay: f64 = (0..nf).map(|j| dz.n_stay[j] * g[j] * g[j]).sum();
-                let gqg = [cross + stay, cross];
-                let mut out = [0.0; 12];
-                for (k, &(comp, pop)) in SPEC.iter().enumerate() {
-                    let q = if pop == Pop::All { 0 } else { 1 };
-                    let n = n_pop[q];
-                    let mg: f64 = mass[q].iter().zip(&g).map(|(a, b)| a * b).sum();
-                    let mg2: f64 = mass[q].iter().zip(&g).map(|(a, b)| a * b * b).sum();
-                    for (r, sigma) in [(0, -1.0), (1, 1.0)] {
-                        let sv = 1.0 - sigma * mg;
-                        let sf = sigma * mg;
-                        let b = match comp {
-                            Comp::Worker => (2.0 * (gqg[q] + 0.25 - sigma * qg) - sv * sv / n) / n,
-                            Comp::Firm => (mg2 - sf * sf / n) / n,
-                            Comp::Sorting => (sigma * qg - 2.0 * gqg[q] - sv * sf / n) / n,
-                        };
-                        out[2 * k + r] = b / (0.5 * (1.0 - p));
-                    }
-                }
-                Ok((p, out))
+                let dot = |w: &[f64]| -> (f64, f64) {
+                    w.iter()
+                        .zip(&g)
+                        .fold((0.0, 0.0), |acc, (m, x)| (acc.0 + m * x, acc.1 + m * x * x))
+                };
+                let (mg_all, mg2_all) = dot(&mass[0]);
+                let (mg_mov, mg2_mov) = dot(&mass[1]);
+                Ok([
+                    p,
+                    0.5 * (g[a] + g[b]),
+                    stay,
+                    mg_all,
+                    mg2_all,
+                    mg_mov,
+                    mg2_mov,
+                ])
             },
         )
         .collect();
+    let mut scalars = Vec::with_capacity(pairs.len());
+    for r in solved {
+        scalars.push(r?);
+    }
+    let rows: Vec<(f64, [f64; 12])> = (0..nm)
+        .into_par_iter()
+        .map(|m| {
+            let key = (dz.t[m].min(dz.h[m]), dz.t[m].max(dz.h[m]));
+            let v = scalars[pairs.binary_search(&key).expect("pair")];
+            // The mover's own solve is +g when it moves a -> b and -g otherwise.
+            let sign = if dz.t[m] < dz.h[m] { 1.0 } else { -1.0 };
+            let (p, qg, stay) = (v[0], sign * v[1], v[2]);
+            // sum over movers of ((g_t + g_h) / 2)^2. With L g = x_m, g'L g = p and
+            // sum_k g_t g_h = (sum_j m_j g_j^2 - p) / 2, so the sum needs O(firms) work.
+            let cross = 0.5 * v[6] - 0.25 * p;
+            let gqg = [cross + stay, cross];
+            let mg = [sign * v[3], sign * v[5]];
+            let mg2 = [v[4], v[6]];
+            let mut out = [0.0; 12];
+            for (k, &(comp, pop)) in SPEC.iter().enumerate() {
+                let q = if pop == Pop::All { 0 } else { 1 };
+                let n = n_pop[q];
+                for (r, sigma) in [(0, -1.0), (1, 1.0)] {
+                    let sv = 1.0 - sigma * mg[q];
+                    let sf = sigma * mg[q];
+                    let b = match comp {
+                        Comp::Worker => (2.0 * (gqg[q] + 0.25 - sigma * qg) - sv * sv / n) / n,
+                        Comp::Firm => (mg2[q] - sf * sf / n) / n,
+                        Comp::Sorting => (sigma * qg - 2.0 * gqg[q] - sv * sf / n) / n,
+                    };
+                    out[2 * k + r] = b / (0.5 * (1.0 - p));
+                }
+            }
+            (p, out)
+        })
+        .collect();
     let mut d: Vec<Rec> = (0..6).map(|_| Rec::zeros(nm, ns)).collect();
     let mut leverage = vec![0.0; nm];
-    for (m, row) in rows.into_iter().enumerate() {
-        let (p, out) = row?;
+    for (m, (p, out)) in rows.into_iter().enumerate() {
         leverage[m] = p;
         for k in 0..6 {
             d[k].m1[m] = out[2 * k];
@@ -440,7 +475,7 @@ fn diagonals(dz: &Design<'_>) -> Result<Diagonals> {
     Ok(Diagonals {
         d,
         leverage,
-        solves: nm,
+        solves: pairs.len(),
     })
 }
 
