@@ -652,8 +652,9 @@ The all-worker worker variance point is biased by the stayer match shock in
 both commands: +1.0 and +1.9 SD, and FEVC's intervals for it cover 81–86% and
 60–61%. FEVC's all-worker variance of the sum is off by 29 and 39 SD with no
 coverage. The reference SD is empirical (about ±5%). With predictions equal to
-the true means the firm-variance scale would be about 1.5 and 1.4, so most of
-the excess is prediction error. `shrink()` was chosen after seeing these draws
+the true means the firm-variance bound would be 1.61 and 1.44 times the
+variance (one plus the quadratic share), a scale of about 1.27 and 1.20, so
+most of the excess is prediction error. `shrink()` was chosen after seeing these draws
 and needs validation on independent designs.
 
 **Whole-command time (16 slots, paired within unit).** `fevc_match` took 3.9 s
