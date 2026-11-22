@@ -393,12 +393,10 @@ fn diagonals(dz: &Design<'_>) -> Result<Diagonals> {
                     ));
                 }
                 let qg = 0.5 * (g[t] + g[h]);
-                let cross: f64 = (0..nm)
-                    .map(|k| {
-                        let v = 0.5 * (g[dz.t[k] as usize] + g[dz.h[k] as usize]);
-                        v * v
-                    })
-                    .sum();
+                // sum over movers of ((g_t + g_h) / 2)^2. With L g = x_m, g'L g = p and
+                // sum_k g_t g_h = (sum_j m_j g_j^2 - p) / 2, so the sum needs O(firms) work.
+                let mg2_mov: f64 = dz.m_mov.iter().zip(&g).map(|(a, b)| a * b * b).sum();
+                let cross = 0.5 * mg2_mov - 0.25 * p;
                 let stay: f64 = (0..nf).map(|j| dz.n_stay[j] * g[j] * g[j]).sum();
                 let gqg = [cross + stay, cross];
                 let mut out = [0.0; 12];
