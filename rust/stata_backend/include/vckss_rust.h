@@ -19,7 +19,8 @@ int32_t vckss_rust_engine_centering_v1(uint64_t generation, uint32_t mode);
 int32_t vckss_rust_match_bounds_v1(
     uint64_t rows, const uint32_t *firm1, const uint32_t *firm2, const double *y1,
     const double *y2, uint64_t n_firms, uint32_t threads, double alpha, double fit_weight,
-    uint32_t center, double eta, uint32_t flags, double *out, uint64_t out_len, uint8_t *keep);
+    uint32_t center, double eta, double shrink, uint32_t flags, double *out, uint64_t out_len,
+    uint8_t *keep);
 uint32_t vckss_rust_split_schema_v1(void);
 int32_t vckss_rust_split_inference_v1(
     uint32_t mode, uint64_t rows, const uint32_t *firm1, const uint32_t *firm2,

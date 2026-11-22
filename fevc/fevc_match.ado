@@ -13,7 +13,8 @@
 * For each admissible component the command reports an ESTIMATED CONSERVATIVE SCALE sqrt(U),
 *   U = 4 sum_g [ (Cy)_g'(y_g - b_g) ]^2,
 * where b_g predicts match g without any of its wages: the whole-match leave-out fit for a
-* mover's record (fitweight() blends it with a center by a fixed weight) and a center built
+* mover's record (fitweight() blends it with a center by a fixed weight; shrink() lowers the
+* fit weight for high-leverage movers by the design-only factor (1-p)/((1-p) + shrink p)) and a center built
 * from other workers for a stayer's match (center(coworker|grand)). E[U] is at least the
 * sampling variance. This is conservativeness in expectation; it is not by itself a
 * confidence-interval coverage guarantee, and the intervals shown use the normal critical
@@ -25,7 +26,7 @@
 program define fevc_match, rclass
     version 15.1
     syntax varname(numeric) [if] [in], Worker(varname) Firm(varname) Time(varname) ///
-        [THReads(integer 0) Level(cilevel) FITweight(real 1) CENTER(string) ETA(real 1) ///
+        [THReads(integer 0) Level(cilevel) FITweight(real 1) SHRINK(real 0) CENTER(string) ETA(real 1) ///
          NOYEARoffset POINTonly GENerate(name)]
 
     local y `varlist'
@@ -37,8 +38,8 @@ program define fevc_match, rclass
         display as error "center() must be coworker or grand"
         exit 198
     }
-    if `fitweight' < 0 | `fitweight' > 1 | `eta' <= 0 {
-        display as error "fitweight() must lie in [0, 1] and eta() must be positive"
+    if `fitweight' < 0 | `fitweight' > 1 | `eta' <= 0 | `shrink' < 0 {
+        display as error "fitweight() must lie in [0, 1], eta() must be positive and shrink() nonnegative"
         exit 198
     }
     local ccode = cond("`center'" == "grand", 1, 0)
@@ -83,7 +84,7 @@ program define fevc_match, rclass
     }
     local nworkers = _N
     plugin call `plugin' __touse __f1 __f2 __y1 __y2 __keep, ///
-        matchboundv1 `threads' `alpha' `nfirms' `fitweight' `ccode' `eta' `flags'
+        matchboundv1 `threads' `alpha' `nfirms' `fitweight' `ccode' `eta' `shrink' `flags'
     tempname raw
     matrix `raw' = J(1, 64, .)
     forvalues k = 0/63 {
@@ -140,8 +141,9 @@ program define fevc_match, rclass
     display as text "  movers " as result %12.0fc `raw'[1, 53] as text "   stayers " as result %12.0fc `raw'[1, 54] ///
         as text "   firms " as result %10.0fc `raw'[1, 55]
     if "`pointonly'" == "" {
-        display as text "Prediction, mover records: " cond(`fitweight' == 1, "whole-match leave-out fit", "`fitweight' x leave-out fit + rest `center' mean") ///
-            cond(`eta' != 1 & `fitweight' == 1, " (two-match refinement, eta = `eta')", "")
+        display as text "Prediction, mover records: " cond(`fitweight' == 1 & `shrink' == 0, "whole-match leave-out fit", "leave-out fit blended with the `center' mean") ///
+            cond(`eta' != 1 & `fitweight' == 1 & `shrink' == 0, " (two-match refinement, eta = `eta')", "")
+        if `fitweight' != 1 | `shrink' != 0 display as text "  fit weight `fitweight' x (1-p)/((1-p) + `shrink' p), p the leave-out leverage (design only)"
         display as text "Prediction, stayer matches: `center' mean of other matches"
         display as text "Scale: estimated conservative scale sqrt(U); E[U] >= sampling variance."
         display as text "       This alone does not guarantee `level'% coverage of the intervals shown."
@@ -180,6 +182,7 @@ program define fevc_match, rclass
     return scalar solves = `raw'[1, 63]
     return scalar fitweight = `fitweight'
     return scalar eta = `eta'
+    return scalar shrink = `shrink'
     local r = 0
     foreach n in firm_all sorting_all worker_movers firm_movers sorting_movers sum_movers worker_all {
         local ++r

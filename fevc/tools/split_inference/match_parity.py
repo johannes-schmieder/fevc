@@ -38,10 +38,11 @@ def main():
             fh.write(f"{w + 1},{100 + 7 * b},2001,{float(y2[w])!r}\n")
     lines = [f"scalar exp_movers = {sum(a != b for a, b in plan)}",
              f"scalar exp_stayers = {sum(a == b for a, b in plan)}", f"scalar exp_firms = {firms}"]
-    settings = {"fit": (1.0, False, 1.0, False), "blend": (0.75, True, 1.0, False),
-                "eta": (1.0, False, 0.5, False), "offset": (1.0, False, 1.0, True)}
-    for tag, (w, grand, eta, offset) in settings.items():
-        est, within, U, delta = F.reference(plan, y1, y2, w, grand, eta, offset)
+    settings = {"fit": (1.0, False, 1.0, False, 0.0), "blend": (0.75, True, 1.0, False, 0.0),
+                "eta": (1.0, False, 0.5, False, 0.0), "offset": (1.0, False, 1.0, True, 0.0),
+                "shrink": (1.0, False, 1.0, False, 0.25)}
+    for tag, (w, grand, eta, offset, shrink) in settings.items():
+        est, within, U, delta = F.reference(plan, y1, y2, w, grand, eta, offset, shrink)
         for k, name in enumerate(NAMES):
             lines.append(f"scalar exp_{tag}_{name} = {est[k]!r}")
             if k < 5:

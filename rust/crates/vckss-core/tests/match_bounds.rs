@@ -92,6 +92,13 @@ fn match_bounds_reproduce_the_dense_reference() {
                     ..MatchBoundOptions::default()
                 },
             ),
+            (
+                "shrink",
+                MatchBoundOptions {
+                    shrink: 0.25,
+                    ..MatchBoundOptions::default()
+                },
+            ),
         ];
         for (tag, options) in settings {
             let out = match_bounds(&rows(&f), options).unwrap();

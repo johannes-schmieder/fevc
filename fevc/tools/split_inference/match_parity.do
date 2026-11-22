@@ -44,6 +44,11 @@ foreach n of local names {
     assert reldif(r(scale_`n'), exp_eta_scale_`n') < 1e-7
 }
 assert reldif(r(scale_sum_movers), exp_eta_scale_sum) < 1e-7
+fevc_match wage, worker(worker) firm(firm) time(year) noyearoffset shrink(0.25) threads(4)
+foreach n of local names {
+    assert reldif(r(`n'), exp_shrink_`n') < 1e-8 & reldif(r(scale_`n'), exp_shrink_scale_`n') < 1e-7
+}
+assert reldif(r(scale_sum_movers), exp_shrink_scale_sum) < 1e-7 & r(shrink) == 0.25
 fevc_match wage, worker(worker) firm(firm) time(year) threads(4)
 assert reldif(r(year_offset), exp_offset_offset) < 1e-8
 foreach n of local names {

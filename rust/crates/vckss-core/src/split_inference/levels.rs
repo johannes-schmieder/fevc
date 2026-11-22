@@ -58,6 +58,11 @@ pub struct MatchBoundOptions {
     pub year_offset: bool,
     /// Weight of the whole-match leave-out fit in a mover record's prediction (1: the fit).
     pub fit_weight: f64,
+    /// Design-only leverage shrinkage: the fit weight of a mover's records is multiplied by
+    /// (1 - p) / ((1 - p) + shrink * p), p the leave-out leverage of its wage change, because
+    /// the leave-out fit's error grows like p / (1 - p). Zero turns it off. The weights use
+    /// no outcome, so the bound's proof is unchanged.
+    pub shrink: f64,
     pub center: Center,
     /// Two-match refinement for movers (used when `fit_weight` is 1); 1 is the plain bound.
     pub eta: f64,
@@ -71,6 +76,7 @@ impl Default for MatchBoundOptions {
             tolerance: 1e-10,
             year_offset: false,
             fit_weight: 1.0,
+            shrink: 0.0,
             center: Center::Coworker,
             eta: 1.0,
             alpha: 0.05,
@@ -546,10 +552,13 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
             "invalid firm index or nonfinite outcome",
         ));
     }
-    if !(options.fit_weight >= 0.0 && options.fit_weight <= 1.0) || !(options.eta > 0.0) {
+    if !(options.fit_weight >= 0.0 && options.fit_weight <= 1.0)
+        || !(options.eta > 0.0)
+        || !(options.shrink >= 0.0)
+    {
         return Err(BackendError::invalid(
             "match_bound",
-            "fit weight must lie in [0, 1] and eta must be positive",
+            "fit weight must lie in [0, 1], eta must be positive and shrink nonnegative",
         ));
     }
     // Leave-one-out connected set of the mover graph; stayers at retained firms.
@@ -764,8 +773,7 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
                 (grand - own) / (total - own_n)
             }
         };
-        let w_fit = options.fit_weight;
-        let paired = w_fit == 1.0 && options.eta != 1.0;
+        let paired = options.fit_weight == 1.0 && options.shrink == 0.0 && options.eta != 1.0;
         let add = |acc: &mut [f64; 25], s: &[f64; BOUNDED], scale: f64| {
             for a in 0..BOUNDED {
                 for c in 0..BOUNDED {
@@ -779,9 +787,11 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
                 || [0.0_f64; 25],
                 |mut acc, m| {
                     // Whole-match leave-out residual of the first record; the second is its negative.
+                    let p = diag.leverage[m];
                     let rho = ((y.m2[m] - y.m1[m])
                         - (b.psi[dz.h[m] as usize] - b.psi[dz.t[m] as usize]))
-                        / (1.0 - diag.leverage[m]);
+                        / (1.0 - p);
+                    let w_fit = options.fit_weight * (1.0 - p) / ((1.0 - p) + options.shrink * p);
                     if paired {
                         let (mut u, mut v) = ([0.0; BOUNDED], [0.0; BOUNDED]);
                         for k in 0..BOUNDED {

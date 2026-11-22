@@ -33,7 +33,7 @@ def design(rng, firms, movers_per_edge, stayers):
     return [plan[i] for i in order]
 
 
-def reference(plan, y1, y2, fit_weight, grand, eta, offset):
+def reference(plan, y1, y2, fit_weight, grand, eta, offset, shrink=0.0):
     n_w = len(plan)
     worker = np.repeat(np.arange(n_w), 2)
     firm = np.array([j for route in plan for j in route])
@@ -57,9 +57,14 @@ def reference(plan, y1, y2, fit_weight, grand, eta, offset):
     press, supported = MB.press_operator(X, match)
     center = MB.mean_operator(match) if grand else MB.mean_operator(match, firm)
     R = MB.with_fallback(press, supported, center)
-    R[mover] = fit_weight * press[mover] + (1.0 - fit_weight) * center[mover]
+    # Design-only weights: a mover record has M_ii = (1 - p) / 2, p the leave-out leverage of
+    # the worker's wage change; the fit weight is fit_weight (1 - p) / ((1 - p) + shrink p).
+    M = np.eye(len(y)) - X @ np.linalg.pinv(X)
+    lev = 1.0 - 2.0 * np.diag(M)[mover]
+    w = fit_weight * (1.0 - lev) / ((1.0 - lev) + shrink * lev)
+    R[mover] = w[:, None] * press[mover] + (1.0 - w)[:, None] * center[mover]
     assert MB.excludes_own_match(R, match)
-    if eta == 1.0 or fit_weight != 1.0:
+    if eta == 1.0 or fit_weight != 1.0 or shrink != 0.0:
         U = MB.bound(y, kernels[:5], R, match)
     else:
         first = np.flatnonzero(mover)[::2]
@@ -78,9 +83,11 @@ def write(path, plan, y1, y2, firms):
              "f2 " + " ".join(str(b) for _, b in plan),
              "y1 " + " ".join(repr(float(v)) for v in y1),
              "y2 " + " ".join(repr(float(v)) for v in y2)]
-    for name, (w, grand, eta, offset) in {"fit": (1.0, False, 1.0, False), "blend": (0.75, True, 1.0, False),
-                                          "eta": (1.0, False, 0.5, False), "offset": (1.0, False, 1.0, True)}.items():
-        est, within, U, delta = reference(plan, y1, y2, w, grand, eta, offset)
+    for name, (w, grand, eta, offset, shrink) in {
+            "fit": (1.0, False, 1.0, False, 0.0), "blend": (0.75, True, 1.0, False, 0.0),
+            "eta": (1.0, False, 0.5, False, 0.0), "offset": (1.0, False, 1.0, True, 0.0),
+            "shrink": (1.0, False, 1.0, False, 0.25)}.items():
+        est, within, U, delta = reference(plan, y1, y2, w, grand, eta, offset, shrink)
         lines.append(f"estimate_{name} " + " ".join(repr(v) for v in est))
         lines.append(f"bound_{name} " + " ".join(repr(float(v)) for v in U.ravel()))
         lines.append(f"within_{name} {within!r}")

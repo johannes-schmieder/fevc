@@ -480,7 +480,8 @@ pub const MATCH_OUTPUT_LEN: usize = 64;
 /// movers, stayers, firms; 55 year offset; 56 signal-identity error; 57-61 seconds (design,
 /// diagonals, scores, bound, total); 62 solves; 63 reserved.
 ///
-/// `center`: 0 coworker mean, 1 grand mean. `flags` bit 0: remove a fixed full-sample year
+/// `center`: 0 coworker mean, 1 grand mean. `shrink`: design-only leverage shrinkage of the
+/// fit weight (0 off). `flags` bit 0: remove a fixed full-sample year
 /// coefficient; bit 1: point estimates only.
 ///
 /// # Safety
@@ -498,6 +499,7 @@ pub unsafe extern "C" fn vckss_rust_match_bounds_v1(
     fit_weight: f64,
     center: u32,
     eta: f64,
+    shrink: f64,
     flags: u32,
     out: *mut f64,
     out_len: u64,
@@ -556,6 +558,7 @@ pub unsafe extern "C" fn vckss_rust_match_bounds_v1(
             year_offset: flags & 1 == 1,
             point_only: flags & 2 == 2,
             fit_weight,
+            shrink,
             center,
             eta,
             alpha,

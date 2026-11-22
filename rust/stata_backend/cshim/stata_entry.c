@@ -4523,7 +4523,7 @@ static int vckss_match_bounds(int argc, char *argv[])
 {
     uint32_t threads, center, flags;
     uint64_t n_firms, rows = 0, k;
-    double alpha, fit_weight, eta, value, out[VCKSS_MATCH_OUTPUT_LEN];
+    double alpha, fit_weight, eta, shrink, value, out[VCKSS_MATCH_OUTPUT_LEN];
     ST_int observation;
     uint32_t *firm1 = NULL, *firm2 = NULL;
     double *y1 = NULL, *y2 = NULL;
@@ -4531,10 +4531,11 @@ static int vckss_match_bounds(int argc, char *argv[])
     int status = 0;
     char name[64];
 
-    if (argc != 8 || vckss_parse_u32(argv[1], &threads) != 0 ||
+    if (argc != 9 || vckss_parse_u32(argv[1], &threads) != 0 ||
         vckss_parse_double(argv[2], &alpha) != 0 || vckss_parse_u64(argv[3], &n_firms) != 0 ||
         vckss_parse_double(argv[4], &fit_weight) != 0 || vckss_parse_u32(argv[5], &center) != 0 ||
-        vckss_parse_double(argv[6], &eta) != 0 || vckss_parse_u32(argv[7], &flags) != 0)
+        vckss_parse_double(argv[6], &eta) != 0 || vckss_parse_double(argv[7], &shrink) != 0 ||
+        vckss_parse_u32(argv[8], &flags) != 0)
         return vckss_usage("invalid match-bound request");
     if (SF_nvars() != 6)
         return vckss_usage("matchboundv1 expects touse f1 f2 y1 y2 keep");
@@ -4574,7 +4575,7 @@ static int vckss_match_bounds(int argc, char *argv[])
         ++k;
     }
     status = vckss_rust_match_bounds_v1(rows, firm1, firm2, y1, y2, n_firms, threads, alpha,
-                                        fit_weight, center, eta, flags, out,
+                                        fit_weight, center, eta, shrink, flags, out,
                                         VCKSS_MATCH_OUTPUT_LEN, keep);
     if (status != 0) {
         status = vckss_rust_failure_with_message(status, vckss_rust_last_error());
