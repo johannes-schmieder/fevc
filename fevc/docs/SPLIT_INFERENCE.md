@@ -549,6 +549,124 @@ worker's own contrast (Monte Carlo, Gaussian errors; not a proven bound).
 Scripts are kept with the development files (`levels_explore.py`,
 `levels_bound.py`).
 
+## Match-independent bounds (`fevc_match`, opt-in, November 21–22, 2026)
+
+**Assumption (owner decision).** Errors are independent across full worker–firm
+matches, return spells included, and arbitrarily dependent within a match. The
+match is the independence unit even when the computational deletion unit is a
+record, spell or custom id. The repeat-measurement model remains `fevc`'s
+default; nothing here changes `fevc`.
+
+**Admissible points.** `T = y′Cy` is admissible for `θ = β′Aβ` when `X′CX = A`
+and `C_gg = 0` on every match, since `E[T] − μ′Cμ = Σ_g tr(C_gg Ω_g)`. With two
+unit-weight records per worker and the exact uncentered record-deletion KSS
+operator, the within-worker coefficient is `A_ww/2`. Hence:
+
+- firm variance and worker–firm covariance are admissible on all records,
+  stayers included;
+- worker variance, firm variance, covariance and their sum (joint contrast
+  `(1, 1, 2)`) are admissible on movers' records;
+- the all-worker worker variance and sum are not. A single-match worker cannot
+  supply an unbiased quadratic worker-variance contribution. `fevc_match`
+  shows that point as a reference only and reports its within-match
+  coefficient.
+
+The dense reference (`match_bounds.py`) has the exact eligibility test
+(`N_g′AN_g = 0`), the whole-match repair `C* = C − (DM + MD′)/2` of a
+finer-deletion kernel, and the constructive whole-match kernel. It is tested on
+repeated records, fine deletion, correlated stayer wages, a weak direction and
+unsupported targets. The native route covers the two-period design, where no
+repair is needed.
+
+**Bound.** `U_kl = Σ_g s_gk s_gl`, `s_gk = 2 (C_k y)_g′(y_g − b_g)`, with `b_g`
+free of match `g`. `E[U] − Cov(T) ⪰ 0` for one common predictor. `√U_kk` is
+reported as an **estimated conservative scale**: conservative in expectation,
+which by itself is not confidence-interval coverage. The dense tests include a
+case with `E[U]/V = 2.7` and 71.7% coverage. The raw two-prediction product is
+not a bound (two exact counterexamples in the tests) and is not shipped.
+Predictors:
+
+- mover record: the whole-match leave-out fit (its residual is the leave-out
+  residual of the wage change), optionally blended with a center by a fixed
+  weight `fitweight()`, or by the design-only weight
+  `(1 − p)/((1 − p) + shrink·p)` with `p` the leave-out leverage;
+- stayer match (deleting it loses the worker effect): the mean wage of other
+  matches at the same firm, or the grand mean;
+- the two-match refinement `eta()` for movers.
+
+**Native route.** Every operator reduces to solves on the firm Laplacian: one
+per distinct firm pair for the exact kernel diagonals, two per kernel for the
+scores `C_k y`. It certifies match-hollowness and the signal identity on a
+noise-free outcome (error below 3e-6 on both networks). Fixtures from the
+dense reference pin points, joint bound, certificate and year offset under
+five settings; the Stata harness `match_parity.do` checks `fevc_match` end to end.
+
+**Audit of public settings** (`match_audit.py`, dense). Every setting keeps
+the signal identity. Hollowness at the true match:
+
+- exact uncentered, and a jointly estimated year control: exact in the
+  two-period design;
+- `centering(mean)`: leaves the two-period firm variance unchanged (the
+  correction weight is constant within a worker) and leaves coefficients of
+  order 1e-5 of the kernel for the covariance;
+- a fixed year offset, random-projection leverages and frequency copies under
+  record deletion: not hollow. Expected bias was at most 0.03 sampling SD in
+  the audit designs; the whole-match repair restores hollowness for copies.
+
+No equivalence with public `fevc` settings is claimed beyond this.
+
+**Older Veneto networks, 200 draws each with persistent stayer match shocks**
+(within-match correlation 0.6, skewed and heavy-tailed errors, no year effect).
+Entries are scale relative to the sampling SD across draws, with coverage of
+the normal interval in parentheses; no draw was unavailable. The FEVC column is
+the model-based high-rank SE on the same draws: `stayers(both)` for all
+records, `stayers(movers)` without the year control for movers.
+
+| Leave-two-out | Leave-out fit | `shrink(1)` | FEVC model SE | FEVC reported interval |
+|---|---:|---:|---:|---:|
+| Firm variance, all | 2.38 (100%) | 2.05 (100%) | 0.97 (91.5%) | 99.5% |
+| Covariance, all | 1.68 (99%) | 1.54 (97.5%) | 0.87 (89%) | 97% |
+| Worker variance, movers | 1.98 (100%) | 1.72 (100%) | 0.98 (94.5%) | 96% |
+| Firm variance, movers | 2.07 (100%) | 1.65 (100%) | 0.87 (86.5%) | 99% |
+| Covariance, movers | 2.31 (100%) | 1.88 (100%) | 1.01 (94%) | 99% |
+| Sum, movers | 2.01 (100%) | 1.80 (100%) | 1.04 (94%) | 94% |
+
+| Leave-one-out | Leave-out fit | `shrink(1)` | FEVC model SE | FEVC reported interval |
+|---|---:|---:|---:|---:|
+| Firm variance, all | 3.64 (100%) | 1.94 (100%) | 0.88 (90%) | 93% |
+| Covariance, all | 3.07 (100%) | 1.96 (100%) | 1.08 (95%) | 98% |
+| Worker variance, movers | 2.97 (100%) | 2.11 (100%) | 1.12 (96.5%) | 96.5% |
+| Firm variance, movers | 3.78 (100%) | 2.18 (100%) | 0.98 (94.5%) | 95% |
+| Covariance, movers | 3.97 (100%) | 2.39 (100%) | 1.10 (97.5%) | 97.5% |
+| Sum, movers | 3.40 (100%) | 2.17 (100%) | 1.12 (97%) | 97% |
+
+Point bias of every admissible component is within 0.15 sampling SD (Monte
+Carlo SE 0.07), and FEVC's points agree. Other predictors:
+
+- `fitweight(0.75)`: 1.55–2.15 (leave-two-out) and 2.47–3.18 (leave-one-out);
+- `shrink(0.25)`: 1.57–2.18 and 2.17–2.65;
+- `eta(0.5)`: larger than the plain bound everywhere;
+- the stayer center (coworker or grand mean) changes nothing to three digits.
+
+The all-worker worker variance point is biased by the stayer match shock in
+both commands: +1.0 and +1.9 SD, and FEVC's intervals for it cover 81–86% and
+60–61%. FEVC's all-worker variance of the sum is off by 29 and 39 SD with no
+coverage. The reference SD is empirical (about ±5%). With predictions equal to
+the true means the firm-variance scale would be about 1.5 and 1.4, so most of
+the excess is prediction error. `shrink()` was chosen after seeing these draws
+and needs validation on independent designs.
+
+**Whole-command time (16 slots, paired within unit).** `fevc_match` took 3.9 s
+on leave-two-out and 22.2 s on leave-one-out. That is 0.30× and 0.97× usual
+`fevc` levels point-only (13.2 s and 22.9 s), 1.00× its own point-only run, and
+0.21× and 0.71× `fevc` with model-based SEs. The exact kernel diagonals take
+almost all of it.
+
+**Not done.** General panels, repeated records, controls beyond the fixed
+offset, weights and randomized leverages have no native route; the repair
+exists in the dense reference only. Integration into `fevc`, weak-direction
+intervals for the bound, and a validated coverage argument are also not done.
+
 ## Open extensions and items not done
 
 - `q = 1` weak-identification intervals with the split-sample joint covariance

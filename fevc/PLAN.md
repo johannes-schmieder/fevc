@@ -26,6 +26,15 @@ Plan, in order (opt-in only; the repeat-measurement model stays the default):
 The raw two-prediction product is not shipped as a bound. A single-match
 stayer cannot supply an unbiased quadratic worker-variance contribution.
 
+Status (November 22, 2026): steps 1–5 are done for the two-period design. The
+opt-in command `fevc_match` passes dense-reference and Stata parity. On 200
+draws per older Veneto network with persistent stayer shocks the scale is
+1.5–2.4× the sampling SD with the leverage shrinkage and covers 97.5–100%,
+at 0.30× and 0.97× usual `fevc` point-only time. Open: general panels and
+weights natively, integration into `fevc`, weak-direction intervals, and
+validating the shrinkage on independent designs. See
+[the record](docs/SPLIT_INFERENCE.md).
+
 # Branch checkpoint: split-sample inference prototype — November 21, 2026
 
 Branch `claude/fevc-split-inference` (from `89ff518a`) implements the KSS
