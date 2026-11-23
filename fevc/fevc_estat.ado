@@ -13,7 +13,7 @@ program define fevc_estat, rclass
     local subcommand = lower(strtrim("`subcommand'"))
     if "`subcommand'" == "" {
         di as err "estat subcommand required"
-        di as err "available subcommands are decomposition, sample, computation, diagnostics, and inference"
+        di as err "available subcommands are decomposition, sample, computation, diagnostics, inference, and split"
         exit 198
     }
 
@@ -32,6 +32,10 @@ program define fevc_estat, rclass
     }
     else if `length' >= 3 & "`subcommand'" == substr("inference",1,`length') {
         _fevc_estat_inference `0'
+    }
+    else if "`subcommand'" == "split" {
+        _fevc_estat_split `0'
+        return add
     }
     else {
         di as err "estat subcommand `subcommand' is not allowed after fevc"
@@ -307,4 +311,113 @@ program define _fevc_estat_inference
         di as txt "{p 0 2 2}They were not requested (inference(none)); the "     ///
             "default, inference(auto), computes them.{p_end}"
     }
+end
+
+* estat split (development, opt-in): the KSS split-sample standard error and interval of the
+* firm variance for a two-period fit, on the sample and settings of the fit, from fevc_split.
+* Supported: two periods given by time(), no weights, controls absent or one indicator of the
+* second period (the year change; nuisance(joint) or nuisance(fixedoffset) as fitted), all
+* records (stayers(both)), deletion(match) or deletion(observation) (equal here), any
+* centering() (it cancels within a worker). Everything else is refused with the reason. The
+* model-based results in e() are not changed; results are returned in r().
+program define _fevc_estat_split, rclass
+    version 15.1
+    syntax , Time(varname) [Worker(varname) Firm(varname) CONTrols(varlist numeric) ///
+        THReads(integer 0) INTerval(string) PROJections(integer -1) ///
+        DRAWs(integer 64) SEED(integer 20261119) EXACT Level(cilevel)]
+    * Some fevc routes leave e(cmdline) empty; then worker(), firm() and controls() are given.
+    local cmdline `"`e(cmdline)'"'
+    if `"`cmdline'"' != "" {
+        gettoken cmd rest : cmdline
+        _fevc_estat_split_parse `rest'
+        local y `r(depvar)'
+        local controls `r(controls)'
+        local worker `r(worker)'
+        local firm `r(firm)'
+        if `"`r(weight)'"' != "" | "`r(targetweight)'`r(deletionid)'" != "" {
+            di as err "estat split: weights, targetweight() and deletionid() are not supported"
+            exit 198
+        }
+    }
+    else {
+        if "`worker'" == "" | "`firm'" == "" {
+            di as err "estat split: e(cmdline) is empty; specify worker(), firm() and any controls()"
+            exit 198
+        }
+        local y `e(depvar)'
+        if e(controls_count) < . & `: word count `controls'' != e(controls_count) {
+            di as err "estat split: controls() must list the `=e(controls_count)' controls of the fit"
+            exit 198
+        }
+        if e(targetweight_option_supplied) == 1 | e(deletionid_option_supplied) == 1 {
+            di as err "estat split: targetweight() and deletionid() are not supported"
+            exit 198
+        }
+    }
+    if "`e(stayers)'" != "both" {
+        di as err "estat split: the fit must include eligible stayers (stayers(both)); stayers(movers) changes the population"
+        exit 198
+    }
+    tempvar touse
+    quietly generate byte `touse' = e(sample)
+    quietly levelsof `time' if `touse', local(periods)
+    if `: word count `periods'' != 2 {
+        di as err "estat split: time() must take exactly two values in the estimation sample"
+        exit 459
+    }
+    local t2 : word 2 of `periods'
+    local nuis none
+    local nc : word count `controls'
+    if `nc' > 1 {
+        di as err "estat split: controls other than one year indicator are not supported"
+        exit 198
+    }
+    if `nc' == 1 {
+        tempvar check
+        quietly generate byte `check' = (`controls' == (`time' == `t2')) if `touse'
+        quietly count if `touse' & `check' != 1
+        if r(N) {
+            di as err "estat split: the control `controls' is not the indicator of the second period"
+            exit 198
+        }
+        local nuis = cond("`e(nuisance)'" == "fixedoffset", "fixedoffset", "joint")
+    }
+    tempname K
+    matrix `K' = e(kss)
+    local fevc_point = `K'[1, colnumb(`K', "firm_variance")]
+    local fevc_n = e(N)
+    local opts worker(`worker') firm(`firm') time(`time') nuisance(`nuis') threads(`threads') ///
+        draws(`draws') seed(`seed') level(`level')
+    if "`interval'" != "" local opts `opts' interval(`interval')
+    if "`exact'" != "" local opts `opts' projections(0) exactbulk
+    else if `projections' >= 0 local opts `opts' projections(`projections')
+    preserve
+    quietly keep if `touse'
+    fevc_split `y', `opts'
+    local n_split = 2 * (r(N_movers) + r(N_stayers))
+    local gap = (r(theta) - `fevc_point') / r(se)
+    return add
+    restore
+    di as txt "fevc point (" cond("`e(algorithm)'" == "exact", "exact leverages", "`e(probes)' projections") "): " ///
+        as res %12.6g `fevc_point' as txt "   difference / split SE: " as res %8.3f `gap' 
+    if `n_split' != `fevc_n' {
+        di as txt "note: fevc_split retained " as res `n_split' as txt " records; the fit used " as res `fevc_n'
+    }
+    return scalar fevc_point = `fevc_point'
+    return scalar N_fevc = `fevc_n'
+    return scalar N_split = `n_split'
+    return local fevc_nuisance "`nuis'"
+end
+
+program define _fevc_estat_split_parse, rclass
+    syntax varlist(numeric fv min=1) [if] [in] [fw], WORKER(varname) FIRM(varname) ///
+        [TARGETWeight(varname) DELETIONID(varname) *]
+    gettoken depvar controls : varlist
+    return local depvar `depvar'
+    return local controls `controls'
+    return local worker `worker'
+    return local firm `firm'
+    return local weight `"`weight'`exp'"'
+    return local targetweight `targetweight'
+    return local deletionid `deletionid'
 end

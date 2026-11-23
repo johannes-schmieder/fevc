@@ -1,3 +1,21 @@
+# Branch plan: qualified split SEs and the multi-match alternative — November 22, 2026
+
+Owner request (November 22): make the split-sample route a usable alternative to the
+model-based SEs under independence across full worker–firm matches.
+
+1. Qualify the KSS split SE for fevc's two-period firm variance: the same point (retained
+   set, person-year weights, centering, year treatment, leverages), the year change in the
+   variance, KSS q = 1 intervals for a dominant firm contrast, fresh Veneto draws against
+   fevc's reported intervals and the known-DGP oracle, and an opt-in fevc path.
+2. Known-mean breakdown of the match bound (true sampling variance, the quadratic term
+   counted twice, the cost of predicting match wages), then the next improvement validated
+   on fresh draws, including the shrinkage chosen on the earlier draws.
+3. Six-year panel (1996–2001): counts and variance shares of matches with two
+   match-disjoint predictors, and a hybrid that estimates identifiable terms and bounds the
+   rest, where the shares justify it.
+
+The repeat-measurement model stays fevc's default; everything here is opt-in.
+
 # Branch plan: match-independent bounds — November 21, 2026
 
 Owner decision: errors are independent across full worker–firm matches

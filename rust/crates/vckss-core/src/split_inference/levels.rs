@@ -109,6 +109,11 @@ pub struct MatchBoundOutput {
     pub bound: [f64; 25],
     /// Variance of the sum on movers: estimate and bound through the contrast (1, 1, 2).
     pub sum_movers: (f64, f64),
+    /// Worker-level max bound per kernel (NaN where it is not justified or point-only): a
+    /// mover's two match terms become 4 max(l1^2, l2^2) (r1^2 + r2^2) / (1 + w^2). Conservative
+    /// in expectation where the within-worker coefficient vanishes (firm variance and
+    /// covariance); stayers keep their match term.
+    pub max_bound: [f64; BOUNDED],
     pub critical: f64,
     pub movers: usize,
     pub stayers: usize,
@@ -850,6 +855,7 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
     let t3 = Instant::now();
     out.bound = [f64::NAN; 25];
     out.sum_movers.1 = f64::NAN;
+    out.max_bound = [f64::NAN; BOUNDED];
     if !options.point_only {
         let centers = Centers::new(&dz, &y, options.center);
         let paired = options.fit_weight == 1.0 && options.shrink == 0.0 && options.eta != 1.0;
@@ -859,6 +865,36 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
                     acc[a * BOUNDED + c] += scale * s[a] * s[c];
                 }
             }
+        };
+        let mover_max: [f64; BOUNDED] = if paired {
+            [f64::NAN; BOUNDED]
+        } else {
+            (0..nm)
+                .into_par_iter()
+                .fold(
+                    || [0.0_f64; BOUNDED],
+                    |mut acc, m| {
+                        let p = diag.leverage[m];
+                        let rho = leave_out_residual(&dz, &y, &b, p, m);
+                        let w_fit = fit_weight(&options, p);
+                        let (r1, r2) = mover_residuals(&dz, &centers, &y, m, rho, w_fit);
+                        let r = (r1 * r1 + r2 * r2) / (1.0 + w_fit * w_fit);
+                        for k in 0..BOUNDED {
+                            let l = (load[k].m1[m] * load[k].m1[m]).max(load[k].m2[m] * load[k].m2[m]);
+                            acc[k] += 4.0 * l * r;
+                        }
+                        acc
+                    },
+                )
+                .reduce(
+                    || [0.0_f64; BOUNDED],
+                    |mut a, c| {
+                        for k in 0..BOUNDED {
+                            a[k] += c[k];
+                        }
+                        a
+                    },
+                )
         };
         let mover_part = (0..nm)
             .into_par_iter()
@@ -924,6 +960,11 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
             );
         for i in 0..25 {
             out.bound[i] = mover_part[i] + stayer_part[i];
+        }
+        for k in 0..BOUNDED {
+            if MAX_JUSTIFIED[k] {
+                out.max_bound[k] = mover_max[k] + stayer_part[k * BOUNDED + k];
+            }
         }
         let c = [0.0, 0.0, 1.0, 1.0, 2.0];
         out.sum_movers.1 = (0..BOUNDED)

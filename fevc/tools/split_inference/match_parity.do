@@ -66,3 +66,11 @@ foreach n of local names {
 fevc_split wage, worker(worker) firm(firm) time(year) noyearoffset pointonly projections(0) threads(4)
 assert reldif(r(theta), exp_fit_firm_all) < 1e-8
 display as result "fevc_match parity: PASS"
+
+* maxbound: the worker-level bound for firm variance and covariance (scales shrink or stay).
+quietly fevc_match wage, worker(worker) firm(firm) time(year) noyearoffset
+local fit = r(scale_firm_all)
+quietly fevc_match wage, worker(worker) firm(firm) time(year) noyearoffset maxbound
+assert r(scale_firm_all) == r(scale_max_firm_all) & r(scale_firm_all) < .
+assert r(scale_max_worker_movers) == .
+display as result "fevc_match maxbound: firm scale " %9.6f r(scale_firm_all) " (match level " %9.6f `fit' ")"

@@ -325,3 +325,28 @@ fn diagnostic_refuses_a_year_offset_and_dependent_mover_records() {
     )
     .is_err());
 }
+
+#[test]
+fn reported_max_bound_equals_the_diagnostic_max_variant() {
+    use vckss_core::split_inference::levels::{match_bound_diagnostic, MAX_JUSTIFIED};
+    let f = read("diagnostic_00.txt");
+    let (mu1, mu2) = (&f.values["mu1"], &f.values["mu2"]);
+    let om = omega(&f);
+    for shrink in [0.0, 1.0] {
+        let options = MatchBoundOptions {
+            shrink,
+            ..MatchBoundOptions::default()
+        };
+        let out = match_bounds(&rows(&f), options).unwrap();
+        let d = match_bound_diagnostic(&rows(&f), mu1, mu2, &om, options).unwrap();
+        for k in 0..BOUNDED {
+            // Variant 6 is shrink_max (the existing blend with the options' fit weight).
+            let want = d.kernels[k].u[6][0] + d.kernels[k].u[6][1];
+            if MAX_JUSTIFIED[k] {
+                close(&format!("max bound {k} shrink {shrink}"), out.max_bound[k], want, 1e-9);
+            } else {
+                assert!(out.max_bound[k].is_nan());
+            }
+        }
+    }
+}

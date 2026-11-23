@@ -46,6 +46,18 @@ quietly fevc_split wage, worker(worker) firm(firm) time(year)
 display "SPLIT default: theta " %12.8f r(theta) "  se " %10.6f r(se) "  interval " r(interval) ///
     "  share " %6.3f r(q1_share) "  q1 [" %9.5f r(q1_lb) ", " %9.5f r(q1_ub) "]  V_offset " %9.3g r(V_offset)
 if abs(r(theta) - scalar(exp_fd_joint)) > 0.05 * r(se) local bad = 1
+* estat split after fevc: same sample and year treatment as the fit.
+foreach spec in "" "nuisance(fixedoffset)" {
+    quietly fevc wage d2001, worker(worker) firm(firm) algorithm(exact) deletion(observation) inference(none) nodisplay `spec'
+    quietly estat split, time(year) exact worker(worker) firm(firm) controls(d2001)
+    local rel = abs(r(theta) - r(fevc_point)) / abs(r(fevc_point))
+    display "ESTAT split `spec': split " %18.15f r(theta) "  fevc " %18.15f r(fevc_point) "  rel " %9.2e `rel' ///
+        "  N " r(N_split) " / " r(N_fevc) "  " r(fevc_nuisance)
+    if `rel' > 1e-8 | r(N_split) != r(N_fevc) local bad = 1
+}
+quietly fevc wage, worker(worker) firm(firm) algorithm(exact) deletion(observation) inference(none) nodisplay stayers(movers)
+capture noisily estat split, time(year) worker(worker) firm(firm)
+if _rc != 198 local bad = 1
 if `bad' {
     display as error "SPLIT_POINT_CHECK_FAIL"
     exit 9

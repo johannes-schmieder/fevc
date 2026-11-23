@@ -15,7 +15,7 @@ int32_t vckss_rust_engine_centering_v1(uint64_t generation, uint32_t mode);
 
 /* Development split-sample inference (two-period differenced designs). */
 #define VCKSS_SPLIT_OUTPUT_LEN 96u
-#define VCKSS_MATCH_OUTPUT_LEN 64u
+#define VCKSS_MATCH_OUTPUT_LEN 72u
 int32_t vckss_rust_match_bounds_v1(
     uint64_t rows, const uint32_t *firm1, const uint32_t *firm2, const double *y1,
     const double *y2, uint64_t n_firms, uint32_t threads, double alpha, double fit_weight,

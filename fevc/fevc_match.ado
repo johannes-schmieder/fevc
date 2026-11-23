@@ -27,7 +27,7 @@ program define fevc_match, rclass
     version 15.1
     syntax varname(numeric) [if] [in], Worker(varname) Firm(varname) Time(varname) ///
         [THReads(integer 0) Level(cilevel) FITweight(real 1) SHRINK(real 0) CENTER(string) ETA(real 1) ///
-         NOYEARoffset POINTonly GENerate(name)]
+         NOYEARoffset POINTonly GENerate(name) MAXbound]
 
     local y `varlist'
     if "`generate'" != "" confirm new variable `generate'
@@ -86,8 +86,8 @@ program define fevc_match, rclass
     plugin call `plugin' __touse __f1 __f2 __y1 __y2 __keep, ///
         matchboundv1 `threads' `alpha' `nfirms' `fitweight' `ccode' `eta' `shrink' `flags'
     tempname raw
-    matrix `raw' = J(1, 64, .)
-    forvalues k = 0/63 {
+    matrix `raw' = J(1, 72, .)
+    forvalues k = 0/71 {
         matrix `raw'[1, `k' + 1] = scalar(__fevc_match_`k')
         scalar drop __fevc_match_`k'
     }
@@ -114,6 +114,8 @@ program define fevc_match, rclass
         matrix `table'[`row', 5] = `raw'[1, 18 + `k']
         matrix `table'[`row', 6] = `raw'[1, 12 + `k']
         if `k' <= 5 & "`pointonly'" == "" {
+            * maxbound: the worker-level max bound where it is justified (firm variance, covariance).
+            if "`maxbound'" != "" & `raw'[1, 63 + `k'] < . matrix `raw'[1, 6 + `k'] = sqrt(`raw'[1, 63 + `k'])
             matrix `table'[`row', 2] = `raw'[1, 6 + `k']
             matrix `table'[`row', 3] = `raw'[1, `k'] - `crit' * `raw'[1, 6 + `k']
             matrix `table'[`row', 4] = `raw'[1, `k'] + `crit' * `raw'[1, 6 + `k']
@@ -144,6 +146,7 @@ program define fevc_match, rclass
         display as text "Prediction, mover records: " cond(`fitweight' == 1 & `shrink' == 0, "whole-match leave-out fit", "leave-out fit blended with the `center' mean") ///
             cond(`eta' != 1 & `fitweight' == 1 & `shrink' == 0, " (two-match refinement, eta = `eta')", "")
         if `fitweight' != 1 | `shrink' != 0 display as text "  fit weight `fitweight' x (1-p)/((1-p) + `shrink' p), p the leave-out leverage (design only)"
+        if "`maxbound'" != "" display as text "  maxbound: firm variance and covariance use the worker-level bound 4 max(l1^2, l2^2)(r1^2 + r2^2)/(1 + w^2) for movers"
         display as text "Prediction, stayer matches: `center' mean of other matches"
         display as text "Scale: estimated conservative scale sqrt(U); E[U] >= sampling variance."
         display as text "       This alone does not guarantee `level'% coverage of the intervals shown."
@@ -184,6 +187,12 @@ program define fevc_match, rclass
     return scalar eta = `eta'
     return scalar shrink = `shrink'
     local r = 0
+    foreach n in firm_all sorting_all worker_movers firm_movers sorting_movers {
+        local ++r
+        return scalar scale_max_`n' = sqrt(`raw'[1, 63 + `r'])
+    }
+    return local maxbound = cond("`maxbound'" != "", "worker-level max for firm variance and covariance", "match level")
+    local r = 0
     foreach n in firm_all sorting_all worker_movers firm_movers sorting_movers sum_movers worker_all {
         local ++r
         return scalar `n' = `table'[`r', 1]
@@ -215,7 +224,7 @@ program define fevc_match__load, rclass
         if _rc == 0 {
             capture confirm scalar __fevc_split_schema
             if _rc == 0 {
-                if scalar(__fevc_split_schema) >= 5 {
+                if scalar(__fevc_split_schema) >= 7 {
                     return local plugin fevc__match_plugin
                     exit
                 }
@@ -223,7 +232,7 @@ program define fevc_match__load, rclass
         }
         capture program drop fevc__match_plugin
     }
-    display as error "fevc_match requires a native plugin with the match-bound entry (split schema 5)"
+    display as error "fevc_match requires a native plugin with the match-bound entry (split schema 7)"
     display as error "build one from this branch (rust/stata_backend) and place it on the adopath as fevc_split_dev.plugin"
     exit 199
 end

@@ -23,7 +23,8 @@ pub const SPLIT_OUTPUT_LEN: usize = 96;
 /// the match-bound entry (`matchboundv1`). Schema 6: 96 slots, `flags` bits 3 (report the
 /// joint-year point, fevc's default), 4 (first-order variance of the year change) and 5
 /// (KSS q = 1 inference); slots 56-86 hold the joint and fixed points and the q = 1 pieces.
-pub const SPLIT_SCHEMA_V1: u32 = 6;
+/// Schema 7: the match-bound entry returns 72 slots, 63-67 the worker-level max bound.
+pub const SPLIT_SCHEMA_V1: u32 = 7;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -509,7 +510,8 @@ pub extern "C" fn vckss_rust_split_schema_v1() -> u32 {
     SPLIT_SCHEMA_V1
 }
 
-pub const MATCH_OUTPUT_LEN: usize = 64;
+pub const MATCH_OUTPUT_LEN: usize = 72;
+const BOUNDED_MAX: usize = vckss_core::split_inference::levels::BOUNDED;
 
 /// Match-independent bounds for the two-period levels design (opt-in prototype).
 ///
@@ -630,6 +632,7 @@ pub unsafe extern "C" fn vckss_rust_match_bounds_v1(
         out[60] = r.seconds_bound;
         out[61] = r.seconds;
         out[62] = r.solves as f64;
+        out[63..63 + BOUNDED_MAX].copy_from_slice(&r.max_bound);
         for (k, m) in keep.iter_mut().zip(&r.keep) {
             *k = *m as u8;
         }
