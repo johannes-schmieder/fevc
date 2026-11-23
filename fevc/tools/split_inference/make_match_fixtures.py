@@ -6,6 +6,9 @@ within-match certificate of the all-worker worker variance, and the joint bound 
 predictor settings. Kernel order: firm (all), sorting (all), worker/firm/sorting (movers),
 worker (all, reference point only).
 
+`diagnostic_00.txt` adds true means and match covariances for the known-mean diagnostic
+(match_diagnostic.py), on a design with a pendant firm whose bridge mover and stayer are pruned.
+
 Usage: python fevc/tools/split_inference/make_match_fixtures.py OUTDIR
 """
 
@@ -19,6 +22,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from split_inference import match_bounds as MB  # noqa: E402
+from split_inference import match_diagnostic as MD  # noqa: E402
 
 
 def design(rng, firms, movers_per_edge, stayers):
@@ -95,6 +99,47 @@ def write(path, plan, y1, y2, firms):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def diagnostic(path, rng, shrink=0.5, rho=0.6):
+    firms = 5
+    plan = design(rng, firms, 2, rng.integers(1, 4, firms))
+    first, second = sorted(rng.choice(len(plan) + 2, 2, replace=False))
+    plan.insert(first, (2, firms))       # a bridge mover to the pendant firm
+    plan.insert(second, (firms, firms))  # a stayer there
+    n = len(plan)
+    f1, f2 = np.array([a for a, _ in plan]), np.array([b for _, b in plan])
+    mover = f1 != f2
+    alpha, psi = rng.normal(0, 0.45, n), rng.normal(0, 0.25, firms + 1)
+    mu1, mu2 = alpha + psi[f1], alpha + psi[f2]
+    var1, var2 = rng.uniform(0.02, 0.08, n), rng.uniform(0.02, 0.08, n)
+    corr = np.where(mover, 0.0, rho)
+    cov12 = corr * np.sqrt(var1 * var2)
+    z1, z2 = rng.normal(size=n), rng.normal(size=n)
+    y1 = mu1 + np.sqrt(var1) * z1
+    y2 = mu2 + np.sqrt(var2) * (corr * z1 + np.sqrt(1.0 - corr**2) * z2)
+    keep = (f1 != firms) & (f2 != firms)
+    d = MD.two_period(f1[keep], f2[keep])
+    pred = MD.predictors(d, shrink=shrink)
+    mu = np.column_stack([mu1, mu2])[keep].ravel()
+    y = np.column_stack([y1, y2])[keep].ravel()
+    mom = MD.moments(d, mu, MD.omega_matrix(d.mover, var1[keep], var2[keep], cov12[keep]))
+    stats = MD.statistics(d, pred, y, mu)
+    lines = [f"firms {firms + 1}",
+             "f1 " + " ".join(str(v) for v in f1),
+             "f2 " + " ".join(str(v) for v in f2)]
+    for tag, v in (("y1", y1), ("y2", y2), ("mu1", mu1), ("mu2", mu2),
+                   ("omega", np.column_stack([var1, var2, cov12]).ravel())):
+        lines.append(tag + " " + " ".join(repr(float(x)) for x in v))
+    lines.append("keep " + " ".join("1" if k else "0" for k in keep))
+    lines.append(f"shrink {shrink!r}")
+    # Per kernel: T, theta, L, Qhat, then U for each variant; pairs are (movers, stayers).
+    for name in MD.NAMES:
+        m, s = mom[name], stats[name]
+        vals = [s["T"][0], m["theta"], *m["L"], *(x[0] for x in s["Qhat"])]
+        vals += [x[0] for v in MD.VARIANTS for x in s["U"][v]]
+        lines.append(f"diag_{name} " + " ".join(repr(float(v)) for v in vals))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
@@ -109,6 +154,7 @@ def main():
         y1 = np.array([alpha[w] + psi[a] + (shock[w] if a == b else 0) for w, (a, b) in enumerate(plan)]) + rng.normal(0, 0.2, n)
         y2 = np.array([alpha[w] + psi[b] + (shock[w] if a == b else 0) for w, (a, b) in enumerate(plan)]) + rng.normal(0, 0.2, n) + 0.05
         write(out / f"match_{k:02d}.txt", plan, y1, y2, firms)
+    diagnostic(out / "diagnostic_00.txt", np.random.default_rng(20261123))
 
 
 if __name__ == "__main__":

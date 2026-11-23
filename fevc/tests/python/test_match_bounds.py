@@ -16,6 +16,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 from split_inference import match_bounds as MB  # noqa: E402
+from split_inference import match_diagnostic as MD  # noqa: E402
 
 
 def weighted_product(mu, c, v, r, s):
@@ -355,3 +356,92 @@ def test_public_settings_keep_the_signal_but_not_always_hollowness():
     # is constant within a worker) and is not exactly hollow for the covariance.
     assert rows["firm"]["centering(mean)"][1] <= 1e-12
     assert 1e-8 < rows["sorting"]["centering(mean)"][1] < 1e-3
+
+
+DIAGNOSTIC_PLANS = {
+    # 16 records each: every outcome of skewed two-point errors can be enumerated.
+    "triangle": [(0, 1), (1, 0), (1, 2), (2, 1), (2, 0), (0, 2), (0, 0), (1, 1)],
+    "ring": [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 1), (3, 3), (2, 2)],
+}
+
+
+def diagnostic_design(kind, seed=3, rho=0.7):
+    """Shuffled plan, means X beta and heteroskedastic records, correlated within stayer matches."""
+    rng = np.random.default_rng(seed)
+    plan = [DIAGNOSTIC_PLANS[kind][i] for i in rng.permutation(len(DIAGNOSTIC_PLANS[kind]))]
+    f1, f2 = np.array([a for a, _ in plan]), np.array([b for _, b in plan])
+    d = MD.two_period(f1, f2)
+    alpha, psi = rng.normal(0, 0.45, len(plan)), rng.normal(0, 0.25, f1.max() + 1)
+    mu = np.column_stack([alpha + psi[f1], alpha + psi[f2]]).ravel()
+    var1, var2 = rng.uniform(0.02, 0.08, len(plan)), rng.uniform(0.02, 0.08, len(plan))
+    cov12 = np.where(d.mover, 0.0, rho * np.sqrt(var1 * var2))
+    return d, mu, (var1, var2, cov12)
+
+
+def test_within_worker_coefficient_is_half_the_worker_target():
+    plans = [DIAGNOSTIC_PLANS["triangle"], DIAGNOSTIC_PLANS["ring"],
+             list(ROUTES) + [(f, f) for f in range(4) for _ in range(3)]]
+    for plan in plans:
+        d = MD.two_period([a for a, _ in plan], [b for _, b in plan])
+        for name, C, A, justified in zip(MD.NAMES, d.kernels, d.targets, MD.MAX_JUSTIFIED):
+            c12 = MD.within_worker(C)
+            np.testing.assert_allclose(2 * c12, np.diag(A)[:len(plan)], atol=1e-13)
+            if justified:  # firm variance and covariance: zero on every worker
+                assert np.abs(c12).max() <= 1e-13, name
+            else:  # worker variance and sum on movers: nonzero on movers, zero on stayers
+                assert np.abs(c12[d.mover]).min() > 1e-3, name
+                assert np.abs(c12[~d.mover]).max() <= 1e-13, name
+
+
+def test_known_mean_moments_are_exact_under_skewed_two_point_errors():
+    for kind in DIAGNOSTIC_PLANS:
+        d, mu, om = diagnostic_design(kind)
+        Omega = MD.omega_matrix(d.mover, *om)
+        Y, prob = MD.two_point_support(d.mover, mu, *om)
+        E = Y - mu
+        np.testing.assert_allclose(prob @ E, 0.0, atol=1e-13)
+        np.testing.assert_allclose((E * prob[:, None]).T @ E, Omega, atol=1e-13)
+        assert abs(prob @ E[:, 0] ** 3) > 1e-4  # skewed: third moments do not enter
+        mom = MD.moments(d, mu, Omega)
+        stats = MD.statistics(d, MD.predictors(d), Y, mu)
+        for name in MD.NAMES:
+            m, s = mom[name], stats[name]
+            V = m["L"].sum() + 2 * m["Q"].sum()
+            assert m["Q"].sum() > 0.02 * V
+            ET = prob @ s["T"]
+            assert abs(ET - m["theta"]) <= 1e-10 * np.sqrt(V), name
+            np.testing.assert_allclose(prob @ (s["T"] - ET) ** 2, V, rtol=1e-10)
+            for part in (0, 1):
+                np.testing.assert_allclose(prob @ s["Qhat"][part], m["Q"][part], atol=1e-12 * V)
+                np.testing.assert_allclose(prob @ s["U"]["known"][part],
+                                           m["L"][part] + 4 * m["Q"][part], atol=1e-12 * V)
+
+
+def test_worker_level_max_bound_dominates_the_known_mean_bound_when_c12_vanishes():
+    settings = (("triangle", 0.5, False), ("ring", 0.5, False), ("ring", 0.25, True))
+    for kind, shrink, grand in settings:
+        d, mu, om = diagnostic_design(kind)
+        Y, prob = MD.two_point_support(d.mover, mu, *om)
+        mom = MD.moments(d, mu, MD.omega_matrix(d.mover, *om))
+        stats = MD.statistics(d, MD.predictors(d, shrink=shrink, grand=grand), Y, mu)
+        for name, justified in zip(MD.NAMES, MD.MAX_JUSTIFIED):
+            m, U = mom[name], stats[name]["U"]
+            known = m["L"].sum() + 4 * m["Q"].sum()
+            EU = {v: prob @ (a + b) for v, (a, b) in U.items()}
+            # Any predictor free of the match, on a match-hollow kernel.
+            for v in ("contrast", "fit", "shrink"):
+                assert EU[v] >= known * (1 - 1e-12), (kind, name, v)
+            if justified:
+                for v in ("contrast_max", "fit_max", "shrink_max"):
+                    assert EU[v] >= known * (1 - 1e-12), (kind, name, v)
+            # Fit weight 1: the max term never exceeds the mover's two match terms.
+            for v in ("contrast", "fit"):
+                assert (U[v + "_max"][0] <= U[v][0] * (1 + 1e-12)).all()
+            for v in ("contrast", "fit", "shrink"):
+                np.testing.assert_array_equal(U[v + "_max"][1], U[v][1])
+        # Firm variance: a mover's loads are l and -l, so the max version with the true contrast
+        # is the known-mean bound in expectation: the inequality is tight.
+        for name in ("firm_all", "firm_movers"):
+            U = stats[name]["U"]
+            np.testing.assert_allclose(prob @ sum(U["contrast_max"]), prob @ sum(U["known"]),
+                                       rtol=1e-10)

@@ -206,6 +206,90 @@ struct Beta {
     psi: Vec<f64>,
 }
 
+/// Retained sample: the movers of the leave-one-out connected set of the mover graph and the
+/// stayers at its firms (input rows in input order), with firm indices remapped.
+struct Sample {
+    keep: Vec<bool>,
+    movers: Vec<usize>,
+    stayers: Vec<usize>,
+    t: Vec<u32>,
+    h: Vec<u32>,
+    f: Vec<u32>,
+    nf: usize,
+}
+
+fn sample(w: &LevelRows<'_>) -> Result<Sample> {
+    let n = w.y1.len();
+    let movers: Vec<usize> = (0..n).filter(|&i| w.firm1[i] != w.firm2[i]).collect();
+    if movers.is_empty() {
+        return Err(BackendError::new(
+            ErrorCode::InvalidInput,
+            "match_bound",
+            "no movers",
+        ));
+    }
+    let t0: Vec<u32> = movers.iter().map(|&i| w.firm1[i]).collect();
+    let h0: Vec<u32> = movers.iter().map(|&i| w.firm2[i]).collect();
+    let (keep_m, map, nf) = leave_one_out_set(w.n_firms, &t0, &h0);
+    let mut keep = vec![false; n];
+    let (mut kept_m, mut t, mut h) = (vec![], vec![], vec![]);
+    for (k, &i) in movers.iter().enumerate() {
+        if keep_m[k] {
+            keep[i] = true;
+            kept_m.push(i);
+            t.push(map[t0[k] as usize]);
+            h.push(map[h0[k] as usize]);
+        }
+    }
+    if t.is_empty() {
+        return Err(BackendError::new(
+            ErrorCode::InvalidInput,
+            "match_bound",
+            "no movers in the connected set",
+        ));
+    }
+    let (mut kept_s, mut f) = (vec![], vec![]);
+    for i in 0..n {
+        if w.firm1[i] == w.firm2[i] && map[w.firm1[i] as usize] != u32::MAX {
+            keep[i] = true;
+            kept_s.push(i);
+            f.push(map[w.firm1[i] as usize]);
+        }
+    }
+    Ok(Sample {
+        keep,
+        movers: kept_m,
+        stayers: kept_s,
+        t,
+        h,
+        f,
+        nf,
+    })
+}
+
+impl<'a> Design<'a> {
+    fn new(nf: usize, t: Vec<u32>, h: Vec<u32>, f: Vec<u32>, solver: &'a LaplacianSolver) -> Self {
+        let mut m_mov = vec![0.0; nf];
+        for m in 0..t.len() {
+            m_mov[t[m] as usize] += 1.0;
+            m_mov[h[m] as usize] += 1.0;
+        }
+        let mut n_stay = vec![0.0; nf];
+        for &j in &f {
+            n_stay[j as usize] += 1.0;
+        }
+        Self {
+            nf,
+            t,
+            h,
+            f,
+            m_mov,
+            n_stay,
+            solver,
+        }
+    }
+}
+
 impl Design<'_> {
     fn nm(&self) -> usize {
         self.t.len()
@@ -531,6 +615,76 @@ fn residuals(dz: &Design<'_>, y: &Rec, b: &Beta) -> Rec {
     e
 }
 
+/// Centers for single-match workers and for blends: the mean outcome of the other matches at
+/// the same firm, or of all other matches.
+struct Centers {
+    sum: Vec<f64>,
+    count: Vec<f64>,
+    grand: f64,
+    total: f64,
+    coworker: bool,
+}
+
+impl Centers {
+    fn new(dz: &Design<'_>, y: &Rec, center: Center) -> Self {
+        let (nm, ns) = (dz.nm(), dz.ns());
+        let total = (2 * (nm + ns)) as f64;
+        let mut sum = vec![0.0; dz.nf];
+        let mut count = vec![0.0; dz.nf];
+        for m in 0..nm {
+            sum[dz.t[m] as usize] += y.m1[m];
+            sum[dz.h[m] as usize] += y.m2[m];
+            count[dz.t[m] as usize] += 1.0;
+            count[dz.h[m] as usize] += 1.0;
+        }
+        for s in 0..ns {
+            sum[dz.f[s] as usize] += y.s1[s] + y.s2[s];
+            count[dz.f[s] as usize] += 2.0;
+        }
+        let grand: f64 = sum.iter().sum();
+        Self {
+            sum,
+            count,
+            grand,
+            total,
+            coworker: center == Center::Coworker,
+        }
+    }
+
+    fn at(&self, j: usize, own: f64, own_n: f64) -> f64 {
+        if self.coworker && self.count[j] > own_n {
+            (self.sum[j] - own) / (self.count[j] - own_n)
+        } else {
+            (self.grand - own) / (self.total - own_n)
+        }
+    }
+}
+
+/// Whole-match leave-out residual rho of mover m's wage change: the first record's residual is
+/// -rho, the second's rho.
+fn leave_out_residual(dz: &Design<'_>, y: &Rec, b: &Beta, p: f64, m: usize) -> f64 {
+    ((y.m2[m] - y.m1[m]) - (b.psi[dz.h[m] as usize] - b.psi[dz.t[m] as usize])) / (1.0 - p)
+}
+
+fn fit_weight(options: &MatchBoundOptions, p: f64) -> f64 {
+    options.fit_weight * (1.0 - p) / ((1.0 - p) + options.shrink * p)
+}
+
+/// Residuals of a mover's two records: the leave-out fit blended with the centers by weight w.
+fn mover_residuals(
+    dz: &Design<'_>,
+    centers: &Centers,
+    y: &Rec,
+    m: usize,
+    rho: f64,
+    w: f64,
+) -> (f64, f64) {
+    (
+        w * (-rho) + (1.0 - w) * (y.m1[m] - centers.at(dz.t[m] as usize, y.m1[m], 1.0)),
+        w * rho + (1.0 - w) * (y.m2[m] - centers.at(dz.h[m] as usize, y.m2[m], 1.0)),
+    )
+}
+
 /// Point estimates, certificates and the joint match-independent bound.
 pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<MatchBoundOutput> {
     let start = Instant::now();
@@ -561,70 +715,16 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
             "fit weight must lie in [0, 1], eta must be positive and shrink nonnegative",
         ));
     }
-    // Leave-one-out connected set of the mover graph; stayers at retained firms.
-    let movers: Vec<usize> = (0..n).filter(|&i| w.firm1[i] != w.firm2[i]).collect();
-    if movers.is_empty() {
-        return Err(BackendError::new(
-            ErrorCode::InvalidInput,
-            "match_bound",
-            "no movers",
-        ));
-    }
-    let t0: Vec<u32> = movers.iter().map(|&i| w.firm1[i]).collect();
-    let h0: Vec<u32> = movers.iter().map(|&i| w.firm2[i]).collect();
-    let (keep_m, map, nf) = leave_one_out_set(w.n_firms, &t0, &h0);
-    let mut keep = vec![false; n];
-    let (mut t, mut h, mut ym1, mut ym2) = (vec![], vec![], vec![], vec![]);
-    for (k, &i) in movers.iter().enumerate() {
-        if keep_m[k] {
-            keep[i] = true;
-            t.push(map[t0[k] as usize]);
-            h.push(map[h0[k] as usize]);
-            ym1.push(w.y1[i]);
-            ym2.push(w.y2[i]);
-        }
-    }
-    if t.is_empty() {
-        return Err(BackendError::new(
-            ErrorCode::InvalidInput,
-            "match_bound",
-            "no movers in the connected set",
-        ));
-    }
-    let (mut f, mut ys1, mut ys2) = (vec![], vec![], vec![]);
-    for i in 0..n {
-        if w.firm1[i] == w.firm2[i] && map[w.firm1[i] as usize] != u32::MAX {
-            keep[i] = true;
-            f.push(map[w.firm1[i] as usize]);
-            ys1.push(w.y1[i]);
-            ys2.push(w.y2[i]);
-        }
-    }
-    let (nm, ns) = (t.len(), f.len());
-    let solver = LaplacianSolver::new(nf, &t, &h, options.tolerance)?;
-    let mut m_mov = vec![0.0; nf];
-    for m in 0..nm {
-        m_mov[t[m] as usize] += 1.0;
-        m_mov[h[m] as usize] += 1.0;
-    }
-    let mut n_stay = vec![0.0; nf];
-    for &j in &f {
-        n_stay[j as usize] += 1.0;
-    }
-    let dz = Design {
-        nf,
-        t,
-        h,
-        f,
-        m_mov,
-        n_stay,
-        solver: &solver,
-    };
+    let s = sample(w)?;
+    let (nm, ns, nf) = (s.t.len(), s.f.len(), s.nf);
+    let solver = LaplacianSolver::new(nf, &s.t, &s.h, options.tolerance)?;
+    let dz = Design::new(nf, s.t, s.h, s.f, &solver);
+    let keep = s.keep;
     let mut y = Rec {
-        m1: ym1,
-        m2: ym2,
-        s1: ys1,
-        s2: ys2,
+        m1: s.movers.iter().map(|&i| w.y1[i]).collect(),
+        m2: s.movers.iter().map(|&i| w.y2[i]).collect(),
+        s1: s.stayers.iter().map(|&i| w.y1[i]).collect(),
+        s2: s.stayers.iter().map(|&i| w.y2[i]).collect(),
     };
     let mut solves = 0_usize;
     // Fixed full-sample year coefficient: the constant of the wage changes given the firm
@@ -751,28 +851,7 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
     out.bound = [f64::NAN; 25];
     out.sum_movers.1 = f64::NAN;
     if !options.point_only {
-        // Firm sums for the centers.
-        let total = (2 * (nm + ns)) as f64;
-        let mut sum = vec![0.0; nf];
-        let mut count = vec![0.0; nf];
-        for m in 0..nm {
-            sum[dz.t[m] as usize] += y.m1[m];
-            sum[dz.h[m] as usize] += y.m2[m];
-            count[dz.t[m] as usize] += 1.0;
-            count[dz.h[m] as usize] += 1.0;
-        }
-        for s in 0..ns {
-            sum[dz.f[s] as usize] += y.s1[s] + y.s2[s];
-            count[dz.f[s] as usize] += 2.0;
-        }
-        let grand: f64 = sum.iter().sum();
-        let center = |j: usize, own: f64, own_n: f64| -> f64 {
-            if options.center == Center::Coworker && count[j] > own_n {
-                (sum[j] - own) / (count[j] - own_n)
-            } else {
-                (grand - own) / (total - own_n)
-            }
-        };
+        let centers = Centers::new(&dz, &y, options.center);
         let paired = options.fit_weight == 1.0 && options.shrink == 0.0 && options.eta != 1.0;
         let add = |acc: &mut [f64; 25], s: &[f64; BOUNDED], scale: f64| {
             for a in 0..BOUNDED {
@@ -786,12 +865,8 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
             .fold(
                 || [0.0_f64; 25],
                 |mut acc, m| {
-                    // Whole-match leave-out residual of the first record; the second is its negative.
                     let p = diag.leverage[m];
-                    let rho = ((y.m2[m] - y.m1[m])
-                        - (b.psi[dz.h[m] as usize] - b.psi[dz.t[m] as usize]))
-                        / (1.0 - p);
-                    let w_fit = options.fit_weight * (1.0 - p) / ((1.0 - p) + options.shrink * p);
+                    let rho = leave_out_residual(&dz, &y, &b, p, m);
                     if paired {
                         let (mut u, mut v) = ([0.0; BOUNDED], [0.0; BOUNDED]);
                         for k in 0..BOUNDED {
@@ -801,10 +876,8 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
                         add(&mut acc, &u, 1.0 + options.eta);
                         add(&mut acc, &v, 1.0 + 1.0 / options.eta);
                     } else {
-                        let r1 = w_fit * (-rho)
-                            + (1.0 - w_fit) * (y.m1[m] - center(dz.t[m] as usize, y.m1[m], 1.0));
-                        let r2 = w_fit * rho
-                            + (1.0 - w_fit) * (y.m2[m] - center(dz.h[m] as usize, y.m2[m], 1.0));
+                        let w_fit = fit_weight(&options, p);
+                        let (r1, r2) = mover_residuals(&dz, &centers, &y, m, rho, w_fit);
                         let (mut s1, mut s2) = ([0.0; BOUNDED], [0.0; BOUNDED]);
                         for k in 0..BOUNDED {
                             s1[k] = 2.0 * load[k].m1[m] * r1;
@@ -830,7 +903,7 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
             .fold(
                 || [0.0_f64; 25],
                 |mut acc, s| {
-                    let c = center(dz.f[s] as usize, y.s1[s] + y.s2[s], 2.0);
+                    let c = centers.at(dz.f[s] as usize, y.s1[s] + y.s2[s], 2.0);
                     let mut sc = [0.0; BOUNDED];
                     for k in 0..BOUNDED {
                         sc[k] =
@@ -866,6 +939,309 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
     out.seconds_scores = seconds_scores;
     out.seconds_bound = t3.elapsed().as_secs_f64();
     out.solves = solves;
+    out.seconds = start.elapsed().as_secs_f64();
+    Ok(out)
+}
+
+/// Kernels of the known-mean diagnostic: the five bounded kernels and the variance of the sum
+/// on movers (contrast (0, 0, 1, 1, 2)).
+pub const DIAGNOSTIC_KERNELS: [&str; 6] = [
+    "firm_all",
+    "sorting_all",
+    "worker_movers",
+    "firm_movers",
+    "sorting_movers",
+    "sum_movers",
+];
+/// Kernels whose within-worker coefficient C_{w1,w2} = A_ww / 2 vanishes on every worker (firm
+/// variance and covariance). Only for these is the worker-level max version conservative in
+/// expectation; for the worker variance and the sum on movers it is a diagnostic.
+pub const MAX_JUSTIFIED: [bool; 6] = [true, true, false, true, true, false];
+/// Predictor variants, in the order of `KernelDiagnostic::u`.
+pub const U_VARIANTS: [&str; 7] = [
+    "known",
+    "contrast",
+    "fit",
+    "shrink",
+    "contrast_max",
+    "fit_max",
+    "shrink_max",
+];
+
+/// One kernel of the diagnostic. Pairs are (mover matches, stayer matches).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KernelDiagnostic {
+    /// T = y'Cy.
+    pub estimate: f64,
+    /// mu'C mu.
+    pub theta: f64,
+    /// L = 4 sum_g (C mu)_g' Omega_g (C mu)_g.
+    pub l: [f64; 2],
+    /// Qhat = sum_g [(C e)_g' e_g]^2 with e = y - mu; E[Qhat] = Q.
+    pub qhat: [f64; 2],
+    /// U under each variant of `U_VARIANTS`.
+    pub u: [[f64; 2]; 7],
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MatchBoundDiagnostic {
+    /// In `DIAGNOSTIC_KERNELS` order.
+    pub kernels: [KernelDiagnostic; 6],
+    /// Largest |C y - C mu - C e| relative to the largest |C y| (accuracy of the solves).
+    pub load_error: f64,
+    pub movers: usize,
+    pub stayers: usize,
+    pub firms: usize,
+    pub keep: Vec<bool>,
+    pub seconds_diagonals: f64,
+    pub seconds_scores: f64,
+    pub seconds: f64,
+    pub solves: usize,
+}
+
+/// Known-mean diagnostic of the match bound on one outcome draw without a year effect.
+///
+/// Inputs per input worker: the true record means mu1, mu2 and omega = (var1, var2, cov12), with
+/// cov12 = 0 for movers (two independent matches). For each kernel it returns T, mu'C mu, L,
+/// Qhat and U = sum_g 4 [(C y)_g' r_g]^2 under the predictor variants
+///   known     r = y - mu;
+///   contrast  a mover record predicted by its other record and the true firm contrast,
+///             r_1 = -r_2 = e_1 - e_2; stayers by the known mean;
+///   fit       the feasible bound with fit weight 1 (r_1 = -r_2 = -rho);
+///   shrink    the feasible bound with `options.fit_weight` and `options.shrink`;
+/// and worker-level max versions, which replace a mover's two match terms by
+/// 4 max(l_1^2, l_2^2) (r_1^2 + r_2^2) / (1 + w^2), with l_t = (C y)_t and w the fit weight (1
+/// for contrast and fit). For match-hollow C, Var(T) = L + 2Q, E[U_known] = L + 4Q and
+/// E[Qhat] = Q. When also C_{w1,w2} = 0 (`MAX_JUSTIFIED`), l_t uses no wage of the worker and
+/// E[r_1^2 + r_2^2 | others] >= (1 + w^2)(var1 + var2), so every max version has expectation at
+/// least L + 4Q. The retained sample is that of `match_bounds`.
+pub fn match_bound_diagnostic(
+    w: &LevelRows<'_>,
+    mu1: &[f64],
+    mu2: &[f64],
+    omega: &[[f64; 3]],
+    options: MatchBoundOptions,
+) -> Result<MatchBoundDiagnostic> {
+    // Per kernel: L, Qhat, then U for each variant.
+    const STRIDE: usize = 2 + 7;
+    let start = Instant::now();
+    let n = w.y1.len();
+    if [
+        w.firm1.len(),
+        w.firm2.len(),
+        w.y2.len(),
+        mu1.len(),
+        mu2.len(),
+        omega.len(),
+    ]
+    .iter()
+    .any(|&len| len != n)
+    {
+        return Err(BackendError::invalid(
+            "match_bound",
+            "worker columns differ in length",
+        ));
+    }
+    if w.firm1
+        .iter()
+        .chain(w.firm2)
+        .any(|&f| f as usize >= w.n_firms)
+        || w.y1
+            .iter()
+            .chain(w.y2)
+            .chain(mu1)
+            .chain(mu2)
+            .chain(omega.iter().flatten())
+            .any(|v| !v.is_finite())
+    {
+        return Err(BackendError::invalid(
+            "match_bound",
+            "invalid firm index or nonfinite value",
+        ));
+    }
+    let covariance = (0..n).all(|i| {
+        let [v1, v2, c] = omega[i];
+        v1 >= 0.0
+            && v2 >= 0.0
+            && if w.firm1[i] == w.firm2[i] {
+                c * c <= v1 * v2 * (1.0 + 1e-12)
+            } else {
+                c == 0.0
+            }
+    });
+    if !covariance {
+        return Err(BackendError::invalid(
+            "match_bound",
+            "omega is not a match covariance (a mover's records are independent: cov12 = 0)",
+        ));
+    }
+    if options.year_offset
+        || options.eta != 1.0
+        || !(options.fit_weight >= 0.0 && options.fit_weight <= 1.0)
+        || !(options.shrink >= 0.0)
+    {
+        return Err(BackendError::invalid(
+            "match_bound",
+            "the diagnostic needs no year offset, eta = 1, a fit weight in [0, 1] and shrink >= 0",
+        ));
+    }
+    let s = sample(w)?;
+    let (nm, ns, nf) = (s.t.len(), s.f.len(), s.nf);
+    let solver = LaplacianSolver::new(nf, &s.t, &s.h, options.tolerance)?;
+    let dz = Design::new(nf, s.t, s.h, s.f, &solver);
+    let pick = |a: &[f64], b: &[f64]| Rec {
+        m1: s.movers.iter().map(|&i| a[i]).collect(),
+        m2: s.movers.iter().map(|&i| b[i]).collect(),
+        s1: s.stayers.iter().map(|&i| a[i]).collect(),
+        s2: s.stayers.iter().map(|&i| b[i]).collect(),
+    };
+    let y = pick(w.y1, w.y2);
+    let mu = pick(mu1, mu2);
+    let minus =
+        |a: &[f64], b: &[f64]| -> Vec<f64> { a.iter().zip(b).map(|(x, z)| x - z).collect() };
+    let e = Rec {
+        m1: minus(&y.m1, &mu.m1),
+        m2: minus(&y.m2, &mu.m2),
+        s1: minus(&y.s1, &mu.s1),
+        s2: minus(&y.s2, &mu.s2),
+    };
+    let om_m: Vec<[f64; 3]> = s.movers.iter().map(|&i| omega[i]).collect();
+    let om_s: Vec<[f64; 3]> = s.stayers.iter().map(|&i| omega[i]).collect();
+
+    let t1 = Instant::now();
+    let diag = diagonals(&dz)?;
+    let seconds_diagonals = t1.elapsed().as_secs_f64();
+
+    let t2 = Instant::now();
+    let loads = |v: &Rec| -> Result<(Beta, Vec<Rec>)> {
+        let b = dz.beta(v)?;
+        let r = residuals(&dz, v, &b);
+        let mut l = kernel_scores(&dz, &diag, v, &r, &b)?;
+        l.truncate(BOUNDED);
+        let sum = |a: &[f64], b: &[f64], c: &[f64]| -> Vec<f64> {
+            (0..a.len()).map(|i| a[i] + b[i] + 2.0 * c[i]).collect()
+        };
+        let total = Rec {
+            m1: sum(&l[2].m1, &l[3].m1, &l[4].m1),
+            m2: sum(&l[2].m2, &l[3].m2, &l[4].m2),
+            s1: sum(&l[2].s1, &l[3].s1, &l[4].s1),
+            s2: sum(&l[2].s2, &l[3].s2, &l[4].s2),
+        };
+        l.push(total);
+        Ok((b, l))
+    };
+    let (by, ly) = loads(&y)?;
+    let (_, lm) = loads(&mu)?;
+    let (_, le) = loads(&e)?;
+    let seconds_scores = t2.elapsed().as_secs_f64();
+    let flat = |r: &Rec| -> Vec<f64> {
+        r.m1.iter()
+            .chain(&r.m2)
+            .chain(&r.s1)
+            .chain(&r.s2)
+            .copied()
+            .collect()
+    };
+    let mut load_error = 0.0_f64;
+    for k in 0..6 {
+        let (a, b, c) = (flat(&ly[k]), flat(&lm[k]), flat(&le[k]));
+        let gap = (0..a.len()).fold(0.0_f64, |g, i| g.max((a[i] - b[i] - c[i]).abs()));
+        let scale = a.iter().fold(0.0_f64, |g, v| g.max(v.abs()));
+        load_error = load_error.max(gap / scale.max(1e-300));
+    }
+
+    let centers = Centers::new(&dz, &y, options.center);
+    let add = |mut a: [f64; 6 * STRIDE], c: [f64; 6 * STRIDE]| {
+        for i in 0..6 * STRIDE {
+            a[i] += c[i];
+        }
+        a
+    };
+    let mover_part = (0..nm)
+        .into_par_iter()
+        .fold(
+            || [0.0_f64; 6 * STRIDE],
+            |mut acc, m| {
+                let p = diag.leverage[m];
+                let rho = leave_out_residual(&dz, &y, &by, p, m);
+                let ws = fit_weight(&options, p);
+                let (s1, s2) = mover_residuals(&dz, &centers, &y, m, rho, ws);
+                let (e1, e2) = (e.m1[m], e.m2[m]);
+                let d = e1 - e2;
+                let [v1, v2, _] = om_m[m];
+                for k in 0..6 {
+                    let (a1, a2) = (lm[k].m1[m], lm[k].m2[m]);
+                    let (q1, q2) = (le[k].m1[m] * e1, le[k].m2[m] * e2);
+                    let (l1, l2) = (ly[k].m1[m].powi(2), ly[k].m2[m].powi(2));
+                    let big = l1.max(l2);
+                    let row = &mut acc[k * STRIDE..(k + 1) * STRIDE];
+                    row[0] += 4.0 * (a1 * a1 * v1 + a2 * a2 * v2);
+                    row[1] += q1 * q1 + q2 * q2;
+                    row[2] += 4.0 * (l1 * e1 * e1 + l2 * e2 * e2);
+                    row[3] += 4.0 * (l1 + l2) * d * d;
+                    row[4] += 4.0 * (l1 + l2) * rho * rho;
+                    row[5] += 4.0 * (l1 * s1 * s1 + l2 * s2 * s2);
+                    row[6] += 4.0 * big * d * d;
+                    row[7] += 4.0 * big * rho * rho;
+                    row[8] += 4.0 * big * (s1 * s1 + s2 * s2) / (1.0 + ws * ws);
+                }
+                acc
+            },
+        )
+        .reduce(|| [0.0_f64; 6 * STRIDE], add);
+    let stayer_part = (0..ns)
+        .into_par_iter()
+        .fold(
+            || [0.0_f64; 6 * STRIDE],
+            |mut acc, s| {
+                let c = centers.at(dz.f[s] as usize, y.s1[s] + y.s2[s], 2.0);
+                let (e1, e2) = (e.s1[s], e.s2[s]);
+                let (r1, r2) = (y.s1[s] - c, y.s2[s] - c);
+                let [v1, v2, cv] = om_s[s];
+                for k in 0..6 {
+                    let (a1, a2) = (lm[k].s1[s], lm[k].s2[s]);
+                    let q = le[k].s1[s] * e1 + le[k].s2[s] * e2;
+                    let known = 2.0 * (ly[k].s1[s] * e1 + ly[k].s2[s] * e2);
+                    let feasible = 2.0 * (ly[k].s1[s] * r1 + ly[k].s2[s] * r2);
+                    let row = &mut acc[k * STRIDE..(k + 1) * STRIDE];
+                    row[0] += 4.0 * (a1 * a1 * v1 + 2.0 * a1 * a2 * cv + a2 * a2 * v2);
+                    row[1] += q * q;
+                    // Stayers use the known mean in the known and contrast variants, the
+                    // center in the feasible ones; the max versions leave them unchanged.
+                    for (v, pred) in [known, known, feasible, feasible, known, feasible, feasible]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        row[2 + v] += pred * pred;
+                    }
+                }
+                acc
+            },
+        )
+        .reduce(|| [0.0_f64; 6 * STRIDE], add);
+
+    let mut out = MatchBoundDiagnostic {
+        load_error,
+        movers: nm,
+        stayers: ns,
+        firms: nf,
+        keep: s.keep,
+        seconds_diagonals,
+        seconds_scores,
+        solves: diag.solves + 3 * 13,
+        ..MatchBoundDiagnostic::default()
+    };
+    for k in 0..6 {
+        let (mp, sp) = (&mover_part[k * STRIDE..], &stayer_part[k * STRIDE..]);
+        let kd = &mut out.kernels[k];
+        kd.estimate = y.dot(&ly[k]);
+        kd.theta = mu.dot(&lm[k]);
+        kd.l = [mp[0], sp[0]];
+        kd.qhat = [mp[1], sp[1]];
+        for v in 0..7 {
+            kd.u[v] = [mp[2 + v], sp[2 + v]];
+        }
+    }
     out.seconds = start.elapsed().as_secs_f64();
     Ok(out)
 }

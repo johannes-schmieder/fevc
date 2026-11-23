@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use vckss_core::split_inference::levels::{BOUNDED, KERNEL_NAMES};
+use vckss_core::split_inference::levels::{
+    match_bound_diagnostic, BOUNDED, DIAGNOSTIC_KERNELS, KERNEL_NAMES, U_VARIANTS,
+};
 use vckss_core::split_inference::{match_bounds, Center, LevelRows, MatchBoundOptions};
 
 struct Fixture {
@@ -216,4 +218,110 @@ fn bridges_are_pruned_and_invalid_settings_refused() {
     ] {
         assert!(match_bounds(&w, bad).is_err());
     }
+}
+
+fn omega(f: &Fixture) -> Vec<[f64; 3]> {
+    f.values["omega"]
+        .chunks(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect()
+}
+
+#[test]
+fn known_mean_diagnostic_reproduces_the_dense_reference() {
+    let f = read("diagnostic_00.txt");
+    let shrink = f.values["shrink"][0];
+    let options = MatchBoundOptions {
+        shrink,
+        ..MatchBoundOptions::default()
+    };
+    let (mu1, mu2, om) = (&f.values["mu1"], &f.values["mu2"], omega(&f));
+    let out = match_bound_diagnostic(&rows(&f), mu1, mu2, &om, options).unwrap();
+    // The bridge mover and the stayer at the pendant firm leave the sample.
+    let keep: Vec<bool> = f.values["keep"].iter().map(|&k| k == 1.0).collect();
+    assert_eq!(out.keep, keep);
+    assert!(out.load_error < 1e-8, "load error {}", out.load_error);
+    for (k, name) in DIAGNOSTIC_KERNELS.iter().enumerate() {
+        let want = &f.values[&format!("diag_{name}")];
+        let kd = &out.kernels[k];
+        let mut got = vec![
+            kd.estimate,
+            kd.theta,
+            kd.l[0],
+            kd.l[1],
+            kd.qhat[0],
+            kd.qhat[1],
+        ];
+        got.extend(kd.u.iter().flatten());
+        let mut labels = vec![
+            "T",
+            "theta",
+            "L_mover",
+            "L_stayer",
+            "Qhat_mover",
+            "Qhat_stayer",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+        for v in U_VARIANTS {
+            labels.push(format!("U_{v}_mover"));
+            labels.push(format!("U_{v}_stayer"));
+        }
+        assert_eq!(got.len(), want.len());
+        for i in 0..got.len() {
+            close(&format!("{name} {}", labels[i]), got[i], want[i], 1e-7);
+        }
+    }
+    // The feasible variants are the diagonal of match_bounds' joint bound with that predictor.
+    for (v, opts) in [(2, MatchBoundOptions::default()), (3, options)] {
+        let mb = match_bounds(&rows(&f), opts).unwrap();
+        assert_eq!(mb.keep, keep);
+        for k in 0..6 {
+            let (est, bound) = if k < BOUNDED {
+                (mb.estimate[k], mb.bound[k * BOUNDED + k])
+            } else {
+                mb.sum_movers
+            };
+            let kd = &out.kernels[k];
+            close(&format!("{k} estimate"), kd.estimate, est, 1e-12);
+            close(
+                &format!("{k} {}", U_VARIANTS[v]),
+                kd.u[v][0] + kd.u[v][1],
+                bound,
+                1e-12,
+            );
+        }
+    }
+    // With fit weight 1 a mover's max term never exceeds its two match terms.
+    for kd in &out.kernels {
+        assert!(kd.u[5][0] <= kd.u[2][0] && kd.u[4][0] <= kd.u[1][0]);
+        assert_eq!(kd.u[5][1], kd.u[2][1]);
+    }
+}
+
+#[test]
+fn diagnostic_refuses_a_year_offset_and_dependent_mover_records() {
+    let f = read("diagnostic_00.txt");
+    let (mu1, mu2) = (&f.values["mu1"], &f.values["mu2"]);
+    let good = omega(&f);
+    let offset = MatchBoundOptions {
+        year_offset: true,
+        ..MatchBoundOptions::default()
+    };
+    assert!(match_bound_diagnostic(&rows(&f), mu1, mu2, &good, offset).is_err());
+    let mover = (0..f.f1.len()).find(|&i| f.f1[i] != f.f2[i]).unwrap();
+    let mut bad = good.clone();
+    bad[mover][2] = 0.1 * (bad[mover][0] * bad[mover][1]).sqrt();
+    assert!(
+        match_bound_diagnostic(&rows(&f), mu1, mu2, &bad, MatchBoundOptions::default()).is_err()
+    );
+    assert!(match_bound_diagnostic(
+        &rows(&f),
+        &mu1[1..],
+        mu2,
+        &good,
+        MatchBoundOptions::default()
+    )
+    .is_err());
 }
