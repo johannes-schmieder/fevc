@@ -16,6 +16,20 @@ model-based SEs under independence across full worker–firm matches.
 
 The repeat-measurement model stays fevc's default; everything here is opt-in.
 
+Status (November 23, 2026):
+- **Item 1 is done.** `fevc_split` reports fevc's own two-period point (`nuisance(joint)`;
+  exact points equal fevc's to 1e-15), adds the first-order year-change variance and KSS q = 1
+  intervals (`interval(auto)`). `estat split` after `fevc` is the opt-in path. Fresh Veneto draws
+  compare it with fevc's reported intervals and the oracle.
+- **Item 2 is done.** The known-mean breakdown runs on the earlier and on fresh draws. The
+  shrinkage holds up on the fresh draws, and the worker-level max bound (`fevc_match, maxbound`)
+  is the next improvement where it is justified (firm variance, covariance).
+- **Item 3 is assessed.** Full-panel counts and graph checks are done, as are the variance shares
+  and the bound on eight connected subsamples. The hybrid was not prototyped: unbiased terms for
+  workers with three or more matches would cut the subsample bound by 18–49%, and two-match
+  movers carry most of the rest.
+- See [the record](docs/SPLIT_INFERENCE.md).
+
 # Branch plan: match-independent bounds — November 21, 2026
 
 Owner decision: errors are independent across full worker–firm matches

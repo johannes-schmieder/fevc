@@ -668,10 +668,363 @@ offset, weights and randomized leverages have no native route; the repair
 exists in the dense reference only. Integration into `fevc`, weak-direction
 intervals for the bound, and a validated coverage argument are also not done.
 
+## The split SE for fevc's own two-period point (November 22–23, 2026)
+
+**Point identity.** With two records per worker, fevc's default firm-variance point (`fevc y
+d2001`, person-year weights, joint year regressor) is the differenced leave-out estimate with an
+intercept estimated jointly over all retained workers, movers and stayers. The deletion unit and
+`centering()` do not matter: each worker's two leave-out corrections share one weight and opposite
+residuals, so the outcome centre cancels. `nuisance(fixedoffset)` is the differenced mover estimate
+on `dy − δ̂` (δ̂ the full-sample year coefficient, held fixed), which is also KSS's residualized
+outcome and what `fevc_split` reported before. `fevc_point_check.{py,do}` checks the identities
+against fevc's exact route. Both deletion modes and both centerings agree with the dense
+reference to 5e-14, and `fevc_split`'s exact points agree with fevc's exact points to 2e-15.
+
+`fevc_split` now reports fevc's default point (`nuisance(joint)`) and keeps `nuisance(fixedoffset)`
+and `nuisance(none)` (old `noyearoffset`). The joint point needs two more solves:
+- `u = S⁺m`, with `m` the net mover inflow;
+- `S⁺Au`.
+
+The joint diagonals are then the mover diagonals plus rank-one terms: `P^J = P + a²/s_c`,
+`B^J = B + 2ar/s_c + τa²/s_c²`, where `a_w = x_w'u − 1`, `s_c = W − m'u` and `τ = u'Au`. A stayer
+has `P = 1/s_c`.
+
+**Year change in the variance.** The variance is the split-sample variance of the fixed-offset
+estimate. The estimated year change is added to first order, as fevc's model-based SEs treat
+estimated controls:
+- `g² Var(δ̂) + 2g Cov(θ̂, δ̂)`, with `g = −2·1'C(dy − δ̂)`;
+- `Var(δ̂) = Σ h²σ²` and `Cov = 2Σ (Cy)_w h_w σ_w²`;
+- movers use their split variance products, stayers their leave-one-out products.
+
+On dense designs with sorting into mobility:
+- the joint estimate's true variance is 1.3–2.5% above the fixed-offset one;
+- adding the first-order term brings the ratio to 0.992–1.000;
+- the remaining gap is the variance of the joint-minus-fixed point difference, which, as in
+  fevc's model-based SE, is not in the standard error.
+
+**KSS q = 1 intervals** (KSS 2020, Section 6; `interval(auto|q1|normal)`).
+- **Leading direction.** It is the top eigenpair of `A v = λ S v`, found by Lanczos on the
+  symmetric `Φ S⁺ Φ'` (`A = Φ'Φ`, one Laplacian solve per step, outcome-free start). KSS's rule
+  statistic `λ₁²/Σλ²` uses the exact `λ₁²` and a 64-probe estimate of the deflated remainder
+  `tr(M₁²)`.
+- **Remainder.** The remainder estimate is `θ̂₁ = y'C₁y`, with `C₁` the leave-out kernel of the
+  deflated target `A₁ = (I − Sv v')A(I − v v'S)`. This equals `A − λ(Sv)(Sv)'` for an exact
+  eigenvector and is PSD for any `v`. Deflation is a target option, so every existing exact and
+  projection route applies to `C₁`. The projection probes deflate without extra solves,
+  `Φ₁'g = (I − Sv v')Φ'g`.
+- **Covariance.** The covariance of `(b̂, θ̂₁)` is KSS eq. 55:
+  - `V̂_b = Σ w²y(My)/M`;
+  - `2Σ w (C₁y) σ̃²`, with the cross-fit product `σ̃²`;
+  - Lemma 5 on `C₁` (with KSS's replacement when it is not positive).
+
+  A one-prediction mover enters with the centred square `(y − ȳ)²`, as in the supplement's first
+  term, and the year-change terms are added to all three entries.
+- **Interval.** It is fevc's Andrews–Mikusheva routine (`q1_critical_value`, `q1_am_interval`)
+  applied to these pieces.
+
+Checks:
+- dense reference `q1_reference.py` and `test_q1_reference.py`;
+- the decomposition `θ̂ = λ₁(b̂² − V̂_b) + θ̂₁` is an identity;
+- exact enumeration under skewed two-point errors gives `E[Σ̂₁₁] = Σ₁₁` and `E[Σ̂₁₂] = Σ₁₂` (for
+  one-prediction rows, the inflated-variance value) and `E[Σ̂₂₂] ≥ Σ₂₂`;
+- native fixtures (`tests/split_q1.rs`) match the dense reference to 1e-8 for the joint and fixed
+  points, `δ̂`, the year term, `λ₁`, `w`, `b̂`, `V̂_b`, `θ̂₁` and all three covariance entries;
+- the projection route on `C₁` converges to the exact values.
+
+Monte Carlo on bottleneck designs (two firm blocks; heteroskedastic Gaussian errors; dense; 600 draws, 1,000 in the last row):
+
+| Design (linking movers) | `λ₁²/Σλ²` | Normal split interval | q = 1, split `Σ̂` | q = 1, true `Σ` |
+|---|---:|---:|---:|---:|
+| 12 bridges, 272 movers | 0.80 | 68.2% (25% nonpositive) | 96.0% | 97.0% |
+| 25 bridges, 285 movers | 0.57 | 84.3% (7% nonpositive) | 96.8% | 96.7% |
+| 3 bridges, 93 movers (two effect gaps) | 0.95 | 61% (35% nonpositive) | 73–77% | 96–98% |
+
+In the last design three movers carry the leading direction. KSS's Lindeberg condition
+`max w² → 0` fails there: `V̂_b` rests on those few rows, and a split-sample `Σ̂` cannot
+substitute for the true one.
+
+**Opt-in fevc path: `estat split`.** After a two-period `fevc` fit, `estat split, time(year)
+[exact]` reruns the split route on `e(sample)` with the fit's year treatment. It reports the split
+SE with the normal and q = 1 intervals next to fevc's own point (and their difference in split-SE
+units), and returns them in `r()`; `e()` and the model-based results are not changed.
+
+The supported specification is:
+- two periods, no weights, `targetweight()` or `deletionid()`;
+- no control other than the second-period indicator;
+- `stayers(both)`;
+- either deletion mode and any `centering()`.
+
+Anything else stops with the reason. fevc's exact route leaves `e(cmdline)` and
+`e(controls_count)` empty; `estat split` then takes `worker()`, `firm()` and `controls()`
+explicitly. With exact leverages the split point equals fevc's point to rounding (checked in
+`fevc_point_check.do`).
+
+**Older Veneto networks, fresh draws** (200 per network, levels with the observed year change
+0.0182 or 0.0170, persistent stayer match shock with correlation 0.6, skewed heavy-tailed
+errors; seed base 990000). Setup:
+- **Target:** fevc's firm variance on all person-years (0.017916 on leave-two-out, 0.020486 on
+  leave-one-out).
+- **Oracle SD:** the exact variance of the fixed-offset estimate from the true moments, plus the
+  first-order year term (`split_oracle`). The year term is 4e-6 and −1e-6 of the variance.
+- **Coverage:** counts every attempted draw.
+- **Routes:**
+  - `fevc_split`: defaults (joint point, 1,000 projections, 64 draws, KSS's rule for the q = 1
+    interval).
+  - FEVC: `fevc y d2001, deletion(observation)` with its model-based SE and its own interval
+    rule.
+
+| Leave-two-out (`λ₁²/Σλ²` = 0.60) | Normal | q = 1 | Reported | Width / oracle (normal, reported) |
+|---|---:|---:|---:|---|
+| `fevc_split` | 94.0% | 97.0% | 97.5% | 1.10, 1.68 |
+| `fevc_split`, exact leverages | 92.5% | 97.0% | 97.5% | 1.10, 1.69 |
+| FEVC model-based | 90.5% | 99.0% | 99.0% | 0.96, 1.66 |
+
+Notes for leave-two-out:
+- Monte Carlo SE about 1.1–2 points.
+- `fevc_split` reports the q = 1 interval on 199 draws. On the other it is unavailable
+  (`|ρ̂| ≥ 1`) and the normal interval is shown.
+- KSS's replacement of a nonpositive estimate fired on 13 draws. No interval was withheld.
+- FEVC reports q = 1 on all 200.
+
+| Leave-one-out (`λ₁²/Σλ²` = 0.31) | Normal | q = 1 | Reported | Width / oracle (normal, reported) |
+|---|---:|---:|---:|---|
+| `fevc_split` | 99.5% | 99.0% | 99.0% | 1.34, 1.45 |
+| `fevc_split`, exact leverages | 100% | 99.5% | 99.5% | 1.35, 1.45 |
+| FEVC model-based | 94.5% | 96.5% | 95.5% | 0.98, 1.10 |
+
+Notes for leave-one-out:
+- `fevc_split` reports q = 1 on every draw. FEVC's rule (lead variance share 0.15) picks it on
+  128.
+- The split interval stays conservative there for the reason recorded above: 22% of movers have
+  one prediction.
+
+Points and time:
+- **Points:** `fevc_split`'s point differs from FEVC's 200-probe point by 0.08 and 0.10 oracle SD
+  (RMS), about FEVC's own numerical MCSE. Point bias is within 0.1 SD for every route. The
+  joint-minus-fixed point difference is 0.013–0.015 SD (RMS).
+- **Time:** whole-command medians on 16 slots, paired within draw:
+
+| Network | `fevc_split` | `fevc` point-only | Ratio | Matched point-only | FEVC with model SEs |
+|---|---:|---:|---:|---|---|
+| Leave-two-out | 9.4 s | 12.7 s | 0.74× | 1.6 s (split is 5.5× it) | 17.2 s |
+| Leave-one-out | 14.7 s | 19.1 s | 0.81× | 3.1 s (4.5×) | 26.3 s |
+
+The exact-leverage route takes 50 s and 217 s.
+
+## Where the match bound's excess comes from (known-mean breakdown, November 23, 2026)
+
+For a match-hollow kernel with independent matches, the sampling variance is `V = L + 2Q`:
+- `L = 4Σ_g (Cμ)_g'Ω_g(Cμ)_g`;
+- `Q = Σ_{g≠h} tr(C_ghΩ_hC_hgΩ_g)`;
+- there are no third- or fourth-moment terms.
+
+With the true match means as predictors, the bound has `E[U_known] = L + 4Q = V + 2Q`, which
+counts the quadratic part twice. The feasible bound adds the cost of predicting match wages.
+`match_known_mean` (native) and `match_diagnostic.py` (dense) compute the following per draw,
+with the true means and within-match covariances:
+- `T`, `L` and `Q̂ = Σ_g [(Ce)_g'e_g]²` (`E[Q̂] = Q`);
+- the bound for each predictor, split into mover and stayer matches.
+
+The predictors are:
+- the true mean;
+- the other record plus the true firm contrast (`contrast`);
+- the whole-match leave-out fit (`fit`), and `shrink`;
+- each of these in its worker-level max form.
+
+The dense identities hold exactly under skewed two-point errors.
+
+**Worker-level max bound.** A mover's two matches are independent. Where the kernel's
+within-worker coefficient is zero, its two loads `l₁, l₂` do not depend on the worker's own wages.
+Then `4 max(l₁², l₂²)(r₁² + r₂²)/(1 + w²)` has expectation at least `4(l₁²σ₁² + l₂²σ₂²)`. The match
+level instead counts the other record's noise in each of the two terms.
+- The within-worker coefficient is exactly zero in the two-period design for the firm variance
+  and the covariance, on every worker (`2C_{w1w2} = A_ww`, checked to 1e-13).
+- It is not zero for the worker variance or the sum on movers. There the max form is a
+  diagnostic only.
+- For the firm kernels a mover's loads are `l` and `−l`. The max form then equals the true-mean
+  bound for that mover, and halves the leave-out fit's mover part.
+
+`fevc_match, maxbound` reports it.
+
+**Breakdown on the existing draws** (older Veneto networks, the 200 draws of the earlier
+campaign regenerated from their seeds; within-match correlation 0.6; no year effect). Entries
+are `E[U]/V`, with `V = L + 2Q̂` from the true moments; the variance ratio's Monte Carlo SE is
+0.03–0.3 (0.8 for L2 `firm_movers` fit).
+
+| L2 | `2Q/V` | True mean | + other record | Leave-out fit | `shrink(1)` | Fit, max | `shrink(1)`, max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Firm variance, all | 0.64 | 1.64 | 3.25 | 5.68 | 4.28 | 2.84 | 2.98 |
+| Covariance, all | 0.05 | 1.07 | 2.16 | 2.99 | 2.50 | 1.50 | 1.69 |
+| Worker variance, movers | 0.07 | 1.07 | 2.15 | 3.62 | 2.66 | (1.92) | (2.03) |
+| Firm variance, movers | 0.26 | 1.17 | 2.36 | 5.58 | 3.27 | 2.79 | 2.50 |
+| Covariance, movers | 0.23 | 1.20 | 2.42 | 5.15 | 3.23 | 2.62 | 2.40 |
+
+| L1 | `2Q/V` | True mean | + other record | Leave-out fit | `shrink(1)` | Fit, max | `shrink(1)`, max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Firm variance, all | 0.44 | 1.44 | 2.89 | 19.8 | 4.83 | 9.9 | 4.20 |
+| Covariance, all | 0.16 | 1.16 | 2.29 | 9.33 | 3.37 | 4.69 | 2.71 |
+| Worker variance, movers | 0.12 | 1.11 | 2.22 | 7.61 | 3.71 | (4.26) | (3.48) |
+| Firm variance, movers | 0.45 | 1.47 | 2.95 | 17.6 | 5.49 | 8.81 | 4.78 |
+| Covariance, movers | 0.35 | 1.34 | 2.66 | 14.2 | 4.78 | 7.47 | 4.30 |
+
+Values in parentheses are diagnostics: the max form is not justified for the worker variance.
+
+How the excess splits:
+- **Counting the quadratic part twice** costs `2Q/V`: 0.05–0.64.
+- **Predicting a mover's match from the other record** (even with the true firm contrast)
+  doubles the linear part: column 4 against column 3.
+- **Estimating the firm contrast** adds the rest. It dominates on the leave-one-out network,
+  where high-leverage one-path movers make the leave-out fit's residual very noisy.
+- **Stayers** contribute less than 0.2% of any bound: their loads are negligible for these
+  components without a year effect.
+- **SE ratios (`E[√U]/√V`)** are below the square roots because the bound is right-skewed:
+  2.28 against √5.68 = 2.38 (L2 fit), 4.02 against √19.8 = 4.45 (L1 fit).
+
+Choice of the next improvement:
+- The other record's noise is removed exactly by the worker-level max where it is justified
+  (true-contrast max: firm variance 1.63 and 1.44, against the true-mean 1.64 and 1.44).
+- The estimation part is cut by the shrinkage. Shrinkage with the max is the best feasible bound
+  on L1 for every justified kernel. On L2 the max alone is best for the components on all
+  records and shrinkage with the max for the mover ones.
+
+**Independent validation on fresh draws** (seed base 880000; 200 draws per network; same DGP).
+Entries are `E[U]/V` with the SE ratio and normal-interval coverage in parentheses.
+
+| | L2 `shrink(1)` | L2 `shrink(1)`, max | L1 `shrink(1)` | L1 `shrink(1)`, max |
+|---|---|---|---|---|
+| Firm variance, all | 4.42 (2.04, 100%) | 3.12 (1.72, 100%) | 4.64 (2.13, 100%) | 4.02 (1.98, 100%) |
+| Covariance, all | 2.43 (1.52, 99.5%) | 1.65 (1.25, 97.5%) | 3.25 (1.78, 100%) | 2.60 (1.60, 100%) |
+| Worker variance, movers | 2.68 (1.62, 100%) | — | 3.68 (1.92, 100%) | — |
+| Firm variance, movers | 3.73 (1.73, 100%) | 2.87 (1.51, 100%) | 5.37 (2.30, 100%) | 4.66 (2.15, 100%) |
+| Covariance, movers | 3.40 (1.75, 100%) | 2.55 (1.51, 100%) | 4.68 (2.15, 100%) | 4.21 (2.04, 100%) |
+
+On the fresh draws the shrinkage chosen on the earlier draws cuts the leave-out fit's bound as
+before:
+- L2: 6.18 to 4.42 (firm variance), 2.93 to 2.43 (covariance);
+- L1: 15.6 to 4.64 and 7.61 to 3.25.
+
+The max lowers it further. The best fresh-draw SE ratios are:
+- **L2:** 1.71 (firm variance, fit with the max), 1.18 (covariance, fit with the max), 1.51
+  (mover firm variance and covariance, shrinkage with the max);
+- **L1:** 1.60–2.15 (shrinkage with the max; 1.60 for the covariance).
+
+The command is `fevc_match ..., shrink(1) maxbound`, and `maxbound` alone for the L2 components
+on all records.
+
+## Six-year panel: where a multi-match hybrid could help (November 23, 2026)
+
+**Data.** The private 1996–2001 Veneto panel (`20260917-panel-1996-2001`) has the following
+structure:
+- **Size:** 5,163,428 records, 1,106,419 workers, 86,647 firms; the leave-worker-out set of
+  movers and eligible stayers.
+- **Matches:** a match is a worker–firm pair, return spells included, which gives 1,700,466
+  matches.
+- **Workers by number of matches:**
+
+| Matches per worker | Workers | Matches | Records | Matches with a return spell |
+|---|---:|---:|---:|---:|
+| 1 (stayers) | 666,090 | 666,090 | 3,029,356 | 0 |
+| 2 | 318,508 | 637,016 | 1,496,054 | 6,664 |
+| 3 | 94,888 | 284,664 | 489,592 | 3,036 |
+| 4 or more | 26,933 | 112,696 | 148,426 | 951 |
+
+- **Records per match:** one record in 474,141 matches, six in 332,157.
+- **Return spells:** 10,651 matches (0.6%) have one, grouped into their match.
+
+Graph checks (`multi_counts.py`; 600 sampled matches per row; bipartite match graph without the
+focal worker; Menger test by bridges along one path):
+- **Three or more matches:** 95.8% ± 0.8% have two match-disjoint level predictors, that is two
+  edge-disjoint paths from the match's firm to two different other firms of the worker.
+- **Two matches:** 93.0% ± 1.0% have two disjoint paths for the between-firm contrast.
+
+So on the full panel about 22% of matches (381,000) can supply both level predictors. The
+two-match workers (37% of matches) can supply only the contrast, and single-match stayers (39%)
+can supply neither.
+
+**What a hybrid can identify.** Under match independence,
+
+    V = Σ_g 4 u_g'Ω_g u_g + Q₂,   u = Cμ,   Q₂ = 2 Σ_{g≠h} tr(C_gh Ω_h C_hg Ω_g).
+
+Write each match's influence as its mean and its deviation, `u_g = ū_g 1 + ũ_g`. The linear term
+then splits into three pieces:
+- **Level–level, `LL_g = 4ū_g² 1'Ω_g 1`.** It needs two independent predictors of the match's
+  wage level, that is two other matches of the same worker joined to the match's firm by
+  match-disjoint paths.
+- **Level–deviation, `LD_g = 8ū_g 1'Ω_g ũ_g`.** One level predictor suffices, and even a center:
+  with a deviation predictor that is unbiased and independent, a biased level center leaves the
+  product unbiased for known `u`. The feasible version needs KSS-type corrections for the
+  dependence between `(Cy)_g` and the predictors.
+- **Deviation–deviation, `DD_g = 4ũ_g'Ω_g ũ_g`.** Only predictors of the year effects are needed.
+
+So the only piece that requires two match-disjoint predictors is `LL_g`. Workers with one match
+can never supply it. Workers with two matches cannot supply it match by match, but they can
+supply the variance of their between-match contrast when two disjoint firm paths exist.
+The worker-level max bound then turns that contrast into a bound of their two `LL` pieces, tight
+when the level loads are equal and opposite (the firm variance). The max bound needs a zero
+within-worker coefficient. That is verified for the two-period firm variance and covariance only.
+
+`Q₂` needs products `Ω_g ⊗ Ω_h`. The pairs that are not identified can be dropped, because
+every term is nonnegative. Subtracting an unbiased estimate of `Q₂` restricted to identified pairs
+from a bound that counts `Q₂` twice therefore keeps it conservative.
+
+**Variance shares on connected subsamples** (`multi_shares.py`; snowball over the match graph
+from a random firm of 8–40 workers, capped near 3,000 records; dense whole-match kernels).
+
+Design and DGP:
+- worker, firm and year effects;
+- certificates `X'CX = A` and `C_gg = 0` to 1e-11 relative;
+- true effects from the OLS fit of the adjusted wages;
+- equicorrelated match blocks with `ρ = 0.6` and lognormal match variances;
+- 300 Gaussian draws for the bound.
+
+Eight subsamples, 6–45 firms, 339–1,801 records. The six with 18–45 firms (727–1,801 records)
+give:
+- **Quadratic part:** 0.2–10% of `V` (0.2–2.8% for the components on all records).
+- **Linear part:** essentially all of it is level–level pieces of movers' matches.
+  Deviation pieces are 0–0.4% of `V`. Single-match stayers' level pieces are below 0.05% of `V`
+  for every admissible component.
+- **Matches with two match-disjoint level predictors:** 3–60% of `V` (firm variance: 18, 25,
+  60, 13, 12 and 7%).
+  - Two-match movers carry 34–93%.
+  - Movers with three or more matches but no two disjoint paths carry 1–43%.
+  - Among two-match movers, 56–71% have two disjoint paths for their between-firm contrast.
+- **Whole-match bound** (leave-out fit, coworker center): `E[U]/V` is 4.0–6.7, with coverage
+  1.000.
+  - With the true means it is 0.97–1.09, with coverage 0.93–0.97.
+  - Almost all of the excess is therefore the cost of predicting match wages, not the double
+    counting.
+  - By class, for the firm variance: two-match movers 2.2–4.0 `V`; three-or-more without paths
+    0.3–3.3; with two predictors 0.25–1.44.
+
+Hybrid potential and decision:
+- On the subsamples, the matches with two disjoint predictors carry 7–60% of the firm variance's
+  `V` but only 0.25–1.44 `V` of the bound's excess.
+- In the subsample graphs the class of three-or-more-match workers without two disjoint paths
+  is large. On the full panel it is 4% of their matches.
+- So the relevant upper bound treats all level terms of three-or-more-match workers as
+  identifiable. Replacing their bound terms by unbiased estimates would cut `E[U]/V` by
+  0.9–3.2 `V`, that is 18–49% (firm variance, six subsamples). Two-match movers still leave
+  2.2–4.0 `V`.
+- The feasible estimator is a block version of KSS's Lemma 5: cross-fit products from two
+  match-disjoint predictors, with the H-type corrections for the dependence between `(Cy)_g` and
+  the predictors, and the supplement's rules where predictions overlap. It was not prototyped in
+  this pass. The gain is real but bounded, and the two-match movers, who carry most of the
+  remaining excess, need a different tool.
+- The leverage on these subsamples is far higher than on the full panel, so the absolute ratios
+  are not the full panel's.
+
+Two-match movers carry the excess, and the two-period remedy (the worker-level max bound) does
+not carry over directly. On a small synthetic three-period panel with year effects the
+within-worker coefficient of the firm and covariance kernels is 2.7–2.8% of the largest entry, not zero.
+
+A worker-level repair of the kernel (the memo's correction with worker blocks) would make it zero
+and is eligible for the firm variance and the covariance. But it changes the point estimator to
+worker deletion. That and better match-wage predictors are the next candidates.
+
 ## Open extensions and items not done
 
-- `q = 1` weak-identification intervals with the split-sample joint covariance
-  (KSS Lemma 6 and supplement) — not implemented; intervals are normal only.
+- `q = 1` intervals: implemented for the two-period firm variance only (above); the restriction
+  tests and the match bounds have none.
 - Replication pilot on the six KSS Table IV samples and Figure 1 (published
   `z = 3.95`): not run. The published disjoint-subgraph prediction weights of
   the replication code are not implemented; the short-path and averaged
@@ -716,4 +1069,23 @@ stata-mp -b do fevc/tools/split_inference/stata_parity.do DATADIR PLUGINDIR "$PW
 (cd rust && cargo run --release -p vckss-core --example split_inference_bench -- \
     --movers 60000 --firms 18000 --regions 8 --cross 0.02 --draws 32 --reps 5 --threads 16 --seed 7)
 (cd rust && cargo run --release -p vckss-core --example split_inference_mc -- --reps 1000 --threads 16)
+```
+
+November 22–23 additions:
+
+```bash
+./.venv/bin/python -m pytest -q fevc/tests/python/test_q1_reference.py fevc/tests/python/test_match_bounds.py
+./.venv/bin/python fevc/tools/split_inference/make_q1_fixtures.py rust/crates/vckss-core/tests/fixtures/split_q1
+(cd rust && cargo test --release -p vckss-core --test split_q1 --test match_bounds --test split_inference)
+./.venv/bin/python fevc/tools/split_inference/fevc_point_check.py DATADIR
+stata-mp -b do fevc/tools/split_inference/fevc_point_check.do DATADIR fevc PLUGINDIR
+(cd rust && cargo run --release -p vckss-core --example match_known_mean -- FILE --shrink 1)
+(cd rust && cargo run --release -p vckss-core --example split_oracle -- FILE)
+```
+
+```stata
+fevc_split wage, worker(id) firm(firmid) time(year)              // nuisance(joint) interval(auto)
+fevc wage d2001, worker(id) firm(firmid)
+estat split, time(year)
+fevc_match wage, worker(id) firm(firmid) time(year) shrink(1) maxbound
 ```
