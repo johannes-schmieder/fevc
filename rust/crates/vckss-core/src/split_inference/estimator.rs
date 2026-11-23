@@ -853,6 +853,22 @@ impl SplitPlan {
         self.pairs.len()
     }
 
+    /// The variance product of each row as in the first term: the cross-fit product
+    /// (y_i - yhat_i1)(y_i - yhat_i2) with two predictions, the centered square with one.
+    pub fn row_variances(&self, paths: &SplitPaths, y: &[f64]) -> Vec<f64> {
+        let pr = products(y, paths, self.center);
+        (0..self.n)
+            .map(|i| {
+                if self.missing[i] {
+                    self.missing_center
+                        .map_or(pr.sq[i], |c| (y[i] - c) * (y[i] - c))
+                } else {
+                    pr.split[i]
+                }
+            })
+            .collect()
+    }
+
     /// The exceptional frame: unordered pairs (i < l), their ordered cases and C~_il.
     pub fn frame(&self) -> (&[(u32, u32)], &[(u8, u8)], &[f64]) {
         (&self.pairs, &self.cases, &self.ctilde)
@@ -1271,6 +1287,10 @@ pub struct PointResult {
     pub solves: usize,
     pub pcg_iterations: usize,
     pub seconds: f64,
+    /// Diagonals behind the estimate: P (or P_bar), B and the leave-out ratio D.
+    pub p_diag: Vec<f64>,
+    pub b_diag: Vec<f64>,
+    pub d: Vec<f64>,
 }
 
 pub fn point_estimate(
@@ -1297,6 +1317,8 @@ pub fn point_estimate(
     let mut ws = ctx.solver.workspace();
     let mut wr = restricted.map(|r| r.workspace());
     let cy = ctx.apply_c(y, &d, &mut ws, wr.as_mut())?;
+    let p_diag: Vec<f64> = diag.iter().map(|x| x.0).collect();
+    let b_diag: Vec<f64> = diag.iter().map(|x| x.1).collect();
     let theta: Vec<f64> = y.iter().zip(&cy).map(|(a, b)| a * b).collect();
     let per_row = match ctx.target {
         super::kernel::Target::Equality { .. } => 2,
@@ -1308,6 +1330,9 @@ pub fn point_estimate(
         solves: per_row * n + 3,
         pcg_iterations: diag.iter().map(|x| x.2).sum(),
         seconds: start.elapsed().as_secs_f64(),
+        p_diag,
+        b_diag,
+        d,
     })
 }
 
@@ -1477,7 +1502,7 @@ struct Bank {
 impl Bank {
     fn build(ctx: &KernelContext<'_>, k: usize, seed: u64, stream: u64) -> Result<Self> {
         let (mass, total) = match ctx.target {
-            super::kernel::Target::FirmVariance { mass, total } => (mass, *total),
+            super::kernel::Target::FirmVariance { mass, total, .. } => (mass, *total),
             _ => {
                 return Err(BackendError::invalid(
                     "split_sketch",
@@ -1505,9 +1530,14 @@ impl Bank {
                         .collect();
                     let sum: f64 = xi.iter().sum();
                     let scale = total.sqrt().recip();
-                    let rhs_b: Vec<f64> = (0..j)
+                    let mut rhs_b: Vec<f64> = (0..j)
                         .map(|f| scale * (xi[f] - mass[f] * sum / total))
                         .collect();
+                    // Deflated factor Phi_1' g = (I - sv v') Phi' g, so Phi_1'Phi_1 = A_1.
+                    if let Some(d) = ctx.target.deflation() {
+                        let c: f64 = d.v.iter().zip(&rhs_b).map(|(a, b)| a * b).sum();
+                        rhs_b.iter_mut().zip(&d.sv).for_each(|(x, s)| *x -= c * s);
+                    }
                     let (zb, _) = ctx.solver.solve(&rhs_b, ws)?;
                     Ok((zp, zb))
                 },
@@ -1738,7 +1768,6 @@ pub fn point_estimate_sketched(
     let (p_diag, b_diag, d, refined) = sketched_diagonals(ctx, &bank0, refine_sd)?;
     let mut tmp = SplitResult::default();
     check_margin(p_diag.iter().map(|p| 1.0 - p), 1e-9, &mut tmp)?;
-    let _ = &b_diag;
     let mut ws = ctx.solver.workspace();
     let cy = ctx.apply_c(y, &d, &mut ws, None)?;
     let theta: Vec<f64> = y.iter().zip(&cy).map(|(a, b)| a * b).collect();
@@ -1748,6 +1777,9 @@ pub fn point_estimate_sketched(
         solves: 2 * probes + 3 + refined,
         pcg_iterations: refined,
         seconds: start.elapsed().as_secs_f64(),
+        p_diag,
+        b_diag,
+        d,
     })
 }
 
@@ -1765,6 +1797,15 @@ pub struct TrueVariance {
 }
 
 pub fn true_variance(ctx: &KernelContext<'_>, mu: &[f64], v: &[f64]) -> Result<TrueVariance> {
+    Ok(true_variance_parts(ctx, mu, v)?.0)
+}
+
+/// `true_variance` together with the population influence C mu.
+pub fn true_variance_parts(
+    ctx: &KernelContext<'_>,
+    mu: &[f64],
+    v: &[f64],
+) -> Result<(TrueVariance, Vec<f64>)> {
     let start = Instant::now();
     let n = ctx.n();
     if mu.len() != n || v.len() != n {
@@ -1787,13 +1828,16 @@ pub fn true_variance(ctx: &KernelContext<'_>, mu: &[f64], v: &[f64]) -> Result<T
     let th: Vec<f64> = (0..n).map(|i| mu[i] * cmu[i]).collect();
     let linear = compensated_sum(&lin);
     let quadratic = 2.0 * quad[0];
-    Ok(TrueVariance {
-        theta: compensated_sum(&th),
-        linear,
-        quadratic,
-        variance: linear + quadratic,
-        seconds: start.elapsed().as_secs_f64(),
-    })
+    Ok((
+        TrueVariance {
+            theta: compensated_sum(&th),
+            linear,
+            quadratic,
+            variance: linear + quadratic,
+            seconds: start.elapsed().as_secs_f64(),
+        },
+        cmu,
+    ))
 }
 
 /// Exact leave-out ratios D_i = B_ii / M_ii (one solve per row; diagnostics).

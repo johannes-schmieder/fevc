@@ -4398,7 +4398,13 @@ static const char *const vckss_split_names[VCKSS_SPLIT_OUTPUT_LEN] = {
     "max_load", "sum_sq_load", "seconds", "seconds_rows", "seconds_frame", "draws",
     "precision", "two_path_rows", "pcg_iterations", "one_path_rows", "year_offset",
     "variance_raw", "fallback", "pred_size1", "pred_size2", "pred_size_max", "pred_paths",
-    "seconds_predict", "predictions", "reserved"
+    "seconds_predict", "predictions", "reserved", "theta_joint", "theta_fixed",
+    "offset_variance", "q1_lambda", "q1_second", "q1_share", "q1_tail", "q1_tail_mcse",
+    "q1_residual", "q1_steps", "q1_b", "q1_vb", "q1_theta1", "q1_identity", "q1_s11", "q1_s12",
+    "q1_s22", "q1_s22_raw", "q1_fallback", "q1_curvature", "q1_critical", "q1_lb", "q1_ub",
+    "q1_status", "q1_selected", "q1_solves", "q1_seconds", "q1_max_w2", "reserved84",
+    "reserved85", "reserved86", "reserved87", "reserved88", "reserved89", "reserved90",
+    "reserved91", "reserved92", "reserved93", "reserved94", "reserved95"
 };
 
 static int vckss_split_inference(int argc, char *argv[], int version)

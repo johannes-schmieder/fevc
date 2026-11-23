@@ -1,4 +1,4 @@
-*! version 0.2.0-dev  fevc_split: KSS split-sample inference for two-period differenced designs
+*! version 0.3.0-dev  fevc_split: KSS split-sample inference for two-period differenced designs
 * SPDX-License-Identifier: MIT
 *
 * Development prototype of the split-sample plan (KSS 2020, Section 5.2 and the supplement's
@@ -19,7 +19,26 @@
 * default (numerical SE error about 2% at the median on the older Veneto networks);
 * projections(0) exactbulk gives the exact-leverage, exact-trace route.
 *
-* Requires a native plugin with the splitinferencev3 command (schema 4).
+* Point and year change (nuisance()). The component point is fevc's two-period firm variance
+* (person-year weights, the same leave-one-out connected set): nuisance(joint), the default,
+* is fevc's default point with a year regressor (the year change estimated jointly over all
+* retained workers; equal under deletion(match) and deletion(observation) and under every
+* centering(), because two-period corrections cancel within a worker); nuisance(fixedoffset)
+* is fevc's nuisance(fixedoffset) and KSS's residualized outcome; nuisance(none) is fevc
+* without a year regressor. With exact leverages the points agree with fevc's exact points to
+* rounding (tools/split_inference/fevc_point_check.do); fevc's default 200-probe point differs
+* by its own numerical MCSE. The variance is the split-sample variance of the fixed-offset
+* estimate plus, under joint and fixedoffset, the first-order variance of the estimated year
+* change (as fevc's model-based SEs treat estimated controls); the joint and fixed-offset
+* points differ by a term that is not in the variance (r(theta_joint), r(theta_fixed)).
+*
+* Interval (interval()). interval(auto), the default, reports KSS's (Section 6) q = 1 interval
+* when the leading firm direction has lambda_1^2 / sum lambda^2 >= 1/10 and the normal
+* interval otherwise; interval(q1) and interval(normal) force one. The q = 1 covariance of the
+* leading score and the remainder uses the same split-sample products (KSS eq. 55); a
+* one-prediction mover enters with its centered square, as in the supplement.
+*
+* Requires a native plugin with the splitinferencev3 command (schema 6).
 
 program define fevc_split, rclass
     version 15.1
@@ -27,7 +46,7 @@ program define fevc_split, rclass
         [GROUPs(varname numeric) RMATrix(name) DRAWs(integer 64) SEED(integer 20261119) ///
          EXACTbulk THReads(integer 0) Level(cilevel) GENerate(name) NOCOMPonent POINTonly ///
          RULE(string) PROJections(integer -1) ENTRYprobes(integer 0) NOYEARoffset ///
-         PREDictions(string) NOFALLback]
+         PREDictions(string) NOFALLback NUISance(string) INTerval(string)]
 
     local y `varlist'
     if `draws' < 2 {
@@ -49,11 +68,24 @@ program define fevc_split, rclass
         display as error "predictions() must be kss or paths"
         exit 198
     }
-    * Bit 0: remove the full-sample year coefficient once and hold it fixed (KSS's residualized
-    * outcome, fevc's nuisance(fixedoffset)); results are conditional on it.
-    * Bit 1: KSS predictions; bit 2: KSS's replacement of a nonpositive variance estimate.
+    if "`nuisance'" == "" local nuisance = cond("`noyearoffset'" != "", "none", "joint")
+    if !inlist("`nuisance'", "joint", "fixedoffset", "none") | ("`noyearoffset'" != "" & "`nuisance'" != "none") {
+        display as error "nuisance() must be joint, fixedoffset or none (noyearoffset means none)"
+        exit 198
+    }
+    if "`interval'" == "" local interval auto
+    if !inlist("`interval'", "auto", "q1", "normal") {
+        display as error "interval() must be auto, q1 or normal"
+        exit 198
+    }
+    * Bit 0: estimate the year change (the variance is that of the fixed-offset estimate);
+    * bit 1: KSS predictions; bit 2: KSS's replacement of a nonpositive variance estimate;
+    * bit 3: report the joint-year point; bit 4: first-order variance of the year change;
+    * bit 5: q = 1 pieces and interval.
     local pflag = cond("`predictions'" == "kss", 2, 0)
-    local flags = cond("`noyearoffset'" == "", 1, 0) + `pflag' + cond("`nofallback'" == "", 4, 0)
+    local yflag = cond("`nuisance'" != "none", 1 + 16, 0) + cond("`nuisance'" == "joint", 8, 0)
+    local qflag = cond("`interval'" != "normal" & "`pointonly'" == "" & "`groups'`rmatrix'" == "", 32, 0)
+    local flags = `yflag' + `pflag' + cond("`nofallback'" == "", 4, 0) + `qflag'
     * Default: 1,000 random projections for the firm-variance leverages and entries (exact
     * solves for the restriction tests); projections(0) asks for exact leverages.
     if `projections' == -1 local projections = cond("`groups'`rmatrix'" == "", 1000, 0)
@@ -205,12 +237,30 @@ program define fevc_split, rclass
         display as text _n "Person-year-weighted variance of firm effects, leave-one-out connected set"
         display as text "  movers " as result %12.0fc `c_movers' as text "   stayers " as result %12.0fc `c_stayers' ///
             as text "   firms " as result %10.0fc `c_firms'
+        local q1ok = `qflag' > 0 & `c_q1_status' == 0
+        local useq1 = `q1ok' & ("`interval'" == "q1" | ("`interval'" == "auto" & `c_q1_selected' == 1))
+        local rep_lb = cond(`useq1', `c_q1_lb', `c_lower')
+        local rep_ub = cond(`useq1', `c_q1_ub', `c_upper')
+        display as text "  year change: " cond("`nuisance'" == "joint", "estimated jointly (fevc default point)", ///
+            cond("`nuisance'" == "fixedoffset", "fixed full-sample offset", "none"))
         display as text "  estimate " as result %12.6g `c_theta' _c
         if `c_withheld' == 0 {
             display as text "   SE " as result %10.6g `c_se' as text "   `level'% CI [" ///
-                as result %10.6g `c_lower' as text ", " as result %10.6g `c_upper' as text "]"
+                as result %10.6g `c_lower' as text ", " as result %10.6g `c_upper' as text "] normal"
         }
         else display as text "   SE withheld (" cond(`c_withheld' == 1, "nonpositive variance estimate", "numerically unresolved") ")"
+        if `qflag' {
+            display as text "  leading firm direction: lambda1^2 / sum lambda^2 = " as result %5.3f `c_q1_share' ///
+                as text "   max w^2 = " as result %6.4f `c_q1_max_w2'
+            if `q1ok' {
+                display as text "  q = 1 interval (KSS Section 6): [" as result %10.6g `c_q1_lb' as text ", " ///
+                    as result %10.6g `c_q1_ub' as text "]   curvature " as result %6.3g `c_q1_curvature' ///
+                    as text "   critical value " as result %5.3f `c_q1_critical'
+            }
+            else display as text "  q = 1 interval unavailable (status " `c_q1_status' ")"
+            display as text "  reported interval: " cond(`useq1', "q = 1", "normal") ///
+                cond("`interval'" == "auto", " (q = 1 when the leading share is at least 0.1)", "")
+        }
         if `c_fallback' == 1 display as text "  split estimate nonpositive (" as result %10.3g `c_variance_raw' as text "); SE from the first term (KSS replacement)"
         if `c_fallback' == 2 display as text "  split estimate nonpositive (" as result %10.3g `c_variance_raw' as text "); SE from the conservative comparator (KSS replacement)"
         display as text "  movers with one split prediction: " as result %6.2f 100 * `c_one_path_rows' / `c_movers' as text "%" ///
@@ -221,8 +271,20 @@ program define fevc_split, rclass
         }
         return scalar theta = `c_theta'
         return scalar se = `c_se'
-        return scalar lb = `c_lower'
-        return scalar ub = `c_upper'
+        return scalar lb = `rep_lb'
+        return scalar ub = `rep_ub'
+        return scalar normal_lb = `c_lower'
+        return scalar normal_ub = `c_upper'
+        return local interval = cond(`useq1', "q1", "normal")
+        return scalar theta_joint = `c_theta_joint'
+        return scalar theta_fixed = `c_theta_fixed'
+        return scalar V_offset = `c_offset_variance'
+        if `qflag' {
+            foreach q in lambda second share tail tail_mcse residual steps b vb theta1 identity ///
+                s11 s12 s22 s22_raw fallback curvature critical lb ub status selected solves seconds max_w2 {
+                return scalar q1_`q' = `c_q1_`q''
+            }
+        }
         return scalar V_split = `c_variance'
         return scalar V_raw = `c_variance_raw'
         return scalar fallback = `c_fallback'
@@ -273,7 +335,9 @@ program define fevc_split, rclass
     return local rule "`rule'"
     return local predictions "`predictions'"
     return local fallback_rule = cond("`nofallback'" == "", "kss", "withhold")
-    return local year_offset_rule = cond("`noyearoffset'" == "", "fixed full-sample year coefficient", "none")
+    return local nuisance "`nuisance'"
+    return local interval_rule "`interval'"
+    return local year_offset_rule = cond("`nuisance'" == "none", "none", "full-sample year coefficient; variance of the fixed-offset estimate with the year change to first order")
     return scalar projections = `projections'
     return scalar entryprobes = `entryprobes'
     return scalar draws = `draws'
@@ -295,7 +359,7 @@ program define fevc_split__load, rclass
         if _rc == 0 {
             capture confirm scalar __fevc_split_schema
             if _rc == 0 {
-                if scalar(__fevc_split_schema) >= 4 {
+                if scalar(__fevc_split_schema) >= 6 {
                     return local plugin fevc__split_plugin
                     exit
                 }
@@ -303,7 +367,7 @@ program define fevc_split__load, rclass
         }
         capture program drop fevc__split_plugin
     }
-    display as error "fevc_split requires a native plugin with split-sample support (schema 4)"
+    display as error "fevc_split requires a native plugin with split-sample support (schema 6)"
     display as error "build one from this branch (rust/stata_backend) and place it on the adopath as fevc_split_dev.plugin"
     exit 199
 end
@@ -328,7 +392,12 @@ program define fevc_split__collect
         exc_pairs missing_rows rank submitted_rows common_firms solves case1 case2 case3 case4 case5 ///
         case6 max_route mean_route max_load sum_sq_load seconds seconds_rows seconds_frame draws ///
         precision two_path_rows pcg_iterations one_path_rows year_offset variance_raw fallback ///
-        pred_size1 pred_size2 pred_size_max pred_paths seconds_predict predictions reserved
+        pred_size1 pred_size2 pred_size_max pred_paths seconds_predict predictions reserved ///
+        theta_joint theta_fixed offset_variance q1_lambda q1_second q1_share q1_tail q1_tail_mcse ///
+        q1_residual q1_steps q1_b q1_vb q1_theta1 q1_identity q1_s11 q1_s12 q1_s22 q1_s22_raw ///
+        q1_fallback q1_curvature q1_critical q1_lb q1_ub q1_status q1_selected q1_solves q1_seconds ///
+        q1_max_w2 reserved84 reserved85 reserved86 reserved87 reserved88 reserved89 reserved90 ///
+        reserved91 reserved92 reserved93 reserved94 reserved95
     local k : word count `names'
     matrix `out' = J(1, `k', .)
     local j = 0

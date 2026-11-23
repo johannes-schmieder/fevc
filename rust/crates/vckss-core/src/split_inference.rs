@@ -13,7 +13,9 @@ pub mod graph;
 pub mod inference;
 pub mod kernel;
 pub mod levels;
+pub mod nuisance;
 pub mod predictions;
+pub mod q1;
 
 pub use estimator::{
     exact_pair_forms, exact_ratios, point_estimate, point_estimate_sketched, projected_ratios,

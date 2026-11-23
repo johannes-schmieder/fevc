@@ -12,7 +12,9 @@ use super::graph::{
 };
 use super::inference::{component_interval, restriction_test, ComponentInterval, RestrictionTest};
 use super::kernel::{KernelContext, LaplacianSolver, RestrictionRank, Target};
+use super::nuisance::{joint_point, year_terms, YearTerms};
 use super::predictions::{kss_predictions, GroupOptions, GroupTelemetry};
+use super::q1::{assemble_q1, leading_firm_direction, Q1Options, Q1Output};
 use crate::error::{BackendError, ErrorCode, Result};
 
 /// How the two split-sample predictions of each mover are built.
@@ -52,6 +54,13 @@ pub struct DriverOptions {
     /// KSS's replacement of a negative variance estimate: the first (plug-in) term, then the
     /// conservative 4 sum_i (Cy)_i^2 (y_i - ybar)^2 if that is negative too. Off: withheld.
     pub fallback: bool,
+    /// With `year_offset`: report fevc's default point, the year change estimated jointly
+    /// (leave-one-worker-out over all retained workers), instead of the fixed-offset point.
+    pub joint_point: bool,
+    /// With `year_offset`: add the first-order variance of the estimated year change.
+    pub offset_term: bool,
+    /// KSS q = 1 inference for a dominant firm contrast (firm variance only).
+    pub q1: Option<Q1Options>,
 }
 
 impl Default for DriverOptions {
@@ -69,6 +78,9 @@ impl Default for DriverOptions {
             year_offset: false,
             predictions: Predictions::ShortPaths,
             fallback: false,
+            joint_point: false,
+            offset_term: false,
+            q1: None,
         }
     }
 }
@@ -98,6 +110,12 @@ pub struct ComponentOutput {
     pub fallback: u8,
     /// Set telemetry of KSS predictions (None for short paths).
     pub groups: Option<GroupTelemetry>,
+    /// Joint-year (fevc default) and fixed-offset points (NaN without a year change).
+    pub theta_joint: f64,
+    pub theta_fixed: f64,
+    /// First-order variance of the estimated year change included in the variance.
+    pub offset_variance: f64,
+    pub q1: Option<Q1Output>,
 }
 
 #[derive(Clone, Debug)]
@@ -292,28 +310,6 @@ fn validate(w: &WorkerRows<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Full-sample OLS year coefficient of the two-period two-way model: in first differences,
-/// the constant of dy on the mover design over all retained workers (stayers have x = 0),
-/// delta = (sum dy - 1'P dy_m) / (N - 1'P 1_m) by Frisch-Waugh (two solves).
-fn year_offset(ctx: &KernelContext<'_>, dy_movers: &[f64], stayer_dy: &[f64]) -> Result<f64> {
-    let mut ws = ctx.solver.workspace();
-    let ones = vec![1.0; dy_movers.len()];
-    let (p1, _) = ctx.apply_p(&ones, &mut ws)?;
-    let (pdy, _) = ctx.apply_p(dy_movers, &mut ws)?;
-    let n_all = (dy_movers.len() + stayer_dy.len()) as f64;
-    let sum_all =
-        crate::parallel::compensated_sum(dy_movers) + crate::parallel::compensated_sum(stayer_dy);
-    let num = sum_all - crate::parallel::compensated_sum(&pdy);
-    let den = n_all - crate::parallel::compensated_sum(&p1);
-    if !(den > 0.0) {
-        return Err(BackendError::invalid(
-            "split_driver",
-            "year offset is not identified",
-        ));
-    }
-    Ok(num / den)
-}
-
 /// Person-year-weighted firm variance in the leave-one-out connected set, with its SE.
 pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<ComponentOutput> {
     let start = Instant::now();
@@ -359,11 +355,12 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
         solver: &solver,
         target: &target,
     };
-    let offset = if options.year_offset {
-        year_offset(&ctx, &design.dy, &stayer_dy)?
+    let year: Option<YearTerms> = if options.year_offset {
+        Some(year_terms(&ctx, &design.dy, &stayer_dy)?)
     } else {
-        0.0
+        None
     };
+    let offset = year.as_ref().map_or(0.0, |t| t.delta);
     let dy: Vec<f64> = design.dy.iter().map(|v| v - offset).collect();
     let graph = MoverGraph::new(design.n_firms, design.tail.clone(), design.head.clone())?;
     let (paths, groups) = build_predictions(&graph, &options)?;
@@ -380,6 +377,69 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
     result.pcg_iterations += plan.pcg_iterations;
     result.timings.frame = plan.timings.frame;
     result.timings.rows = plan.timings.rows;
+    let s = plan.row_variances(&paths, &dy);
+    let theta_offset = result.theta;
+    let (mut theta_joint, mut theta_fixed, mut offset_variance) = (f64::NAN, f64::NAN, 0.0);
+    if let Some(t) = &year {
+        let (tj, tf, _) = joint_point(
+            &ctx,
+            t,
+            &plan.p_diag,
+            &plan.b_diag,
+            &plan.d,
+            &design.dy,
+            &stayer_dy,
+        )?;
+        result.solves += t.solves + 1;
+        theta_joint = tj;
+        theta_fixed = tf;
+        if options.offset_term {
+            let g = -2.0 * crate::parallel::compensated_sum(&result.cy);
+            offset_variance = g * g * t.var_delta(&s) + 4.0 * g * t.cov_delta(&result.cy, &s);
+            result.variance += offset_variance;
+            result.first += offset_variance;
+            result.comparator += offset_variance;
+        }
+        if options.joint_point {
+            result.theta = tj;
+        }
+    }
+    let q1 = match options.q1 {
+        Some(q) if options.component => {
+            let t0 = Instant::now();
+            let lead = leading_firm_direction(&ctx, q.max_steps, q.tolerance, q.probes, q.seed)?;
+            let target1 = target.deflated(lead.deflation.clone())?;
+            let ctx1 = KernelContext {
+                tail: &design.tail,
+                head: &design.head,
+                solver: &solver,
+                target: &target1,
+            };
+            let plan1 = match options.sketch {
+                Some(sketch) => SplitPlan::build_sketched(&ctx1, &paths, plan_options, sketch)?,
+                None => SplitPlan::build(&ctx1, &paths, plan_options)?,
+            };
+            let result1 = plan1.evaluate(&ctx1, &paths, &dy, options.bulk)?;
+            let mut out = assemble_q1(
+                &ctx,
+                &lead,
+                &plan.d,
+                &plan.b_diag,
+                &dy,
+                &s,
+                theta_offset,
+                &result1,
+                if options.offset_term { year.as_ref() } else { None },
+                options.fallback,
+                options.alpha,
+                q,
+            )?;
+            out.solves += plan1.solves + result1.solves;
+            out.seconds = t0.elapsed().as_secs_f64();
+            Some(out)
+        }
+        _ => None,
+    };
     let (variance_raw, fallback) = apply_fallback(&mut result, options.fallback);
     let interval = component_interval(&result, options.alpha);
     Ok(ComponentOutput {
@@ -398,6 +458,10 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
         variance_raw,
         fallback,
         groups,
+        theta_joint,
+        theta_fixed,
+        offset_variance,
+        q1,
     })
 }
 
@@ -484,11 +548,12 @@ pub fn firm_variance_point(
         solver: &solver,
         target: &target,
     };
-    let offset = if options.year_offset {
-        year_offset(&ctx, &design.dy, &stayer_dy)?
+    let year: Option<YearTerms> = if options.year_offset {
+        Some(year_terms(&ctx, &design.dy, &stayer_dy)?)
     } else {
-        0.0
+        None
     };
+    let offset = year.as_ref().map_or(0.0, |t| t.delta);
     let dy: Vec<f64> = design.dy.iter().map(|v| v - offset).collect();
     let p = match options.sketch {
         Some(s) => super::estimator::point_estimate_sketched(
@@ -500,13 +565,19 @@ pub fn firm_variance_point(
         )?,
         None => super::estimator::point_estimate(&ctx, &dy, 1e-9)?,
     };
+    let theta = match (&year, options.joint_point) {
+        (Some(t), true) => {
+            joint_point(&ctx, t, &p.p_diag, &p.b_diag, &p.d, &design.dy, &stayer_dy)?.0
+        }
+        _ => p.theta,
+    };
     let sample = SampleSummary {
         movers: design.tail.len(),
         stayers,
         firms: design.n_firms,
         person_years: mass.iter().sum(),
     };
-    Ok((p.theta, sample, keep, start.elapsed().as_secs_f64(), offset))
+    Ok((theta, sample, keep, start.elapsed().as_secs_f64(), offset))
 }
 
 /// Test that two worker groups share the same relative firm schedule on their common firms

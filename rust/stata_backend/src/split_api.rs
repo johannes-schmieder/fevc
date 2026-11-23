@@ -17,11 +17,13 @@ use vckss_core::split_inference::{
     BulkMode, GroupOptions, PairRule, SketchOptions, SplitResult, Withheld,
 };
 
-pub const SPLIT_OUTPUT_LEN: usize = 56;
+pub const SPLIT_OUTPUT_LEN: usize = 96;
 /// Schema 4: 56 slots (raw estimate, fallback code and prediction-set telemetry appended) and
 /// `flags` bits 1 (KSS predictions) and 2 (KSS's negative-variance replacement). Schema 5 adds
-/// the match-bound entry (`matchboundv1`).
-pub const SPLIT_SCHEMA_V1: u32 = 5;
+/// the match-bound entry (`matchboundv1`). Schema 6: 96 slots, `flags` bits 3 (report the
+/// joint-year point, fevc's default), 4 (first-order variance of the year change) and 5
+/// (KSS q = 1 inference); slots 56-86 hold the joint and fixed points and the q = 1 pieces.
+pub const SPLIT_SCHEMA_V1: u32 = 6;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -82,6 +84,39 @@ fn fill_component(out: &mut [f64], c: &ComponentOutput, draws: u32) {
         out[54] = 1.0;
     } else {
         out[54] = 0.0;
+    }
+    out[56] = c.theta_joint;
+    out[57] = c.theta_fixed;
+    out[58] = c.offset_variance;
+    if let Some(q) = &c.q1 {
+        let vals = [
+            q.lambda,
+            q.second,
+            q.share,
+            q.tail,
+            q.tail_mcse,
+            q.residual,
+            q.steps as f64,
+            q.b,
+            q.v_b,
+            q.theta1,
+            q.identity_error,
+            q.sigma[0],
+            q.sigma[1],
+            q.sigma[2],
+            q.s22_raw,
+            q.fallback as f64,
+            q.curvature,
+            q.critical,
+            q.lower,
+            q.upper,
+            q.status as f64,
+            q.selected as u8 as f64,
+            q.solves as f64,
+            q.seconds,
+            q.max_w2,
+        ];
+        out[59..59 + vals.len()].copy_from_slice(&vals);
     }
 }
 
@@ -394,6 +429,12 @@ unsafe fn split_inference_impl(
             year_offset: flags & 1 == 1,
             predictions,
             fallback: flags & 4 == 4,
+            joint_point: flags & 8 == 8,
+            offset_term: flags & 16 == 16,
+            q1: (flags & 32 == 32).then(|| vckss_core::split_inference::q1::Q1Options {
+                seed: seed ^ 0x0071_0A11,
+                ..Default::default()
+            }),
             bulk: bulk_mode,
             alpha,
             ..DriverOptions::default()

@@ -87,11 +87,27 @@ pub fn apply_xt(tail: &[u32], head: &[u32], w: &[f64], n_firms: usize) -> Vec<f6
     out
 }
 
+/// The leading direction of the firm-variance target (KSS q = 1): A v = lambda S v with
+/// v'S v = 1, and sv = S v. The deflated target is A_1 = (I - sv v') A (I - v sv'), which equals
+/// A - lambda sv sv' for an exact eigenvector and is positive semidefinite for any v, so that
+/// B_1 = B - lambda w w' with w = X v.
+#[derive(Clone, Debug)]
+pub struct Deflation {
+    pub lambda: f64,
+    pub v: Vec<f64>,
+    pub sv: Vec<f64>,
+}
+
 /// The symmetric target defining B = X S^+ A S^+ X' (or B = Q / r for a restriction).
 #[derive(Debug)]
 pub enum Target {
-    /// Person-year-weighted firm variance, A = (diag(n) - n n'/N) / N for firm masses n.
-    FirmVariance { mass: Vec<f64>, total: f64 },
+    /// Person-year-weighted firm variance, A = (diag(n) - n n'/N) / N for firm masses n,
+    /// optionally deflated by its leading direction.
+    FirmVariance {
+        mass: Vec<f64>,
+        total: f64,
+        deflation: Option<Box<Deflation>>,
+    },
     /// Equality restrictions by contraction: firm f of the unrestricted design is firm
     /// map[f] of the restricted design, which is fit on the same rows.
     Equality {
@@ -124,7 +140,64 @@ impl Target {
                 "firm masses sum to zero",
             ));
         }
-        Ok(Self::FirmVariance { mass, total })
+        Ok(Self::FirmVariance {
+            mass,
+            total,
+            deflation: None,
+        })
+    }
+
+    /// The same firm-variance target deflated by its leading direction.
+    pub fn deflated(&self, deflation: Deflation) -> Result<Self> {
+        match self {
+            Self::FirmVariance { mass, total, .. } => Ok(Self::FirmVariance {
+                mass: mass.clone(),
+                total: *total,
+                deflation: Some(Box::new(deflation)),
+            }),
+            _ => Err(BackendError::invalid(
+                "split_target",
+                "only the firm-variance target can be deflated",
+            )),
+        }
+    }
+
+    pub fn deflation(&self) -> Option<&Deflation> {
+        match self {
+            Self::FirmVariance { deflation, .. } => deflation.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Phi' x for the factor A = Phi'Phi, Phi'x = N^{-1/2} (sqrt(n) x - n sum(sqrt(n) x) / N)
+    /// (undeflated; the projection probes use the same factor).
+    pub fn factor_t(&self, x: &[f64]) -> Vec<f64> {
+        match self {
+            Self::FirmVariance { mass, total, .. } => {
+                let sum: f64 = mass.iter().zip(x).map(|(m, v)| m.sqrt() * v).sum();
+                let scale = total.sqrt().recip();
+                mass.iter()
+                    .zip(x)
+                    .map(|(m, v)| scale * (m.sqrt() * v - m * sum / total))
+                    .collect()
+            }
+            _ => unreachable!("factor_t is only defined for the firm-variance target"),
+        }
+    }
+
+    /// Phi u, the transpose of `factor_t`: N^{-1/2} sqrt(n) (u - n'u / N).
+    pub fn factor(&self, u: &[f64]) -> Vec<f64> {
+        match self {
+            Self::FirmVariance { mass, total, .. } => {
+                let nu: f64 = mass.iter().zip(u).map(|(m, x)| m * x).sum::<f64>() / total;
+                let scale = total.sqrt().recip();
+                mass.iter()
+                    .zip(u)
+                    .map(|(m, x)| scale * m.sqrt() * (x - nu))
+                    .collect()
+            }
+            _ => unreachable!("factor is only defined for the firm-variance target"),
+        }
     }
 
     /// Divisor of the target (1 for components, the restriction rank for tests).
@@ -135,25 +208,56 @@ impl Target {
         }
     }
 
-    fn apply_a(&self, u: &[f64]) -> Vec<f64> {
+    pub fn apply_a(&self, u: &[f64]) -> Vec<f64> {
         match self {
-            Self::FirmVariance { mass, total } => {
-                let nu: f64 = mass.iter().zip(u).map(|(m, x)| m * x).sum();
-                mass.iter()
-                    .zip(u)
-                    .map(|(m, x)| (m * x - m * nu / total) / total)
-                    .collect()
+            Self::FirmVariance {
+                mass,
+                total,
+                deflation,
+            } => {
+                let base = |u: &[f64]| -> Vec<f64> {
+                    let nu: f64 = mass.iter().zip(u).map(|(m, x)| m * x).sum();
+                    mass.iter()
+                        .zip(u)
+                        .map(|(m, x)| (m * x - m * nu / total) / total)
+                        .collect()
+                };
+                match deflation {
+                    None => base(u),
+                    Some(d) => {
+                        let c: f64 = d.sv.iter().zip(u).map(|(a, b)| a * b).sum();
+                        let u1: Vec<f64> = u.iter().zip(&d.v).map(|(x, v)| x - c * v).collect();
+                        let mut a = base(&u1);
+                        let e: f64 = d.v.iter().zip(&a).map(|(x, y)| x * y).sum();
+                        a.iter_mut().zip(&d.sv).for_each(|(x, s)| *x -= e * s);
+                        a
+                    }
+                }
             }
             _ => unreachable!("apply_a is only defined for the firm-variance target"),
         }
     }
 
-    fn quad_a(&self, u: &[f64]) -> f64 {
+    pub fn quad_a(&self, u: &[f64]) -> f64 {
         match self {
-            Self::FirmVariance { mass, total } => {
-                let nu: f64 = mass.iter().zip(u).map(|(m, x)| m * x).sum();
-                let nuu: f64 = mass.iter().zip(u).map(|(m, x)| m * x * x).sum();
-                (nuu - nu * nu / total) / total
+            Self::FirmVariance {
+                mass,
+                total,
+                deflation,
+            } => {
+                let base = |u: &[f64]| -> f64 {
+                    let nu: f64 = mass.iter().zip(u).map(|(m, x)| m * x).sum();
+                    let nuu: f64 = mass.iter().zip(u).map(|(m, x)| m * x * x).sum();
+                    (nuu - nu * nu / total) / total
+                };
+                match deflation {
+                    None => base(u),
+                    Some(d) => {
+                        let c: f64 = d.sv.iter().zip(u).map(|(a, b)| a * b).sum();
+                        let u1: Vec<f64> = u.iter().zip(&d.v).map(|(x, v)| x - c * v).collect();
+                        base(&u1)
+                    }
+                }
             }
             _ => unreachable!(),
         }
