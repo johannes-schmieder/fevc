@@ -1,0 +1,464 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage[skip=5pt,font=small]{caption}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue!50!black]{hyperref}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\emergencystretch}{3em}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\fevc}{\texttt{fevc}}
+\newcommand{\st}{\tilde\sigma}
+\newcommand{\cE}{\mathcal{E}}
+\newcommand{\cD}{\mathcal{D}}
+\newcommand{\cN}{\mathcal{N}}
+
+\title{Split-sample standard errors for the full variance decomposition\\ on a general panel}
+\author{Development note for the \fevc{} package}
+\date{Draft of December 12, 2026 (revised after two reviews)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Kline, Saggio and S{\o}lvsten (2020, KSS) give a variance estimator for leave-out
+variance components that needs no model of the error variances. Their application uses it for
+the variance of firm effects in a two-period panel. This note applies it to all four components
+that \fevc{} reports (worker variance, firm variance, their covariance and the variance of the
+sum) on a panel of any length. KSS's estimator applies as written to the units that \fevc{}'s
+point estimator already leaves out. One rule is new: a mover with two matches enters through
+the difference of the two match means, as in KSS's first-difference design. The note proves a
+finite-sample bound on the expectation of the resulting variance estimate: it is at least the
+true variance for the firm variance and the covariance whatever the distribution of the
+independent errors, and for
+the worker variance and the sum when the errors have zero third moments and tails at least as
+heavy as the normal. Coverage is studied by simulation. On six-year panels the normal intervals
+cover in 94 to 100 per cent of samples, also with skewed and light-tailed errors; the
+standard errors are 1.00 to 1.43 times the true standard deviation on a dense network, 1.12 to 1.91
+times on a medium one and 1.57 to 2.18 times on a sparse one. KSS's conservative fallback applied
+to every unit gives 1.5 to 3.0 times.
+\end{abstract}
+
+\section{What the note shows}
+
+\begin{enumerate}
+\item \textbf{No new lemma is needed.} Without controls a mover's match is one observation (its
+mean) and each yearly record of a stayer is one observation. These are the units \fevc{} deletes.
+With them the model is KSS's: independent heteroskedastic observations in a linear regression
+(Section~\ref{sec:setting}).
+\item \textbf{Who can be split.} A stayer with three or more records always has two independent
+predictions of each record. A match of a mover with three or more matches has them when two
+disjoint paths exist in the mobility network (Section~\ref{sec:pred}).
+\item \textbf{Two-match movers.} Two-prediction products identify only a weighted sum of the two
+match variances. That sum is exactly what the firm variance needs. For the other components the
+rest is bounded by a maximum over the two matches (Section~\ref{sec:two}).
+\item \textbf{A proved bound.} Proposition~\ref{prop:main} bounds the expectation of the variance
+estimate from below. It gives $\E\hat V\ge V$ for the firm variance and the covariance under any
+error distribution, and for the worker variance and the sum under zero third moments and a
+kurtosis condition that normal and heavier-tailed errors satisfy. Skewness adds a stated term.
+\item \textbf{Simulations} (Section~\ref{sec:sim}). In all 48 cases (twelve panels and error
+distributions, four components) the mean of $\hat V$ is at least 1.05$\,V$ and coverage of
+the normal interval is 0.94 to 1.00.
+\end{enumerate}
+The note was reviewed twice by outside models (GPT Pro, then Astra) and checked numerically by an
+independent agent. The first review found the main proposition wrong; this version has the
+corrections, and the second review found the corrected proposition and proof correct
+(Section~\ref{sec:scope}). Limits are collected in
+Section~\ref{sec:scope}. The method exists only as a dense reference for small panels
+(\texttt{fevc/tools/split\_inference/panel\_split.py}).
+
+\section{Setting}\label{sec:setting}
+
+\paragraph{Units.} The panel has workers $w$, firms $j$ and yearly wage records. A \emph{match}
+is a worker--firm pair. \fevc{}'s default point estimator leaves out a mover's whole match and,
+for a worker who is only ever at one firm (a stayer), one record at a time. Call these deletion
+units \emph{units}. Unit $i$ has worker $w(i)$, firm $j(i)$, $f_i$ records and mean wage
+$\bar y_i$. Without controls,
+\[
+ \bar y_i=\alpha_{w(i)}+\psi_{j(i)}+\bar\varepsilon_i ,
+\]
+and the errors $\bar\varepsilon_i$ are independent across units with mean zero, finite fourth
+moments and unrestricted variances. This is the independence the point estimator already
+assumes: any dependence within a mover's match, independent records for a stayer.
+
+\paragraph{KSS form.} Write $y_i=\sqrt{f_i}\,\bar y_i$,
+$x_i=\sqrt{f_i}\,(\text{worker dummy},\text{firm dummy})$, $\beta=(\alpha',\psi')'$,
+$\varepsilon_i=\sqrt{f_i}\,\bar\varepsilon_i$ and $\sigma_i^2=\Var(\varepsilon_i)$. Then
+$y_i=x_i'\beta+\varepsilon_i$ with independent errors, and least squares on $(y_i,x_i)$ is the
+record-weighted fit. Let $S_{xx}=\sum_i x_ix_i'$, with $S_{xx}^{-1}$ a generalized inverse (the
+design has one null direction: a constant added to every worker effect and subtracted from every
+firm effect), $P_{il}=x_i'S_{xx}^{-1}x_l$, $M_{il}=1\{i=l\}-P_{il}$ and
+$B_{il}=x_i'S_{xx}^{-1}AS_{xx}^{-1}x_l$. The sample is such that $M_{ii}>0$ for every unit. A
+component is $\theta=\beta'A\beta$ with $A$ symmetric and zero on the null direction. Its leave-out
+estimate is
+\[
+ \hat\theta=\sum_i\sum_{l\neq i}C_{il}\,y_iy_l,\qquad
+ C_{il}=B_{il}-\tfrac12 M_{il}\bigl(M_{ii}^{-1}B_{ii}+M_{ll}^{-1}B_{ll}\bigr),
+\]
+and its sampling variance is (KSS, Section~5.2)
+\begin{equation}\label{eq:V}
+ V=4\sum_i m_i^2\sigma_i^2+2\sum_i\sum_{l\neq i}C_{il}^2\sigma_i^2\sigma_l^2,
+ \qquad m_i=\sum_{l\neq i}C_{il}\,x_l'\beta .
+\end{equation}
+The four components differ only in $A$: the record-weighted variance of the worker effects, of the
+firm effects, their covariance, and the variance of their sum, over all records. Write
+$\hat g_i=\sum_{l\neq i}C_{il}y_l$ for the realized counterpart of $m_i$.
+
+\section{KSS's estimator}\label{sec:kss}
+
+A \emph{prediction} of unit $i$ is $\hat y_{i,s}=\sum_{l\neq i}P_{il,s}y_l$ with weights that
+depend on the design only and satisfy $\sum_lP_{il,s}x_l=x_i$. If unit $i$ has two predictions with
+disjoint supports, $\st_i^2=(y_i-\hat y_{i,1})(y_i-\hat y_{i,2})$ is unbiased for $\sigma_i^2$.
+KSS's Lemma~5 is
+\begin{equation}\label{eq:kss}
+ \hat V=4\sum_i\hat g_i^2\,\st_i^2-2\sum_i\sum_{l\neq i}\tilde C_{il}\,\hat\pi_{il},\qquad
+ \tilde C_{il}=C_{il}^2+2\sum_mC_{mi}C_{ml}\bigl(P_{mi,1}P_{ml,2}+P_{mi,2}P_{ml,1}\bigr),
+\end{equation}
+where $\hat\pi_{il}$ estimates $\sigma_i^2\sigma_l^2$ and the sum over $m$ runs over units with two
+predictions. The first term has expectation $V+2\sum_{i\neq l}\tilde C_{il}\sigma_i^2\sigma_l^2$: it
+counts the second sum of \eqref{eq:V} twice and picks up the dependence between $\hat g_i$ and the
+two predictions of $i$. The second term removes both. For $\hat\pi_{il}$ KSS use products of the
+leave-out estimates $y_i(y_i-\hat y_{i,s})$ and of $\st_i^2$ that are unbiased when the predictions
+involved do not overlap. Where no such product exists they set $\hat\pi_{il}=0$ if
+$\tilde C_{il}\ge0$ and use a product with a centred square $(y_l-c)^2$ if $\tilde C_{il}<0$.
+Their supplement extends this to a unit with one prediction only, whose $\st_i^2$ is replaced by a
+centred square. The reference implements these rules literally (six pair cases).
+
+\paragraph{The property used below.} Every product $\hat\pi_{il}$ is \emph{sign-safe}: unbiased
+for $\sigma_i^2\sigma_l^2$, or zero where its coefficient is non-negative, or of expectation at
+least $\sigma_i^2\sigma_l^2$ where its coefficient is negative. The coefficient is the one the
+product multiplies in the sum at hand; the same pair of units can need different products in
+different sums. KSS's products have this property when the centre $c$ does not depend on the
+outcomes. With the sample mean, which KSS use, a remainder is left that their asymptotics
+neglect; in a panel of a few units it can matter (the first reviewer gave a $4\times4$ example).
+The bound below is stated for a fixed centre.
+
+A centred square is harmless in KSS's application, where $y_i$ is a wage change. In levels it
+contains the variance of the worker and firm effects. Used for every unit without two predictions
+it gives standard errors 2 to 3 times too large (Table~\ref{tab:sim}, panel C). The next two
+sections avoid it.
+
+\section{Predictions on a panel}\label{sec:pred}
+
+Take the graph whose nodes are firms and workers and whose edges are the movers' units. A path
+from firm $j$ to firm $k$ gives an unbiased prediction of $\psi_j-\psi_k$: the alternating sum of
+the unit means along it. A path from firm $j(i)$ to worker $w(i)$ that avoids unit $i$ predicts
+$\alpha_{w(i)}+\psi_{j(i)}$; it ends in another unit of the same worker. Edge-disjoint paths use
+disjoint sets of units. (In the scaled coordinates the weights carry the factors $\sqrt{f}$.)
+\begin{itemize}
+\item \textbf{Stayer, three or more records.} The other records, split into two groups, are two
+predictions. No graph is needed.
+\item \textbf{Mover, three or more matches.} Unit $i$ has two predictions when two edge-disjoint
+paths lead from its firm to its worker without unit $i$. Three matches alone do not guarantee
+this.
+\item \textbf{Two units} (a mover with two matches, a stayer with two records). Every prediction
+of unit $a$ must end in the worker's only other unit $b$, so two disjoint predictions do not
+exist. The contrast of Section~\ref{sec:two} has two predictions when two edge-disjoint paths join
+the two firms without the worker (for a stayer the contrast has mean zero and needs none).
+\item \textbf{The rest} have one prediction and keep a fallback.
+\end{itemize}
+In the six-year Veneto panel 96 per cent of the matches of workers with three or more matches
+and 93 per cent of the two-match movers have the two paths (counts of November 23).
+As in KSS's replication code, each prediction is the least-squares fit of its target on a set of
+units: the units of up to three paths, plus workers who hold units at two consecutive firms of a
+path. The two sets of a cell are disjoint. On a panel of 300 workers and 25 firms, single paths
+gave a non-positive $\hat V$ in 6 and 11 per cent of draws for the firm variance and the
+covariance and coverage of 0.89 and 0.84; sets of about 13 units gave 0 and 1 per cent and
+coverage of 0.96 and 0.93.
+
+\section{Two-unit workers}\label{sec:two}
+
+Let worker $w$ have units $a$ and $b$ with masses $f_a,f_b$, and let
+\[
+ q=k_ay_a+k_by_b,\qquad k_a=\sqrt{f_b/(f_a+f_b)},\quad k_b=-\sqrt{f_a/(f_a+f_b)} .
+\]
+Then $q=\sqrt{f_af_b/(f_a+f_b)}\,(\bar y_a-\bar y_b)$ is free of $\alpha_w$, and with two
+predictions $\hat q_1,\hat q_2$ from disjoint sets of other workers,
+\[
+ \tilde\tau_w=(q-\hat q_1)(q-\hat q_2)\quad\text{is unbiased for}\quad
+ \tau_w=k_a^2\sigma_a^2+k_b^2\sigma_b^2 ,
+\]
+which is proportional to the sum of the variances of the two match means. The single-prediction
+products $y_a(y_a-\hat y_a)$ and $y_b(y_b-\hat y_b)$ are unbiased for $\sigma_a^2$ and
+$\sigma_b^2$, but no split product is available for either: $\alpha_w$ appears in these two units
+only.
+
+\begin{lemma}[Bound]\label{lem:bound}
+For any numbers $\Gamma_a,\Gamma_b\ge0$,
+$\sigma_a^2\Gamma_a+\sigma_b^2\Gamma_b\le\max\bigl(\Gamma_a/k_a^2,\;\Gamma_b/k_b^2\bigr)\,\tau_w$, with
+equality when $\Gamma_a/k_a^2=\Gamma_b/k_b^2$.
+\end{lemma}
+\noindent The left side is linear in $(\sigma_a^2,\sigma_b^2)$ on the segment
+$k_a^2\sigma_a^2+k_b^2\sigma_b^2=\tau_w$ and is largest at an end point.
+
+\begin{lemma}[Kernel of a two-unit worker]\label{lem:kernel}
+Let $A_{ww}$ be the diagonal entry of $A$ for worker $w$. Then $C_{ab}=A_{ww}/(2\sqrt{f_af_b})$.
+If moreover the row of $A$ for worker $w$ is zero, then $\hat g_a/k_a=\hat g_b/k_b$ for every
+outcome.
+\end{lemma}
+\noindent So $C_{ab}=0$ for the firm variance and the covariance, and $C_{ab}>0$ for the worker
+variance and the sum. The second part holds for the firm variance only (the covariance has
+$A_{ww}=0$ but a non-zero row). There the two terms of the maximum below are equal, the bound is an
+equality, and worker $w$ enters only through $q$: this is KSS's first-difference observation.
+Proofs are in the appendix.
+
+\paragraph{Loads.} When $C_{ab}\neq0$, $\hat g_a$ contains $C_{ab}y_b$, and the noise of $y_b$
+also sits in $\tilde\tau_w$. The rule therefore uses, with $\bar q=(\hat q_1+\hat q_2)/2$,
+\[
+ \hat g_a^{\circ}=\hat g_a-C_{ab}\frac{q-\bar q}{2k_b},\qquad
+ \hat g_b^{\circ}=\hat g_b-C_{ab}\frac{q-\bar q}{2k_a}.
+\]
+This replaces $y_b$ in $\hat g_a$ by the average of $y_b$ and its prediction from $y_a$ and the
+predicted contrast. The mean is unchanged and the coefficient on the error of $y_b$ is halved.
+
+\paragraph{The rule.} A worker with two contrast predictions contributes
+\begin{equation}\label{eq:rule}
+ \hat F_w=\max_{x\in\{a,b\}}\Bigl\{\frac{4(\hat g_x^{\circ})^2\,\tilde\tau_w}{k_x^2}
+ -\hat D_{w,x}-\hat\Lambda_{w,x}\Bigr\}.
+\end{equation}
+The two corrections remove what the dependence between the load and the contrast adds to the
+expectation of the first piece. Both are sums of products of two variances with coefficients
+that depend on the design only, so they are estimated with the sign-safe products of
+Section~\ref{sec:kss}. With $x'$ the other unit, $S_1,S_2$ the two sets, $\pi_{s,l}$ the weights,
+$d=C_{ab}/(2k_{x'})$ and $u^x_{s,l}=(C_{xl}+C_{ab}\pi_{s,l}/(4k_{x'}))\pi_{s,l}$,
+\begin{align*}
+ \hat D_{w,x}&=\frac{8}{k_x^2}\sum_{l\in S_1}\sum_{l'\in S_2}u^x_{1,l}\,u^x_{2,l'}\,\hat\pi_{ll'},\\
+ \hat\Lambda_{w,x}&=\frac{4}{k_x^2}\sum_{s}\sum_{l\in S_s}\Bigl[k_x^2\bigl(3d\,u^x_{s,l}-\tfrac{d^2}{4}\pi_{s,l}^2\bigr)\hat\pi_{xl}
+  +k_{x'}^2\bigl(-d\,u^x_{s,l}-\tfrac{d^2}{4}\pi_{s,l}^2\bigr)\hat\pi_{x'l}\Bigr].
+\end{align*}
+$\hat D_{w,x}$ is the counterpart of the second part of $\tilde C$ in \eqref{eq:kss};
+$\hat\Lambda_{w,x}$ is zero when $C_{ab}=0$.
+
+\paragraph{Products for $\hat\Lambda$.} Each product is $\sigma_i^2\sigma_l^2$ with $i$ a unit of
+the worker and $l$ in one contrast set $S_s$. Let $t$ be the other set. Then
+$y_i(q-\hat q_t)/k_i$ is a leave-out product of $i$ whose prediction avoids $l$, and its product
+with a product of $l$ is exactly unbiased, also for skewed errors, in two cases: $l$ has two
+predictions that both avoid the worker (times $\st_l^2$); or $l$ has one prediction that avoids
+the worker and shares no unit with $S_t$ (times $y_l(y_l-\hat y_l)$; for a unit of another
+two-unit worker either of its two contrast predictions may serve). These conditions are the
+second reviewer's. In every other case the product is the sign-safe one of the pair rules. A
+correction that is unbiased on every network does not exist (three two-match workers between two
+firms give a counterexample).
+
+\paragraph{One contrast prediction.} If $C_{ab}=0$ the worker contributes
+$\max_x4\hat g_x^2(q-\hat q_1)^2/k_x^2$, with no correction. If $C_{ab}\neq0$ its two units are
+treated like the units with one prediction of the next section.
+
+\section{The estimator and its bound}
+
+Let $\cE$ be the units with two predictions, $\cD$ the two-unit workers treated by
+\eqref{eq:rule} or its one-prediction form, and $\cN$ the remaining units, each with one
+prediction $\hat y_{i,1}$. The estimator is
+\begin{equation}\label{eq:est}
+ \hat V=\sum_{i\in\cE}4\hat g_i^2\st_i^2+\sum_{w\in\cD}\hat F_w
+ +\sum_{i\in\cN}4\hat g_i^2\,(y_i-\hat y_{i,1})^2-2\sum_i\sum_{l\neq i}\tilde C_{il}\hat\pi_{il}.
+\end{equation}
+The pair term is KSS's, with $\tilde C$ as in \eqref{eq:kss} (its second part from the units of
+$\cE$ only). In it the units of $\cD$ and $\cN$ are units with one prediction: unit $a$ of a
+two-unit worker is predicted by $(\hat q_1-k_by_b)/k_a$, so its leave-out product
+$y_a(y_a-\hat y_{a,1})$ is unbiased for $\sigma_a^2$ and enters the products like any other. The
+product for the two units of a worker with exactly two units is zero: any outside prediction
+uses both units or neither, so $\tilde C_{ab}=C_{ab}^2\ge0$. One addition uses the contrast. When a worker $w$ has two
+contrast predictions, unit $l$ is in neither set and its own prediction uses neither $a$ nor $b$,
+$\tilde\tau_w\,y_l(y_l-\hat y_{l,1})$ is unbiased for $\tau_w\sigma_l^2$, and the pairs $(a,l)$ and
+$(b,l)$ enter through
+$\min(\tilde C_{al}/k_a^2,\tilde C_{bl}/k_b^2)\,\tilde\tau_w\,y_l(y_l-\hat y_{l,1})$, whose
+expectation is at most $\tilde C_{al}\sigma_a^2\sigma_l^2+\tilde C_{bl}\sigma_b^2\sigma_l^2$
+whatever the signs. Each pair is replaced at most once.
+
+\begin{proposition}\label{prop:main}
+Let the errors be independent across units with finite fourth moments. Let every prediction be
+linear with weights that depend on the design only, unbiased, and free of its own unit (for a
+contrast, of both units), and let the two sets of every split be disjoint. Let every product
+$\hat\pi$ be sign-safe (Section~\ref{sec:kss}). For a worker $w\in\cD$ with two contrast
+predictions write $\Gamma_x=m_x^2+\sum_{l\notin w}C_{xl}^2\sigma_l^2$, let $x^\dagger$ maximize
+$\Gamma_x/k_x^2$ over $x\in\{a,b\}$ and let $x'$ be the other unit. Then
+\[
+ \E[\hat V]\;\ge\;V+\sum_w\bigl(T_w+J_w\bigr),
+\]
+where the sum is over those workers, $\kappa_{3,i}=\E\varepsilon_i^3$,
+$\kappa_{4,i}=\E\varepsilon_i^4$, and
+\begin{align*}
+ T_w&=\frac{4m_{x^\dagger}C_{ab}}{k_{x^\dagger}^2k_{x'}}\bigl(k_{x'}^3\kappa_{3,x'}-k_{x^\dagger}^3\kappa_{3,x^\dagger}\bigr),\\
+ J_w&=\frac{C_{ab}^2}{k_a^2k_b^2}\bigl(k_a^4\kappa_{4,a}+k_b^4\kappa_{4,b}
+      -6k_a^2k_b^2\sigma_a^2\sigma_b^2\bigr).
+\end{align*}
+Both vanish when $C_{ab}=0$. Hence:
+\begin{enumerate}
+\item for the firm variance and the covariance, $\E[\hat V]\ge V$ whatever the distribution of
+the errors;
+\item for the worker variance and the sum, $\E[\hat V]\ge V$ when the errors of every such worker
+have zero third moments and $J_w\ge0$. With $u_i=k_i^2\sigma_i^2$ and $\gamma_i$ the kurtosis,
+$J_w\ge0$ means $\gamma_au_a^2+\gamma_bu_b^2\ge6u_au_b$; kurtosis of at least three in both units
+is sufficient.
+\end{enumerate}
+\end{proposition}
+\noindent The bound concerns the expectation of $\hat V$. It does not by itself give
+$\E\hat V^{1/2}\ge V^{1/2}$, consistency, or coverage of an interval; those are examined by
+simulation only, and KSS's conditions for asymptotic inference are not re-derived for the new
+rule. $J_w\ge-4C_{ab}^2\sigma_a^2\sigma_b^2$ always, so light tails cost at most the product of the
+worker's own two units in \eqref{eq:V}.
+
+\section{Simulations}\label{sec:sim}
+
+\paragraph{Design.} Synthetic six-year panels with the Veneto mix of workers (60 per cent
+stayers, 29 per cent with two matches, 11 per cent with three or four), firm sizes from a Pareto
+law, mobility mostly within four regions. Worker effects have standard deviation 0.3, firm effects
+0.15, with sorting. Record errors have variance $0.03$ times a lognormal factor per unit; a mover's
+match mean has variance $s^2(0.6+0.4/f)$. Six hundred workers are drawn per panel and the number
+of firms sets the density; about 2{,}100 to 2{,}400 units remain. Each panel has 400 outcome draws.
+The truth is \eqref{eq:V} with the true moments. The standard error of a draw is
+$\max(\hat V,0)^{1/2}$, and a draw with a non-positive $\hat V$ counts as not covering. The centre of the centred squares is the true
+grand mean, a fixed number; with the sample mean of each draw instead, the medium panel gives the
+same results to the second decimal (the largest change of a standard-error ratio is below 0.001 and no coverage changes). The reference is checked against KSS's dense
+reference (pair cases, the supplement's estimator) and against the whole-match kernel of the
+match-bound reference.
+
+\input{tab_sim.tex}
+
+\paragraph{Reading.}
+\begin{itemize}
+\item \textbf{Coverage} of the normal interval is 0.94 to 1.00 in every row (Monte Carlo standard
+error about 0.01). The lowest values are on the dense network, where the estimator is nearly
+unbiased.
+\item \textbf{Conservative on average.} The mean of $\hat V$ is at least 1.05$\,V$ in all
+48 cases; a non-positive $\hat V$ occurs in at most 2.2 per cent of the draws of a case.
+\item \textbf{Density matters.} On the dense network the standard errors are 1.00 to 1.43 times the
+true standard deviation. On the sparse one, where 13 per cent of two-match movers have one path,
+they are 1.57 to 2.18 times. Most of the excess there is in the pair term: where the predictions of
+two neighbouring units overlap, KSS's rule cannot remove the double count.
+\item \textbf{Skewness.} The adverse case of $T_w$ is skewness whose sign runs against the
+worker's position. With exponential errors of that kind (skewness 2 for every unit;
+$\sum_w|T_w|$ is 0.24 to 0.39 of $V$) the mean of $\hat V$ over $V$ for the sum falls from
+1.39 to 1.20 on the dense network and from 1.57 to 1.42 on the medium one. The slack of the other
+parts of the estimator absorbed the term in every case run; that is an observation, not a
+guarantee.
+\item \textbf{Light tails} (uniform and two-point errors) show no shortfall in these panels,
+although Proposition~\ref{prop:main} does not cover them.
+\item \textbf{Cost of the correction $\hat\Lambda$.} It is what makes the bound hold for the
+worker variance and the sum. On the four panels with normal errors their standard errors are
+1.18 to 2.11 times the true standard deviation with the exact products of Section~\ref{sec:two},
+1.18 to 2.20 times with the pair rules alone, and 1.10 to 1.91 times without the correction (panel B).
+The term itself is small ($\sum_w|\Lambda_w|$ is at most 5 per cent of $V$ here); the cost comes
+from the products that have no unbiased estimate and fall back on centred squares. In panels
+of this size the prediction sets overlap so often that few products qualify for the exact
+estimate; whether a large network does better is not shown here.
+\item \textbf{Alternatives} (panel C). The fallback on every unit gives standard errors 1.5 to
+3.0 times too large, and KSS's supplement as written, with centred squares, 2.2 to 3.2 times.
+\end{itemize}
+
+\section{Scope}\label{sec:scope}
+
+\begin{itemize}
+\item \textbf{Proved, simulated, untested.} Lemmas~\ref{lem:bound} and~\ref{lem:kernel} and the
+moment identities of the appendix were re-derived by the reviewer and confirmed numerically by an
+independent agent (to $5\times10^{-15}$ against an exact moment formula, and by 40 million draws
+with skewed errors). The first version of Proposition~\ref{prop:main} was wrong in three ways that
+the review found: it evaluated the third-moment term at the wrong branch, it left an uncorrected
+term ($\Lambda$) that can make the estimate too small even under normal errors, and it did not
+cover workers with one contrast prediction. This version corrects them. A second review (Astra,
+extra-high effort) re-derived the corrected proposition, the branch identity and the proof, found
+them correct, and searched without success for a counterexample on small two-firm networks with
+skewed and with symmetric errors. Its clarifications (sign-safety coefficient by coefficient, the
+accounting of pairs) and its exact conditions for the products of $\hat\Lambda$ are included.
+Coverage and the size of the standard errors are simulation results; neither review could check
+the simulations or the code.
+\item \textbf{Centre.} A centre that does not depend on the outcomes is sufficient for the bound.
+A sample mean leaves a remainder; in the simulations it changes nothing visible.
+\item \textbf{No controls.} Year effects and other controls are not treated. \fevc{}'s current
+standard errors handle them to first order as a fixed offset, and the same device should carry
+over; this is not derived here.
+\item \textbf{Skewness and tails} for the worker variance and the sum: $T_w$ and $J_w$. An
+estimator that is exactly unbiased for the product of a two-match mover's squared level and the
+variance of its contrast cannot be built from one draw of its two means. A conservative rule that
+uses second moments only exists (the square of the worker's own part of $\hat\theta$ net of any
+function of the other outcomes) but contains the worker's level and is loose.
+\item \textbf{Stayers} follow the point estimator: their yearly records are treated as
+independent. \texttt{stayers(movers)} remains the choice that is robust within every match.
+\item \textbf{Sparse networks} gave the largest standard errors in the simulations, as in KSS's
+own application.
+\item \textbf{Intervals.} Only the normal interval is evaluated. KSS's $q=1$ interval for a
+dominant direction is not carried over, and a non-positive estimate needs a replacement.
+\item \textbf{Size.} Panels of about 2{,}400 units and 30 to 83 firms; no real data; no native
+implementation. The operations are those of the two-period prototype: entries of $C$ on the
+prediction sets, two trace-type sums and one pass over pairs with overlapping sets.
+\end{itemize}
+
+\appendix
+\section{Proofs}
+
+\paragraph{Lemma~\ref{lem:kernel}.} Because $MX=0$ and $A$ is zero on the null direction of the
+design, $X'CX=X'BX=A$. Let $d_w=Xe_w$ be the column of the worker dummy: $\sqrt{f_a}$ at $a$,
+$\sqrt{f_b}$ at $b$, zero elsewhere. Since $C_{aa}=C_{bb}=0$,
+$A_{ww}=d_w'Cd_w=2\sqrt{f_af_b}\,C_{ab}$. If $Ae_w=0$, then $Bd_w=0$ and $Md_w=0$. Their rows $a$
+and $b$ give $f_aB_{aa}=f_bB_{bb}$ and $f_aM_{aa}=f_bM_{bb}$, so $B_{aa}/M_{aa}=B_{bb}/M_{bb}$ and
+$Cd_w=Bd_w-\tfrac12(B_{aa}/M_{aa})Md_w=0$. Hence $\sqrt{f_a}\hat g_a+\sqrt{f_b}\hat g_b=0$, which is
+$\hat g_a/k_a=\hat g_b/k_b$.
+
+\paragraph{Expectation of a branch.} Fix a worker with two contrast predictions and a branch $x$.
+Write $h=k_x$, $r=k_{x'}$, $c=C_{ab}$, $d=c/(2r)$, $U=h\varepsilon_x$, $W=r\varepsilon_{x'}$,
+$u=\E U^2$, $v=\E W^2$, so that $\varepsilon_q=U+W$ and $\tau_w=u+v$. Let $\hat q_s=\E q+\xi_s$,
+$Z=\sum_{l\notin w}C_{xl}\varepsilon_l+\tfrac d2(\xi_1+\xi_2)$, $b_s=\E[Z\xi_s]=\sum_{l\in S_s}u^x_{s,l}\sigma_l^2$
+and $W_s=\Var\xi_s$. Then $\hat g_x^{\circ}=m_x+Z+d(W-U)$ and
+$\tilde\tau_w=(\varepsilon_q-\xi_1)(\varepsilon_q-\xi_2)$. The pair $(U,W)$ is independent of
+$(Z,\xi_1,\xi_2)$, and $\xi_1,\xi_2$ are independent of each other. Expanding, every third or
+fourth cumulant of an outside unit drops out because no unit is in both sets, and
+\begin{align*}
+ \E[(\hat g_x^{\circ})^2\tilde\tau_w]
+ ={}&\tau_w\bigl(m_x^2+\Var Z\bigr)+2d\,m_x(\E W^3-\E U^3)+d^2(\E U^4+\E W^4-2uv)\\
+ &+2b_1b_2-2d(v-u)(b_1+b_2),
+\end{align*}
+with $\Var Z=\sum_{l\notin w}C_{xl}^2\sigma_l^2+d(b_1+b_2)-\tfrac{d^2}{4}(W_1+W_2)$. Multiplying by
+$4/h^2$,
+\begin{equation}\label{eq:branch}
+ \E\Bigl[\frac{4(\hat g_x^{\circ})^2\tilde\tau_w}{k_x^2}\Bigr]
+ =\frac{4\tau_w\Gamma_x}{k_x^2}+4c^2\sigma_a^2\sigma_b^2+T_x+J_w+\Lambda_x+\frac{8b_1b_2}{k_x^2},
+\end{equation}
+where $T_x$ is $T_w$ with $x$ in place of $x^\dagger$ and
+$\Lambda_x=\frac4{h^2}\bigl[d(3u-v)(b_1+b_2)-\tfrac{d^2\tau_w}{4}(W_1+W_2)\bigr]$. Since
+$b_1+b_2=\sum_s\sum_{l\in S_s}u^x_{s,l}\sigma_l^2$ and $W_1+W_2=\sum_s\sum_{l\in S_s}\pi_{s,l}^2\sigma_l^2$,
+$\Lambda_x$ and $8b_1b_2/k_x^2$ are the sums that $\hat\Lambda_{w,x}$ and $\hat D_{w,x}$ estimate,
+and sign-safe products give $\E\hat\Lambda_{w,x}\le\Lambda_x$ and $\E\hat D_{w,x}\le8b_1b_2/k_x^2$.
+
+\paragraph{Proposition~\ref{prop:main}.} \emph{Two-unit workers.} By \eqref{eq:branch} and the
+last sentence, each branch of \eqref{eq:rule} has expectation of at least
+$4\tau_w\Gamma_x/k_x^2+4c^2\sigma_a^2\sigma_b^2+T_x+J_w$. The maximum is at least the branch
+$x^\dagger$, and by Lemma~\ref{lem:bound}
+$4\tau_w\Gamma_{x^\dagger}/k_{x^\dagger}^2\ge4\sigma_a^2\Gamma_a+4\sigma_b^2\Gamma_b$. So
+$\E\hat F_w\ge4\sigma_a^2\Gamma_a+4\sigma_b^2\Gamma_b+4c^2\sigma_a^2\sigma_b^2+T_w+J_w$. With one
+contrast prediction and $c=0$, $\hat g_x$ is a function of the other workers' outcomes; given
+them, $\E(q-\hat q_1)^2\ge\tau_w$, and the same bound holds without $T_w$ and $J_w$.
+\emph{Units of $\cN$.} Given all other units, $\hat g_i$ is fixed and
+$\E(y_i-\hat y_{i,1})^2\ge\sigma_i^2$, so
+$\E[4\hat g_i^2(y_i-\hat y_{i,1})^2]\ge4\sigma_i^2(m_i^2+\sum_{l\ne i}C_{il}^2\sigma_l^2)$.
+\emph{Units of $\cE$.} KSS:
+$\E[4\hat g_i^2\st_i^2]=4\sigma_i^2(m_i^2+\sum_{l\ne i}C_{il}^2\sigma_l^2)+8b_{i,1}b_{i,2}$, and the
+last terms sum to $2\sum_{i\neq l}(\tilde C_{il}-C_{il}^2)\sigma_i^2\sigma_l^2$.
+\emph{Sum.} Every pair of units that are not the two units of one worker of $\cD$ is supplied
+twice, once from each side, and the pair $(a,b)$ of such a worker once. The first three terms of
+\eqref{eq:est} therefore have expectation of at least
+$V+2\sum\tilde C_{il}\sigma_i^2\sigma_l^2+\sum_w(T_w+J_w)$, the sum of products running over the
+ordered pairs that are not the two units of one worker. The pair term subtracts products for
+those pairs only; each is sign-safe, and the contrast product has expectation of at most the two
+products it replaces, because
+$\tilde C_{al}\sigma_a^2+\tilde C_{bl}\sigma_b^2-\lambda\tau_w
+=\sum_{x}k_x^2\sigma_x^2(\tilde C_{xl}/k_x^2-\lambda)\ge0$ for $\lambda$ the smaller ratio. The pair
+term thus subtracts at most the excess, which gives the bound. (For a two-unit worker treated
+unit by unit the pair of its units is supplied twice and never subtracted, which leaves slack.)
+The exactness of the contrast product: with $R$ the noise of $\hat y_{l,1}$,
+$\E[\tilde\tau_w\,y_l(y_l-\hat y_{l,1})]=\tau_w\sigma_l^2-\E y_l\,\E[\xi_1\xi_2R]$, and
+$\E[\xi_1\xi_2R]=\sum_j\pi_{1,j}\pi_{2,j}P_{lj,1}\kappa_{3,j}=0$.
+
+\section*{Reference}
+Kline, P., R. Saggio and M. S{\o}lvsten (2020). Leave-out estimation of variance components.
+\emph{Econometrica} 88(5), 1859--1898, and its online supplement.
+
+\end{document}

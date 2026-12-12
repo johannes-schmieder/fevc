@@ -1,0 +1,639 @@
+"""Dense reference: split-sample variance of the four components on a general panel
+(development; small designs only).
+
+Units are the deletion units of fevc's default point estimator: a mover's whole worker-firm
+match, collapsed to its mean with mass f (its number of records), and each record of a stayer.
+Errors are independent across units. In scaled coordinates (y_u = sqrt(f_u) * mean_u,
+x_u = sqrt(f_u) * [worker dummy, firm dummy]) this is the setting of Kline, Saggio and Soelvsten
+(2020): independent heteroskedastic rows, least squares, and a hollow kernel C with
+theta_hat = y'Cy, so
+
+    V = 4 sum_i (C mu)_i^2 v_i + 2 sum_{i != l} C_il^2 v_i v_l.
+
+The estimator is KSS's Lemma 5 with the supplement's rules for rows without a second split
+prediction, on these units, with two changes to the first term only:
+
+  * a two-unit worker (a mover with two matches, a stayer with two records) enters through the
+    contrast q = k_a y_a + k_b y_b, which is free of the worker effect and has two predictions
+    from disjoint sets of other workers. tau~ = (q - p1)(q - p2) is unbiased for
+    tau = k_a^2 v_a + k_b^2 v_b; neither v_a nor v_b is identified. Since
+    m_a^2 v_a + m_b^2 v_b <= max(m_a^2 / k_a^2, m_b^2 / k_b^2) tau, the pair contributes
+    max_x [4 (Cy)_x^2 tau~ / k_x^2 - D_x], D_x the split-dependence correction of branch x;
+  * any other row with one prediction contributes 4 (Cy)_i^2 (y_i - p_i)^2 instead of the
+    centred square.
+
+Pair products are KSS's: every unit with a prediction has an unbiased leave-out product
+y_i (y_i - p_i), also the units of a two-unit worker, so the pair term needs no new rule.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from . import match_bounds as MB
+from .reference import ctilde, pinv_sym, target_kernel
+
+__all__ = ["Units", "collapse", "design", "Plan", "build_plan", "pair_cases_fast", "estimate",
+           "true_variance", "second_order_terms", "COMPONENTS"]
+
+COMPONENTS = ("firm", "sorting", "worker", "sum")
+ZERO_TOL = 1e-10          # a within-pair coefficient below this share of max |C| is zero
+
+
+@dataclass
+class Units:
+    worker: np.ndarray      # unit -> worker
+    firm: np.ndarray        # unit -> firm
+    mass: np.ndarray        # records in the unit
+    mover: np.ndarray       # unit is a collapsed mover match
+    rec_unit: np.ndarray    # record -> unit
+
+    @property
+    def n(self) -> int:
+        return len(self.worker)
+
+
+def collapse(worker_rec, firm_rec) -> Units:
+    """Mover matches collapse to one unit; each stayer record is a unit. Labels 0..W-1, 0..J-1."""
+    w, f = np.asarray(worker_rec), np.asarray(firm_rec)
+    J = int(f.max()) + 1
+    key = w.astype(np.int64) * J + f
+    nmatch = np.bincount(np.unique(key) // J, minlength=int(w.max()) + 1)
+    mover_rec = nmatch[w] >= 2
+    # Unit label: the match for movers, the record for stayers.
+    lab = np.where(mover_rec, key, key.max() + 1 + np.arange(len(w)))
+    uniq, rec_unit = np.unique(lab, return_inverse=True)
+    n = len(uniq)
+    uw, uf = np.zeros(n, np.int64), np.zeros(n, np.int64)
+    uw[rec_unit], uf[rec_unit] = w, f
+    um = np.zeros(n, bool)
+    um[rec_unit] = mover_rec
+    return Units(uw, uf, np.bincount(rec_unit, minlength=n).astype(float), um, rec_unit)
+
+
+def design(worker_rec, firm_rec, units: Units):
+    """Scaled design, record-weighted targets and the leave-one-unit-out kernels."""
+    W, J = int(units.worker.max()) + 1, int(units.firm.max()) + 1
+    root = np.sqrt(units.mass)
+    X = np.zeros((units.n, W + J))
+    X[np.arange(units.n), units.worker] = root
+    X[np.arange(units.n), W + units.firm] = root
+    targets = MB.component_targets(worker_rec, firm_rec, None)
+    kernels = {k: target_kernel(X, targets[k]).C for k in COMPONENTS}
+    P = X @ pinv_sym(X.T @ X) @ X.T
+    return X, targets, kernels, P
+
+
+# --------------------------------------------------------------------------------------------
+# Predictions
+# --------------------------------------------------------------------------------------------
+
+def _paths(adj, s, t, banned, kmax=2):
+    """Up to kmax edge-disjoint s-t paths in an undirected graph (unit capacities), by
+    breadth-first augmentations in the residual graph. adj[x] = [(y, edge, direction)], with
+    direction +1 when the edge is traversed in its stored orientation. Returns edge lists."""
+    flow = {}
+    for _ in range(kmax):
+        prev = {s: None}
+        queue = deque([s])
+        while queue and t not in prev:
+            x = queue.popleft()
+            for y, e, d in adj[x]:
+                if e in banned or y in prev or flow.get(e, 0) * d > 0:
+                    continue
+                prev[y] = (x, e, d)
+                queue.append(y)
+        if t not in prev:
+            break
+        y = t
+        while prev[y] is not None:
+            x, e, d = prev[y]
+            flow[e] = flow.get(e, 0) + d
+            y = x
+    used = {e: v for e, v in flow.items() if v != 0}
+    paths = []
+    while True:
+        x, path = s, []
+        while x != t:
+            step = next(((y, e) for y, e, d in adj[x] if used.get(e, 0) * d > 0), None)
+            if step is None:
+                break
+            y, e = step
+            used[e] = 0
+            path.append(e)
+            x = y
+        if x != t or not path:
+            break
+        paths.append(path)
+    return paths
+
+
+@dataclass
+class Plan:
+    P1: np.ndarray                 # scaled first prediction of every unit
+    P2: np.ndarray                 # scaled second prediction (zero row when missing)
+    kind: np.ndarray               # per unit: "E" two predictions, "N" one, "D" in a two-unit cell
+    cls: np.ndarray                # per unit: SR, S2, M2y, M2n, M3y, M3n
+    cell_a: np.ndarray             # two-unit cells: units a, b, contrast coefficients, predictions
+    cell_b: np.ndarray
+    ka: np.ndarray
+    kb: np.ndarray
+    PI1: np.ndarray                # (cells, n) scaled contrast predictions
+    PI2: np.ndarray
+    cell_two: np.ndarray           # cell has two contrast predictions
+    case: np.ndarray = field(default=None)
+    use2: np.ndarray = field(default=None)
+    set_sizes: np.ndarray = field(default=None)
+
+
+def build_plan(units: Units, X: np.ndarray, P: np.ndarray, tol: float = 1e-8, kmax: int = 6,
+               parallel: bool = True, cap: int = 60, pair_rule: str = "published") -> Plan:
+    """Cells and design-only predictions.
+
+    A prediction is the least-squares fit of its target on a set of other units; the two sets of
+    a cell are disjoint. The sets are built from edge-disjoint paths in the bipartite graph of
+    mover units (firms and workers as nodes), assigned alternately to the two sets, plus the
+    unused workers who hold units at two consecutive firms of a path (kmax = 2 and
+    parallel = False give single paths).
+    """
+    n, W, J = units.n, int(units.worker.max()) + 1, int(units.firm.max()) + 1
+    adj = [[] for _ in range(J + W)]
+    by_pair = {}
+    for u in np.flatnonzero(units.mover):
+        fj, wk = int(units.firm[u]), J + int(units.worker[u])
+        adj[fj].append((wk, int(u), 1))
+        adj[wk].append((fj, int(u), -1))
+    for w in np.flatnonzero(np.bincount(units.worker[units.mover], minlength=W) >= 2):
+        us = np.flatnonzero((units.worker == w) & units.mover)
+        for i in range(len(us)):
+            for j in range(i + 1, len(us)):
+                key = tuple(sorted((int(units.firm[us[i]]), int(units.firm[us[j]]))))
+                by_pair.setdefault(key, []).append((int(us[i]), int(us[j])))
+    P1, P2 = np.zeros((n, n)), np.zeros((n, n))
+    kind = np.full(n, "N", dtype=object)
+    cls = np.full(n, "", dtype=object)
+    cells, sizes = [], []
+    M = np.eye(n) - P
+
+    def fit(target, members):
+        """Least-squares weights on `members` that reproduce `target` (None if they cannot)."""
+        members = np.array(sorted(members), dtype=np.int64)
+        cols = np.flatnonzero(np.abs(X[members]).sum(axis=0) > 0)
+        if np.abs(np.delete(target, cols)).max(initial=0.0) > 1e-12:
+            return None
+        w = np.linalg.lstsq(X[np.ix_(members, cols)].T, target[cols], rcond=None)[0]
+        if np.abs(X[np.ix_(members, cols)].T @ w - target[cols]).max() > 1e-9:
+            return None
+        out = np.zeros(n)
+        out[members] = w
+        out[np.abs(out) < 1e-13] = 0.0
+        return out
+
+    def grow(paths, banned):
+        """Two disjoint member sets from alternating paths, each widened by parallel movers."""
+        sets = [set(), set()]
+        for i, path in enumerate(paths):
+            sets[i % 2].update(path)
+        if parallel:
+            used = set(banned) | sets[0] | sets[1]
+            for i, path in enumerate(paths):
+                firms = [int(units.firm[e]) for e in path]
+                for f1, f2 in zip(firms[:-1], firms[1:]):
+                    if f1 == f2:
+                        continue
+                    for u1, u2 in by_pair.get(tuple(sorted((f1, f2))), []):
+                        if len(sets[i % 2]) >= cap:
+                            break
+                        if u1 in used or u2 in used:
+                            continue
+                        sets[i % 2].update((u1, u2))
+                        used.update((u1, u2))
+        return sets
+
+    for w in range(W):
+        us = np.flatnonzero(units.worker == w)
+        if not units.mover[us[0]]:
+            if len(us) >= 3:
+                for i, u in enumerate(us):
+                    others = np.delete(us, i)
+                    g1, g2 = others[0::2], others[1::2]
+                    P1[u, g1] = 1.0 / len(g1)
+                    P2[u, g2] = 1.0 / len(g2)
+                    kind[u], cls[u] = "E", "SR"
+            else:
+                a, b = us
+                cells.append((a, b, np.zeros(n), np.zeros(n), True))
+                kind[us], cls[us] = "D", "S2"
+            continue
+        own = set(int(u) for u in us)
+        if len(us) == 2:
+            a, b = us
+            fa, fb = units.mass[a], units.mass[b]
+            ka, kb = np.sqrt(fb / (fa + fb)), -np.sqrt(fa / (fa + fb))
+            target = ka * X[a] + kb * X[b]
+            paths = _paths(adj, int(units.firm[a]), int(units.firm[b]), own, kmax)
+            w1 = w2 = None
+            if len(paths) >= 2:
+                sets = grow(paths, own)
+                w1, w2 = fit(target, sets[0]), fit(target, sets[1])
+                sizes.append((len(sets[0]), len(sets[1])))
+            if w1 is not None and w2 is not None:
+                cells.append((a, b, w1, w2, True))
+                cls[us] = "M2y"
+            else:
+                cells.append((a, b, None, None, False))
+                cls[us] = "M2n"
+            kind[us] = "D"
+            continue
+        for u in us:
+            paths = _paths(adj, int(units.firm[u]), J + w, {int(u)}, 2)
+            if not paths:
+                raise ValueError("a mover unit without a leave-out prediction")
+            if len(paths) == 2:
+                # Each side: the worker's other unit at the end of its path, and firm-to-firm
+                # paths from the unit's firm to that unit's firm that avoid the worker.
+                sides = []
+                used = set(own)
+                for path in paths:
+                    sides.append([path])
+                    used.update(path)
+                for _ in range(max(kmax // 2 - 1, 0)):
+                    for sidx in (0, 1):
+                        end_firm = int(units.firm[sides[sidx][0][-1]])
+                        extra = _paths(adj, int(units.firm[u]), end_firm, used, 1)
+                        if extra:
+                            sides[sidx].append(extra[0])
+                            used.update(extra[0])
+                sets = [set(), set()]
+                for sidx in (0, 1):
+                    for path in sides[sidx]:
+                        sets[sidx].update(path)
+                if parallel:
+                    taken = set(used)
+                    for sidx in (0, 1):
+                        for path in sides[sidx]:
+                            firms = [int(units.firm[e]) for e in path]
+                            for f1, f2 in zip(firms[:-1], firms[1:]):
+                                if f1 == f2:
+                                    continue
+                                for u1, u2 in by_pair.get(tuple(sorted((f1, f2))), []):
+                                    if len(sets[sidx]) >= cap:
+                                        break
+                                    if u1 in taken or u2 in taken:
+                                        continue
+                                    sets[sidx].update((u1, u2))
+                                    taken.update((u1, u2))
+                w1, w2 = fit(X[u], sets[0]), fit(X[u], sets[1])
+                if w1 is not None and w2 is not None:
+                    P1[u], P2[u] = w1, w2
+                    kind[u], cls[u] = "E", "M3y"
+                    sizes.append((len(sets[0]), len(sets[1])))
+                    continue
+            P1[u] = fit(X[u], set(paths[0]))
+            cls[u] = "M3n"
+
+    nc = len(cells)
+    cell_a, cell_b = np.zeros(nc, np.int64), np.zeros(nc, np.int64)
+    ka, kb = np.zeros(nc), np.zeros(nc)
+    PI1, PI2 = np.zeros((nc, n)), np.zeros((nc, n))
+    two = np.zeros(nc, bool)
+    for c, (a, b, w1, w2, ok) in enumerate(cells):
+        fa, fb = units.mass[a], units.mass[b]
+        ka[c], kb[c] = np.sqrt(fb / (fa + fb)), -np.sqrt(fa / (fa + fb))
+        cell_a[c], cell_b[c], two[c] = a, b, ok
+        if ok:
+            PI1[c], PI2[c] = w1, w2
+        else:
+            # One path only: the leave-worker-out least-squares prediction of the contrast.
+            idx = np.array([a, b])
+            k = np.array([ka[c], kb[c]])
+            row = k @ np.linalg.pinv(M[np.ix_(idx, idx)], rcond=1e-9) @ M[idx]
+            pred = -row
+            pred[idx] = 0.0
+            PI1[c] = PI2[c] = pred
+        # Level predictions of the two units, for the leave-out products of the pair term.
+        P1[a] = PI1[c] / ka[c]
+        P1[a, b] = -kb[c] / ka[c]
+        P1[b] = PI1[c] / kb[c]
+        P1[b, a] = -ka[c] / kb[c]
+    plan = Plan(P1, P2, kind, cls, cell_a, cell_b, ka, kb, PI1, PI2, two)
+    plan.set_sizes = np.array(sizes, dtype=float).reshape(-1, 2)
+    # Certificates: unbiased, no own weight, disjoint supports, contrast free of the units.
+    S1, S2 = P1 != 0, P2 != 0
+    has2 = S2.any(axis=1)
+    err = [np.abs(P1 @ X - X).max(), np.abs((P2 @ X - X)[has2]).max() if has2.any() else 0.0,
+           np.abs(np.diag(P1)).max(), np.abs(np.diag(P2)).max(), float((S1 & S2).sum())]
+    if nc:
+        K = np.zeros((nc, n))
+        K[np.arange(nc), cell_a], K[np.arange(nc), cell_b] = ka, kb
+        err += [np.abs(PI1 @ X - K @ X).max(), np.abs(PI2 @ X - K @ X).max(),
+                np.abs(PI1[np.arange(nc), cell_a]).max(), np.abs(PI1[np.arange(nc), cell_b]).max(),
+                float(((PI1 != 0) & (PI2 != 0))[two].sum())]
+    if max(err) > tol:
+        raise ValueError(f"invalid prediction plan: {err}")
+    plan.case, plan.use2 = pair_cases_fast(S1, S2, pair_rule)
+    return plan
+
+
+def pair_cases_fast(S1: np.ndarray, S2: np.ndarray, rule: str = "published"):
+    """Pair cases 1-6 of the supplement, vectorized (reference.pair_cases, both rules)."""
+    n = S1.shape[0]
+    Q = ~S2.any(axis=1)
+    f1, f2 = S1.astype(np.float32), S2.astype(np.float32)
+    o11, o12, o21, o22 = f1 @ f1.T > 0, f1 @ f2.T > 0, f2 @ f1.T > 0, f2 @ f2.T > 0
+    use2 = S1.copy()                      # the prediction of i that excludes l is the second
+    u, ut = use2, use2.T
+    shared = np.where(u, np.where(ut, o22, o21), np.where(ut, o12, o11))
+    in_i = S1 | S2
+    Qil = S1 & Q[:, None]
+    c1 = ~shared & ~Qil & ~Qil.T
+    c2 = ~in_i & ~Q[:, None] & ~Qil.T
+    c3 = ~in_i.T & ~Q[None, :] & ~Qil
+    case = np.where(c1, 1, np.where(c2, 2, np.where(c3, 3, np.where(~Qil, 4, np.where(~Qil.T, 5, 6)))))
+    if rule == "mixed":
+        # Kline's ordering for pairs of rows with two predictions each.
+        full = ~Q[:, None] & ~Q[None, :]
+        mixed = np.where(~in_i, 2, np.where(~in_i.T, 3, np.where(~shared, 1, 4)))
+        case = np.where(full, mixed, case)
+    case = case.astype(np.int8)
+    np.fill_diagonal(case, 0)
+    return case, use2
+
+
+# --------------------------------------------------------------------------------------------
+# Estimator
+# --------------------------------------------------------------------------------------------
+
+def _cell_corrections(C, plan: Plan, mass, lam="exact"):
+    """Flattened split-dependence corrections of the two-unit cells, per branch.
+
+    In unit-mean coordinates the adjusted load of branch x is L_x = sqrt(f_x)(Cy)_x
+    +/- Cbar (q - pbar)/2 (plus for a, minus for b), with Cbar the within-pair coefficient and
+    pbar the mean of the two contrast predictions. Its noise is correlated with both prediction
+    errors, which adds 8 sum_{l in S1, l' in S2} u1_l u2_l' v_l v_l' to E[4 L_x^2 tau~], with
+    u_s,l = (sqrt(f_x) C_xl -/+ Cbar pi_s,l / (4 kappa)) pi_s,l / kappa in scaled coordinates.
+    Returns index arrays (branch id, l, l', coefficient) for the products taken from the pair
+    rules, and a dict of arrays for the Lambda products that have an exactly unbiased estimate.
+
+    Lambda products (lam = "exact", the default). Each is sigma_i^2 sigma_l^2 with i a unit of the
+    worker and l in one contrast set S_s. With t the other set, y_i (q - q_hat_t) / k_i is the
+    leave-out product of i whose prediction avoids l. Times a product of l it is exactly unbiased
+    (also for skewed errors) when
+      * l has two predictions and both avoid the worker: times the split product of l;
+      * l has one prediction that avoids the worker and shares no unit with S_t: times
+        y_l (y_l - y_hat_l); for a unit of another two-unit worker either of its two contrast
+        predictions may serve.
+    Otherwise the product comes from the pair rules with the sign of its own coefficient
+    (lam = "kss" uses those for every product).
+    """
+    bid, kk, ll, hh = [], [], [], []
+    direct = {k: [] for k in ("bid", "coef", "unit", "k", "cell", "t", "l", "mode", "lcell", "lk", "lt")}
+    cmax = float(np.abs(C).max())
+    n = C.shape[0]
+    S1b, S2b = plan.P1 != 0, plan.P2 != 0
+    SET = (plan.PI1 != 0, plan.PI2 != 0)
+    cell_of = np.full(n, -1)
+    k_of = np.ones(n)
+    nc_all = len(plan.cell_a)
+    cell_of[plan.cell_a], cell_of[plan.cell_b] = np.arange(nc_all), np.arange(nc_all)
+    k_of[plan.cell_a], k_of[plan.cell_b] = plan.ka, plan.kb
+
+    def product_mode(l, a, b, St):
+        """(mode, cell of l, k of l, prediction of l) of an exactly unbiased product, or mode 0."""
+        if plan.kind[l] == "E":
+            if not (S1b[l, a] or S1b[l, b] or S2b[l, a] or S2b[l, b]):
+                return 1, 0, 1.0, 0
+        elif plan.kind[l] == "D":
+            v = cell_of[l]
+            for tp in ((0, 1) if plan.cell_two[v] else (0,)):
+                Sv = SET[tp][v]
+                if not Sv[a] and not Sv[b] and not (Sv & St).any():
+                    return 3, v, k_of[l], tp
+        elif not (S1b[l, a] or S1b[l, b]) and not (S1b[l] & St).any():
+            return 2, 0, 1.0, 0
+        return 0, 0, 1.0, 0
+
+    for c in np.flatnonzero(plan.cell_two):
+        a, b = plan.cell_a[c], plan.cell_b[c]
+        fa, fb = mass[a], mass[b]
+        kappa = np.sqrt(fa * fb / (fa + fb))
+        cbar = C[a, b] * np.sqrt(fa * fb)
+        s1, s2 = np.flatnonzero(plan.PI1[c]), np.flatnonzero(plan.PI2[c])
+        if not (len(s1) and len(s2)):
+            continue
+        for branch, (x, fx, sign) in enumerate(((a, fa, -1.0), (b, fb, 1.0))):
+            u1 = (np.sqrt(fx) * C[x, s1] + sign * cbar * plan.PI1[c, s1] / (4 * kappa)) * plan.PI1[c, s1] / kappa
+            u2 = (np.sqrt(fx) * C[x, s2] + sign * cbar * plan.PI2[c, s2] / (4 * kappa)) * plan.PI2[c, s2] / kappa
+            H = 8.0 * np.outer(u1, u2)
+            kk.append(np.repeat(s1, len(s2)))
+            ll.append(np.tile(s2, len(s1)))
+            hh.append(H.ravel())
+            bid.append(np.full(H.size, 2 * c + branch))
+            if lam in ("exact", "kss") and abs(C[a, b]) > ZERO_TOL * cmax:
+                # The adjusted load also correlates with the contrast noise and with each
+                # prediction error. In scaled coordinates this adds
+                #   Lambda_x = (4/h^2) sum_l [h^2 (3 d a_l - d^2 p_l / 4) v_x v_l
+                #                             + r^2 (-d a_l - d^2 p_l / 4) v_o v_l],
+                # h = k_x, r = k_o, d = C_ab / (2 r), a_l = (C_xl + C_ab pi_l / (4 r)) pi_l,
+                # p_l = pi_l^2, over the units l of both sets: products of two variances with
+                # design coefficients, corrected like the dependence term.
+                o = b if x == a else a
+                h, r = (plan.ka[c], plan.kb[c]) if x == a else (plan.kb[c], plan.ka[c])
+                d = C[a, b] / (2.0 * r)
+                for s_index, (sidx, pi) in enumerate(((s1, plan.PI1[c, s1]), (s2, plan.PI2[c, s2]))):
+                    al = (C[x, sidx] + C[a, b] * pi / (4.0 * r)) * pi
+                    pl = pi**2
+                    St = SET[1 - s_index][c]
+                    modes = [product_mode(int(l), a, b, St) if lam == "exact" else (0, 0, 1.0, 0)
+                             for l in sidx]
+                    exact = np.array([m[0] > 0 for m in modes])
+                    for unit, kunit, coef in ((x, h, 4.0 * (3.0 * d * al - d**2 * pl / 4.0)),
+                                              (o, r, 4.0 * r**2 / h**2 * (-d * al - d**2 * pl / 4.0))):
+                        if (~exact).any():
+                            kk.append(np.full(int((~exact).sum()), unit))
+                            ll.append(sidx[~exact])
+                            hh.append(coef[~exact])
+                            bid.append(np.full(int((~exact).sum()), 2 * c + branch))
+                        for j in np.flatnonzero(exact):
+                            mode, lcell, lk, lt = modes[j]
+                            for key, val in (("bid", 2 * c + branch), ("coef", coef[j]), ("unit", unit),
+                                             ("k", kunit), ("cell", c), ("t", 1 - s_index),
+                                             ("l", int(sidx[j])), ("mode", mode), ("lcell", lcell),
+                                             ("lk", lk), ("lt", lt)):
+                                direct[key].append(val)
+    direct = {k: np.array(v, dtype=float if k in ("coef", "k", "lk") else np.int64) for k, v in direct.items()}
+    if not bid:
+        z = np.zeros(0, np.int64)
+        return z, z, z, np.zeros(0), direct
+    return (np.concatenate(bid), np.concatenate(kk).astype(np.int64),
+            np.concatenate(ll).astype(np.int64), np.concatenate(hh), direct)
+
+
+def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = True,
+             cover: bool = False, cell_pairs: bool = True, lam="exact"):
+    """Variance estimates for outcome rows Y (R, n), scaled coordinates.
+
+    center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
+    the expectation bound needs a centre that does not depend on the outcomes. "sample" uses the
+    record-weighted sample mean of each draw instead (KSS's practice; an O(1/n) difference).
+    rule: "max" (two-unit rule), "sum" (both units, no maximum), "kss" (the supplement as
+    written: centred squares for every row without a second prediction).
+    adjust: use the adjusted loads of the two-unit rule (the partner's level is replaced by the
+    average of its own mean and the other unit's mean net of the predicted contrast); without
+    it the loads are the realized (Cy)_x.
+    cover: add Cbar^2 tau~^2, which covers the within-pair product 4 Cbar^2 v_a v_b for any
+    kurtosis.
+    lam: the Lambda correction of the two-unit rule (the proved bound needs it): "exact" uses
+    exactly unbiased products where they exist, "kss" the pair rules only, False leaves it out.
+    cell_pairs: for a two-unit cell w = {a, b} and an outside unit l that is in neither contrast
+    prediction of w and whose own prediction uses neither a nor b, tau~_w y_l (y_l - p_l) is
+    unbiased for (k_a^2 v_a + k_b^2 v_b) v_l. The pairs (a, l) and (b, l) then enter the pair term
+    through min(C~_al / k_a^2, C~_bl / k_b^2) tau~_w y_l (y_l - p_l), whose expectation is at
+    most C~_al v_a v_l + C~_bl v_b v_l, unless both pairs already have independent leave-out
+    products (case 1).
+    Returns a dict of (R,) arrays: estimate, first-term pieces and the pair term.
+    """
+    Y = np.atleast_2d(np.asarray(Y, dtype=float))
+    R, n = Y.shape
+    sample_center = isinstance(center, str) and center == "sample"
+    P1, P2, case, use2 = plan.P1, plan.P2, plan.case, plan.use2
+    sup_like = type("S", (), {"P1": P1, "P2": P2})
+    Ct = ctilde(C, sup_like)
+    neg = Ct < 0
+    isE = plan.kind == "E"
+    isN = plan.kind == "N"
+    isD = plan.kind == "D"
+    a, b, ka, kb = plan.cell_a, plan.cell_b, plan.ka, plan.kb
+    nc = len(a)
+    bid, kk, ll, hh, direct = _cell_corrections(C, plan, mass, lam)
+    if nc:
+        sa, sb = np.sqrt(mass[a]), np.sqrt(mass[b])
+        kappa = np.sqrt(mass[a] * mass[b] / (mass[a] + mass[b]))
+        cbar = C[a, b] * sa * sb
+        one_path_level = ~plan.cell_two & (np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max())
+    unb = case[kk, ll] <= 3 if len(kk) else np.zeros(0, bool)
+    Ct_pub, coef = Ct, None
+    if nc and cell_pairs and rule != "kss":
+        S1 = P1 != 0
+        cell_of = np.full(n, -1)
+        cell_of[a], cell_of[b] = np.arange(nc), np.arange(nc)
+        elig = ~((plan.PI1 != 0) | (plan.PI2 != 0)) & ~S1[:, a].T & ~S1[:, b].T
+        elig &= plan.cell_two[:, None]
+        elig &= ~((cell_of[None, :] >= 0) & (cell_of[None, :] <= np.arange(nc)[:, None]))
+        elig &= ~((case[a, :] == 1) & (case[b, :] == 1))
+        coef = 4.0 * np.minimum(Ct[a, :] / ka[:, None] ** 2, Ct[b, :] / kb[:, None] ** 2) * elig
+        repl = np.zeros((n, n), bool)
+        cc, lidx = np.nonzero(elig)
+        repl[a[cc], lidx] = repl[lidx, a[cc]] = repl[b[cc], lidx] = repl[lidx, b[cc]] = True
+        Ct_pub = Ct * ~repl
+    exact_share = len(direct["bid"]) / max(len(direct["bid"]) + int(np.sum(kk < 0)) + len(kk), 1)
+    out = {k: np.zeros(R) for k in ("estimate", "first_E", "first_N", "first_D", "pair",
+                                    "branch_a_share", "first_D_raw", "first_D_unbiased_only",
+                                    "pair_unbiased", "pair_addback", "conservative")}
+    m1, m2, m3 = case == 1, case == 2, case == 3
+    m4, m5, m6 = (case == 4), (case == 5), (case == 6)
+    for r in range(R):
+        y = Y[r]
+        cy = C @ y
+        e1, e2 = y - P1 @ y, y - P2 @ y
+        a1, a2, split = y * e1, y * e2, e1 * e2
+        cen = np.sqrt(mass) * float(np.sqrt(mass) @ y / mass.sum()) if sample_center else center
+        sq = (y - cen) ** 2
+        lo = np.where(use2, a2[:, None], a1[:, None])
+        prod = m1 * lo * lo.T + m2 * split[:, None] * lo.T + m3 * lo * split[None, :]
+        up = m4 * lo * sq[None, :] + m5 * sq[:, None] * lo.T + m6 * sq[:, None] * sq[None, :]
+        pair_u, pair_a = 2.0 * np.sum(Ct_pub * prod), 2.0 * np.sum(Ct_pub * neg * up)
+        if coef is not None:
+            dd1 = (ka * y[a] + kb * y[b]) - plan.PI1 @ y
+            dd2 = (ka * y[a] + kb * y[b]) - plan.PI2 @ y
+            pair_u += float((dd1 * dd2) @ (coef @ a1))
+        pair = pair_u + pair_a
+        out["pair_unbiased"][r], out["pair_addback"][r] = pair_u, pair_a
+        fE = 4.0 * np.sum(cy[isE] ** 2 * split[isE])
+        if rule == "kss":
+            fN = 4.0 * np.sum(cy[~isE] ** 2 * sq[~isE])
+            fD, share = 0.0, np.nan
+        else:
+            fN = 4.0 * np.sum(cy[isN] ** 2 * e1[isN] ** 2)
+            fD, share = 0.0, np.nan
+            if nc:
+                q = ka * y[a] + kb * y[b]
+                d1, d2 = q - plan.PI1 @ y, q - plan.PI2 @ y
+                tau = d1 * d2 / kappa**2                     # unit-mean contrast variance
+                shift = cbar * (d1 + d2) / (4.0 * kappa) if adjust else 0.0
+                Ua, Ub = 4.0 * (sa * cy[a] + shift) ** 2 * tau, 4.0 * (sb * cy[b] - shift) ** 2 * tau
+                # One contrast prediction and C_ab != 0: the two units keep their own squared
+                # single-prediction residuals (valid by conditioning on the other units).
+                unit_level = 4.0 * cy[a] ** 2 * e1[a] ** 2 + 4.0 * cy[b] ** 2 * e1[b] ** 2
+                Ua = np.where(one_path_level, unit_level, Ua)
+                Ub = np.where(one_path_level, unit_level, Ub)
+                out["first_D_raw"][r] = float(np.sum(np.maximum(Ua, Ub)))
+                if len(direct["bid"]):
+                    dres = np.stack([d1, d2])
+                    lo_focal = y[direct["unit"]] * dres[direct["t"], direct["cell"]] / direct["k"]
+                    lo_other = np.where(direct["mode"] == 1, split[direct["l"]], np.where(
+                        direct["mode"] == 2, a1[direct["l"]],
+                        y[direct["l"]] * dres[direct["lt"], direct["lcell"]] / direct["lk"]))
+                    Dx = np.bincount(direct["bid"], weights=direct["coef"] * lo_focal * lo_other, minlength=2 * nc)
+                    Ua, Ub = Ua - Dx[0::2], Ub - Dx[1::2]
+                if len(kk):
+                    Du = np.bincount(bid, weights=hh * np.where(unb, prod[kk, ll], 0.0), minlength=2 * nc)
+                    out["first_D_unbiased_only"][r] = float(np.sum(np.maximum(Ua - Du[0::2], Ub - Du[1::2])))
+                    vals = hh * np.where(unb, prod[kk, ll], np.where(hh < 0, up[kk, ll], 0.0))
+                    D = np.bincount(bid, weights=vals, minlength=2 * nc)
+                    Ua, Ub = Ua - D[0::2], Ub - D[1::2]
+                extra = float(np.sum(cbar**2 * tau**2)) if cover else 0.0
+                if rule == "max":
+                    fD = float(np.sum(np.maximum(Ua, Ub))) + extra
+                    share = float(np.mean(Ua >= Ub))
+                elif rule == "sum":
+                    fD = float(np.sum(Ua + Ub)) + extra
+                else:
+                    raise ValueError(f"unknown rule {rule}")
+        cons = 4.0 * np.sum(cy[~isD] ** 2 * e1[~isD] ** 2)
+        if nc:
+            dc = (ka * y[a] + kb * y[b]) - plan.PI1 @ y
+            cons += float(np.sum(np.maximum(4.0 * (sa * cy[a]) ** 2, 4.0 * (sb * cy[b]) ** 2) * (dc / kappa) ** 2))
+        out["conservative"][r] = cons
+        out["first_E"][r], out["first_N"][r], out["first_D"][r] = fE, fN, fD
+        out["pair"][r], out["branch_a_share"][r] = pair, share
+        out["estimate"][r] = fE + fN + fD - pair
+    return out
+
+
+def true_variance(C, mu, v):
+    cm = C @ mu
+    lin = 4.0 * cm**2 * v
+    quad = 2.0 * float(np.sum(C**2 * np.outer(v, v)))
+    return float(lin.sum() + quad), lin, quad
+
+
+def second_order_terms(C, plan: Plan, v):
+    """Exact sizes of the uncorrected second-order term of the two-unit rule (Lambda) and of the
+    corrected split-dependence term, summed over cells as max over branches of absolute values.
+
+    For branch x (other unit o) of a cell with two contrast predictions,
+        b_s = sum_{l in S_s} (C_xl + C_ab pi_s,l / (4 k_o)) pi_s,l v_l,   W_s = sum_l pi_s,l^2 v_l,
+        Lambda = 4 C_ab / (k_x^2 k_o) [ (b_1 + b_2)(3 k_x^2 v_x - k_o^2 v_o) / 2
+                                        - C_ab tau (W_1 + W_2) / (16 k_o) ],
+        dependence = 8 b_1 b_2 / k_x^2.
+    """
+    lam = dep = 0.0
+    for c in np.flatnonzero(plan.cell_two):
+        a, b = plan.cell_a[c], plan.cell_b[c]
+        tau = plan.ka[c] ** 2 * v[a] + plan.kb[c] ** 2 * v[b]
+        best_l = best_d = 0.0
+        for x, o, kx, ko in ((a, b, plan.ka[c], plan.kb[c]), (b, a, plan.kb[c], plan.ka[c])):
+            bs, ws = [], []
+            for pi in (plan.PI1[c], plan.PI2[c]):
+                bs.append(float(np.sum((C[x] + C[a, b] * pi / (4 * ko)) * pi * v)))
+                ws.append(float(np.sum(pi**2 * v)))
+            L = 4 * C[a, b] / (kx**2 * ko) * ((bs[0] + bs[1]) * (3 * kx**2 * v[x] - ko**2 * v[o]) / 2
+                                              - C[a, b] * tau * (ws[0] + ws[1]) / (16 * ko))
+            best_l, best_d = max(best_l, abs(L)), max(best_d, abs(8 * bs[0] * bs[1] / kx**2))
+        lam += best_l
+        dep += best_d
+    return lam, dep

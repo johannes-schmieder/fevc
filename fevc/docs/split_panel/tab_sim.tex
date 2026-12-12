@@ -1,0 +1,36 @@
+\begin{table}[t]\centering\small
+\caption{Simulated standard errors and coverage. Entries: mean of $\hat V^{1/2}$ over the true standard deviation, and coverage of the 95 per cent normal interval (400 draws per row; Monte Carlo standard error of a coverage about 0.01). ``Two paths'': share of two-match movers whose contrast has two disjoint predictions.}\label{tab:sim}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{5.3cm}r*{4}{rr}@{}}\toprule
+ & Two & \multicolumn{2}{c}{Firm variance} & \multicolumn{2}{c}{Covariance} & \multicolumn{2}{c}{Worker variance} & \multicolumn{2}{c}{Sum} \\
+Network, errors & paths & SE & cov. & SE & cov. & SE & cov. & SE & cov. \\\midrule
+\multicolumn{10}{@{}l}{\emph{A. The estimator of this note}}\\
+Dense, normal & 100\% & 1.02 & 0.94 & 1.15 & 0.96 & 1.40 & 0.99 & 1.18 & 0.97 \\
+Medium, normal & 99\% & 1.12 & 0.94 & 1.45 & 0.99 & 1.47 & 1.00 & 1.25 & 0.98 \\
+Medium (second panel), normal & 95\% & 1.25 & 0.98 & 1.66 & 0.98 & 1.91 & 1.00 & 1.38 & 0.99 \\
+Sparse, normal & 87\% & 1.57 & 0.97 & 2.02 & 0.99 & 2.11 & 1.00 & 1.65 & 1.00 \\
+Medium, uniform & 99\% & 1.13 & 0.95 & 1.48 & 0.99 & 1.47 & 0.99 & 1.24 & 0.99 \\
+Medium, two-point & 99\% & 1.13 & 0.97 & 1.48 & 0.99 & 1.46 & 0.99 & 1.24 & 0.99 \\
+Medium, exponential & 99\% & 1.16 & 0.95 & 1.53 & 0.99 & 1.53 & 1.00 & 1.33 & 0.99 \\
+Medium, exponential, sign with worker & 99\% & 1.15 & 0.96 & 1.49 & 0.98 & 1.58 & 1.00 & 1.41 & 0.99 \\
+Medium, exponential, sign against worker & 99\% & 1.15 & 0.97 & 1.55 & 0.98 & 1.48 & 1.00 & 1.19 & 0.98 \\
+Dense, exponential & 100\% & 1.00 & 0.95 & 1.12 & 0.95 & 1.43 & 1.00 & 1.21 & 0.99 \\
+Dense, exponential, sign against worker & 100\% & 1.03 & 0.95 & 1.18 & 0.96 & 1.33 & 0.99 & 1.09 & 0.96 \\
+Sparse, exponential, sign against worker & 87\% & 1.64 & 0.96 & 2.13 & 0.98 & 2.18 & 1.00 & 1.66 & 1.00 \\
+\midrule\multicolumn{10}{@{}l}{\emph{B. Worker variance and sum with other treatments of $\Lambda$, normal errors}}\\
+Pair rules only: dense & &  &  &  &  & 1.41 & 0.99 & 1.18 & 0.97 \\
+Pair rules only: medium & &  &  &  &  & 1.50 & 1.00 & 1.27 & 0.99 \\
+Pair rules only: medium (second panel) & &  &  &  &  & 1.98 & 1.00 & 1.41 & 0.99 \\
+Pair rules only: sparse & &  &  &  &  & 2.20 & 1.00 & 1.69 & 1.00 \\
+No correction: dense & &  &  &  &  & 1.22 & 0.99 & 1.10 & 0.97 \\
+No correction: medium & &  &  &  &  & 1.29 & 0.98 & 1.13 & 0.96 \\
+No correction: medium (second panel) & &  &  &  &  & 1.63 & 1.00 & 1.24 & 0.98 \\
+No correction: sparse & &  &  &  &  & 1.91 & 1.00 & 1.48 & 1.00 \\
+\midrule\multicolumn{10}{@{}l}{\emph{C. Alternatives, normal errors (square root of the mean of $\hat V$ over $V$)}}\\
+Fallback on every unit: dense & & 1.51 &  & 1.84 &  & 1.69 &  & 1.52 &  \\
+Fallback on every unit: medium & & 1.79 &  & 2.25 &  & 1.85 &  & 1.58 &  \\
+Fallback on every unit: medium (second panel) & & 1.90 &  & 2.50 &  & 2.14 &  & 1.61 &  \\
+Fallback on every unit: sparse & & 2.43 &  & 3.00 &  & 2.55 &  & 1.98 &  \\
+Supplement as written (centred squares): medium & & 2.15 &  & 2.44 &  & 2.52 &  & 3.19 &  \\
+\bottomrule\end{tabular}
+\end{table}

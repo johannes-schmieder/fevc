@@ -1021,6 +1021,21 @@ A worker-level repair of the kernel (the memo's correction with worker blocks) w
 and is eligible for the firm variance and the covariance. But it changes the point estimator to
 worker deletion. That and better match-wage predictors are the next candidates.
 
+## General panels and all four components (December 12, 2026)
+
+The two-period routes above are superseded as the main line by a general-panel method, so far a
+dense reference only. Units are fevc's deletion units; KSS's Lemma 5 and the supplement's pair
+rules apply to them as written; a two-match mover enters through the contrast of its two match
+means. The note [split_panel/panel_split_note.tex](split_panel/panel_split_note.tex) has the
+estimator, the expectation bound (firm variance and covariance for any error distribution;
+worker variance and sum under zero third moments and kurtosis of at least three), the review
+history and the simulations. Code: `fevc/tools/split_inference/panel_split.py` and
+`panel_design.py`; tests `fevc/tests/python/test_panel_split.py`. The simulations are run by
+`fevc/tools/split_inference/panel_split_sim.py` (`grid` runs the thirteen cases, `table` writes
+the note's table from them); the records are in [split_panel/sim/](split_panel/sim/) and each is
+reproduced exactly by its command. The review prompts and responses are kept with the
+development files (`.local/ceiling-20261212/`, untracked).
+
 ## Open extensions and items not done
 
 - `q = 1` intervals: implemented for the two-period firm variance only (above); the restriction

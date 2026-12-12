@@ -1,3 +1,35 @@
+# Branch plan: split-sample SEs for the full decomposition on general panels — December 12, 2026
+
+Owner's goal (December 12): standard errors taken from the KSS (2020) paper, model-free, for the
+firm variance, the worker variance and their covariance, fast enough for very large data.
+Conservative fallbacks for units that cannot be split are acceptable; a standard error that is
+very conservative for every unit is not a user-facing result. The repeat-measurement model stays
+as the alternative. Owner decisions: the SE uses the point estimator's own assumption for stayers
+(independent yearly records); the method is written up, reviewed and built as a dense reference
+before any native work.
+
+Status (December 12):
+- **Method.** KSS's Lemma 5 and the supplement's rules on fevc's deletion units (a mover's
+  collapsed match, a stayer's record). A two-match mover enters through the contrast of its two
+  match means, with a maximum over the two matches in the first term. Note:
+  [docs/split_panel/panel_split_note.tex](docs/split_panel/panel_split_note.tex).
+- **Dense reference.** `tools/split_inference/panel_split.py`, synthetic panels in
+  `panel_design.py`, tests in `tests/python/test_panel_split.py`. Simulation driver
+  `tools/split_inference/panel_split_sim.py` (`run`, `grid`, `table`); its thirteen records are in
+  `docs/split_panel/sim/`.
+- **Review.** One GPT Pro round and an independent numerical check found the first statement of
+  the bound wrong (branch of the maximum, an uncorrected term, the sample-mean centre, one-path
+  movers). The estimator and the note are corrected. A second round (Astra, extra-high effort; the
+  owner's reviewer from December 12 on) re-derived the corrected proposition and proof and found
+  them correct; its clarifications and its conditions for exact correction products are in.
+- **Simulations** (six-year synthetic panels, about 2,400 units, 400 draws, twelve cases): mean of
+  the variance estimate at least 1.05 V, coverage 0.94 to 1.00; SE over true SD 1.00 to 1.43 on a
+  dense network, 1.12 to 1.91 on a medium one, 1.57 to 2.18 on a sparse one (firm variance 1.00 to
+  1.64, worker variance 1.33 to 2.18). The fallback on every unit gives 1.5 to 3.0.
+- **Open.** Tighter fallback products for the term Lambda (the exact products apply to few pairs
+  in small panels; the correction still costs most of the worker-variance excess), controls,
+  `q = 1` intervals, a replacement for non-positive estimates, real data, the native route.
+
 # Branch plan: qualified split SEs and the multi-match alternative — November 22, 2026
 
 Owner request (November 22): make the split-sample route a usable alternative to the
