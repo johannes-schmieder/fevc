@@ -129,16 +129,20 @@ def main():
             for k in ("worker", "firm", "sorting", "sum"):
                 C = kernels[k]
                 load, within = terms[k]
-                est = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None], within=within[None])
-                row = [float(a @ (C * C) @ a)] + [float(est[key][0]) for key in
+                changes = PS.Changes(C, plan, units) if k == "firm" else None
+                est = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None],
+                                  within=within[None], changes=changes)
+                first = changes.first_products(y) if changes else a
+                row = [float(first @ (C * C) @ first)] + [float(est[key][0]) for key in
                                                  ("first_E", "first_N", "first_D", "pair", "estimate", "conservative")]
                 lines.append(" ".join(f"{x:.17g}" for x in row))
                 if not with_controls:
                     C1 = directions[k][2]
-                    a = y * (y - plan.P1 @ y)
-                    q = PS.estimate(y, C1, plan, np.zeros(n), units.mass, lead=directions[k][1])
+                    changes = PS.Changes(C1, plan, units) if k == "firm" else None
+                    first = changes.first_products(y) if changes else a
+                    q = PS.estimate(y, C1, plan, np.zeros(n), units.mass, lead=directions[k][1], changes=changes)
                     lines.append(" ".join(f"{x:.17g}" for x in C1 @ y))
-                    lines.append(" ".join(f"{x:.17g}" for x in (float(a @ (C1 * C1) @ a), *(float(q[key][0]) for key in (
+                    lines.append(" ".join(f"{x:.17g}" for x in (float(first @ (C1 * C1) @ first), *(float(q[key][0]) for key in (
                         "s11", "s12", "estimate", "f11", "f12", "f22")))))
         (OUT / f"{name}.txt").write_text("\n".join(lines) + "\n")
         print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})

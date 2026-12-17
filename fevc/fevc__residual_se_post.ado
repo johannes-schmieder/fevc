@@ -446,7 +446,7 @@ program define _fevc_split_se_post, eclass
     ereturn scalar inference_draws = `draws'
     ereturn scalar inference_simulations = 4*`draws'
     ereturn scalar inference_offset_pass_solves = ///
-        e(inference_solver_columns)-4*`draws'-3
+        e(inference_solver_columns)-6*`draws'-3
     ereturn local inference_variance_fit "split_sample"
     ereturn local inference_model "split_sample"
     ereturn local inference_model_requested "split_sample"

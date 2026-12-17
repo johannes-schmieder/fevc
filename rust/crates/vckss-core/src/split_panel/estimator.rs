@@ -235,6 +235,20 @@ struct Products {
     residual: [Vec<f64>; 2],
     /// Leave-out products y (y - prediction) with either prediction.
     single: [Vec<f64>; 2],
+    /// First leave-out products for the firm variance: the product of the contrast of a two-match
+    /// worker, value (value - prediction), in equal parts on its two matches.
+    firm: Vec<f64>,
+}
+
+impl Products {
+    /// First leave-out products that the separable pair sum of target `t` uses.
+    fn first(&self, t: usize) -> &[f64] {
+        if t == FIRM {
+            &self.firm
+        } else {
+            &self.single[0]
+        }
+    }
 }
 
 impl SplitPanel {
@@ -343,7 +357,7 @@ impl SplitPanel {
                 "too many listed pairs",
             ));
         }
-        let split = |e: usize| !network.is_contrast(e) && !sup(&paths).one(e);
+        let split = |e: usize| !sup(&paths).one(e);
         let (start, position) = inverted(edges, |add| {
             for s in 0..2 {
                 for (k, &l) in paths.edges[s].iter().enumerate() {
@@ -351,7 +365,8 @@ impl SplitPanel {
                 }
             }
         });
-        // Positions back to the edges they belong to; only split units enter the H term.
+        // Positions back to the edges they belong to; only edges with two predictions
+        // enter the H term.
         let mut owner = [
             vec![0_u32; paths.edges[0].len()],
             vec![0_u32; paths.edges[1].len()],
@@ -626,10 +641,20 @@ impl SplitPanel {
                 single[1][u as usize] = y[u as usize] * (y[u as usize] - p2);
             }
         }
+        let mut firm = single[0].clone();
+        for (e, units) in self.network.edge_units[..self.network.contrasts]
+            .iter()
+            .enumerate()
+        {
+            for &u in units {
+                firm[u as usize] = 0.5 * self.mass[u as usize] * value[e] * residual[0][e];
+            }
+        }
         Products {
             value,
             residual,
             single,
+            firm,
         }
     }
 
@@ -643,11 +668,12 @@ impl SplitPanel {
         }
     }
 
-    /// First leave-out products y (y - prediction) of all units: the variance products of the
-    /// separable part of the pair term.
-    pub fn leave_out_products(&self, outcome: &[f64]) -> Vec<f64> {
-        let [first, _] = self.products(outcome).single;
-        first
+    /// First leave-out products of all units, the variance products of the separable part of the
+    /// pair term: y (y - prediction), and those of the firm variance.
+    pub fn leave_out_products(&self, outcome: &[f64]) -> [Vec<f64>; 2] {
+        let products = self.products(outcome);
+        let [first, _] = products.single;
+        [first, products.firm]
     }
 
     /// The estimates with replacements for values that are not positive: the first term, as in
@@ -882,6 +908,11 @@ fn stayer_product(
 fn stayer_side(position: usize, k: usize) -> usize {
     (position - usize::from(position > k)) % 2
 }
+
+/// The firm variance. Its kernel sees a two-match worker only through the contrast of the two
+/// matches, so this target takes the contrast as one unit with the rules of KSS: their
+/// first-difference design. Products of wage levels would carry the worker effect.
+pub const FIRM: usize = 1;
 
 /// Targets with the worker effect: the two matches of a two-match worker, and the records of a
 /// stayer, have a nonzero kernel entry (A_ww > 0).
@@ -1178,10 +1209,10 @@ impl Evaluation<'_> {
 
     fn run(&self, separable: Each) -> Result<[TargetVariance; TARGETS]> {
         let panel = self.panel;
-        let single = &self.products.single[0];
+        let single: [&[f64]; TARGETS] = core::array::from_fn(|t| self.products.first(t));
         let [diagonal] = sum_each(0..panel.movers, |u| {
-            let square = single[u] * single[u];
-            [self.leftover(u).map(|c| c * square)]
+            let c = self.leftover(u);
+            [core::array::from_fn(|t| c[t] * single[t][u] * single[t][u])]
         });
 
         // Units of workers with three or more matches, and the H term of those with two
@@ -1208,21 +1239,15 @@ impl Evaluation<'_> {
             if panel.supports().one(e) {
                 return [[0.0; TARGETS], fallback, fallback, [0.0; TARGETS]];
             }
-            let side = [0, 1].map(|s| {
-                let mut sum = [[0.0; 2]; TARGETS];
-                self.support(e, s, |slot, v, weight, _, _| {
-                    let c = self.kernel(slot);
-                    let scale = weight * single[v as usize];
-                    for t in 0..TARGETS {
-                        for h in 0..2 {
-                            sum[t][h] += c[t][h] * scale;
-                        }
-                    }
-                });
-                sum
-            });
-            let h = core::array::from_fn(|t| 4.0 * mass * cross(side[0][t], side[1][t]));
-            [first, [0.0; TARGETS], fallback, h]
+            [first, [0.0; TARGETS], fallback, self.dependence(e)]
+        });
+        // The contrasts are units with two predictions for the firm variance.
+        let [firm_h_term] = sum_each(0..contrasts, |e| {
+            let mut h = [0.0; TARGETS];
+            if !panel.supports().one(e) {
+                h[FIRM] = self.dependence(e)[FIRM];
+            }
+            [h]
         });
         let [contrast, contrast_fallback, score, score_remainder] =
             self.sum_search(contrasts, |e, scratch| self.two_match(e, scratch))?;
@@ -1235,7 +1260,6 @@ impl Evaluation<'_> {
         // The two matches of one two-match worker have no product.
         let [own] = sum_each(0..contrasts, |e| {
             let [a, b] = panel.network.edge_units[e];
-            let product = single[a as usize] * single[b as usize];
             let (entry, zero) = (
                 self.kernel(panel.movers + e),
                 self.leftover(panel.movers + e),
@@ -1246,7 +1270,7 @@ impl Evaluation<'_> {
                 } else {
                     zero[t]
                 };
-                -2.0 * square * product
+                -2.0 * square * single[t][a as usize] * single[t][b as usize]
             })]
         });
         let stayers = sum_each(0..panel.stayers.len(), |k| {
@@ -1259,6 +1283,7 @@ impl Evaluation<'_> {
             let pair = 2.0
                 * (separable[t] - diagonal[t] - stayers[4][t]
                     + h_term[t]
+                    + firm_h_term[t]
                     + corrections[t]
                     + own[t]
                     + stayers[3][t]);
@@ -1273,6 +1298,45 @@ impl Evaluation<'_> {
                 score: [score[t], score_remainder[t]],
             }
         }))
+    }
+
+    /// 4 (sum_i C_ei P_ei,1 a_i) (sum_l C_el P_el,2 a_l) for the first unit of edge `e`, with a the
+    /// first leave-out products: what the two predictions share with the load of the edge.
+    fn dependence(&self, e: usize) -> Each {
+        let side = [0, 1].map(|s| {
+            let mut sum = [[0.0; 2]; TARGETS];
+            self.support(e, s, |slot, v, weight, _, _| {
+                let c = self.kernel(slot);
+                for (t, sum) in sum.iter_mut().enumerate() {
+                    let scale = weight * self.products.first(t)[v as usize];
+                    for h in 0..2 {
+                        sum[h] += c[t][h] * scale;
+                    }
+                }
+            });
+            sum
+        });
+        let mass = self.panel.mass[self.units(e)[0] as usize];
+        core::array::from_fn(|t| 4.0 * mass * cross(side[0][t], side[1][t]))
+    }
+
+    /// Products of the variances of the values of edges `e` and `l`, each edge one unit, for a
+    /// nonnegative and for a negative coefficient (compare `product`).
+    fn edge_product(&self, e: usize, l: usize) -> [f64; 2] {
+        let sup = self.panel.supports().as_units();
+        let x = self.products;
+        let single =
+            |e: usize, other: usize| x.value[e] * x.residual[usize::from(sup.has(0, e, other))][e];
+        let split = |e: usize| x.residual[0][e] * x.residual[1][e];
+        let square = |e: usize| x.value[e] * x.value[e];
+        match sup.case(e, l) {
+            1 => [single(e, l) * single(l, e); 2],
+            2 => [split(e) * single(l, e); 2],
+            3 => [single(e, l) * split(l); 2],
+            4 => [0.0, single(e, l) * square(l)],
+            5 => [0.0, square(e) * single(l, e)],
+            _ => [0.0, square(e) * square(l)],
+        }
     }
 
     /// Visits the units of support `s` of edge `e`, for its own unit 0: slot, unit, weight of
@@ -1397,7 +1461,8 @@ impl Evaluation<'_> {
                     for b in 0..second.len() {
                         let right = &entries[1][at[1] + b];
                         for x in 0..2 {
-                            for t in 0..TARGETS {
+                            // The pair term holds this part for the firm variance.
+                            for t in (0..TARGETS).filter(|&t| t != FIRM) {
                                 coefficient[x][a][b][t] = 8.0 * cross(left[x][t], right[x][t]);
                             }
                         }
@@ -1570,6 +1635,12 @@ impl Evaluation<'_> {
                     let (p, q) = (mine[x].1, theirs[y].1);
                     if p & 1 != q & 1 {
                         let f = panel.mass[self.units(m)[0] as usize];
+                        // A contrast is a unit with two predictions for the firm variance only.
+                        let targets = if panel.network.is_contrast(m) {
+                            FIRM..FIRM + 1
+                        } else {
+                            0..TARGETS
+                        };
                         let term = |code: u32, j: usize, unit: u32| -> Entries {
                             let (s, k) = ((code & 1) as usize, (code >> 1) as usize);
                             let sign = if j == 1 { -1.0 } else { 1.0 };
@@ -1582,7 +1653,7 @@ impl Evaluation<'_> {
                             let left = term(p, a, u);
                             for (b, &v) in vs.iter().enumerate() {
                                 let right = term(q, b, v);
-                                for t in 0..TARGETS {
+                                for t in targets.clone() {
                                     coefficient[a][b][t] += 2.0 * f * cross(left[t], right[t]);
                                 }
                             }
@@ -1595,6 +1666,14 @@ impl Evaluation<'_> {
         }
         let single = &self.products.single[0];
         let weight = f64::from(pair.weight);
+        let firm = weight * self.exceptional_firm(scratch, (e, l), &coefficient)?;
+        for c in coefficient.iter_mut().flatten() {
+            c[FIRM] = 0.0;
+        }
+        let with_firm = |mut sum: Each| {
+            sum[FIRM] = firm;
+            sum
+        };
         // Contrast product: the variance of the contrast of a two-match worker times the
         // leave-out product of a unit that neither uses it nor is used by it.
         let contrast = |w: usize, other: usize| {
@@ -1626,7 +1705,7 @@ impl Evaluation<'_> {
                         single[v as usize] * (least * tau - c[0][t] * own[0] - c[1][t] * own[1]);
                 }
             }
-            return Ok(sum.map(|x| 2.0 * weight * x));
+            return Ok(with_firm(sum.map(|x| 2.0 * weight * x)));
         }
         let (forward, backward) = (sup.case(e, l), sup.case(l, e));
         if forward >= 4 && backward >= 4 {
@@ -1641,7 +1720,7 @@ impl Evaluation<'_> {
                         }
                     }
                 }
-                return Ok(sum.map(|x| 2.0 * weight * x));
+                return Ok(with_firm(sum.map(|x| 2.0 * weight * x)));
             }
         }
         for (a, &u) in us.iter().enumerate() {
@@ -1655,7 +1734,47 @@ impl Evaluation<'_> {
                 }
             }
         }
-        Ok(sum.map(|x| weight * x))
+        Ok(with_firm(sum.map(|x| weight * x)))
+    }
+
+    /// The same correction for the firm variance, with the two edges as the two units: KSS's pair
+    /// rules, and products made for the pair where these have no unbiased one.
+    fn exceptional_firm(
+        &self,
+        scratch: &mut Scratch,
+        (e, l): (usize, usize),
+        coefficient: &[[Each; 2]; 2],
+    ) -> Result<f64> {
+        let (us, vs) = (self.units(e), self.units(l));
+        // All entries of a pair of edges are the same multiple of the inverse masses.
+        let mut c = 0.0;
+        for (a, &u) in us.iter().enumerate() {
+            for (b, &v) in vs.iter().enumerate() {
+                c += coefficient[a][b][FIRM]
+                    * self.panel.mass[u as usize]
+                    * self.panel.mass[v as usize];
+            }
+        }
+        c /= (us.len() * vs.len()) as f64;
+        let x = self.products;
+        let default = x.value[e] * x.residual[0][e] * x.value[l] * x.residual[0][l];
+        let sup = self.panel.supports().as_units();
+        if sup.case(e, l) >= 4 && sup.case(l, e) >= 4 {
+            let rerouted = self.reroute(scratch, e, l)?;
+            let count = rerouted.iter().flatten().count();
+            if count > 0 {
+                let product: f64 = rerouted
+                    .iter()
+                    .zip([l, e])
+                    .filter_map(|(found, other)| {
+                        found.map(|(square, residual)| square * x.value[other] * residual)
+                    })
+                    .sum();
+                return Ok(2.0 * c * (product / count as f64 - default));
+            }
+        }
+        let sign = usize::from(c < 0.0);
+        Ok(c * (self.edge_product(e, l)[sign] + self.edge_product(l, e)[sign] - 2.0 * default))
     }
 
     /// Records of one stayer: split and contrast first terms, fallback, correction of the pair

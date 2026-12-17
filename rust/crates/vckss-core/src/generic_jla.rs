@@ -1404,6 +1404,14 @@ fn run_generic_jla_with_execution_interrupt(
     } else {
         ModelSolverRoute::Cmg
     };
+    // The split-sample pass solves two systems more per draw than the model-based one. They do
+    // not enter the choice of the solver, so that both passes give the same point estimates.
+    let planned_rhs = match component_inference {
+        Some(prepared) if prepared.split_sample => {
+            planned_rhs + (prepared.options.probes / 2) as usize
+        }
+        _ => planned_rhs,
+    };
     let direct_selected = full_cmg.is_some()
         && (!direct_attachments
             || routing.route == ModelSolverRoute::Cmg

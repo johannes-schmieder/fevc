@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use super::residual_noise_attachment::{prepare_leading, remainder_rhs, LeadingState};
+use super::residual_noise_attachment::{prepare_leading, remainder_target_rhs, LeadingState};
 use super::*;
 use crate::component_inference::{
     finish_q1_interval, residual_noise_result, ComponentQ0Status, ComponentQ1Status,
@@ -19,7 +19,7 @@ use crate::residual_noise::{
     center_units, ControlAdjustment, Diagnostic, NoiseMoments, ResidualCovariance,
 };
 use crate::split_panel::{
-    ControlOutcome, Leading, PanelOptions, PanelOutcome, PanelUnits, TARGETS,
+    ControlOutcome, Leading, PanelOptions, PanelOutcome, PanelUnits, FIRM, TARGETS,
 };
 
 /// Units whose prediction residuals the fitted controls can shrink by more than this share of
@@ -290,27 +290,26 @@ pub(super) fn run(
     let (workers, firms) = (problem.workers(), problem.firms());
     let draws = crate::component_inference::residual_noise_draws(prepared.options.probes)?;
     let mut receipts = Vec::new();
-    // Right-hand sides of the kernel images of one unit vector, given its worker-firm fit.
-    let kernel_rhs = |outcome: &[f64],
+    // Right-hand side of the kernel image of one unit vector, given its worker-firm fit.
+    let kernel_rhs = |target: usize,
+                      outcome: &[f64],
                       fit: &ModelCoefficients,
                       worker: &mut [f64],
                       firm: &mut [f64],
                       interrupt: &mut dyn InterruptCheck|
      -> Result<()> {
-        for target in 0..PRIMITIVE_TARGETS {
-            let (a, b, _) = primitive_target_rhs(problem, fit, target, interrupt)?;
-            let score = component_transpose_rhs_by(
-                problem,
-                units,
-                |row| 0.5 * ratios[target][row] * outcome[row],
-                interrupt,
-            )?;
-            for index in 0..workers {
-                worker[target * workers + index] = a[index] + score.0[index];
-            }
-            for index in 0..firms {
-                firm[target * firms + index] = b[index] + score.1[index];
-            }
+        let (a, b, _) = primitive_target_rhs(problem, fit, target, interrupt)?;
+        let score = component_transpose_rhs_by(
+            problem,
+            units,
+            |row| 0.5 * ratios[target][row] * outcome[row],
+            interrupt,
+        )?;
+        for index in 0..workers {
+            worker[index] = a[index] + score.0[index];
+        }
+        for index in 0..firms {
+            firm[index] = b[index] + score.1[index];
         }
         Ok(())
     };
@@ -333,13 +332,16 @@ pub(super) fn run(
     let mut prediction = vec![0.0; rows];
     let mut worker_rhs = vec![0.0; workers * PRIMITIVE_TARGETS];
     let mut firm_rhs = vec![0.0; firms * PRIMITIVE_TARGETS];
-    kernel_rhs(
-        working_y,
-        coefficients,
-        &mut worker_rhs,
-        &mut firm_rhs,
-        interrupt,
-    )?;
+    for target in 0..PRIMITIVE_TARGETS {
+        kernel_rhs(
+            target,
+            working_y,
+            coefficients,
+            &mut worker_rhs[target * workers..(target + 1) * workers],
+            &mut firm_rhs[target * firms..(target + 1) * firms],
+            interrupt,
+        )?;
+    }
     let solved = solver.solve_batch_with_interrupt(
         &worker_rhs,
         &firm_rhs,
@@ -391,12 +393,19 @@ pub(super) fn run(
 
     // sum_{u,v} C_uv^2 a_u a_v over all pairs: with v = sqrt(a+) z or sqrt(a-) z, the mean over
     // the normals z of sum_u a_u (Cv)_u^2 is the part of the positive or of the negative a_v.
+    // The firm variance has products a of its own, so every draw holds two vectors v.
+    const VECTORS: usize = 2;
+    // Target and vector of the four kernel images of a draw.
+    const IMAGES: [(usize, usize); 4] = [(0, 0), (1, 0), (2, 0), (FIRM, 1)];
+    let vector_of = |target: usize| usize::from(target == FIRM);
     let product = panel.leave_out_products(working_y);
-    let part = [1.0, -1.0].map(|sign: f64| -> Vec<f64> {
-        product
-            .iter()
-            .map(|&a| (sign * a).max(0.0).sqrt())
-            .collect()
+    let part = product.each_ref().map(|product| {
+        [1.0, -1.0].map(|sign: f64| -> Vec<f64> {
+            product
+                .iter()
+                .map(|&a| (sign * a).max(0.0).sqrt())
+                .collect()
+        })
     });
     let unit = vec![1.0; rows];
     let rng = CounterRng::new(prepared.options.seed);
@@ -407,25 +416,27 @@ pub(super) fn run(
         crate::progress::advance(crate::progress::INFERENCE, first, draws);
         interrupt.checkpoint("split_panel_batch")?;
         let width = width_limit.min(draws - first);
-        let mut outcome = vec![0.0; rows * width];
-        let mut worker = vec![0.0; workers * width];
-        let mut firm = vec![0.0; firms * width];
+        let vectors = width * VECTORS;
+        let mut outcome = vec![0.0; rows * vectors];
+        let mut worker = vec![0.0; workers * vectors];
+        let mut firm = vec![0.0; firms * vectors];
         solver.statistical_work(
             outcome
                 .chunks_mut(rows)
                 .zip(worker.chunks_mut(workers).zip(firm.chunks_mut(firms))),
             "split_panel_noise",
-            |local, (outcome, (worker, firm)), interrupt| {
+            |column, (outcome, (worker, firm)), interrupt| {
+                let (draw, vector) = (first + column / VECTORS, column % VECTORS);
                 fill_gaussian_pseudo_outcome(
                     rng,
-                    (first + local) as u64,
+                    draw as u64,
                     &addresses.entity,
                     &addresses.subdraw,
                     &unit,
                     outcome,
                     interrupt,
                 )?;
-                for (value, root) in outcome.iter_mut().zip(&part[(first + local) % 2]) {
+                for (value, root) in outcome.iter_mut().zip(&part[vector][draw % 2]) {
                     *value *= root;
                 }
                 if centered {
@@ -439,47 +450,44 @@ pub(super) fn run(
             interrupt,
         )?;
         let fitted =
-            solver.solve_batch_with_interrupt(&worker, &firm, &[], width, width, interrupt)?;
-        let columns = width * PRIMITIVE_TARGETS;
+            solver.solve_batch_with_interrupt(&worker, &firm, &[], vectors, width, interrupt)?;
+        let vector = |local: usize, vector: usize| {
+            let column = local * VECTORS + vector;
+            (
+                &outcome[column * rows..(column + 1) * rows],
+                &fitted.solution[column].coefficients,
+            )
+        };
+        let columns = width * IMAGES.len();
         let mut worker = vec![0.0; workers * columns];
         let mut firm = vec![0.0; firms * columns];
         solver.statistical_work(
-            worker
-                .chunks_mut(workers * PRIMITIVE_TARGETS)
-                .zip(firm.chunks_mut(firms * PRIMITIVE_TARGETS)),
+            worker.chunks_mut(workers).zip(firm.chunks_mut(firms)),
             "split_panel_kernel_rhs",
-            |local, (worker, firm), interrupt| {
-                kernel_rhs(
-                    &outcome[local * rows..(local + 1) * rows],
-                    &fitted.solution[local].coefficients,
-                    worker,
-                    firm,
-                    interrupt,
-                )
+            |column, (worker, firm), interrupt| {
+                let (target, which) = IMAGES[column % IMAGES.len()];
+                let (outcome, fit) = vector(column / IMAGES.len(), which);
+                kernel_rhs(target, outcome, fit, worker, firm, interrupt)
             },
             interrupt,
         )?;
         let images =
             solver.solve_batch_with_interrupt(&worker, &firm, &[], columns, width, interrupt)?;
-        drop((worker, firm));
         // The remainder kernels of the four targets on the same pseudo-noise.
         let remainder_images = match &leading {
             Some(state) => {
-                let columns = width * TARGETS;
-                let mut worker = vec![0.0; workers * columns];
-                let mut firm = vec![0.0; firms * columns];
                 solver.statistical_work(
-                    worker
-                        .chunks_mut(workers * TARGETS)
-                        .zip(firm.chunks_mut(firms * TARGETS)),
+                    worker.chunks_mut(workers).zip(firm.chunks_mut(firms)),
                     "split_panel_remainder_rhs",
-                    |local, (worker, firm), interrupt| {
-                        remainder_rhs(
+                    |column, (worker, firm), interrupt| {
+                        let target = column % TARGETS;
+                        let (outcome, fit) = vector(column / TARGETS, vector_of(target));
+                        remainder_target_rhs(
                             problem,
                             units,
-                            state,
-                            &outcome[local * rows..(local + 1) * rows],
-                            &fitted.solution[local].coefficients,
+                            (state, target),
+                            outcome,
+                            fit,
                             worker,
                             firm,
                             interrupt,
@@ -498,47 +506,49 @@ pub(super) fn run(
             }
             None => None,
         };
+        drop((worker, firm));
         let mut sums = vec![[[0.0; TARGETS]; 2]; width];
         solver.statistical_work(
             sums.iter_mut(),
             "split_panel_kernel_images",
             |local, sums, interrupt| {
-                let outcome = &outcome[local * rows..(local + 1) * rows];
                 let mut prediction = vec![0.0; rows];
-                component_predict(
-                    problem,
-                    units,
-                    solver,
-                    &fitted.solution[local].coefficients,
-                    &mut prediction,
-                    interrupt,
-                )?;
-                let residual: Vec<f64> = outcome
-                    .iter()
-                    .zip(&prediction)
-                    .map(|(y, p)| y - p)
-                    .collect();
-                let mut image: [Vec<f64>; PRIMITIVE_TARGETS] = core::array::from_fn(|_| Vec::new());
-                for (target, image) in image.iter_mut().enumerate() {
+                let mut residual = [0, 1].map(|_| Vec::new());
+                for (which, residual) in residual.iter_mut().enumerate() {
+                    let (outcome, fit) = vector(local, which);
+                    component_predict(problem, units, solver, fit, &mut prediction, interrupt)?;
+                    *residual = outcome
+                        .iter()
+                        .zip(&prediction)
+                        .map(|(y, p)| y - p)
+                        .collect::<Vec<f64>>();
+                }
+                let mut image: [Vec<f64>; IMAGES.len()] = core::array::from_fn(|_| Vec::new());
+                for ((k, image), (target, which)) in image.iter_mut().enumerate().zip(IMAGES) {
                     *image = finish(
-                        &images.solution[local * PRIMITIVE_TARGETS + target].coefficients,
+                        &images.solution[local * IMAGES.len() + k].coefficients,
                         target,
-                        outcome,
-                        &residual,
+                        vector(local, which).0,
+                        &residual[which],
                         &mut prediction,
                         interrupt,
                     )?;
                 }
                 let mut sum = [StableAccumulator::default(); TARGETS];
                 for row in 0..rows {
-                    let [w, f, c] = [image[0][row], image[1][row], image[2][row]];
-                    for (sum, value) in sum.iter_mut().zip([w, f, c, w + f + 2.0 * c]) {
-                        sum.add(product[row] * value * value);
-                    }
+                    let [w, f, c, own] = image.each_ref().map(|image| image[row]);
+                    let [a, b] = product.each_ref().map(|product| product[row]);
+                    sum[0].add(a * w * w);
+                    sum[FIRM].add(b * own * own);
+                    sum[2].add(a * c * c);
+                    let total = w + f + 2.0 * c;
+                    sum[3].add(a * total * total);
                 }
                 sums[0] = sum.map(|x| x.finish());
                 if let (Some(state), Some(images)) = (&leading, &remainder_images) {
                     for (target, sum) in sums[1].iter_mut().enumerate() {
+                        let which = vector_of(target);
+                        let outcome = vector(local, which).0;
                         let image = &images.solution[local * TARGETS + target].coefficients;
                         component_predict(
                             problem,
@@ -553,7 +563,7 @@ pub(super) fn run(
                             &prediction,
                             &state.ratio[target],
                             outcome,
-                            &residual,
+                            &residual[which],
                             &direction.mode,
                             direction.eigenvalue,
                             component_prediction_inner(&direction.mode, outcome)?,
@@ -562,8 +572,8 @@ pub(super) fn run(
                             center_units(&mut value, mass, interrupt)?;
                         }
                         let mut total = StableAccumulator::default();
-                        for row in 0..rows {
-                            total.add(product[row] * value[row] * value[row]);
+                        for (a, value) in product[which].iter().zip(&value) {
+                            total.add(a * value * value);
                         }
                         *sum = total.finish();
                     }
@@ -574,16 +584,18 @@ pub(super) fn run(
         )?;
         for local in 0..width {
             let draw = first + local;
-            receipts.push(component_solve_receipt(
-                ComponentInferenceSolvePhase::CovarianceProbe,
-                draw as u32,
-                &fitted.solution[local],
-            ));
-            for target in 0..PRIMITIVE_TARGETS {
+            for which in 0..VECTORS {
+                receipts.push(component_solve_receipt(
+                    ComponentInferenceSolvePhase::CovarianceProbe,
+                    draw as u32,
+                    &fitted.solution[local * VECTORS + which],
+                ));
+            }
+            for (k, (target, _)) in IMAGES.into_iter().enumerate() {
                 receipts.push(component_solve_receipt(
                     ComponentInferenceSolvePhase::Influence,
                     target as u32,
-                    &images.solution[local * PRIMITIVE_TARGETS + target],
+                    &images.solution[local * IMAGES.len() + k],
                 ));
             }
             if let Some(images) = &remainder_images {

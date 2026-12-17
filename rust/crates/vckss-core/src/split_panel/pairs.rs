@@ -29,6 +29,15 @@ pub(super) struct Supports<'a> {
 }
 
 impl<'a> Supports<'a> {
+    /// The same supports with every contrast as one unit with two predictions, as in KSS's
+    /// first-difference design.
+    pub fn as_units(self) -> Self {
+        Self {
+            contrasts: 0,
+            ..self
+        }
+    }
+
     pub fn get(self, s: usize, e: usize) -> &'a [u32] {
         &self.paths.edges[s][self.paths.offsets[s][e]..self.paths.offsets[s][e + 1]]
     }

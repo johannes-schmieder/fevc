@@ -4949,7 +4949,8 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         (receipt.floored_predictions, receipt.nonpositive_predictions),
         (0, 0)
     );
-    assert_eq!(receipt.v4.solver_columns, 35);
+    // Two fits and four kernel images per draw, and three influences.
+    assert_eq!(receipt.v4.solver_columns, 6 * 8 + 3);
     assert!(summaries
         .iter()
         .chain(&folds)
@@ -5092,7 +5093,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     assert_eq!((leading.influence_solves, leading.kernel_solves), (4, 32));
     assert_eq!(
         receipt.v4.solver_columns,
-        35 + leading.direction_solves + leading.influence_solves + leading.kernel_solves
+        6 * 8 + 3 + leading.direction_solves + leading.influence_solves + leading.kernel_solves
     );
     for target in &leading.target {
         assert!(target.status <= 3 && target.steps >= 1);

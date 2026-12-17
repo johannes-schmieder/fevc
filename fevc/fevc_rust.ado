@@ -1239,6 +1239,11 @@ program define fevc_rust, rclass
                 local componentprobes = `componentprobes'+4*$VCKSS_SE_LEADING_CAP+4+ ///
                     `component_draw_solves'
             }
+            // Split-sample standard errors solve two systems more per draw (a
+            // draw is four probes): the firm variance has its own pseudo-noise.
+            if `componentinference' & "$VCKSS_SE_MODEL"=="split_sample" {
+                local componentprobes = `componentprobes'+`component_draw_solves'/2
+            }
             capture noisily fevc__rust_plan_receipt                      ///
                 `componentinference' `componentprobes' `componentgramprobes' `execution' ///
                 `exactexecution' `exactthreads' `exact_work' `handle'

@@ -43,7 +43,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 from . import match_bounds as MB
-from .reference import ctilde, pinv_sym, target_kernel
+from .reference import SplitSupport, ctilde, pinv_sym, target_kernel, variance_estimate
 
 __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_design",
            "record_terms", "efron_stein_bound", "Plan", "build_plan", "pair_cases_fast", "estimate", "true_variance",
@@ -689,6 +689,51 @@ class Reroute:
         return self.memo[key]
 
 
+class Changes:
+    """Pair term of the firm variance in wage changes.
+
+    The kernel of the firm variance sees a two-match worker only through the contrast of its two
+    matches (Lemma 2 of the note). With the contrasts and the units of the other movers as the
+    units, the design is KSS's first-difference design extended by the latter, and their pair term
+    applies as written (`reference.variance_estimate`): no product contains a worker effect twice.
+    Stayers have zero rows.
+    """
+
+    def __init__(self, C, plan: Plan, units: Units):
+        n = units.n
+        cells = np.flatnonzero(units.mover[plan.cell_a])
+        rest = np.flatnonzero(units.mover & (plan.kind != "D"))
+        a, b, m = plan.cell_a[cells], plan.cell_b[cells], len(cells)
+        self.K = np.zeros((m + len(rest), n))
+        self.K[np.arange(m), a], self.K[np.arange(m), b] = plan.ka[cells], plan.kb[cells]
+        self.K[m + np.arange(len(rest)), rest] = 1.0
+        self.C = self.K @ C @ self.K.T
+        np.fill_diagonal(self.C, 0.0)
+
+        def weights(contrast, unit, two):
+            rows = np.vstack([contrast[cells], unit[rest]])
+            rows = np.hstack([rows[:, a] / plan.ka[cells], rows[:, rest]])
+            return np.where(two[:, None] & (np.abs(rows) > 1e-12), rows, 0.0)
+
+        every = np.ones(len(self.K), bool)
+        two = np.concatenate([plan.cell_two[cells], plan.kind[rest] == "E"])
+        self.sup = SplitSupport(weights(plan.PI1, plan.P1, every), weights(plan.PI2, plan.P2, two))
+        # First leave-out products spread over the units, for the separable sum: the product of a
+        # contrast in equal parts on its two units, per unit of mass.
+        self.spread = np.zeros((n, len(self.K)))
+        kappa2 = units.mass[a] * units.mass[b] / (units.mass[a] + units.mass[b])
+        self.spread[a, np.arange(m)] = units.mass[a] / (2.0 * kappa2)
+        self.spread[b, np.arange(m)] = units.mass[b] / (2.0 * kappa2)
+        self.spread[rest, m + np.arange(len(rest))] = 1.0
+
+    def pair(self, Y):
+        return variance_estimate(np.atleast_2d(Y) @ self.K.T, self.C, self.sup, center=0.0).pair_term
+
+    def first_products(self, y):
+        z = self.K @ y
+        return self.spread @ (z * (z - self.sup.P1 @ z))
+
+
 class _Products:
     """sum of c (d1'y)(d2'y) y_v (r'y) / k_v over rows, by group."""
 
@@ -733,7 +778,7 @@ def least_upper(A, B):
 
 def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = True,
              cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None,
-             branch: str = "max", reroute: Reroute = None, lead=None):
+             branch: str = "max", reroute: Reroute = None, lead=None, changes: Changes = None):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -764,6 +809,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     branch: "max" takes the larger of the two branches of a cell; "load" takes the branch with
     the larger squared load, so that the noise of the contrast variance, which can be negative,
     does not enter through a maximum.
+    changes: the pair term of the firm variance in wage changes (class Changes, built for the same
+    C). It holds the dependence terms of the cells, whose own corrections are then left out.
     reroute: products made for the pair (class Reroute) in place of the rules for pairs without
     an unbiased product.
     lead: unit weights w of a leading direction, with C the kernel of the remainder. Adds
@@ -789,6 +836,10 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     a, b, ka, kb = plan.cell_a, plan.cell_b, plan.ka, plan.kb
     nc = len(a)
     bid, kk, ll, hh, direct = _cell_corrections(C, plan, mass, lam)
+    pair_changes = None
+    if changes is not None:
+        bid, kk, ll, hh = bid[:0], kk[:0], ll[:0], hh[:0]
+        pair_changes = changes.pair(Y)
     if nc:
         sa, sb = np.sqrt(mass[a]), np.sqrt(mass[b])
         kappa = np.sqrt(mass[a] * mass[b] / (mass[a] + mass[b]))
@@ -870,6 +921,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         if pair_own is not None:
             pair_u += pair_own.total(y, 1)[0]
         pair = pair_u + pair_a
+        if pair_changes is not None:
+            pair = float(pair_changes[r])
         out["pair_unbiased"][r], out["pair_addback"][r] = pair_u, pair_a
         fE = 4.0 * np.sum(cy[isE] ** 2 * split[isE])
         if wi is not None:

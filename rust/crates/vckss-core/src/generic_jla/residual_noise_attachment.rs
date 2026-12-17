@@ -84,20 +84,48 @@ pub(super) fn remainder_rhs(
     firm: &mut [f64],
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<()> {
-    for target in 0..REPORTED_TARGETS {
-        let (target_worker, target_firm, _) = reported_target_rhs(problem, fit, target, interrupt)?;
-        let score = component_transpose_rhs_by(
+    let columns = worker
+        .chunks_mut(problem.workers())
+        .zip(firm.chunks_mut(problem.firms()));
+    for (target, (worker, firm)) in columns.enumerate().take(REPORTED_TARGETS) {
+        remainder_target_rhs(
             problem,
             inference_rows,
-            |row| 0.5 * state.ratio[target][row] * outcome[row],
+            (state, target),
+            outcome,
+            fit,
+            worker,
+            firm,
             interrupt,
         )?;
-        for index in 0..problem.workers() {
-            worker[target * problem.workers() + index] = target_worker[index] + score.0[index];
-        }
-        for index in 0..problem.firms() {
-            firm[target * problem.firms() + index] = target_firm[index] + score.1[index];
-        }
+    }
+    Ok(())
+}
+
+/// Right-hand side of the remainder image of one target.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn remainder_target_rhs(
+    problem: &CompressedProblem,
+    inference_rows: ComponentInferenceRows<'_>,
+    (state, target): (&LeadingState, usize),
+    outcome: &[f64],
+    fit: &ModelCoefficients,
+    worker: &mut [f64],
+    firm: &mut [f64],
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<()> {
+    let (target_worker, target_firm, _) = reported_target_rhs(problem, fit, target, interrupt)?;
+    let score = component_transpose_rhs_by(
+        problem,
+        inference_rows,
+        |row| 0.5 * state.ratio[target][row] * outcome[row],
+        interrupt,
+    )?;
+    for index in 0..problem.workers() {
+        worker[index] = target_worker[index] + score.0[index];
+    }
+    for index in 0..problem.firms() {
+        firm[index] = target_firm[index] + score.1[index];
     }
     Ok(())
 }

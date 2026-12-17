@@ -4325,7 +4325,10 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 (uint64_t)noise.draws * 4u != base->probes ||
                 noise.offset_pass_solves % 2u != 0u ||
                 receipt.solver_columns !=
-                    (uint64_t)base->probes + 3u + noise.offset_pass_solves + leading_solves ||
+                    (uint64_t)base->probes + 2u * (uint64_t)noise.draws + 3u +
+                        noise.offset_pass_solves + leading_solves ||
+                /* Two solves more per draw than fit 4: the firm variance
+                 * has pseudo-noise of its own. */
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
