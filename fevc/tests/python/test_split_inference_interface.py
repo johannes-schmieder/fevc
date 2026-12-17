@@ -33,7 +33,7 @@ def test_capability_bit_and_source_code_agree_across_layers():
     assert "__vckss_rust_comp_split_api" in shim
     assert "VCKSS_CORE_SPLIT_SE_V1_READY == UINT64_C(1048576)" in abi
     assert "VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE == 5u" in abi
-    assert "sizeof(VckssSplitPanelReportV1) == 512" in abi
+    assert "sizeof(VckssSplitPanelReportV1) == 520" in abi
     assert "sizeof(VckssSplitPanelTargetV1) == 64" in abi
     rust_api = read("fevc/fevc_rust.ado")
     assert "comp_split_api" in rust_api
@@ -66,7 +66,7 @@ def test_report_export_layout():
     v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
     assert 'pub extern "C" fn vckss_rust_engine_split_panel_report_v1(' in v5
     assert "const _: [(); 64] = [(); size_of::<VckssSplitPanelTargetV1>()];" in v5
-    assert "const _: [(); 512] = [(); size_of::<VckssSplitPanelReportV1>()];" in v5
+    assert "const _: [(); 520] = [(); size_of::<VckssSplitPanelReportV1>()];" in v5
     header = read("rust/stata_backend/include/vckss_rust.h")
     assert "} VckssSplitPanelReportV1;" in header
     assert "int32_t vckss_rust_engine_split_panel_report_v1(" in header
@@ -95,7 +95,7 @@ def test_stata_front_end_routes_and_posts_split():
     assert "local se_auto = (\"`inference'\"==\"auto\" | `se_split')" in route
     assert "if `se_split' local inferencemodel split_sample" in route
     assert "inference(split) needs an even inferencedraws()" in route
-    assert "(`se_split' & r(component_split_api)!=1)" in route
+    assert "(`se_split' & r(component_split_api)!=2)" in route
     for reason in (
         "need the native backend",
         "need algorithm(jla)",
@@ -163,7 +163,7 @@ def test_split_carries_the_leading_directions_and_the_rule_of_auto():
     assert "no leading direction is computed" not in post
     help_text = read("fevc/fevc.sthlp")
     assert "No leading" not in help_text
-    assert "pseudo-noise probes and the pairs of units it samples" in help_text
+    assert "pseudo-noise draws, the pairs of units it samples and the projected kernel" in help_text
     test = read("fevc/tests/stata/test_split_inference.do")
     assert "program define _split_regime_check" in test
     assert "assert e(inference_q1_components)>=1" in test

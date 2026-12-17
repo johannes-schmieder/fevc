@@ -445,15 +445,19 @@ program define _fevc_split_se_post, eclass
     ereturn local inference "split"
     ereturn scalar inference_draws = `draws'
     ereturn scalar inference_simulations = 4*`draws'
+    // Less the solves for exact rows of the kernel.
+    local exact = 0
+    capture confirm matrix __fevc_split_design
+    if !_rc local exact = __fevc_split_design[1,15]
     ereturn scalar inference_offset_pass_solves = ///
-        e(inference_solver_columns)-6*`draws'-3
+        e(inference_solver_columns)-6*`draws'-3-`exact'
     ereturn local inference_variance_fit "split_sample"
     ereturn local inference_model "split_sample"
     ereturn local inference_model_requested "split_sample"
     ereturn local inference_model_selected "split_sample"
     ereturn local inference_method                              ///
         "split-sample standard errors (KSS 2020, Lemma 5) for match deletion: no variance model; the separable pair sum is estimated from pairs of pseudo-noise draws"
-    ereturn local inference_rng "Counter-V1 Gaussian pseudo-noise draws, used in pairs"
+    ereturn local inference_rng "Counter-V1 random-sign pseudo-noise draws, used in pairs"
     ereturn local inference_reference "normal approximation"
     ereturn local inference_reference_requested "q0"
     ereturn local inference_reference_selected "q0 normal"

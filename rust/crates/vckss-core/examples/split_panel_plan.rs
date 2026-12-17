@@ -148,6 +148,7 @@ fn main() {
     let mass = vec![1.0; w.len()];
     let t = Instant::now();
     let net = Network::new(PanelUnits {
+        outcome: &[],
         worker: &w,
         firm: &f,
         mass: &mass,

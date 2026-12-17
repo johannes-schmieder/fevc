@@ -132,6 +132,7 @@ impl Fixture {
             worker: &self.worker,
             firm: &self.firm,
             mass: &self.mass,
+            outcome: &[],
             movers: self.movers,
             workers: self.workers,
             firms: self.firms,
@@ -205,28 +206,30 @@ fn exact_entries_reproduce_the_dense_reference() {
     }
 }
 
+/// Cholesky factor of the leading block of size `m`, for probes with these second moments.
+fn factor(value: &dyn Fn(usize, usize) -> f64, m: usize) -> Vec<Vec<f64>> {
+    let mut l = vec![vec![0.0_f64; m]; m];
+    for j in 0..m {
+        for i in j..m {
+            let s: f64 = (0..j).map(|r| l[i][r] * l[j][r]).sum();
+            let v = value(i, j) - s;
+            if i == j {
+                l[i][i] = v.max(0.0).sqrt();
+            } else if l[j][j] > 1e-9 {
+                l[i][j] = v / l[j][j];
+            }
+        }
+    }
+    l
+}
+
 /// With the entries of random probes, every term is close to its exact value, and the terms
 /// do not depend on the number of threads.
 #[test]
 fn projected_entries_approach_the_exact_terms() {
     let x = Fixture::read("medium");
     let n = x.movers;
-    // Factors of P and of the joint worker-firm form of B by Cholesky on the mover units.
-    let factor = |value: &dyn Fn(usize, usize) -> f64, m: usize| -> Vec<Vec<f64>> {
-        let mut l = vec![vec![0.0_f64; m]; m];
-        for j in 0..m {
-            for i in j..m {
-                let s: f64 = (0..j).map(|r| l[i][r] * l[j][r]).sum();
-                let v = value(i, j) - s;
-                if i == j {
-                    l[i][i] = v.max(0.0).sqrt();
-                } else if l[j][j] > 1e-9 {
-                    l[i][j] = v / l[j][j];
-                }
-            }
-        }
-        l
-    };
+    // Factors of P and of the worker and firm sides of B.
     let p = factor(&|i, j| x.exact(i, j)[0], n);
     // [B_w, B_wf; B_wf', B_f] is only known through its symmetric part, so the two sides are
     // drawn independently and the covariance entries are compared without it.
@@ -294,6 +297,169 @@ fn projected_entries_approach_the_exact_terms() {
         let (got, want) = (&out[t], &draw.expected[t]);
         let ratio = got.variance / want[5];
         assert!((ratio - 1.0).abs() < 0.03, "target {t}: {ratio}");
+    }
+}
+
+/// The panel of a fixture with the entries of `probes` random projections. The worker and firm
+/// sides are drawn independently, so only the worker and the firm variance have valid entries.
+fn projected(x: &Fixture, factors: &[Vec<Vec<f64>>; 3], probes: usize, seed: u64) -> SplitPanel {
+    let n = x.movers;
+    let mut state = seed;
+    let mut sign = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        if state >> 63 == 0 {
+            1.0
+        } else {
+            -1.0
+        }
+    };
+    let network = Network::new(x.units()).unwrap();
+    let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+    let options = PanelOptions {
+        pairs: usize::MAX >> 1,
+        alternatives: false,
+        reroute: false,
+        ..PanelOptions::default()
+    };
+    let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+    let [a, b, c] = factors.each_ref().map(|l| -> Vec<f64> {
+        let z: Vec<f64> = (0..n * probes).map(|_| sign()).collect();
+        (0..n)
+            .flat_map(|u| (0..probes).map(move |c| (u, c)))
+            .map(|(u, c)| (0..=u).map(|r| l[u][r] * z[c * n + r]).sum())
+            .collect()
+    });
+    panel.record_leverage((0, probes, probes), |k, u| a[u * probes + k]);
+    panel.record_target(
+        (0, probes, probes),
+        |k, u| b[u * probes + k],
+        |k, u| c[u * probes + k],
+    );
+    panel
+}
+
+/// The choices between bounds are made on noisy entries. On average over the projections the
+/// estimate must stay close to the one with exact entries.
+#[test]
+fn projection_noise_leaves_little_bias() {
+    let report = std::env::var("SPLIT_BIAS").is_ok();
+    let cases: &[(&str, usize, u64)] = if report {
+        &[
+            ("dense", 200, 200),
+            ("medium", 200, 200),
+            ("sparse", 200, 200),
+            ("dense", 800, 100),
+            ("medium", 800, 100),
+            ("sparse", 800, 100),
+        ]
+    } else {
+        &[("dense", 200, 60), ("medium", 200, 60)]
+    };
+    for &(name, probes, seeds) in cases {
+        let x = Fixture::read(name);
+        let n = x.movers;
+        let factors = [0, 1, 2].map(|k| factor(&|i, j| x.exact(i, j)[k], n));
+        let draws = &x.draws[..x.draws.len().min(2)];
+        let inputs: Vec<_> = draws
+            .iter()
+            .map(|draw| PanelOutcome {
+                outcome: &draw.outcome,
+                load: slices(&draw.load),
+                ratio: slices(&x.ratio),
+                left_out: &draw.left_out,
+                maker_inverse: &x.maker_inverse,
+                records: x.records,
+                controls: None,
+                leading: None,
+            })
+            .collect();
+        // First term of the contrasts, pair term and variance, relative to the variance.
+        let mut sum = vec![[[[0.0_f64; 2]; 3]; 2]; draws.len()];
+        for seed in 0..seeds {
+            let panel = projected(&x, &factors, probes, 1_000 + 7 * seed);
+            for ((input, draw), sum) in inputs.iter().zip(draws).zip(&mut sum) {
+                let separable = [0, 1, 2, 3].map(|t| draw.expected[t][0]);
+                let out = panel.evaluate(*input, separable).unwrap();
+                for t in 0..2 {
+                    let value = [out[t].first_contrast, out[t].pair, out[t].variance];
+                    for (sum, value) in sum[t].iter_mut().zip(value) {
+                        sum[0] += value;
+                        sum[1] += value * value;
+                    }
+                }
+            }
+        }
+        let network = Network::new(x.units()).unwrap();
+        let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+        let options = PanelOptions {
+            pairs: usize::MAX >> 1,
+            alternatives: false,
+            reroute: false,
+            ..PanelOptions::default()
+        };
+        let mut exact = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+        exact.set_exact(|u, v| x.exact(u, v));
+        for (d, ((input, draw), sum)) in inputs.iter().zip(draws).zip(&sum).enumerate() {
+            let separable = [0, 1, 2, 3].map(|t| draw.expected[t][0]);
+            let want = exact.evaluate(*input, separable).unwrap();
+            for t in 0..2 {
+                let want = [want[t].first_contrast, want[t].pair, want[t].variance];
+                let count = seeds as f64;
+                let bias = [0, 1, 2].map(|k| {
+                    let mean = sum[t][k][0] / count;
+                    let error = ((sum[t][k][1] / count - mean * mean) / count).sqrt();
+                    ((mean - want[k]) / want[2], error / want[2])
+                });
+                if report {
+                    println!("{name} probes {probes} draw {d} target {t}: contrast {:+.3} ({:.3}) pair {:+.3} ({:.3}) variance {:+.3} ({:.3})",
+                        bias[0].0, bias[0].1, bias[1].0, bias[1].1, bias[2].0, bias[2].1);
+                } else {
+                    let (bias, error) = bias[2];
+                    assert!(
+                        bias > -0.02 - 2.0 * error && bias < 0.08 + 2.0 * error,
+                        "{name} draw {d} target {t}: {bias} ({error})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Entries of a few units made exact after a small number of projections.
+#[test]
+fn exact_units_replace_the_noise_of_the_projections() {
+    let x = Fixture::read("dense");
+    let n = x.movers;
+    let factors = [0, 1, 2].map(|k| factor(&|i, j| x.exact(i, j)[k], n));
+    let mut panel = projected(&x, &factors, 200, 11);
+    let draw = &x.draws[0];
+    let input = PanelOutcome {
+        outcome: &draw.outcome,
+        load: slices(&draw.load),
+        ratio: slices(&x.ratio),
+        left_out: &draw.left_out,
+        maker_inverse: &x.maker_inverse,
+        records: x.records,
+        controls: None,
+        leading: None,
+    };
+    let separable = [0, 1, 2, 3].map(|t| draw.expected[t][0]);
+    let noisy = panel.evaluate(input, separable).unwrap();
+    let heavy = panel.heavy_units(input).unwrap();
+    assert!(!heavy.is_empty() && heavy.len() <= 32, "{heavy:?}");
+    panel.set_exact_units(&heavy, |k, v| x.exact(heavy[k] as usize, v));
+    let better = panel.evaluate(input, separable).unwrap();
+    let rest: Vec<u32> = (0..n as u32).filter(|u| !heavy.contains(u)).collect();
+    panel.set_exact_units(&rest, |k, v| x.exact(rest[k] as usize, v));
+    let exact = panel.evaluate(input, separable).unwrap();
+    for t in 0..4 {
+        assert!(noisy[t].entry_error > better[t].entry_error && better[t].entry_error > 0.0);
+        assert!(exact[t].entry_error < 1e-4 * noisy[t].entry_error);
+        let scale = draw.expected[t][6].abs().max(draw.expected[t][5].abs());
+        let error = (exact[t].variance - draw.expected[t][5]).abs();
+        assert!(error < 1e-5 * scale, "target {t}: {error} {scale}");
     }
 }
 

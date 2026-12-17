@@ -509,11 +509,20 @@ does; it never reports another kind of standard error in their place. The
 draws are used in pairs, so {cmd:inferencedraws()} must be even.
 {cmd:e(split_panel)} holds, for each component, the estimate, the three
 parts of its first term, the pair sum, the bound, whether the estimate was
-replaced, and the numerical error of the pair sum, which covers both its
-pseudo-noise probes and the pairs of units it samples;
+replaced, and the numerical error of the pair sum, which covers its
+pseudo-noise draws, the pairs of units it samples and the projected kernel
+entries of these pairs;
 {cmd:e(split_panel_design)} describes the pairs of units and the time spent.
-{cmd:estat inference} shows both. This option is in development and its
-results may change.
+{cmd:estat inference} shows both. Units that the network does not let it
+split enter through a bound, so these standard errors are usually larger
+than the default's, most so on sparse networks and for the worker variance
+and the covariance. They use six solves per draw where the default uses
+four, and four for each of 8 to 40 units whose part is computed exactly
+because their noise would dominate. They take 5 to 15 percent longer
+than the default on large data and can need about one and a half times its
+memory. The command names the components whose standard error has a numerical
+error above 5 percent; larger {cmd:inferencedraws()} and {cmd:probes()}
+reduce it. This option is in development and its results may change.
 
 {pstd}
 {it:Cost.} On the native backend the standard errors add about 90 linear

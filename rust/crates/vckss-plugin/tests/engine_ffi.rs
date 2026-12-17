@@ -4949,8 +4949,6 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         (receipt.floored_predictions, receipt.nonpositive_predictions),
         (0, 0)
     );
-    // Two fits and four kernel images per draw, and three influences.
-    assert_eq!(receipt.v4.solver_columns, 6 * 8 + 3);
     assert!(summaries
         .iter()
         .chain(&folds)
@@ -4959,16 +4957,26 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
 
     let mut report = VckssSplitPanelReportV1::default();
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 512),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 520),
         0,
         "{}",
         unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
     );
     assert_eq!(
         (report.struct_size, report.schema_version, report.generation),
-        (512, 1, generation)
+        (520, 1, generation)
     );
     assert!(report.counts[0] > 0);
+    // Two fits and four kernel images per draw, three influences, and the solves for exact rows
+    // of the kernel: four for each unit taken out of the draws, and those for the centering.
+    assert!(
+        report.counts[4] >= 4
+            && report.counts[4] <= 4 * report.counts[0] + 4 * report.counts[3] * 8 + 7
+    );
+    assert_eq!(
+        u64::from(receipt.v4.solver_columns),
+        6 * 8 + 3 + report.counts[4]
+    );
     for target in 0..4 {
         let terms = &report.target[target];
         assert_eq!(targets[2 * target], report.covariance[5 * target]);
@@ -4988,7 +4996,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     // A caller built against another layout is refused, and the generation
     // has no repeat-measurement shape.
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 511),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 519),
         ErrorCode::AbiMismatch as i32
     );
     let mut shape = VckssRepeatMeasurementDiagnosticV1::default();
@@ -5092,8 +5100,14 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     assert_eq!(leading.direction_solves, steps);
     assert_eq!((leading.influence_solves, leading.kernel_solves), (4, 32));
     assert_eq!(
-        receipt.v4.solver_columns,
-        6 * 8 + 3 + leading.direction_solves + leading.influence_solves + leading.kernel_solves
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 520),
+        0
+    );
+    assert_eq!(
+        u64::from(receipt.v4.solver_columns),
+        u64::from(
+            6 * 8 + 3 + leading.direction_solves + leading.influence_solves + leading.kernel_solves
+        ) + report.counts[4]
     );
     for target in &leading.target {
         assert!(target.status <= 3 && target.steps >= 1);
@@ -5103,10 +5117,6 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             assert!(target.confidence_lower <= target.confidence_upper);
         }
     }
-    assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 512),
-        0
-    );
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);
 
     // A repeat-measurement generation has no split-sample report.
@@ -5119,7 +5129,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     );
     assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 512),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 520),
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);

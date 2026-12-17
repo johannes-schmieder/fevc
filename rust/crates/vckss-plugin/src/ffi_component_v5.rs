@@ -639,8 +639,8 @@ pub struct VckssSplitPanelTargetV1 {
 /// targets (worker variance, firm variance, covariance, variance of the
 /// sum). `covariance` is row-major; its diagonal holds the reported
 /// variances. `counts` are mover units, two-match workers, edges with one
-/// prediction and stayers; `seconds` the wall time of plan, leverage,
-/// target, solves and evaluation.
+/// prediction, stayers, and the solves for exact rows of the kernel; `seconds`
+/// the wall time of plan, leverage, target, solves and evaluation.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelReportV1 {
@@ -652,14 +652,14 @@ pub struct VckssSplitPanelReportV1 {
     pub frame_shared: u64,
     pub frame_sampled_direct: u64,
     pub frame_sampled_shared: u64,
-    pub counts: [u64; 4],
+    pub counts: [u64; 5],
     pub covariance: [f64; 16],
     pub seconds: [f64; 5],
     pub target: [VckssSplitPanelTargetV1; 4],
 }
 
 const _: [(); 64] = [(); size_of::<VckssSplitPanelTargetV1>()];
-const _: [(); 512] = [(); size_of::<VckssSplitPanelReportV1>()];
+const _: [(); 520] = [(); size_of::<VckssSplitPanelReportV1>()];
 
 #[no_mangle]
 pub extern "C" fn vckss_rust_engine_split_panel_report_v1(

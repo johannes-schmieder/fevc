@@ -740,6 +740,20 @@ program define _fevc_display_split_notes
                 else di as txt "`row_label': its variance estimate was not positive; a larger bound is shown."
             }
         }
+        // Numerical error of a standard error, half that of its square in
+        // relative terms, where a user should know of it.
+        local noisy ""
+        forvalues row = 1/4 {
+            if `panel'[`row',7]==0 & `panel'[`row',8]>0.10*`panel'[`row',1] {
+                local name : word `row' of "worker variance" "firm variance" ///
+                    "covariance" "sum"
+                local share : display %3.0f 50*`panel'[`row',8]/`panel'[`row',1]
+                local noisy `"`noisy'`=cond(`"`noisy'"'=="","",", ")'`name' `=strtrim("`share'")'"'
+            }
+        }
+        if `"`noisy'"'!="" di as txt "{p 0 2 2}Numerical error, in per cent of " ///
+            `"the normal-form standard error: `noisy'. Larger "'              ///
+            "inferencedraws() and probes() reduce it.{p_end}"
     }
     capture confirm matrix e(inference_intervals)
     if !_rc {
@@ -789,7 +803,8 @@ program define _fevc_display_split_details
     }
     di as txt "{hline 78}"
     di as txt "Reported: the variance of the estimate (squared normal-form standard error)."
-    di as txt "Num. err.: numerical error of the pair sum (its probes and the sampled pairs)."
+    di as txt "Num. err.: numerical error of the pair sum (its probes, the sampled pairs of"
+    di as txt "       units and their projected entries)."
     di as txt "Repl.: 0 the estimate; 1 not positive, replaced by its first term;"
     di as txt "       2 replaced by the bound 4 sum (load times leave-out residual)^2."
     local units : display %15.0fc `design'[1,6]

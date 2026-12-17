@@ -12,6 +12,7 @@
 //! one factor from each, and so do the corrections for the noise of the leave-out ratios: the
 //! kernel that the point estimate uses has the small diagonal B_uu - M_uu r_u.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -19,13 +20,21 @@ use rayon::prelude::*;
 
 use super::entries::{add_leverage, add_target, Leverage, Target};
 use super::network::{Network, PanelUnits, NONE};
-use super::pairs::{exceptional_pairs, inverted, EdgePair, FrameSize, Supports};
+use super::pairs::{exceptional_pairs, inverted, EdgePair, FrameSize, Sizes, Supports};
 use super::predictions::{predictions, PredictionOptions, Scratch};
 use crate::error::{BackendError, Result};
 use crate::split_inference::SplitPaths;
 
 /// Worker variance, firm variance, covariance, variance of the sum.
 pub const TARGETS: usize = 4;
+
+/// Exact kernel entries are solved for until the noise of the others is below this share of the
+/// first term for every target, which is one per cent of the standard error ...
+const ENTRY_NOISE: f64 = 0.02;
+/// ... and for at most this many edges.
+const EXACT_EDGES: usize = 16;
+/// Pairs with noise below this share are left out of the search for these edges.
+const PAIR_NOISE: f64 = 1e-4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PanelOptions {
@@ -85,10 +94,57 @@ pub struct SplitPanel {
     /// Made by the first evaluation.
     users: OnceLock<(Vec<usize>, Vec<(u32, u32)>)>,
     values: Values,
+    /// Units whose listed entries are exact although the others are projected.
+    exact: Vec<u32>,
+    /// Solves spent on exact rows of the kernel.
+    exact_solves: u64,
+    /// Path searches of the last outcome.
+    searches: Mutex<Option<Arc<Searches>>>,
     /// Inverse number of leverage and of target probes in each half.
     scale: [[f64; 2]; 2],
     pool: Option<Arc<rayon::ThreadPool>>,
     seconds: Seconds,
+}
+
+/// Predictions from path searches for pairs of edges that use each other, kept from one
+/// evaluation to the next: the estimate and its leading-direction form need the same ones.
+#[derive(Debug)]
+struct Searches {
+    outcome: u64,
+    shards: Vec<Mutex<HashMap<(u32, u32), Option<f64>>>>,
+}
+
+impl Searches {
+    const SHARDS: usize = 256;
+
+    fn of(outcome: &[f64]) -> u64 {
+        outcome.iter().fold(outcome.len() as u64, |hash, y| {
+            (hash.rotate_left(5) ^ y.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95)
+        })
+    }
+
+    fn new(outcome: u64) -> Self {
+        Self {
+            outcome,
+            shards: (0..Self::SHARDS).map(|_| Mutex::default()).collect(),
+        }
+    }
+
+    fn get(
+        &self,
+        (e, l): (u32, u32),
+        search: impl FnOnce() -> Result<Option<f64>>,
+    ) -> Result<Option<f64>> {
+        let shard = &self.shards[(e ^ l.rotate_left(16)) as usize % Self::SHARDS];
+        if let Some(found) = shard.lock().ok().and_then(|x| x.get(&(e, l)).copied()) {
+            return Ok(found);
+        }
+        let found = search()?;
+        if let Ok(mut shard) = shard.lock() {
+            shard.insert((e, l), found);
+        }
+        Ok(found)
+    }
 }
 
 /// Wall time of the parts of the pass.
@@ -108,17 +164,21 @@ pub struct PanelReport {
     /// variances; the correlations are those of the units' influences.
     pub covariance: [f64; TARGETS * TARGETS],
     pub terms: [TargetVariance; TARGETS],
+    /// sum_{u,v} C_uv^2 a_u a_v over all pairs of units, the diagonal included, with a the first
+    /// leave-out products: the separable part of the pair terms before its corrections.
+    pub separable: [f64; TARGETS],
     /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the fallback.
     pub replaced: [u8; TARGETS],
     /// Largest share of one unit in the squared influences.
     pub concentration: [f64; TARGETS],
-    /// Numerical standard error of the estimate from the separable pair sum and the sampled
-    /// pairs. The noise of the projected kernel entries is not part of it.
+    /// Numerical standard error of the estimate: from the separable pair sum, the sampled pairs
+    /// and the projected kernel entries of these pairs.
     pub numerical_error: [f64; TARGETS],
     pub frame: FrameSize,
     pub listed_pairs: u64,
-    /// Mover units, two-match workers, edges with one prediction, stayers.
-    pub counts: [u64; 4],
+    /// Mover units, two-match workers, edges with one prediction, stayers, and the solves for
+    /// exact rows of the kernel.
+    pub counts: [u64; 5],
     pub seconds: Seconds,
 }
 
@@ -221,11 +281,35 @@ pub struct TargetVariance {
     pub pair: f64,
     /// Standard error of `pair` from the sampling of exceptional pairs.
     pub sampling_error: f64,
+    /// Standard error of `pair` from the projected kernel entries of these pairs and of the two
+    /// matches of one worker, as if the entries of different pairs were independent.
+    pub entry_error: f64,
     /// The bound 4 sum (load times one leave-out residual)^2 on every unit.
     pub fallback: f64,
     /// With a leading direction: what the two-match workers with two contrast predictions add
     /// to the variance of the score and to its covariance with the remainder.
     pub score: [f64; 2],
+}
+
+fn mean(a: [f64; 2]) -> f64 {
+    0.5 * (a[0] + a[1])
+}
+
+/// Versions of a product of two projected entries: either assignment of the two halves to the
+/// factors, and the mean of both.
+const VERSIONS: usize = 3;
+
+/// The version that makes the choices for each version: which bound of a two-match worker is the
+/// larger one, which product a coefficient takes, which of two coefficients is the smaller one.
+///
+/// The larger of two noisy numbers is too large on average. One assignment at the choice of the
+/// other has no such excess, but falls short of the true maximum where it picks the wrong one.
+/// The mean over the three versions is used: its average over the projections is close to the
+/// estimate with exact entries and not below it (`projection_noise_leaves_little_bias`).
+const CHOOSES: [usize; VERSIONS] = [1, 0, 2];
+
+fn versions(a: [f64; 2], b: [f64; 2]) -> [f64; VERSIONS] {
+    [a[0] * b[1], a[1] * b[0], cross(a, b)]
 }
 
 /// Mean over the two assignments of halves to the factors.
@@ -258,6 +342,65 @@ impl Products {
             &self.single[0]
         }
     }
+}
+
+/// Size of the leave-out products of every edge and the mass of the edge. The size adds, over
+/// the units of the edge, the outcome times the residual and the squared residual.
+fn sizes(units: PanelUnits<'_>, network: &Network, sup: Supports<'_>) -> (Vec<f64>, Vec<f64>) {
+    let edges = network.edges();
+    let of = |e: usize| {
+        let x = &network.edge_units[e];
+        &x[..if x[1] == NONE { 1 } else { 2 }]
+    };
+    let mass = (0..edges)
+        .map(|e| {
+            1.0 / of(e)
+                .iter()
+                .map(|&u| 1.0 / units.mass[u as usize])
+                .sum::<f64>()
+        })
+        .collect();
+    if units.outcome.is_empty() {
+        return (vec![1.0; edges], mass);
+    }
+    let total: f64 = units.mass[..units.movers].iter().sum();
+    let center = units.outcome[..units.movers]
+        .iter()
+        .zip(units.mass)
+        .map(|(y, m)| y * m.sqrt())
+        .sum::<f64>()
+        / total;
+    let mean = |u: u32| units.outcome[u as usize] / units.mass[u as usize].sqrt() - center;
+    let value: Vec<f64> = (0..edges)
+        .map(|e| match *of(e) {
+            [a, b] => mean(a) - mean(b),
+            _ => mean(of(e)[0]),
+        })
+        .collect();
+    let product = (0..edges)
+        .into_par_iter()
+        .map(|e| {
+            let residual = [0, 1].map(|s| {
+                let list = sup.get(s, e);
+                let prediction: f64 = list
+                    .iter()
+                    .zip(sup.paths.weights_of(s, e))
+                    .map(|(&l, &w)| w * value[l as usize])
+                    .sum();
+                (value[e] - if list.is_empty() { 0.0 } else { prediction }).abs()
+            });
+            let residual = if sup.one(e) {
+                residual[0]
+            } else {
+                0.5 * (residual[0] + residual[1])
+            };
+            of(e)
+                .iter()
+                .map(|&u| units.mass[u as usize] * residual * (mean(u).abs() + residual))
+                .sum()
+        })
+        .collect();
+    (product, mass)
 }
 
 impl SplitPanel {
@@ -302,7 +445,17 @@ impl SplitPanel {
             contrasts,
             alternatives: options.alternatives,
         };
-        let (frame, frame_size) = exceptional_pairs(sup(&paths), options.pairs, options.seed)?;
+        let (product, edge_mass) = sizes(units, &network, sup(&paths));
+        let (frame, frame_size) = exceptional_pairs(
+            sup(&paths),
+            Sizes {
+                product: &product,
+                mass: &edge_mass,
+            },
+            options.pairs,
+            options.seed,
+        )?;
+        drop((product, edge_mass));
         let own = |e: usize| {
             let [a, b] = network.edge_units[e];
             (a, b, if b == NONE { 1_usize } else { 2 })
@@ -399,6 +552,9 @@ impl SplitPanel {
             frame_slot,
             users: OnceLock::new(),
             values,
+            exact: Vec::new(),
+            exact_solves: 0,
+            searches: Mutex::default(),
             scale: [[0.0; 2]; 2],
             pool: None,
             seconds: Seconds::default(),
@@ -461,7 +617,7 @@ impl SplitPanel {
         let mut flagged = vec![false; self.mass.len()];
         let mut total = vec![[0.0_f64; 2]; self.mass.len()];
         for column in control {
-            let x = self.products_of(column);
+            let x = within(&self.pool, || self.products_of(column));
             for (e, units) in self.network.edge_units.iter().enumerate() {
                 let (r1, r2) = (x.residual[0][e], x.residual[1][e]);
                 let scale = if units[1] == NONE {
@@ -577,6 +733,128 @@ impl SplitPanel {
                 .map(|&(u, v)| value(u as usize, v as usize))
                 .collect(),
         );
+    }
+
+    /// Mover units for which exact kernel entries are worth their solves.
+    ///
+    /// The noise of the projected entries is spread unevenly over the pairs: it is large where the
+    /// network ties two units closely together and where their outcomes are extreme. The edges
+    /// whose pairs carry most of it are taken one after the other. Their choice uses the predicted
+    /// noise of a pair, not its correction: to make exact what came out large would favor the
+    /// entries with positive noise and bias the sum.
+    pub fn heavy_units(&self, input: PanelOutcome<'_>) -> Result<Vec<u32>> {
+        if matches!(self.values, Values::Exact(_)) {
+            return Ok(Vec::new());
+        }
+        within(&self.pool, || self.find_heavy(input))
+    }
+
+    fn find_heavy(&self, input: PanelOutcome<'_>) -> Result<Vec<u32>> {
+        let products = self.products(&input);
+        // The first term of the movers' units without its corrections, as the scale of the noise.
+        let [first] = sum_each(0..self.network.edges(), |e| {
+            let product = if self.supports().one(e) {
+                products.alone[e].powi(2)
+            } else {
+                products.residual[0][e] * products.residual[1][e]
+            };
+            let part = |u: u32| -> Each {
+                let u = u as usize;
+                input
+                    .load
+                    .map(|g| 4.0 * self.mass[u] * g[u] * g[u] * product)
+            };
+            let [a, b] = self.network.edge_units[e];
+            [if b == NONE {
+                part(a)
+            } else {
+                let (x, y) = (part(a), part(b));
+                core::array::from_fn(|t| x[t].max(y[t]))
+            }]
+        });
+        // Squared noise by target, relative to the first term.
+        let square = |noise: Each| -> Each {
+            core::array::from_fn(|t| {
+                if first[t] > 0.0 {
+                    (2.0 * noise[t] / first[t]).powi(2)
+                } else {
+                    0.0
+                }
+            })
+        };
+        let keep = |x: Each| x.iter().any(|&x| x > PAIR_NOISE * PAIR_NOISE);
+        let evaluation = self.evaluation(input, &products);
+        let mut noisy: Vec<(u32, u32, Each)> =
+            evaluation.map_search(self.frame.len(), |k, scratch| {
+                let x = square(evaluation.exceptional(k, scratch, true)?[1]);
+                Ok(keep(x).then_some((self.frame[k].i, self.frame[k].l, x)))
+            })?;
+        noisy.extend(evaluation.map_search(self.network.contrasts, |e, _| {
+            let x = square(evaluation.own(e, Some(1.0))[1]);
+            Ok(keep(x).then_some((e as u32, e as u32, x)))
+        })?);
+        let mut chosen: Vec<u32> = Vec::new();
+        while chosen.len() < EXACT_EDGES {
+            let left = noisy.iter().fold([0.0; TARGETS], |sum, x| add(sum, x.2));
+            let open = left.map(|x| x > ENTRY_NOISE * ENTRY_NOISE);
+            let mut total: HashMap<u32, f64> = HashMap::new();
+            for (i, l, x) in &noisy {
+                let x: f64 = (0..TARGETS).filter(|&t| open[t]).map(|t| x[t]).sum();
+                *total.entry(*i).or_default() += x;
+                if l != i {
+                    *total.entry(*l).or_default() += x;
+                }
+            }
+            let most = total
+                .into_iter()
+                .filter(|x| x.1 > 0.0)
+                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+            let Some((e, _)) = most else { break };
+            chosen.push(e);
+            noisy.retain(|x| x.0 != e && x.1 != e);
+        }
+        Ok(chosen
+            .into_iter()
+            .flat_map(|e| self.network.edge_units[e as usize])
+            .filter(|&u| u != NONE)
+            .collect())
+    }
+
+    /// Puts exact values in place of the projected entries of `units`: `value(k, v)` is (P, B
+    /// worker, B firm, B covariance) of unit `units[k]` and unit `v`.
+    pub fn set_exact_units(
+        &mut self,
+        units: &[u32],
+        value: impl Fn(usize, usize) -> [f64; 4] + Sync,
+    ) {
+        let scale = self.scale;
+        let find = |u: u32| units.iter().position(|&x| x == u);
+        let slots = &self.slots;
+        if let Values::Projected(p, b) = &mut self.values {
+            within(&self.pool, || {
+                p.par_iter_mut()
+                    .zip(b.par_iter_mut())
+                    .zip(slots)
+                    .for_each(|((p, b), &(u, v))| {
+                        let found = find(u).map(|k| (k, v)).or_else(|| find(v).map(|k| (k, u)));
+                        let Some((k, other)) = found else { return };
+                        let x = value(k, other as usize);
+                        for h in 0..2 {
+                            p[h] = (x[0] / scale[0][h]) as f32;
+                            for (b, x) in b.iter_mut().zip(&x[1..]) {
+                                b[h] = (x / scale[1][h]) as f32;
+                            }
+                        }
+                    });
+            });
+        }
+        self.exact.extend_from_slice(units);
+        self.exact.sort_unstable();
+    }
+
+    /// Adds to the count of solves for exact rows of the kernel.
+    pub fn count_exact_solves(&mut self, solves: u64) {
+        self.exact_solves += solves;
     }
 
     /// Number of leverage probes behind the entries, none for exact entries.
@@ -736,7 +1014,7 @@ impl SplitPanel {
     /// First leave-out products of all units, the variance products of the separable part of the
     /// pair term: y (y - prediction), and those of the firm variance.
     pub fn leave_out_products(&self, outcome: &[f64]) -> [Vec<f64>; 2] {
-        let products = self.products_of(outcome);
+        let products = within(&self.pool, || self.products_of(outcome));
         let [first, _] = products.single;
         [first, products.firm]
     }
@@ -787,10 +1065,13 @@ impl SplitPanel {
         Ok(PanelReport {
             covariance,
             terms,
+            separable,
             replaced,
             concentration,
             numerical_error: core::array::from_fn(|t| {
-                (2.0 * separable_error[t]).hypot(terms[t].sampling_error)
+                (2.0 * separable_error[t])
+                    .hypot(terms[t].sampling_error)
+                    .hypot(terms[t].entry_error)
             }),
             frame: self.frame_size,
             listed_pairs: self.slots.len() as u64,
@@ -799,6 +1080,7 @@ impl SplitPanel {
                 self.network.contrasts as u64,
                 one as u64,
                 self.stayers.len() as u64,
+                self.exact_solves,
             ],
             seconds,
         })
@@ -892,21 +1174,7 @@ impl SplitPanel {
             ));
         }
         let products = self.products(&input);
-        let ratio = (0..self.movers)
-            .into_par_iter()
-            .map(|u| input.ratio.map(|x| x[u]))
-            .collect();
-        self.users.get_or_init(|| self.users());
-        let out = Evaluation {
-            panel: self,
-            input,
-            products: &products,
-            ratio,
-            scratch: Mutex::default(),
-            level: input.leading.map_or(LEVEL, |_| LEADING_LEVEL),
-            metric: input.metric(&products),
-        }
-        .run(separable)?;
+        let out = self.evaluation(input, &products).run(separable)?;
         if out
             .iter()
             .any(|x| !x.variance.is_finite() || !x.fallback.is_finite())
@@ -917,6 +1185,33 @@ impl SplitPanel {
             ));
         }
         Ok(out)
+    }
+
+    fn evaluation<'a>(&'a self, input: PanelOutcome<'a>, products: &'a Products) -> Evaluation<'a> {
+        self.users.get_or_init(|| self.users());
+        let outcome = Searches::of(input.outcome);
+        let mut kept = self
+            .searches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let searches = match &*kept {
+            Some(x) if x.outcome == outcome => Arc::clone(x),
+            _ => Arc::clone(kept.insert(Arc::new(Searches::new(outcome)))),
+        };
+        drop(kept);
+        Evaluation {
+            panel: self,
+            input,
+            products,
+            ratio: (0..self.movers)
+                .into_par_iter()
+                .map(|u| input.ratio.map(|x| x[u]))
+                .collect(),
+            scratch: Mutex::default(),
+            searches,
+            level: input.leading.map_or(LEVEL, |_| LEADING_LEVEL),
+            metric: input.metric(products),
+        }
     }
 }
 
@@ -998,6 +1293,10 @@ fn add(a: Each, b: Each) -> Each {
     core::array::from_fn(|t| a[t] + b[t])
 }
 
+fn subtract(a: Each, b: Each) -> Each {
+    core::array::from_fn(|t| a[t] - b[t])
+}
+
 fn sum_each<const K: usize>(
     count: core::ops::Range<usize>,
     term: impl Fn(usize) -> [Each; K] + Sync + Send,
@@ -1040,6 +1339,7 @@ struct Evaluation<'a> {
     /// Leave-out ratios of the mover units.
     ratio: Vec<Each>,
     scratch: Mutex<Vec<Scratch>>,
+    searches: Arc<Searches>,
     /// Targets whose kernel has an entry between the matches of a two-match worker.
     level: [bool; TARGETS],
     /// Standard deviation of the leading score over that of the remainder.
@@ -1071,8 +1371,10 @@ impl Evaluation<'_> {
     fn leftover(&self, slot: usize) -> Each {
         let (u, v) = self.panel.slots[slot];
         let (p, b) = self.panel.raw(slot);
-        let Some(probes) = self.panel.leverage_probes() else {
-            return self.kernel(slot).map(|c| c[0] * c[1]);
+        let exact = |u: u32| self.panel.exact.binary_search(&u).is_ok();
+        let probes = match self.panel.leverage_probes() {
+            Some(probes) if !exact(u) && !exact(v) => probes,
+            _ => return self.kernel(slot).map(|c| c[0] * c[1]),
         };
         let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
         // At u = v the normalized leverage estimate has variance 4 P^2 M^2 / probes. Within a
@@ -1135,34 +1437,60 @@ impl Evaluation<'_> {
         }
     }
 
-    /// Sums with a path search at hand.
-    fn sum_search<const K: usize>(
+    /// One result per block of items, with a path search at hand.
+    fn blocks<T: Default + Send>(
         &self,
         count: usize,
-        term: impl Fn(usize, &mut Scratch) -> Result<[Each; K]> + Sync + Send,
-    ) -> Result<[Each; K]> {
+        step: impl Fn(&mut T, usize, &mut Scratch) -> Result<()> + Sync + Send,
+    ) -> Result<Vec<T>> {
         const BLOCK: usize = 1_024;
         let graph = &self.panel.network.graph;
-        let blocks: Result<Vec<[Each; K]>> = (0..count.div_ceil(BLOCK))
+        (0..count.div_ceil(BLOCK))
             .into_par_iter()
             .map(|block| {
                 let spare = self.scratch.lock().ok().and_then(|mut x| x.pop());
                 let mut scratch =
                     spare.unwrap_or_else(|| Scratch::new(graph.n_firms(), graph.n_edges()));
-                let mut sum = [[0.0; TARGETS]; K];
+                let mut out = T::default();
                 for k in block * BLOCK..((block + 1) * BLOCK).min(count) {
-                    for (sum, value) in sum.iter_mut().zip(term(k, &mut scratch)?) {
-                        *sum = add(*sum, value);
-                    }
+                    step(&mut out, k, &mut scratch)?;
                 }
                 if let Ok(mut pool) = self.scratch.lock() {
                     pool.push(scratch);
                 }
-                Ok(sum)
+                Ok(out)
             })
-            .collect();
+            .collect()
+    }
+
+    /// The items that `keep` returns, in order.
+    fn map_search<T: Send>(
+        &self,
+        count: usize,
+        keep: impl Fn(usize, &mut Scratch) -> Result<Option<T>> + Sync + Send,
+    ) -> Result<Vec<T>> {
+        let blocks = self.blocks(count, |out: &mut Vec<T>, k, scratch| {
+            out.extend(keep(k, scratch)?);
+            Ok(())
+        })?;
+        Ok(blocks.into_iter().flatten().collect())
+    }
+
+    /// Sums of K terms.
+    fn sum_search<const K: usize>(
+        &self,
+        count: usize,
+        term: impl Fn(usize, &mut Scratch) -> Result<[Each; K]> + Sync + Send,
+    ) -> Result<[Each; K]> {
+        let blocks = self.blocks(count, |sum: &mut Option<[Each; K]>, k, scratch| {
+            let sum = sum.get_or_insert([[0.0; TARGETS]; K]);
+            for (sum, value) in sum.iter_mut().zip(term(k, scratch)?) {
+                *sum = add(*sum, value);
+            }
+            Ok(())
+        })?;
         let mut total = [[0.0; TARGETS]; K];
-        for block in blocks? {
+        for block in blocks.into_iter().flatten() {
             for (total, value) in total.iter_mut().zip(block) {
                 *total = add(*total, value);
             }
@@ -1194,12 +1522,12 @@ impl Evaluation<'_> {
     /// An estimate whose mean is at most sum_{u,v} c_uv s_u s_v over the units u of edge `e` and
     /// v of edge `l`, with s the error variances. The variance of a contrast is the sum of the
     /// variances of two match means, so a two-match worker that gives the two residuals enters
-    /// with the smaller of its two coefficients.
+    /// with the smaller of its two coefficients: the one that is smaller in `choice`.
     fn rerouted_sum(
         &self,
         rerouted: &Rerouted,
         (e, l): (usize, usize),
-        coefficient: &[[Each; 2]; 2],
+        (coefficient, choice): (&[[Each; 2]; 2], &[[Each; 2]; 2]),
     ) -> Each {
         let count = rerouted.iter().flatten().count() as f64;
         let mut sum = [0.0; TARGETS];
@@ -1213,19 +1541,12 @@ impl Evaluation<'_> {
                     * self.panel.mass[v as usize].sqrt()
                     * other;
                 for (t, sum) in sum.iter_mut().enumerate() {
-                    let least = self
-                        .units(p)
-                        .iter()
-                        .enumerate()
-                        .map(|(a, &u)| {
-                            let c = if k == 0 {
-                                coefficient[a][b][t]
-                            } else {
-                                coefficient[b][a][t]
-                            };
-                            c * self.panel.mass[u as usize]
-                        })
-                        .fold(f64::INFINITY, f64::min);
+                    let scaled = |x: &[[Each; 2]; 2], a: usize| {
+                        let c = if k == 0 { x[a][b][t] } else { x[b][a][t] };
+                        c * self.panel.mass[self.units(p)[a] as usize]
+                    };
+                    let second = self.units(p).len() == 2 && scaled(choice, 1) < scaled(choice, 0);
+                    let least = scaled(coefficient, usize::from(second));
                     *sum += least * square * leave_out / count;
                 }
             }
@@ -1260,17 +1581,18 @@ impl Evaluation<'_> {
             (true, _) => 1,
             (_, true) => 0,
         };
-        let weights = scratch.reroute(
-            &self.panel.network.graph,
-            (e as u32, l as u32),
-            sup.get(kept, e),
-            2,
-        )?;
-        Ok(weights.map(|weights| {
-            let prediction: f64 = weights
-                .iter()
-                .map(|&(x, w)| w * self.products.value[x as usize])
-                .sum();
+        let pair = (e as u32, l as u32);
+        let prediction = self.searches.get(pair, || {
+            let graph = &self.panel.network.graph;
+            let weights = scratch.reroute(graph, pair, sup.get(kept, e), 2)?;
+            Ok(weights.map(|weights| {
+                weights
+                    .iter()
+                    .map(|&(x, w)| w * self.products.value[x as usize])
+                    .sum()
+            }))
+        })?;
+        Ok(prediction.map(|prediction| {
             self.products.residual[kept][e] * (self.products.value[e] - prediction)
         }))
     }
@@ -1321,26 +1643,15 @@ impl Evaluation<'_> {
         let [contrast, contrast_fallback, score, score_remainder] =
             self.sum_search(contrasts, |e, scratch| self.two_match(e, scratch))?;
         // With the variance of the sampling of these pairs: (1 - p) / p^2 x^2 at probability p.
-        let [corrections, sampling] = self.sum_search(panel.frame.len(), |k, scratch| {
-            let value = self.exceptional(k, scratch)?;
-            let share = 1.0 - 1.0 / f64::from(panel.frame[k].weight).max(1.0);
-            Ok([value, value.map(|x| share * x * x)])
-        })?;
-        // The two matches of one two-match worker have no product.
-        let [own] = sum_each(0..contrasts, |e| {
-            let [a, b] = panel.network.edge_units[e];
-            let (entry, zero) = (
-                self.kernel(panel.movers + e),
-                self.leftover(panel.movers + e),
-            );
-            [core::array::from_fn(|t| {
-                let square = if self.level[t] {
-                    entry[t][0] * entry[t][1]
-                } else {
-                    zero[t]
-                };
-                -2.0 * square * single[t][a as usize] * single[t][b as usize]
-            })]
+        let [corrections, sampling, entries] =
+            self.sum_search(panel.frame.len(), |k, scratch| {
+                let [value, noise] = self.exceptional(k, scratch, false)?;
+                let share = f64::from(panel.frame[k].missed);
+                Ok([value, value.map(|x| share * x * x), noise.map(|x| x * x)])
+            })?;
+        let [own, own_noise] = sum_each(0..contrasts, |e| {
+            let [value, noise] = self.own(e, None);
+            [value, noise.map(|x| x * x)]
         });
         let stayers = sum_each(0..panel.stayers.len(), |k| {
             let (first, end) = panel.stayers[k];
@@ -1363,10 +1674,116 @@ impl Evaluation<'_> {
                 first_contrast,
                 pair,
                 sampling_error: 2.0 * sampling[t].sqrt(),
+                entry_error: 2.0 * (entries[t] + own_noise[t]).sqrt(),
                 fallback: unit_fallback[t] + contrast_fallback[t] + stayers[2][t],
                 score: [score[t], score_remainder[t]],
             }
         }))
+    }
+
+    /// Takes the pair of matches of a two-match worker out of the separable sum: they have no
+    /// product. With the standard deviation of its noise from the projected entry.
+    fn own(&self, e: usize, tie: Option<f64>) -> [Each; 2] {
+        let panel = self.panel;
+        let [a, b] = panel.network.edge_units[e];
+        let slot = panel.movers + e;
+        let (entry, zero, noise) = (
+            self.kernel(slot),
+            self.leftover(slot),
+            self.noise(slot, tie),
+        );
+        let mut out = [[0.0; TARGETS]; 2];
+        for t in 0..TARGETS {
+            let single = self.products.first(t);
+            let product = -2.0 * single[a as usize] * single[b as usize];
+            if self.level[t] {
+                out[0][t] = entry[t][0] * entry[t][1] * product;
+                out[1][t] = noise[t] * product.abs();
+            } else {
+                out[0][t] = zero[t] * product;
+            }
+        }
+        out
+    }
+
+    /// Standard deviation of the product of the two halves of C_uv, as if the probes were normal:
+    /// with the variance s^2 of either half, 2 C^2 s^2 + s^4 is the variance of the product.
+    ///
+    /// With `tie` the entries of the pair itself are replaced by this share of their bounds from
+    /// the diagonals. The choice of exact entries needs a prediction that does not depend on the
+    /// noise it is to remove.
+    fn noise(&self, slot: usize, tie: Option<f64>) -> Each {
+        let panel = self.panel;
+        let (u, v) = panel.slots[slot];
+        let exact = |u: u32| panel.exact.binary_search(&u).is_ok();
+        if matches!(panel.values, Values::Exact(_)) || exact(u) || exact(v) {
+            return [0.0; TARGETS];
+        }
+        let [(pu, bu), (pv, bv), (p, b)] = [u as usize, v as usize, slot].map(|x| {
+            let (p, b) = panel.raw(x);
+            (mean(p), b.map(mean))
+        });
+        let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
+        let [leverage, target] = panel.scale.map(mean);
+        let c = self.kernel(slot);
+        core::array::from_fn(|t| {
+            let ratio = 0.5 * (ru[t] + rv[t]);
+            // Variance of the product of the two sides of one target probe, and of one leverage
+            // probe: the part from the diagonals and that from the entries of the pair.
+            let (own, pair) = if t == 2 {
+                (
+                    0.25 * (bu[0] * bv[1] + bu[1] * bv[0] + 2.0 * bu[2] * bv[2]),
+                    0.5 * (b[2] * b[2] + b[0] * b[1]),
+                )
+            } else {
+                (bu[t] * bv[t], b[t] * b[t])
+            };
+            let (own, product) = (own.max(0.0), (pu * pv).max(0.0));
+            let (variance, square) = match tie {
+                Some(tie) => (
+                    (1.0 + tie * tie) * (target * own + leverage * ratio * ratio * product),
+                    (tie * (own.sqrt() + ratio.abs() * product.sqrt())).powi(2),
+                ),
+                None => (
+                    target * (own + pair).max(0.0) + leverage * ratio * ratio * (product + p * p),
+                    (c[t][0] * c[t][1]).abs(),
+                ),
+            };
+            (variance * (2.0 * square + variance)).sqrt()
+        })
+    }
+
+    /// How closely the first predictions tie two edges together, between zero and one: the weight
+    /// of one edge in the prediction of the other, or the products of their weights on the same
+    /// edges, in units of the scaled outcomes.
+    fn tie(&self, e: usize, l: usize) -> f64 {
+        let panel = self.panel;
+        let sup = panel.supports();
+        let mass = |e: usize| -> f64 {
+            let units = self.units(e).iter();
+            1.0 / units.map(|&u| 1.0 / panel.mass[u as usize]).sum::<f64>()
+        };
+        let direct = |e: usize, l: usize| {
+            sup.position(0, e, l).map_or(0.0, |k| {
+                panel.paths.weights[0][k].abs() * (mass(e) / mass(l)).sqrt()
+            })
+        };
+        let (a, b) = (sup.get(0, e), sup.get(0, l));
+        let (p, q) = (panel.paths.weights_of(0, e), panel.paths.weights_of(0, l));
+        let (mut x, mut y, mut shared) = (0, 0, 0.0);
+        while x < a.len() && y < b.len() {
+            match a[x].cmp(&b[y]) {
+                core::cmp::Ordering::Less => x += 1,
+                core::cmp::Ordering::Greater => y += 1,
+                core::cmp::Ordering::Equal => {
+                    shared += (p[x] * q[y]).abs() / mass(a[x] as usize);
+                    x += 1;
+                    y += 1;
+                }
+            }
+        }
+        let shared = shared * (mass(e) * mass(l)).sqrt();
+        direct(e, l).max(direct(l, e)).max(shared).min(1.0)
     }
 
     /// 4 (sum_i C_ei P_ei,1 a_i) (sum_l C_el P_el,2 a_l) for the first unit of edge `e`, with a the
@@ -1481,7 +1898,9 @@ impl Evaluation<'_> {
             list
         });
         let root = (mass[0] * mass[1]).sqrt();
-        let mut branch = [[0.0; TARGETS]; 2];
+        // Every branch with either assignment of the two halves to the factors of a product, and
+        // with their mean; see `CHOOSES`.
+        let mut branch = [[[0.0; TARGETS]; 2]; VERSIONS];
         let mut adjusted_load = [[0.0; TARGETS]; 2];
         // Entries u_l of the corrections, by branch, target and half.
         let entry = |c: &[Entries; 2], weight: f64| -> [Entries; 2] {
@@ -1499,7 +1918,7 @@ impl Evaluation<'_> {
                 })
             })
         };
-        for (x, branch) in branch.iter_mut().enumerate() {
+        for x in 0..2 {
             let sign = if x == 0 { 0.25 } else { -0.25 };
             for t in 0..TARGETS {
                 let adjusted = [0, 1].map(|h| {
@@ -1511,7 +1930,9 @@ impl Evaluation<'_> {
                     mass[x].sqrt() * load[x][t] + shift
                 });
                 adjusted_load[x][t] = 0.5 * (adjusted[0] + adjusted[1]);
-                branch[t] = 4.0 * adjusted[0] * adjusted[1] * r1 * r2;
+                for branch in &mut branch {
+                    branch[x][t] = 4.0 * adjusted[0] * adjusted[1] * r1 * r2;
+                }
             }
         }
         // 8 sum over the two supports of u_l u_l' var_l var_l'.
@@ -1525,7 +1946,7 @@ impl Evaluation<'_> {
                 let m = second[0].0;
                 let case = sup.case(l, m);
                 // Entries by branch, unit of l and unit of m.
-                let mut coefficient = [[[[0.0; TARGETS]; 2]; 2]; 2];
+                let mut coefficient = [[[[[0.0; TARGETS]; 2]; 2]; 2]; VERSIONS];
                 for a in 0..first.len() {
                     let left = &entries[0][at[0] + a];
                     for b in 0..second.len() {
@@ -1533,7 +1954,11 @@ impl Evaluation<'_> {
                         for x in 0..2 {
                             // The pair term holds this part for the firm variance.
                             for t in (0..TARGETS).filter(|&t| t != FIRM) {
-                                coefficient[x][a][b][t] = 8.0 * cross(left[x][t], right[x][t]);
+                                for (h, product) in
+                                    versions(left[x][t], right[x][t]).into_iter().enumerate()
+                                {
+                                    coefficient[h][x][a][b][t] = 8.0 * product;
+                                }
                             }
                         }
                     }
@@ -1542,9 +1967,12 @@ impl Evaluation<'_> {
                 if case >= 4 {
                     let rerouted = self.reroute(scratch, l, m)?;
                     if rerouted.iter().any(Option::is_some) {
-                        for (branch, coefficient) in branch.iter_mut().zip(&coefficient) {
-                            let x = self.rerouted_sum(&rerouted, (l, m), coefficient);
-                            *branch = add(*branch, x.map(|x| -x));
+                        for h in 0..VERSIONS {
+                            for x in 0..2 {
+                                let c = (&coefficient[h][x], &coefficient[CHOOSES[h]][x]);
+                                let sum = self.rerouted_sum(&rerouted, (l, m), c);
+                                branch[h][x] = subtract(branch[h][x], sum);
+                            }
                         }
                         continue;
                     }
@@ -1552,10 +1980,13 @@ impl Evaluation<'_> {
                 for (a, &(_, u, _, _)) in first.iter().enumerate() {
                     for (b, &(_, v, _, _)) in second.iter().enumerate() {
                         let product = self.product(case, (l, u), (m, v));
-                        for x in 0..2 {
-                            for t in 0..TARGETS {
-                                let c = coefficient[x][a][b][t];
-                                branch[x][t] -= c * product[usize::from(c < 0.0)];
+                        for h in 0..VERSIONS {
+                            for x in 0..2 {
+                                for t in 0..TARGETS {
+                                    let negative = coefficient[CHOOSES[h]][x][a][b][t] < 0.0;
+                                    branch[h][x][t] -=
+                                        coefficient[h][x][a][b][t] * product[usize::from(negative)];
+                                }
                             }
                         }
                     }
@@ -1563,8 +1994,14 @@ impl Evaluation<'_> {
             }
             at[0] += first.len();
         }
-        self.level_correction(scratch, (e, own, mass), &within, &side, &mut branch)?;
-        let mut first: Each = core::array::from_fn(|t| branch[0][t].max(branch[1][t]));
+        self.level_correction(scratch, (e, own, mass), (&within, &side), &mut branch)?;
+        let mut first: Each = core::array::from_fn(|t| {
+            let chosen = |h: usize| {
+                let [x, y] = [0, 1].map(|x| branch[CHOOSES[h]][x][t]);
+                branch[h][usize::from(y > x)][t]
+            };
+            (chosen(0) + chosen(1) + chosen(2)) / 3.0
+        });
         let mut score = [NONE_ADDED; 2];
         if let Some(leading) = self.input.leading {
             // The two branches as matrices, with their corrections in the 22 entry, and the
@@ -1577,7 +2014,7 @@ impl Evaluation<'_> {
                     [
                         w * w * r1 * r2,
                         metric * covariance,
-                        metric * metric * branch[x][t],
+                        metric * metric * branch[2][x][t],
                     ]
                 });
                 let upper = least_upper(x, y);
@@ -1595,9 +2032,8 @@ impl Evaluation<'_> {
         &self,
         scratch: &mut Scratch,
         (e, own, mass): (usize, [usize; 2], [f64; 2]),
-        within: &Entries,
-        side: &[Vec<SupportUnit>; 2],
-        branch: &mut [Each; 2],
+        (within, side): (&Entries, &[Vec<SupportUnit>; 2]),
+        branch: &mut [[Each; 2]; VERSIONS],
     ) -> Result<()> {
         let sup = self.panel.supports();
         let total = mass[0] + mass[1];
@@ -1608,19 +2044,21 @@ impl Evaluation<'_> {
             for group in side[s].chunk_by(|a, b| a.0 == b.0) {
                 let l = group[0].0;
                 // Coefficients by branch, own match and unit of l.
-                let mut coefficient = [[[[0.0; TARGETS]; 2]; 2]; 2];
+                let mut coefficient = [[[[[0.0; TARGETS]; 2]; 2]; 2]; VERSIONS];
                 for (b, (_, _, weight, c)) in group.iter().enumerate() {
                     let pi = kappa * weight;
-                    for (x, coefficient) in coefficient.iter_mut().enumerate() {
+                    for x in 0..2 {
                         let o = 1 - x;
                         for t in (0..TARGETS).filter(|&t| self.level[t]) {
                             let d = within[t].map(|c| c / (2.0 * k[o]));
                             let a = [0, 1]
                                 .map(|h| (c[x][t][h] + within[t][h] * pi / (4.0 * k[o])) * pi);
-                            let da = cross(d, a);
                             let quarter = d[0] * d[1] * pi * pi / 4.0;
-                            coefficient[x][b][t] = 4.0 * (3.0 * da - quarter);
-                            coefficient[o][b][t] = 4.0 * (k[o] / k[x]).powi(2) * (-da - quarter);
+                            for (coefficient, da) in coefficient.iter_mut().zip(versions(d, a)) {
+                                coefficient[x][x][b][t] = 4.0 * (3.0 * da - quarter);
+                                coefficient[x][o][b][t] =
+                                    4.0 * (k[o] / k[x]).powi(2) * (-da - quarter);
+                            }
                         }
                     }
                 }
@@ -1632,9 +2070,12 @@ impl Evaluation<'_> {
                 if case >= 4 && independent.iter().any(Option::is_none) {
                     let rerouted = self.reroute(scratch, e, l)?;
                     if rerouted.iter().any(Option::is_some) {
-                        for (branch, coefficient) in branch.iter_mut().zip(&coefficient) {
-                            let x = self.rerouted_sum(&rerouted, (e, l), coefficient);
-                            *branch = add(*branch, x.map(|x| -x));
+                        for h in 0..VERSIONS {
+                            for x in 0..2 {
+                                let c = (&coefficient[h][x], &coefficient[CHOOSES[h]][x]);
+                                let sum = self.rerouted_sum(&rerouted, (e, l), c);
+                                branch[h][x] = subtract(branch[h][x], sum);
+                            }
                         }
                         continue;
                     }
@@ -1644,11 +2085,14 @@ impl Evaluation<'_> {
                         Some(product) => [self.products.single[1 - s][own[x]] * product; 2],
                         None => self.product(case, (e, own[x] as u32), (l, v)),
                     });
-                    for (branch, coefficient) in branch.iter_mut().zip(&coefficient) {
-                        for unit in 0..2 {
-                            for t in 0..TARGETS {
-                                let c = coefficient[unit][b][t];
-                                branch[t] -= c * products[unit][usize::from(c < 0.0)];
+                    for h in 0..VERSIONS {
+                        for x in 0..2 {
+                            for unit in 0..2 {
+                                for t in 0..TARGETS {
+                                    let negative = coefficient[CHOOSES[h]][x][unit][b][t] < 0.0;
+                                    branch[h][x][t] -= coefficient[h][x][unit][b][t]
+                                        * products[unit][usize::from(negative)];
+                                }
                             }
                         }
                     }
@@ -1677,19 +2121,54 @@ impl Evaluation<'_> {
         }
     }
 
-    /// Correction of the separable sum for one exceptional pair of edges, both orders.
-    fn exceptional(&self, index: usize, scratch: &mut Scratch) -> Result<Each> {
+    /// Correction of the separable sum for one exceptional pair of edges, both orders, and the
+    /// standard deviation of its noise from the projected entries, as they came out or, if
+    /// `predicted`, without use of the entries of the pair.
+    fn exceptional(
+        &self,
+        index: usize,
+        scratch: &mut Scratch,
+        predicted: bool,
+    ) -> Result<[Each; 2]> {
+        let pair = self.panel.frame[index];
+        let (e, l) = (pair.i as usize, pair.l as usize);
+        let tie = predicted.then(|| self.tie(e, l));
+        let mut noise = [0.0; TARGETS];
+        for k in 0..self.units(e).len() * self.units(l).len() {
+            let slot = self.panel.frame_slot[index] as usize + k;
+            noise = add(noise, self.noise(slot, tie));
+        }
+        let (value, size) = self.correction(index, scratch)?;
+        // The correction is in proportion to its coefficients, whose size it returns.
+        let error = core::array::from_fn(|t| {
+            if size[t] > 0.0 {
+                (value[t] * noise[t] / size[t]).abs()
+            } else {
+                0.0
+            }
+        });
+        Ok([value, error])
+    }
+
+    fn correction(&self, index: usize, scratch: &mut Scratch) -> Result<(Each, Each)> {
         let panel = self.panel;
         let sup = panel.supports();
         let pair = panel.frame[index];
         let (e, l) = (pair.i as usize, pair.l as usize);
         let (us, vs) = (self.units(e), self.units(l));
         // C_uv^2 and 2 sum_m C_mu P_mu,s C_mv P_mv,s' over units m with u and v in opposite sets.
+        // `sign` is the same with the mean of the two halves in every factor. It decides which
+        // product a coefficient takes and which of two coefficients is the smaller one; the
+        // products of the halves enter the sum. These are unbiased but fall below zero where
+        // C_uv^2 is small: half of these pairs would take the bound for negative coefficients,
+        // and all of them the smaller of two values, on account of noise.
         let mut coefficient = [[[0.0_f64; TARGETS]; 2]; 2];
-        for (a, row) in coefficient.iter_mut().enumerate().take(us.len()) {
-            for (b, c) in row.iter_mut().enumerate().take(vs.len()) {
+        let mut sign = coefficient;
+        for a in 0..us.len() {
+            for b in 0..vs.len() {
                 let x = self.kernel(panel.frame_slot[index] as usize + a * vs.len() + b);
-                *c = x.map(|x| x[0] * x[1]);
+                coefficient[a][b] = x.map(|x| x[0] * x[1]);
+                sign[a][b] = x.map(|x| mean(x) * mean(x));
             }
         }
         let (start, users) = panel.users.get_or_init(|| panel.users());
@@ -1725,6 +2204,7 @@ impl Evaluation<'_> {
                                 let right = term(q, b, v);
                                 for t in targets.clone() {
                                     coefficient[a][b][t] += 2.0 * f * cross(left[t], right[t]);
+                                    sign[a][b][t] += 2.0 * f * mean(left[t]) * mean(right[t]);
                                 }
                             }
                         }
@@ -1734,9 +2214,13 @@ impl Evaluation<'_> {
                 }
             }
         }
+        let size = coefficient
+            .iter()
+            .flatten()
+            .fold([0.0; TARGETS], |sum, c| add(sum, c.map(f64::abs)));
         let single = &self.products.single[0];
         let weight = f64::from(pair.weight);
-        let firm = weight * self.exceptional_firm(scratch, (e, l), &coefficient)?;
+        let firm = weight * self.exceptional_firm(scratch, (e, l), (&coefficient, &sign))?;
         for c in coefficient.iter_mut().flatten() {
             c[FIRM] = 0.0;
         }
@@ -1762,26 +2246,23 @@ impl Evaluation<'_> {
             let mass = [0, 1].map(|a| panel.mass[own[a] as usize]);
             let own = [0, 1].map(|a| single[own[a] as usize]);
             for (b, &v) in outside.iter().enumerate() {
-                let c = [0, 1].map(|a| {
-                    if swapped {
-                        coefficient[b][a]
-                    } else {
-                        coefficient[a][b]
-                    }
-                });
+                let of = |x: &[[Each; 2]; 2], a: usize| if swapped { x[b][a] } else { x[a][b] };
+                let c = [0, 1].map(|a| of(&coefficient, a));
+                let choice = [0, 1].map(|a| of(&sign, a));
                 for (t, sum) in sum.iter_mut().enumerate() {
-                    let least = (c[0][t] * mass[0]).min(c[1][t] * mass[1]);
+                    let k = usize::from(choice[1][t] * mass[1] < choice[0][t] * mass[0]);
+                    let least = c[k][t] * mass[k];
                     *sum +=
                         single[v as usize] * (least * tau - c[0][t] * own[0] - c[1][t] * own[1]);
                 }
             }
-            return Ok(with_firm(sum.map(|x| 2.0 * weight * x)));
+            return Ok((with_firm(sum.map(|x| 2.0 * weight * x)), size));
         }
         let (forward, backward) = (sup.case(e, l), sup.case(l, e));
         if forward >= 4 && backward >= 4 {
             let rerouted = self.reroute(scratch, e, l)?;
             if rerouted.iter().any(Option::is_some) {
-                let mut sum = self.rerouted_sum(&rerouted, (e, l), &coefficient);
+                let mut sum = self.rerouted_sum(&rerouted, (e, l), (&coefficient, &sign));
                 for (a, &u) in us.iter().enumerate() {
                     for (b, &v) in vs.iter().enumerate() {
                         let default = single[u as usize] * single[v as usize];
@@ -1790,7 +2271,7 @@ impl Evaluation<'_> {
                         }
                     }
                 }
-                return Ok(with_firm(sum.map(|x| 2.0 * weight * x)));
+                return Ok((with_firm(sum.map(|x| 2.0 * weight * x)), size));
             }
         }
         for (a, &u) in us.iter().enumerate() {
@@ -1798,13 +2279,13 @@ impl Evaluation<'_> {
                 let one = self.product(forward, (e, u), (l, v));
                 let two = self.product(backward, (l, v), (e, u));
                 let default = 2.0 * single[u as usize] * single[v as usize];
-                for (sum, &c) in sum.iter_mut().zip(&coefficient[a][b]) {
-                    let sign = usize::from(c < 0.0);
+                for ((sum, &c), &sign) in sum.iter_mut().zip(&coefficient[a][b]).zip(&sign[a][b]) {
+                    let sign = usize::from(sign < 0.0);
                     *sum += c * (one[sign] + two[sign] - default);
                 }
             }
         }
-        Ok(with_firm(sum.map(|x| weight * x)))
+        Ok((with_firm(sum.map(|x| weight * x)), size))
     }
 
     /// The same correction for the firm variance, with the two edges as the two units: KSS's pair
@@ -1813,19 +2294,21 @@ impl Evaluation<'_> {
         &self,
         scratch: &mut Scratch,
         (e, l): (usize, usize),
-        coefficient: &[[Each; 2]; 2],
+        (coefficient, sign): (&[[Each; 2]; 2], &[[Each; 2]; 2]),
     ) -> Result<f64> {
         let (us, vs) = (self.units(e), self.units(l));
         // All entries of a pair of edges are the same multiple of the inverse masses.
-        let mut c = 0.0;
-        for (a, &u) in us.iter().enumerate() {
-            for (b, &v) in vs.iter().enumerate() {
-                c += coefficient[a][b][FIRM]
-                    * self.panel.mass[u as usize]
-                    * self.panel.mass[v as usize];
+        let average = |x: &[[Each; 2]; 2]| {
+            let mut sum = 0.0;
+            for (a, &u) in us.iter().enumerate() {
+                for (b, &v) in vs.iter().enumerate() {
+                    let mass = self.panel.mass[u as usize] * self.panel.mass[v as usize];
+                    sum += x[a][b][FIRM] * mass;
+                }
             }
-        }
-        c /= (us.len() * vs.len()) as f64;
+            sum / (us.len() * vs.len()) as f64
+        };
+        let (c, negative) = (average(coefficient), average(sign) < 0.0);
         let x = self.products;
         let default = x.value[e] * x.residual[0][e] * x.value[l] * x.residual[0][l];
         let sup = self.panel.supports().as_units();
@@ -1843,7 +2326,7 @@ impl Evaluation<'_> {
                 return Ok(2.0 * c * (product / count as f64 - default));
             }
         }
-        let sign = usize::from(c < 0.0);
+        let sign = usize::from(negative);
         Ok(c * (self.edge_product(e, l)[sign] + self.edge_product(l, e)[sign] - 2.0 * default))
     }
 
@@ -2241,6 +2724,7 @@ mod tests {
     fn rerouted_products_are_unbiased_for_pairs_that_use_each_other() {
         let (worker, firm, mass) = panel();
         let units = PanelUnits {
+            outcome: &[],
             worker: &worker,
             firm: &firm,
             mass: &mass,
@@ -2290,6 +2774,7 @@ mod tests {
                 products: &products,
                 ratio: Vec::new(),
                 scratch: Mutex::default(),
+                searches: Arc::new(Searches::new(0)),
                 level: LEVEL,
                 metric: [1.0; TARGETS],
             };
@@ -2304,7 +2789,8 @@ mod tests {
                 }
                 let rerouted = evaluation.reroute(&mut scratch, e, l).unwrap();
                 assert!(rerouted.iter().any(Option::is_some));
-                let value = evaluation.rerouted_sum(&rerouted, (e, l), &coefficient)[0];
+                let value =
+                    evaluation.rerouted_sum(&rerouted, (e, l), (&coefficient, &coefficient))[0];
                 sum.0 += value;
                 sum.1 += value * value;
             }

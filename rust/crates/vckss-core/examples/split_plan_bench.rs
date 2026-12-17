@@ -42,6 +42,7 @@ fn main() {
     let (firm, firms) = dense(&rows.iter().map(|x| x.1).collect::<Vec<_>>());
     let mass = vec![1.0; rows.len()];
     let units = PanelUnits {
+        outcome: &[],
         worker: &worker,
         firm: &firm,
         mass: &mass,

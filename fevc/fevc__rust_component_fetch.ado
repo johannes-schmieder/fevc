@@ -42,16 +42,20 @@ program define fevc__rust_component_fetch, rclass
     local split_present = 0
     local split_draws = .
     local split_offset = .
+    // Solves for exact rows of the kernel: four for each of a few units, and
+    // those for the centering.
+    local split_exact = 0
     capture matrix __fevc_split_panel = r(split_panel)
     if !_rc {
         capture matrix __fevc_split_design = r(split_panel_design)
         if !_rc {
             capture local split_present = (rowsof(__fevc_split_panel)==4 & ///
                 colsof(__fevc_split_panel)==8 & rowsof(__fevc_split_design)==1 & ///
-                colsof(__fevc_split_design)==14)
+                colsof(__fevc_split_design)==15)
             if _rc local split_present = 0
             local split_draws = r(split_draws)
             local split_offset = r(split_offset_solves)
+            if `split_present' local split_exact = __fevc_split_design[1,15]
         }
     }
     tempname repeat_shape
@@ -185,7 +189,8 @@ program define fevc__rust_component_fetch, rclass
             `receipt'[1,33]==0 & `simulations'>=8 & mod(`simulations',8)==0 & ///
             `split_draws'==`simulations'/4 & `split_offset'>=0 &           ///
             mod(`split_offset',2)==0 &                                     ///
-            `receipt'[1,22]==1.5*`simulations'+3+`split_offset'+`leading_solves' & ///
+            `receipt'[1,22]==1.5*`simulations'+3+`split_offset'+           ///
+                `leading_solves'+`split_exact' &                           ///
             "`reference'"=="q0" & "`deletion'"=="match" &                  ///
             (`leading_solves'>0)==("$VCKSS_SE_LEADING"!="")
         else local ok = `ok' & `receipt'[1,26]==0 & `receipt'[1,27]==0 & ///
@@ -279,7 +284,7 @@ program define fevc__rust_component_fetch, rclass
             }
             if __fevc_split_panel[`row',8]<0 local ok = 0
         }
-        forvalues column = 1/14 {
+        forvalues column = 1/15 {
             if missing(__fevc_split_design[1,`column']) | ///
                 __fevc_split_design[1,`column']<0 local ok = 0
         }
@@ -452,7 +457,8 @@ program define fevc__rust_component_fetch, rclass
     // probes; the leave-out residual source reports its own count, which
     // includes the offset pass under joint nuisance with controls.
     // The plan counts the search for the leading directions at its cap;
-    // the receipt holds the solves the search used.
+    // the receipt holds the solves the search used. The plan leaves out the
+    // solves for exact kernel entries, whose number depends on the results.
     local leading_plan_gap = 0
     if `leading_solves'>0 {
         local leading_plan_gap = 4*$VCKSS_SE_LEADING_CAP
@@ -461,5 +467,5 @@ program define fevc__rust_component_fetch, rclass
         }
     }
     return scalar plan_rhs = cond(inlist(`variance_fit',3,4,5),        ///
-        `receipt'[1,22]+`leading_plan_gap',`simulations'+3+`expectedgramprobes')
+        `receipt'[1,22]+`leading_plan_gap'-`split_exact',`simulations'+3+`expectedgramprobes')
 end

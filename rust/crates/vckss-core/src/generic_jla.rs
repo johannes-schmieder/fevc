@@ -2399,6 +2399,7 @@ fn run_generic_jla_with_execution_interrupt(
                         .as_ref()
                         .map(|plan| (plan, plan.rows.len()))
                 }),
+            offset_y.as_deref().unwrap_or(&working_y),
             (split_threads, options.probes),
             interrupt,
         )?),

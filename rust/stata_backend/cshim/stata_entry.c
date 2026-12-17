@@ -928,7 +928,8 @@ static int vckss_probe(void)
         (status = vckss_save_u64("__vckss_rust_comp_repeat_api",
             (capabilities.core_ready_flags & VCKSS_CORE_REPEAT_SE_V1_READY) != 0 ? 1u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_comp_split_api",
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 1u : 0u)) != 0 ||
+            /* 2: the report counts the units with exact kernel entries. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 2u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -4326,15 +4327,17 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 noise.offset_pass_solves % 2u != 0u ||
                 receipt.solver_columns !=
                     (uint64_t)base->probes + 2u * (uint64_t)noise.draws + 3u +
-                        noise.offset_pass_solves + leading_solves ||
+                        split.counts[4] + noise.offset_pass_solves + leading_solves ||
                 /* Two solves more per draw than fit 4: the firm variance
-                 * has pseudo-noise of its own. */
+                 * has pseudo-noise of its own. The solves for exact rows
+                 * of the kernel are counted in the report. */
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
                 split.struct_size != sizeof(split) || split.schema_version != 1u ||
                 split.generation != generation ||
-                split.counts[0] == 0u || split.counts[0] > units.independent_units) {
+                split.counts[0] == 0u || split.counts[0] > units.independent_units ||
+                split.counts[4] > 4u * units.independent_units + 7u) {
                 free(storage); return vckss_usage("split-sample diagnostics did not reconcile");
             }
             for (i = 0; i < 4u; ++i) scale = fmax(scale, fabs(split.covariance[5u * i]));
@@ -4464,17 +4467,18 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
             /* Per target: variance, first_split, first_single, first_contrast,
              * pair, fallback, replaced, numerical_error. Design: frame direct,
              * shared, sampled direct, sampled shared, listed pairs, the four
-             * counts, then the five timings. */
+             * first counts, the five timings, then the solves for exact
+             * rows of the kernel. */
             char name[32];
             unsigned int index;
             unsigned int target_index;
-            const double design[14] = {
+            const double design[15] = {
                 (double)split.frame_direct, (double)split.frame_shared,
                 (double)split.frame_sampled_direct, (double)split.frame_sampled_shared,
                 (double)split.listed_pairs, (double)split.counts[0],
                 (double)split.counts[1], (double)split.counts[2], (double)split.counts[3],
                 split.seconds[0], split.seconds[1], split.seconds[2], split.seconds[3],
-                split.seconds[4]
+                split.seconds[4], (double)split.counts[4]
             };
             if ((status = vckss_save_leading(&leading)) != 0) return status;
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
@@ -4491,7 +4495,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
                 }
             }
-            for (index = 0; index < 14u; ++index) {
+            for (index = 0; index < 15u; ++index) {
                 snprintf(name, sizeof(name), "__vckss_sp_d_%u", index + 1u);
                 if ((status = vckss_save_double(name, design[index])) != 0) return status;
             }

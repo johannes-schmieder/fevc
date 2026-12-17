@@ -4,24 +4,26 @@ Owner's goal (December 16): the split-sample SEs become the default of `fevc`, a
 the model-based SEs, for any two-way panel and all four components. The default changes only on the
 owner's decision after the paper's benchmarks.
 
-Status:
+Status (December 17, evening):
 - **Native estimator and command.** `inference(split)` (development) reports all four components on
   any panel length, with controls, with the normal or the q = 1 interval by the default's rule. The
   record with files, checks, timings and coverage is the first section of
   [docs/SPLIT_INFERENCE.md](docs/SPLIT_INFERENCE.md); the method is Section 8 of the note.
-- **Speed.** Against the default (model-based SEs with the leading-direction search) the same command
-  with `inference(split)` takes 3 to 15 per cent longer on Veneto-like panels and 0 to 22 per cent longer on
-  the paper's movers-only graphs (one Mac, 16 threads).
-- **Coverage** 0.987 to 1.000 on a six-year panel of 99,000 records; SE over true SD 1.27 firm
-  variance, 1.53 worker variance, 1.68 covariance, 1.42 sum.
-- **Review.** Fourth round (Astra): the new products and the stayer rule confirmed; a tighter branch
-  rule rejected and dropped; order of bound and corrections in the q = 1 covariance corrected.
-- **Memory.** 1.4 times the default on the Veneto-like panel, 1.6 times on a movers-only graph (limit
-  set beforehand: 1.5).
-- **Running.** The paper's benchmarks on SCC (protocol frozen before the first result): time and
-  memory on the 1.6 and 6.4 million row designs, the two-year sample and the 1996-2001 panel;
-  coverage on the two older-worker networks and on the 1996-2001 network; the Table IV samples.
-- **Next.** The report with a recommendation on the default. Windows and release plugins wait for that
+- **Campaigns 1 to 3 on SCC** (version bbf98436 and its predecessors). Coverage passed on the two
+  older-worker networks and the 1996-2001 design; time within 1.2 times the default except the two-year
+  sample (1.22); memory above 1.5 times on three of ten synthetic designs.
+- **Numerical noise found and removed.** On real wages the standard errors of that version changed with the
+  seed (the covariance's by 14 per cent on the two-year sample and by more than its size on the 1996-2001
+  panel), which simulated normal errors had hidden. Cause and the five rules against it are under
+  "Numerical noise" in the record. Now 0.3 to 2.5 per cent on the two-year sample; time 1.10 to 1.12 times
+  the default on two real and two synthetic inputs.
+- **Review.** Four independent reviewers with a verifier each, and a dense test written by a fifth, found a
+  downward bias in a first form of the new first-term rule, a selection that used its own noise, solves wider
+  than the memory forecast, a one-sided centering in the exact rows, and false advice in the display. All
+  are fixed and tested.
+- **Next.** Campaign 4 (protocol written before its first run): coverage on new draws, including a design
+  with the 1996-2001 panel's own residuals as errors; numerical noise through the command; time and memory;
+  Table IV. Then the report with a recommendation on the default. Windows and release plugins wait for that
   decision.
 
 # Branch plan: split-sample SEs for the full decomposition on general panels — December 12, 2026

@@ -26,7 +26,7 @@ global FEVC_DEFAULT_INFERENCE ""
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==1 local native 1
+    if r(component_split_api)==2 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -107,7 +107,7 @@ program define _split_check
     matrix `panel' = e(split_panel)
     matrix `design' = e(split_panel_design)
     assert rowsof(`panel')==4 & colsof(`panel')==8
-    assert rowsof(`design')==1 & colsof(`design')==14
+    assert rowsof(`design')==1 & colsof(`design')==15
     forvalues t = 1/4 {
         assert `ci'[`t',2]>0 & !missing(`ci'[`t',2])
         assert inlist(`panel'[`t',7],0,1,2)
@@ -127,6 +127,12 @@ program define _split_check
     assert e(inference_offset_pass_solves)>=0
     * Mover units and stayers of the pair frame.
     assert `design'[1,6]>0 & `design'[1,9]>0
+    * Solves for exact rows of the kernel: four for each unit (two units for
+    * each of at most 16 edges, and the eight with the largest part in the
+    * noise of the draws), three for the centering and four more for that
+    * of the remainders of the leading directions.
+    assert inrange(`design'[1,15],4*8+7,4*40+7) & mod(`design'[1,15],4)==3
+    display "solves for exact rows of the kernel: " `design'[1,15]
     assert e(inference_stayer_units)>0
     quietly fevc_rust snapshot
     assert r(state)==0 & r(handle)==0
@@ -158,6 +164,18 @@ if `native' {
         quietly fevc log_wage `controls', `common' inference(split)
         matrix `again' = e(inference_intervals)
         assert mreldif(`again',`first')==0
+        * Few projections: units get exact kernel entries, four solves for
+        * each, which the receipts of the command must account for. The
+        * offset pass of a model with controls keeps its two per projection.
+        quietly fevc log_wage `controls', `common' inference(split) probes(20)
+        assert "`e(inference)'"=="split" & e(inference_computed_targets)==4
+        tempname design
+        matrix `design' = e(split_panel_design)
+        display "probes(20): solves for exact rows of the kernel " `design'[1,15]
+        assert `design'[1,15]>4*8+7 & `design'[1,15]<=4*40+7
+        assert e(inference_offset_pass_solves)==cond("`controls'"=="",0,2*20)
+        fevc__display
+        estat inference
     }
     * An explicit native route and stayers(movers).
     quietly fevc log_wage, `common' inference(none) stayers(movers)

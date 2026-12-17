@@ -23,6 +23,9 @@ pub struct PanelUnits<'a> {
     pub worker: &'a [u32],
     pub firm: &'a [u32],
     pub mass: &'a [f64],
+    /// Outcomes of the units as in the evaluation. They set the probabilities with which pairs of
+    /// units are sampled and nothing else; empty for equal sizes.
+    pub outcome: &'a [f64],
     pub movers: usize,
     pub workers: usize,
     pub firms: usize,

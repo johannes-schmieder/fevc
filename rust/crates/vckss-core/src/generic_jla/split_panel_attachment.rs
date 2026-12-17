@@ -9,6 +9,8 @@
 
 use std::time::Instant;
 
+use rayon::prelude::*;
+
 use super::residual_noise_attachment::{prepare_leading, remainder_target_rhs, LeadingState};
 use super::*;
 use crate::component_inference::{
@@ -26,10 +28,15 @@ use crate::split_panel::{
 /// the error variance take the leave-out bound in the first term.
 const CONTROL_LEVERAGE_LIMIT: f64 = 0.05;
 
+/// Units with extreme outcomes that are taken out of the pseudo-noise and solved for.
+const EXTREME_UNITS: usize = 8;
+
 pub(super) fn plan(
     problem: &CompressedProblem,
     prepared: &ComponentExecution<'_>,
     units: Option<(&MatchPlan, usize)>,
+    // By row, net of the fitted controls; for the sampling of pairs.
+    outcome: &[f64],
     (threads, probes): (usize, u32),
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<SplitPanel> {
@@ -54,11 +61,23 @@ pub(super) fn plan(
         .map(|&cell| problem.cell_firm[cell as usize])
         .collect();
     let mass: Vec<f64> = plan.physical_count.iter().map(|&x| x as f64).collect();
+    let outcome: Vec<f64> = plan.rows[..movers]
+        .iter()
+        .zip(&mass)
+        .map(|(rows, mass)| {
+            let sum: f64 = rows
+                .iter()
+                .map(|&row| problem.frequency[row] as f64 * outcome[row])
+                .sum();
+            sum / mass.sqrt()
+        })
+        .collect();
     let panel = SplitPanel::plan(
         PanelUnits {
             worker: &worker,
             firm: &firm,
             mass: &mass,
+            outcome: &outcome,
             movers,
             workers: problem.workers(),
             firms: problem.firms(),
@@ -279,7 +298,7 @@ pub(super) fn run(
     deleted_adjusted: &[f64],
     addresses: &ComponentInferenceAddresses,
     mass: Option<&[f64]>,
-    (panel, left_out): (SplitPanel, Option<LeftOut>),
+    (mut panel, left_out): (SplitPanel, Option<LeftOut>),
     control: Option<&ControlAdjustment>,
     peak_forecast_bytes: u64,
     counter_plan: ComponentInferenceCounterPlan,
@@ -393,14 +412,98 @@ pub(super) fn run(
     };
 
     // sum_{u,v} C_uv^2 a_u a_v over all pairs: with v = sqrt(a+) z or sqrt(a-) z, the mean over
-    // the normals z of sum_u a_u (Cv)_u^2 is the part of the positive or of the negative a_v.
+    // the random signs z of sum_u a_u (Cv)_u^2 is the part of the positive or of the negative a_v.
+    // Signs rather than normals: the terms C_uv^2 a_u a_v are then exact in every draw and only
+    // the cross products of two different v are noise, which matters where few a_v are large.
     // The firm variance has products a of its own, so every draw holds two vectors v.
     const VECTORS: usize = 2;
     // Target and vector of the four kernel images of a draw.
     const IMAGES: [(usize, usize); 4] = [(0, 0), (1, 0), (2, 0), (FIRM, 1)];
     let vector_of = |target: usize| usize::from(target == FIRM);
     let product = panel.leave_out_products(working_y);
-    let part = product.each_ref().map(|product| {
+    let all_loads = with_sum(&influence);
+    let all_ratios = with_sum(ratios);
+    let controls = match (control, &left_out) {
+        (Some(control), Some(left_out)) => Some((
+            control_loads(control, left_out, slices(&all_loads))?,
+            flagged_units(&panel, control, rows)?,
+        )),
+        (None, None) => None,
+        _ => {
+            return Err(BackendError::invariant(
+                "split_panel",
+                "the split pass lost its control inputs",
+            ))
+        }
+    };
+    let input = PanelOutcome {
+        outcome: working_y,
+        load: slices(controls.as_ref().map_or(&all_loads, |x| &x.0.unit)),
+        ratio: slices(&all_ratios),
+        left_out: deleted_adjusted,
+        maker_inverse,
+        records: problem.physical_total as f64,
+        controls: controls.as_ref().map(|(x, flagged)| ControlOutcome {
+            within: slices(&x.within),
+            flagged,
+            bound: slices(&x.bound),
+        }),
+        leading: None,
+    };
+    // Rows of the kernel by solves: for the entries with most of the noise of the projections, and
+    // for the units with most of the noise of the sum over the draws. The pairs of all these units
+    // are summed from their rows and left out of the draws.
+    let mut chosen = panel.heavy_units(input)?;
+    for unit in extreme_units(&product, ratios, leverage) {
+        if !chosen.contains(&unit) {
+            chosen.push(unit);
+        }
+    }
+    let width_limit = prepared.options.batch_width.clamp(1, draws);
+    let mut solved_part = [[0.0_f64; TARGETS]; 2];
+    let center = if centered && !chosen.is_empty() {
+        Some(Center::new(
+            problem,
+            solver,
+            units,
+            &mut panel,
+            (&all_ratios, leading.as_ref(), mass),
+            width_limit,
+            &mut receipts,
+            interrupt,
+        )?)
+    } else {
+        None
+    };
+    // A unit takes one solve for its row of P and one for each of the three rows of B.
+    for some in chosen.chunks((width_limit * IMAGES.len() / PRIMITIVE_TARGETS).max(2)) {
+        let sum = exact_rows(
+            problem,
+            solver,
+            units,
+            &mut panel,
+            (some, &chosen),
+            (&product, &all_ratios, leading.as_ref()),
+            center.as_ref(),
+            width_limit,
+            &mut receipts,
+            interrupt,
+        )?;
+        for (total, sum) in solved_part.iter_mut().zip(sum) {
+            for (total, sum) in total.iter_mut().zip(sum) {
+                *total += sum;
+            }
+        }
+    }
+    drop(center);
+    let drawn = product.each_ref().map(|product| {
+        let mut product = product.clone();
+        for &unit in &chosen {
+            product[unit as usize] = 0.0;
+        }
+        product
+    });
+    let part = drawn.each_ref().map(|product| {
         [1.0, -1.0].map(|sign: f64| -> Vec<f64> {
             product
                 .iter()
@@ -408,11 +511,9 @@ pub(super) fn run(
                 .collect()
         })
     });
-    let unit = vec![1.0; rows];
     let rng = CounterRng::new(prepared.options.seed);
     let mut separable = vec![[0.0_f64; TARGETS]; draws / 2];
     let mut remainder = [0.0_f64; TARGETS];
-    let width_limit = prepared.options.batch_width.clamp(1, draws);
     for first in (0..draws).step_by(width_limit) {
         crate::progress::advance(crate::progress::INFERENCE, first, draws);
         interrupt.checkpoint("split_panel_batch")?;
@@ -428,17 +529,15 @@ pub(super) fn run(
             "split_panel_noise",
             |column, (outcome, (worker, firm)), interrupt| {
                 let (draw, vector) = (first + column / VECTORS, column % VECTORS);
-                fill_gaussian_pseudo_outcome(
-                    rng,
-                    draw as u64,
-                    &addresses.entity,
-                    &addresses.subdraw,
-                    &unit,
-                    outcome,
-                    interrupt,
-                )?;
-                for (value, root) in outcome.iter_mut().zip(&part[vector][draw % 2]) {
-                    *value *= root;
+                for (row, value) in outcome.iter_mut().enumerate() {
+                    checkpoint_chunk(interrupt, row, "split_panel_noise")?;
+                    let sign = rng.rademacher(
+                        ProbeDomain::ComponentInference,
+                        draw as u64,
+                        addresses.entity[row],
+                        addresses.subdraw[row],
+                    );
+                    *value = f64::from(sign) * part[vector][draw % 2][row];
                 }
                 if centered {
                     center_units(outcome, mass, interrupt)?;
@@ -538,7 +637,7 @@ pub(super) fn run(
                 let mut sum = [StableAccumulator::default(); TARGETS];
                 for row in 0..rows {
                     let [w, f, c, own] = image.each_ref().map(|image| image[row]);
-                    let [a, b] = product.each_ref().map(|product| product[row]);
+                    let [a, b] = drawn.each_ref().map(|product| product[row]);
                     sum[0].add(a * w * w);
                     sum[FIRM].add(b * own * own);
                     sum[2].add(a * c * c);
@@ -573,7 +672,7 @@ pub(super) fn run(
                             center_units(&mut value, mass, interrupt)?;
                         }
                         let mut total = StableAccumulator::default();
-                        for (a, value) in product[which].iter().zip(&value) {
+                        for (a, value) in drawn[which].iter().zip(&value) {
                             total.add(a * value * value);
                         }
                         *sum = total.finish();
@@ -623,41 +722,12 @@ pub(super) fn run(
         let square: f64 = separable.iter().map(|x| (x[t] - mean[t]).powi(2)).sum();
         (square / (pairs - 1.0).max(1.0) / pairs).sqrt()
     });
+    let mean: [f64; TARGETS] = core::array::from_fn(|t| mean[t] + solved_part[0][t]);
+    let remainder: [f64; TARGETS] =
+        core::array::from_fn(|t| remainder[t] / pairs + solved_part[1][t]);
     let solves = started.elapsed().as_secs_f64();
     interrupt.checkpoint("split_panel_evaluate")?;
-    let all_loads = with_sum(&influence);
-    let all_ratios = with_sum(ratios);
-    let controls = match (control, &left_out) {
-        (Some(control), Some(left_out)) => Some((
-            control_loads(control, left_out, slices(&all_loads))?,
-            flagged_units(&panel, control, rows)?,
-        )),
-        (None, None) => None,
-        _ => {
-            return Err(BackendError::invariant(
-                "split_panel",
-                "the split pass lost its control inputs",
-            ))
-        }
-    };
-    let mut report = panel.report(
-        PanelOutcome {
-            outcome: working_y,
-            load: slices(controls.as_ref().map_or(&all_loads, |x| &x.0.unit)),
-            ratio: slices(&all_ratios),
-            left_out: deleted_adjusted,
-            maker_inverse,
-            records: problem.physical_total as f64,
-            controls: controls.as_ref().map(|(x, flagged)| ControlOutcome {
-                within: slices(&x.within),
-                flagged,
-                bound: slices(&x.bound),
-            }),
-            leading: None,
-        },
-        mean,
-        error,
-    )?;
+    let mut report = panel.report(input, mean, error)?;
     report.seconds.solves = solves;
     let split_leading = match leading {
         Some(state) => Some(finish_leading(
@@ -676,7 +746,7 @@ pub(super) fn run(
             &state,
             control.zip(left_out.as_ref()),
             controls.as_ref().map(|x| x.1.as_slice()),
-            (remainder.map(|x| x / pairs), mean),
+            (remainder, mean),
             draws as u32,
         )?),
         None => None,
@@ -736,6 +806,286 @@ pub(super) fn run(
     result.split_panel = Some(report);
     result.split_leading = split_leading;
     Ok(result)
+}
+
+/// The units with most of the noise of the sum over the draws, by a rough measure: the square of
+/// the leave-out product times that of the leave-out ratio times the leverage, which stands for the
+/// squared kernel entries of a unit. With long-tailed outcomes a few units carry much of it.
+fn extreme_units(
+    product: &[Vec<f64>; 2],
+    ratios: &[Vec<f64>; PRIMITIVE_TARGETS],
+    leverage: &[f64],
+) -> Vec<u32> {
+    let score = |u: usize| {
+        let ratio = ratios[0][u].abs() + ratios[1][u].abs();
+        let product = product[0][u].abs().max(product[1][u].abs());
+        (product * ratio).powi(2) * leverage[u].max(0.0)
+    };
+    let mut order: Vec<(f64, u32)> = (0..leverage.len())
+        .into_par_iter()
+        .map(|u| (score(u), u as u32))
+        .filter(|x| x.0 > 0.0)
+        .collect();
+    let first = |a: &(f64, u32), b: &(f64, u32)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+    if order.len() > EXTREME_UNITS {
+        order.select_nth_unstable_by(EXTREME_UNITS - 1, first);
+        order.truncate(EXTREME_UNITS);
+    }
+    order.sort_unstable_by(first);
+    order.into_iter().map(|x| x.1).collect()
+}
+
+/// What the centering of the outcomes adds to a row of the kernel. With s the roots of the masses,
+/// N their squared length and J = I - s s' / N, the estimate is a form in J y, so its kernel is
+/// J C J, and J C J e_h = J (C e_h - (s_h / N) C s). The targets are centered, so B s = 0, and
+/// P s = s, so that C s = -(r s - P (r s)) / 2: one solve for each vector of ratios. A remainder
+/// kernel has its direction besides.
+struct Center {
+    root: Vec<f64>,
+    total: f64,
+    /// C s of the four kernels and of their remainders.
+    image: [[Vec<f32>; TARGETS]; 2],
+}
+
+impl Center {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        problem: &CompressedProblem,
+        solver: &PreparedModelSolver<'_>,
+        units: ComponentInferenceRows<'_>,
+        panel: &mut SplitPanel,
+        (ratios, leading, mass): (&[Vec<f64>; TARGETS], Option<&LeadingState>, Option<&[f64]>),
+        width: usize,
+        receipts: &mut Vec<ComponentInferenceSolveReceipt>,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<Self> {
+        let ComponentInferenceRows::Match { plan, .. } = units else {
+            return Err(BackendError::invariant(
+                "split_panel_exact",
+                "the split pass needs deletion matches",
+            ));
+        };
+        let rows = ratios[0].len();
+        let root: Vec<f64> = (0..rows)
+            .map(|u| mass.map_or(1.0, |mass| mass[u].sqrt()))
+            .collect();
+        let total: f64 = root.iter().map(|x| x * x).sum();
+        // The ratios of the three primitive targets, and of the four remainders.
+        let mut vectors: Vec<&[f64]> = ratios[..PRIMITIVE_TARGETS]
+            .iter()
+            .map(Vec::as_slice)
+            .collect();
+        if let Some(state) = leading {
+            vectors.extend(state.ratio.iter().map(Vec::as_slice));
+        }
+        interrupt.checkpoint("split_panel_exact")?;
+        let rhs = vectors
+            .iter()
+            .map(|ratio| {
+                component_transpose_rhs_by(problem, units, |u| ratio[u] * root[u], interrupt)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let columns = rhs.len();
+        let worker: Vec<f64> = rhs.iter().flat_map(|x| x.0.iter().copied()).collect();
+        let firm: Vec<f64> = rhs.iter().flat_map(|x| x.1.iter().copied()).collect();
+        drop(rhs);
+        let solved =
+            solver.solve_batch_with_interrupt(&worker, &firm, &[], columns, width, interrupt)?;
+        for (column, solution) in solved.solution.iter().enumerate() {
+            receipts.push(component_solve_receipt(
+                ComponentInferenceSolvePhase::Influence,
+                column as u32,
+                solution,
+            ));
+        }
+        panel.count_exact_solves(columns as u64);
+        let fitted = unit_value(problem, plan, |k| &solved.solution[k].coefficients);
+        let of = |k: usize, v: usize| -0.5 * (vectors[k][v] * root[v] - fitted(k, v));
+        let primitive = |t: usize| -> Vec<f32> {
+            panel.install(|| {
+                (0..rows)
+                    .into_par_iter()
+                    .map(|v| {
+                        let x = if t < PRIMITIVE_TARGETS {
+                            of(t, v)
+                        } else {
+                            of(0, v) + of(1, v) + 2.0 * of(2, v)
+                        };
+                        x as f32
+                    })
+                    .collect()
+            })
+        };
+        let remainder = |t: usize| -> Result<Vec<f32>> {
+            let Some(state) = leading else {
+                return Ok(Vec::new());
+            };
+            let direction = &state.direction[t];
+            let score = direction.eigenvalue * component_prediction_inner(&direction.mode, &root)?;
+            Ok(panel.install(|| {
+                (0..rows)
+                    .into_par_iter()
+                    .map(|v| (of(PRIMITIVE_TARGETS + t, v) - score * direction.mode[v]) as f32)
+                    .collect()
+            }))
+        };
+        let image = [
+            core::array::from_fn(primitive),
+            [remainder(0)?, remainder(1)?, remainder(2)?, remainder(3)?],
+        ];
+        Ok(Self { root, total, image })
+    }
+}
+
+/// Solves for the rows of P and B of the units `some`. They replace the projected entries of the
+/// panel, and give the part of sum_{u,v} C_uv^2 a_u a_v from the pairs of these units, for the four
+/// targets and for their remainder kernels. A pair of two units of `chosen` is in the rows of both,
+/// any other pair (u, v) and (v, u) in one.
+#[allow(clippy::too_many_arguments)]
+fn exact_rows(
+    problem: &CompressedProblem,
+    solver: &PreparedModelSolver<'_>,
+    units: ComponentInferenceRows<'_>,
+    panel: &mut SplitPanel,
+    (some, chosen): (&[u32], &[u32]),
+    (product, ratios, leading): (&[Vec<f64>; 2], &[Vec<f64>; TARGETS], Option<&LeadingState>),
+    center: Option<&Center>,
+    width: usize,
+    receipts: &mut Vec<ComponentInferenceSolveReceipt>,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<[[f64; TARGETS]; 2]> {
+    let ComponentInferenceRows::Match { plan, .. } = units else {
+        return Err(BackendError::invariant(
+            "split_panel_exact",
+            "the split pass needs deletion matches",
+        ));
+    };
+    let mut solve = |rhs: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)>,
+                     interrupt: &mut dyn InterruptCheck|
+     -> Result<Vec<ModelSolve>> {
+        interrupt.checkpoint("split_panel_exact")?;
+        let columns = rhs.len();
+        let worker: Vec<f64> = rhs.iter().flat_map(|x| x.0.iter().copied()).collect();
+        let firm: Vec<f64> = rhs.iter().flat_map(|x| x.1.iter().copied()).collect();
+        drop(rhs);
+        let solved =
+            solver.solve_batch_with_interrupt(&worker, &firm, &[], columns, width, interrupt)?;
+        for (column, solution) in solved.solution.iter().enumerate() {
+            receipts.push(component_solve_receipt(
+                ComponentInferenceSolvePhase::Influence,
+                column as u32,
+                solution,
+            ));
+        }
+        Ok(solved.solution)
+    };
+    let rhs = some
+        .iter()
+        .map(|&u| {
+            let one = |unit: usize| f64::from(u8::from(unit == u as usize));
+            component_transpose_rhs_by(problem, units, one, interrupt)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let fit = solve(rhs, interrupt)?;
+    let rhs = fit
+        .iter()
+        .flat_map(|fit| (0..PRIMITIVE_TARGETS).map(move |target| (fit, target)))
+        .map(|(fit, target)| primitive_target_rhs(problem, &fit.coefficients, target, interrupt))
+        .collect::<Result<Vec<_>>>()?;
+    let image = solve(rhs, interrupt)?;
+    let row = unit_value(problem, plan, |k| &fit[k].coefficients);
+    let images = unit_value(problem, plan, |k| &image[k].coefficients);
+    let value = |k: usize, v: usize| {
+        let b = |target: usize| images(k * PRIMITIVE_TARGETS + target, v);
+        [row(k, v), b(0), b(1), b(2)]
+    };
+    panel.set_exact_units(some, value);
+    panel.count_exact_solves((some.len() * (1 + PRIMITIVE_TARGETS)) as u64);
+
+    // (C (e_h - s s_h / N))_v of the four kernels and of their remainders; C_hv without centering.
+    let kernel = |k: usize, h: usize, v: usize| -> [[f64; TARGETS]; 2] {
+        let [p, w, f, c] = value(k, v);
+        let b = [w, f, c, w + f + 2.0 * c];
+        let entry = |t: usize, ratio: &[f64]| {
+            if h == v {
+                b[t] - (1.0 - p) * ratio[h]
+            } else {
+                b[t] + 0.5 * p * (ratio[h] + ratio[v])
+            }
+        };
+        let mut out = [
+            core::array::from_fn(|t| entry(t, &ratios[t])),
+            leading.map_or([0.0; TARGETS], |state| {
+                core::array::from_fn(|t| {
+                    let direction = &state.direction[t];
+                    entry(t, &state.ratio[t])
+                        - direction.eigenvalue * direction.mode[h] * direction.mode[v]
+                })
+            }),
+        ];
+        if let Some(center) = center {
+            let share = center.root[h] / center.total;
+            for (out, image) in out.iter_mut().zip(&center.image) {
+                for (out, image) in out.iter_mut().zip(image) {
+                    if let Some(&image) = image.get(v) {
+                        *out -= share * f64::from(image);
+                    }
+                }
+            }
+        }
+        out
+    };
+    const BLOCK: usize = 1 << 14;
+    let rows = product[0].len();
+    let blocks = rows.div_ceil(BLOCK);
+    let add = |mut a: [[f64; TARGETS]; 2], b: [[f64; TARGETS]; 2]| {
+        for (a, b) in a.iter_mut().flatten().zip(b.iter().flatten()) {
+            *a += b;
+        }
+        a
+    };
+    let mut sum = [[0.0; TARGETS]; 2];
+    for (k, &h) in some.iter().enumerate() {
+        interrupt.checkpoint("split_panel_exact")?;
+        let h = h as usize;
+        let over = |term: &(dyn Fn(usize) -> [[f64; TARGETS]; 2] + Sync)| {
+            let parts: Vec<_> = panel.install(|| {
+                (0..blocks)
+                    .into_par_iter()
+                    .map(|block| {
+                        (block * BLOCK..((block + 1) * BLOCK).min(rows))
+                            .fold([[0.0; TARGETS]; 2], |sum, v| add(sum, term(v)))
+                    })
+                    .collect()
+            });
+            parts.into_iter().fold([[0.0; TARGETS]; 2], add)
+        };
+        // J on the left: the row less its mean along s.
+        let shift = center.map(|center| {
+            over(&|v| kernel(k, h, v).map(|c| c.map(|c| c * center.root[v] / center.total)))
+        });
+        let part = over(&|v| {
+            let times = if chosen.contains(&(v as u32)) {
+                1.0
+            } else {
+                2.0
+            };
+            let mut c = kernel(k, h, v);
+            if let (Some(shift), Some(center)) = (&shift, center) {
+                for (c, shift) in c.iter_mut().flatten().zip(shift.iter().flatten()) {
+                    *c -= shift * center.root[v];
+                }
+            }
+            c.map(|c| {
+                core::array::from_fn(|t| {
+                    let a = &product[usize::from(t == FIRM)];
+                    times * a[h] * a[v] * c[t] * c[t]
+                })
+            })
+        });
+        sum = add(sum, part);
+    }
+    Ok(sum)
 }
 
 /// The q = 1 decomposition of every target: theta = value (score^2 - its leave-out variance) +

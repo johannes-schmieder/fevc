@@ -9,6 +9,11 @@
 //!
 //! --input FILE.csv reads a panel with the columns worker, firm and y instead.
 //! --noise X scales the errors (standard deviation about 0.17).
+//! --tail X multiplies the errors of one match in 500 by X.
+//! --noise-seeds K repeats the split arm with K seeds of all random numbers and prints the
+//! spread of its standard errors, which is their numerical noise (of the model-based ones with
+//! --arms model). --vary point or --vary se
+//! changes the seed of the point estimate's projections or of the standard errors only.
 //! --years 1 adds year dummies, with year effects and a trend in the wages.
 //!
 //! --horizon T: panels of 2, 3, 6 (default) or 15 years.
@@ -316,7 +321,7 @@ fn read(path: &str) -> (Panel, Vec<f64>) {
 
 /// Wages with worker and firm effects, sorting, and errors that share a component within a
 /// match (correlation 0.6 for movers, none for stayers) with a variance of their own.
-fn outcomes(p: &Panel, design: u64, draw: u64, noise: f64) -> (Vec<f64>, [f64; 4]) {
+fn outcomes(p: &Panel, design: u64, draw: u64, (noise, tail): (f64, f64)) -> (Vec<f64>, [f64; 4]) {
     let mut rng = Rng(design);
     let firms = *p.firm.iter().max().unwrap() as usize + 1;
     let psi: Vec<f64> = (0..firms).map(|_| 0.15 * rng.normal()).collect();
@@ -356,6 +361,12 @@ fn outcomes(p: &Panel, design: u64, draw: u64, noise: f64) -> (Vec<f64>, [f64; 4
     for k in 0..p.worker.len() {
         let mover = (p.worker[k] as usize) < p.stayer_from;
         let common = rng.normal();
+        let mut pick = Rng(design ^ ((k as u64) << 20) ^ 0x7a11);
+        let noise = if pick.uniform() < 0.002 {
+            noise * tail
+        } else {
+            noise
+        };
         for _ in 0..p.records[k] {
             let own = rng.normal();
             let e = if mover {
@@ -463,6 +474,7 @@ fn main() {
     // Every region has the same number of firms.
     let regions = (firms / 250).max(1);
     let firms = firms.div_ceil(regions) * regions;
+    let errors = (get("noise", 1.0), get("tail", 1.0));
     HORIZON.store(get("horizon", 6.0) as usize, Ordering::Relaxed);
     let threads = get("threads", 16.0) as usize;
     let seed = get("seed", 20_261_216.0) as u64;
@@ -477,7 +489,7 @@ fn main() {
             get("mix", 0.15),
             &mut rng,
         );
-        let y = outcomes(&p, seed, get("draw", 0.0) as u64, get("noise", 1.0)).0;
+        let y = outcomes(&p, seed, get("draw", 0.0) as u64, errors).0;
         (p, y)
     };
     let year = (get("years", 0.0) > 0.0).then(|| calendar(&p, seed));
@@ -536,6 +548,71 @@ fn main() {
         reference_distribution: reference,
         ..ComponentInferenceOptions::default()
     };
+    if let Some(seeds) = args.get("noise-seeds") {
+        let seeds: u64 = seeds.parse().unwrap();
+        let vary = args.get("vary").map_or("both", String::as_str);
+        let model = args.get("arms").is_some_and(|x| x == "model");
+        let mut found: Vec<[[f64; 3]; 4]> = Vec::new();
+        for k in 0..seeds {
+            let never = &mut NeverInterrupt;
+            let mut options = inference(ComponentReferenceDistribution::Q0);
+            if vary != "point" {
+                options.seed += k;
+            }
+            let component = if model {
+                prepare_repeat_measurement_with_interrupt(
+                    &hybrid.problem,
+                    ComponentInferenceUnit::Match,
+                    options,
+                    StructuredVarianceOptions::default(),
+                    never,
+                )
+            } else {
+                prepare_split_sample_with_interrupt(&hybrid.problem, options, never)
+            }
+            .unwrap();
+            let mut execution = execution;
+            if vary != "se" {
+                execution.estimator.seed += k;
+            }
+            let x = run_generic_jla_with_resolved_execution_interrupt(
+                &hybrid.problem,
+                execution,
+                None,
+                Some(&component),
+                Some(&hybrid.plan),
+                threads,
+                cmg,
+                never,
+            )
+            .unwrap()
+            .component_inference
+            .unwrap();
+            found.push(core::array::from_fn(|t| match &x.split_panel {
+                Some(s) => [
+                    s.terms[t].variance,
+                    s.numerical_error[t],
+                    s.terms[t].sampling_error,
+                ],
+                None => [x.covariance[5 * t], 0.0, 0.0],
+            }));
+        }
+        let n = seeds as f64;
+        for (t, name) in ["worker", "firm", "covariance", "sum"].iter().enumerate() {
+            let mean = found.iter().map(|x| x[t][0]).sum::<f64>() / n;
+            let sd =
+                (found.iter().map(|x| (x[t][0] - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+            let rms = |k: usize| (found.iter().map(|x| x[t][k].powi(2)).sum::<f64>() / n).sqrt();
+            println!(
+                "{name:<10} se {:.4e} | noise of the se: actual {:.4} reported {:.4} of which pairs {:.4}",
+                mean.max(0.0).sqrt(),
+                sd / mean / 2.0,
+                rms(1) / mean / 2.0,
+                rms(2) / mean / 2.0
+            );
+        }
+        return;
+    }
     if let Some(draws) = args.get("mc") {
         let draws: u64 = draws.parse().unwrap();
         let arms = ["model", "split"];
@@ -548,7 +625,7 @@ fn main() {
         // that cover, and how many of those are q = 1 intervals.
         let mut leading = [[[0_u32; 4]; 4]; 2];
         for draw in 1..=draws {
-            let (mut y, target) = outcomes(&p, seed, draw, get("noise", 1.0));
+            let (mut y, target) = outcomes(&p, seed, draw, errors);
             add_years(&mut y, year);
             truth = target;
             let hybrid = prepare(&p, &y, year);

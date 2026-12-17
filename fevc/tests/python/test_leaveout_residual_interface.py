@@ -57,7 +57,12 @@ def test_probe_count_convention_is_four_solves_per_draw():
     # Leading directions of repeat-measurement standard errors add their own
     # solves, which are zero for this method.
     assert "mod(`receipt'[1,22]-`simulations'-3-`leading_solves',2)==0" in fetch
-    assert "`receipt'[1,22]+`leading_plan_gap',`simulations'+3+`expectedgramprobes')" in fetch
+    # Exact kernel entries of split-sample standard errors, also zero here.
+    assert (
+        "`receipt'[1,22]+`leading_plan_gap'-`split_exact',`simulations'+3+`expectedgramprobes')"
+        in fetch
+    )
+    assert "local split_exact = 0" in fetch
     command = read("fevc/fevc.ado")
     assert "local component_plan_rhs = r(plan_rhs)" in command
     assert "`r_plan_rhs'==`expected_rhs_rows'+`component_plan_rhs'" in command
