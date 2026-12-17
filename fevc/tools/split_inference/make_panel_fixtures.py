@@ -4,7 +4,9 @@ Each fixture holds one small synthetic panel: the deletion units, the reference'
 weights on the edges of the native network, exact P and B entries between movers' units, two
 outcome draws with their loads and within-unit terms, and the reference's terms for the four
 components. The last panel has year dummies and tenure as controls; its loads are those of the
-fixed-offset estimate.
+fixed-offset estimate. The panels without controls also hold the leading direction of every
+component, the loads and ratios of the remainder, and the covariance of the leading score with the
+remainder (estimate and bound).
 
     ./.venv/bin/python fevc/tools/split_inference/make_panel_fixtures.py
 """
@@ -13,11 +15,13 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from split_inference import panel_design as PD  # noqa: E402
 from split_inference import panel_split as PS  # noqa: E402
-from split_inference.reference import pinv_sym  # noqa: E402
+from split_inference.reference import pinv_sym, target_kernel  # noqa: E402
+import q1_reference as Q  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[3] / "rust/crates/vckss-core/tests/fixtures/split_panel"
 PANELS = [("dense", 5, 60, 6), ("medium", 2, 110, 16), ("sparse", 3, 90, 22), ("controls", 2, 110, 16)]
@@ -106,6 +110,16 @@ def main():
             mu = (alpha[units.worker] + psi[units.firm]) * root
             Y = mu + 0.2 * (rng.exponential(1.0, (2, n)) - 1.0) * root ** 0.5
             draws = [(y, {k: (kernels[k] @ y, np.zeros(n)) for k in (*primitive, "sum")}) for y in Y]
+        directions = {}
+        for k in (*primitive, "sum"):
+            lead = Q.leading_direction(X, targets[k])
+            remainder = Q.remainder_target(X, targets[k], lead)
+            B1 = X @ sinv @ remainder @ sinv @ X.T
+            directions[k] = (float(lead.lam[0]), lead.w, target_kernel(X, remainder).C, np.diag(B1) / (1.0 - np.diag(P)))
+            if not with_controls:
+                lines.append(f"{directions[k][0]:.17g}")
+                for vector in (lead.w, directions[k][3]):
+                    lines.append(" ".join(f"{x:.17g}" for x in vector))
         for y, terms in draws:
             lines.append(" ".join(f"{x:.17g}" for x in y))
             for part in (0, 1):
@@ -119,6 +133,13 @@ def main():
                 row = [float(a @ (C * C) @ a)] + [float(est[key][0]) for key in
                                                  ("first_E", "first_N", "first_D", "pair", "estimate", "conservative")]
                 lines.append(" ".join(f"{x:.17g}" for x in row))
+                if not with_controls:
+                    C1 = directions[k][2]
+                    a = y * (y - plan.P1 @ y)
+                    q = PS.estimate(y, C1, plan, np.zeros(n), units.mass, lead=directions[k][1])
+                    lines.append(" ".join(f"{x:.17g}" for x in C1 @ y))
+                    lines.append(" ".join(f"{x:.17g}" for x in (float(a @ (C1 * C1) @ a), *(float(q[key][0]) for key in (
+                        "s11", "s12", "estimate", "f11", "f12", "f22")))))
         (OUT / f"{name}.txt").write_text("\n".join(lines) + "\n")
         print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})
 

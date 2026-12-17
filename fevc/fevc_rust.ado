@@ -618,9 +618,11 @@ program define fevc_rust, rclass
             di as err "invalid leave-out residual standard-error request"
             exit 198
         }
-        // Split-sample standard errors: match deletion, the normal
-        // reference, and an even number of draws (four probes per draw).
-        if "`model'"=="split_sample" & ("`reference'"!="q0" | ///
+        // Split-sample standard errors: match deletion, an even number of
+        // draws (four probes per draw), and the normal reference unless the
+        // leading directions are requested.
+        if "`model'"=="split_sample" & (("`reference'"!="q0" &           ///
+            "$VCKSS_SE_LEADING"=="") |                                   ///
             "`deletion'"!="match" | `probes' < 8 | mod(`probes',8) != 0) {
             di as err "invalid split-sample standard-error request"
             exit 198

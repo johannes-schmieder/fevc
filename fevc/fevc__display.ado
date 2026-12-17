@@ -515,7 +515,9 @@ program define _fevc_display_inference_details
     local draws : display %12.0fc e(inference_draws)
     local units : display %15.0fc e(inference_independent_units)
     di as txt _newline "Standard errors of the components"
-    di as txt "Method: " as result "repeat-measurement" as txt "; "   ///
+    local split = ("`e(inference_variance_fit)'"=="split_sample")
+    local method = cond(`split',"split-sample","repeat-measurement")
+    di as txt "Method: " as result "`method'" as txt "; "   ///
         as result strtrim("`draws'") as txt " pseudo-noise draws; " ///
         as result strtrim("`units'") as txt " deletion units; level " ///
         as result "`level'%"
@@ -528,7 +530,8 @@ program define _fevc_display_inference_details
             ": the q = 1 interval wherever it exists"
     }
     else {
-        di as txt "Request: " as result "inference(auto)" as txt ///
+        local option = cond(`split',"inference(split)","inference(auto)")
+        di as txt "Request: " as result "`option'" as txt ///
             ": q = 1 interval when the lead share exceeds `threshold_text'%"
     }
     di as txt "{hline 78}"
@@ -554,6 +557,12 @@ program define _fevc_display_inference_details
     _fevc_detail_row "q = 1 status" "`text1'" "`text2'" "`text3'" "`text4'"
     di as txt "{hline 78}"
     forvalues t = 1/4 {
+        local replaced`t' 0
+        if `split' {
+            capture local replaced`t' = (el(e(split_panel),`t',7)>0)
+        }
+    }
+    forvalues t = 1/4 {
         local regime = `table'[`t',7]
         local share = `table'[`t',10]
         local normal_ok = !missing(`table'[`t',2])
@@ -568,6 +577,7 @@ program define _fevc_display_inference_details
         }
         else if `t'==4 local why`t' "sum: normal"
         else if `regime'==1 & !`normal_ok' local why`t' "var. <= 0"
+        else if `regime'==1 & `split' & `replaced`t'' local why`t' "replaced"
         else if `regime'==1 local why`t' "share > `threshold_text'%"
         else if !missing(`share') & `share'>`threshold' & !`q1_ok' local why`t' "no q = 1"
         else local why`t' "share <= `threshold_text'%"
@@ -608,12 +618,17 @@ program define _fevc_display_inference_details
             "the lead share exceeds `threshold_text'% or the normal-form variance " ///
             "is not positive (var. <= 0), and the normal interval otherwise; the " ///
             "variance of the sum always keeps the normal interval.{p_end}"
+        if `split' {
+            di as txt "{p 0 2 2}With inference(split) a variance estimate that was "  ///
+                "replaced by a larger bound (replaced) also calls for the q = 1 "       ///
+                "interval.{p_end}"
+        }
     }
     di as txt "{p 0 2 2}Lead share: the leading direction's share of the "         ///
         "estimated sampling variance, (4 lambda1^2 max(b^2 - V[b], 0) V[b] + "      ///
         "2 lambda1^2 V[b]^2) / V, with b the leading score, V[b] its variance and " ///
         "V the normal-form variance; a ratio of two estimates, it can exceed one.{p_end}"
-    _fevc_display_residual_se
+    if !`split' _fevc_display_residual_se
     // Warnings about the components as reported.
     local weighty 0
     local unavailable 0
@@ -705,17 +720,31 @@ program define _fevc_display_split_notes
     di as txt "Split-sample standard errors (KSS 2020) without a variance model."
     capture confirm matrix e(split_panel)
     if !_rc {
-        tempname panel
+        tempname panel table
         matrix `panel' = e(split_panel)
+        local intervals 0
+        capture confirm matrix e(inference_intervals)
+        if !_rc {
+            matrix `table' = e(inference_intervals)
+            local intervals 1
+        }
         forvalues row = 1/4 {
             if `panel'[`row',7]>0 {
                 if `row' == 1 local row_label "Worker variance"
                 else if `row' == 2 local row_label "Firm variance"
                 else if `row' == 3 local row_label "Worker-firm cov."
                 else local row_label "Total worker-firm"
-                di as txt "`row_label': its variance estimate was not positive; a larger bound is shown."
+                local q1 0
+                if `intervals' local q1 = (`table'[`row',7]==1)
+                if `q1' di as txt "`row_label': its variance estimate was not positive; the q = 1 interval is shown."
+                else di as txt "`row_label': its variance estimate was not positive; a larger bound is shown."
             }
         }
+    }
+    capture confirm matrix e(inference_intervals)
+    if !_rc {
+        _fevc_display_interval_notes
+        exit
     }
     if e(inference_joint_posted)==1 di as txt "e(V) is posted for the four components."
     else di as txt "e(V) is not posted: a variance estimate is not positive."
@@ -730,14 +759,18 @@ program define _fevc_display_split_details
         di as txt _newline "Split-sample standard errors: no report was posted."
         exit
     }
+    // The intervals, the leading directions and the rule, as after
+    // inference(auto).
+    capture confirm matrix e(inference_intervals)
+    if !_rc _fevc_display_inference_details
     tempname panel design
     matrix `panel' = e(split_panel)
     matrix `design' = e(split_panel_design)
-    di as txt _newline "Split-sample standard errors (KSS 2020; " ///
+    di as txt _newline "Split-sample variance estimates (KSS 2020; " ///
         as result e(inference_draws) as txt " pseudo-noise draws)"
     di as txt "{hline 78}"
     di as txt %-17s "Component" %11s "Reported" %11s "Estimate" %11s "First term" ///
-        %11s "Pair sum" %11s "Pair MCSE" %6s "Repl."
+        %11s "Pair sum" %11s "Num. err." %6s "Repl."
     di as txt "{hline 78}"
     forvalues row = 1/4 {
         if `row' == 1 local row_label "Worker variance"
@@ -755,7 +788,8 @@ program define _fevc_display_split_details
             %6.0f `replaced'
     }
     di as txt "{hline 78}"
-    di as txt "Reported: the variance of the estimate (squared standard error)."
+    di as txt "Reported: the variance of the estimate (squared normal-form standard error)."
+    di as txt "Num. err.: numerical error of the pair sum (its probes and the sampled pairs)."
     di as txt "Repl.: 0 the estimate; 1 not positive, replaced by its first term;"
     di as txt "       2 replaced by the bound 4 sum (load times leave-out residual)^2."
     local units : display %15.0fc `design'[1,6]
@@ -770,10 +804,16 @@ program define _fevc_display_split_details
     di as txt _newline "Method and assumptions"
     di as txt "{p 0 2 2}The variance of each component is estimated without a "  ///
         "model of the error variances, as in KSS (2020) for match deletion; "     ///
-        "deletion units are assumed independent. The intervals are normal. "     ///
-        "This option is in development.{p_end}"
-    if e(inference_joint_posted)==1 di as txt "e(V) is posted for the four components."
-    else di as txt "e(V) is not posted: a variance estimate is not positive."
+        "deletion units are assumed independent. Each component receives the "   ///
+        "normal interval or the q = 1 interval by the rule of inference(auto); "  ///
+        "a component whose variance estimate was replaced by a larger bound "     ///
+        "receives the q = 1 interval when it exists. This option is in "          ///
+        "development.{p_end}"
+    capture confirm matrix e(inference_intervals)
+    if _rc {
+        if e(inference_joint_posted)==1 di as txt "e(V) is posted for the four components."
+        else di as txt "e(V) is not posted: a variance estimate is not positive."
+    }
     di as txt "Full report: e(split_panel) and e(split_panel_design)."
 end
 

@@ -176,15 +176,17 @@ program define fevc__rust_component_fetch, rclass
             "`reference'"=="q0" &                                  ///
             (`leading_solves'>0)==("$VCKSS_SE_LEADING"!="" & `variance_fit'==4)
         // Split-sample standard errors: no variance model, so no floor and
-        // no floored units; draws in pairs; the solves of the shared pass
-        // and the offset pass with controls; match deletion and q0 only.
+        // no floored units; draws in pairs; the solves of the shared pass,
+        // the offset pass with controls and the leading directions; match
+        // deletion. The leading directions come exactly when requested.
         else if `variance_fit'==5 local ok = `ok' & `split_present' &      ///
             `receipt'[1,26]==0 & `receipt'[1,27]==0 & `receipt'[1,32]==0 & ///
             `receipt'[1,33]==0 & `simulations'>=8 & mod(`simulations',8)==0 & ///
             `split_draws'==`simulations'/4 & `split_offset'>=0 &           ///
             mod(`split_offset',2)==0 &                                     ///
-            `receipt'[1,22]==`simulations'+3+`split_offset' &              ///
-            "`reference'"=="q0" & "`deletion'"=="match" & `leading_solves'==0
+            `receipt'[1,22]==`simulations'+3+`split_offset'+`leading_solves' & ///
+            "`reference'"=="q0" & "`deletion'"=="match" &                  ///
+            (`leading_solves'>0)==("$VCKSS_SE_LEADING"!="")
         else local ok = `ok' & `receipt'[1,26]==0 & `receipt'[1,27]==0 & ///
             `receipt'[1,32]==0 & `receipt'[1,33]==0
         local q0computed = 0
@@ -420,6 +422,20 @@ program define fevc__rust_component_fetch, rclass
             }
         }
         fevc__residual_se_post regime_decide `computed' `posted' `level'
+        if "$VCKSS_SE_ANY_Q1"=="1" matrix `receipt'[1,24] = 3
+    }
+    // Split-sample standard errors with leading directions: the same rule,
+    // on the reported variances, where a variance replaced by a larger
+    // bound does not count as a usable normal estimate.
+    if `variance_fit'==5 & "$VCKSS_SE_LEADING"!="" {
+        tempname computed replaced
+        matrix `computed' = J(4,4,.)
+        matrix `replaced' = J(4,1,0)
+        forvalues row = 1/4 {
+            matrix `computed'[`row',`row'] = `target_status'[`row',1]
+            matrix `replaced'[`row',1] = __fevc_split_panel[`row',7]
+        }
+        fevc__residual_se_post regime_decide `computed' `posted' `level' `replaced'
         if "$VCKSS_SE_ANY_Q1"=="1" matrix `receipt'[1,24] = 3
     }
     matrix `outreceipt' = `receipt'

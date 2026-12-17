@@ -15,7 +15,7 @@ program define fevc__rust_component_attach, rclass
     // Repeat-measurement standard errors with leading directions: the q1
     // reference requests the directions beside the high-rank covariance; the
     // search stops at a relative residual of 1e-3 or at its cap.
-    if "`model'"=="repeat_measurement" & "$VCKSS_SE_LEADING"!="" {
+    if inlist("`model'","repeat_measurement","split_sample") & "$VCKSS_SE_LEADING"!="" {
         local reference q1
         local spectrum_iterations $VCKSS_SE_LEADING_CAP
         local spectrum_tolerance .001

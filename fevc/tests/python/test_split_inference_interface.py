@@ -129,3 +129,41 @@ def test_stata_front_end_routes_and_posts_split():
     assert "{cmd:inference(split)}{col 40}split-sample standard errors (development)" in help_text
     assert "{it:Split-sample standard errors (development).}" in help_text
     assert (ROOT / "fevc/tests/stata/test_split_inference.do").is_file()
+
+
+def test_split_carries_the_leading_directions_and_the_rule_of_auto():
+    session = read("rust/crates/vckss-plugin/src/session_retained.rs")
+    split = session[session.index("if split_sample {") :]
+    split = split[: split.index("} else if repeat_measurement {")]
+    # Match deletion only; the q1 reference asks for the leading directions.
+    assert "ComponentReferenceDistribution::Q0" not in split
+    v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
+    assert "result.split_leading.as_ref()" in v5
+    shim = read("rust/stata_backend/cshim/stata_entry.c")
+    assert "static int vckss_check_leading(" in shim
+    assert "static int vckss_save_leading(" in shim
+    assert shim.count("vckss_check_leading(&leading,") == 2
+    assert shim.count("vckss_save_leading(&leading)") == 2
+    assert "(uint64_t)base->probes + 3u + noise.offset_pass_solves + leading_solves ||" in shim
+    assert "split-sample leading solves did not reconcile" in shim
+    route = read("fevc/fevc__component_model_route.ado")
+    assert "local se_leading auto" in route
+    assert 'inlist("`inferencemodel\'","repeat_measurement","split_sample")' in route
+    attach = read("fevc/fevc__rust_component_attach.ado")
+    assert 'inlist("`model\'","repeat_measurement","split_sample") & "$VCKSS_SE_LEADING"!=""' in attach
+    fetch = read("fevc/fevc__rust_component_fetch.ado")
+    assert "if `variance_fit'==5 & \"$VCKSS_SE_LEADING\"!=\"\" {" in fetch
+    assert "regime_decide `computed' `posted' `level' `replaced'" in fetch
+    post = read("fevc/fevc__residual_se_post.ado")
+    assert "args V b level replaced" in post
+    assert "if `replaced'[`t',1]>0 local usable = 0" in post
+    split_post = post[post.index("program define _fevc_split_se_post, eclass") :]
+    assert "_fevc_se_regime_post" in split_post
+    assert '"FEVC_SPLIT_SAMPLE_Q1"' in split_post
+    assert "no leading direction is computed" not in post
+    help_text = read("fevc/fevc.sthlp")
+    assert "No leading" not in help_text
+    assert "pseudo-noise probes and the pairs of units it samples" in help_text
+    test = read("fevc/tests/stata/test_split_inference.do")
+    assert "program define _split_regime_check" in test
+    assert "assert e(inference_q1_components)>=1" in test

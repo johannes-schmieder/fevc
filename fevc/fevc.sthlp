@@ -492,19 +492,25 @@ overrides and how to read their results.
 {it:Split-sample standard errors (development).} {cmd:inference(split)}
 reports the split-sample standard errors of Kline, Saggio and
 S{c o/}lvsten (2020) instead: the variance of each component is estimated
-without a model of the error variances, and every component receives the
-normal interval. A variance estimate that is not positive is replaced by a
-larger bound, and the line under the table names the component. They are
+without a model of the error variances. As under the default, the command
+finds the leading direction of every component and reports, component by
+component, the normal interval or the q = 1 interval by the same rule, with
+the same table, {cmd:e(inference_intervals)}, {cmd:e(inference_leading)}
+and the same rule for {cmd:e(V)}. A variance estimate that is not positive
+is replaced by a larger bound, and the line under the table names the
+component; such a component receives the q = 1 interval when it exists and
+otherwise keeps the normal interval with the larger bound. They are
 available on the native backend with {cmd:algorithm(jla)} and
 {cmd:deletion(match)}, with {cmd:stayers(both)} or {cmd:stayers(movers)},
 and without weights, {cmd:targetweight()}, {cmd:deletionid()} or
 {cmd:project()}. For any other request, and when the calculation stops, the
 command returns the point estimates with a one-line reason, as the default
 does; it never reports another kind of standard error in their place. The
-draws are used in pairs, so {cmd:inferencedraws()} must be even. No leading
-direction is computed. {cmd:e(split_panel)} holds, for each component, the
-estimate, the three parts of its first term, the pair sum, the bound, whether
-the estimate was replaced, and the Monte Carlo error of the pair sum;
+draws are used in pairs, so {cmd:inferencedraws()} must be even.
+{cmd:e(split_panel)} holds, for each component, the estimate, the three
+parts of its first term, the pair sum, the bound, whether the estimate was
+replaced, and the numerical error of the pair sum, which covers both its
+pseudo-noise probes and the pairs of units it samples;
 {cmd:e(split_panel_design)} describes the pairs of units and the time spent.
 {cmd:estat inference} shows both. This option is in development and its
 results may change.

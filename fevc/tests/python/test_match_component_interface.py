@@ -19,9 +19,14 @@ def test_public_q0_spectral_budget_does_not_change_q1_or_probe_defaults():
     assert 'cond("`deletion\'"=="observation" | "`reference\'"=="q0",512,128)' in attach
     assert 'local spectrum_tolerance .002' in attach
     assert "spectrumtolerance(`spectrum_tolerance')" in attach
-    # Only repeat-measurement standard errors with leading directions use
-    # another budget: the q1 reference, their own cap and tolerance.
-    override = attach[attach.index('if "`model\'"=="repeat_measurement" & "$VCKSS_SE_LEADING"!="" {') :]
+    # Only repeat-measurement and split-sample standard errors with leading
+    # directions use another budget: the q1 reference, their own cap and
+    # tolerance.
+    override = attach[
+        attach.index(
+            'if inlist("`model\'","repeat_measurement","split_sample") & "$VCKSS_SE_LEADING"!="" {'
+        ) :
+    ]
     override = override[: override.index("}")]
     assert "local reference q1" in override
     assert "local spectrum_iterations $VCKSS_SE_LEADING_CAP" in override

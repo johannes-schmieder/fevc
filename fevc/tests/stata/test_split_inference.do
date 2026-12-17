@@ -1,8 +1,11 @@
 * inference(split) (development): split-sample standard errors (KSS 2020)
-* without a variance model on the native pass. With a plugin that carries
+* without a variance model on the native pass, with one interval per
+* component by the rule of inference(auto). With a plugin that carries
 * them: standard errors on a two-way panel of movers and stayers, with and
 * without i.year controls, point estimates equal to inference(none) and
-* inference(auto), and estat inference. Every request it cannot carry
+* inference(auto), the leading directions and the intervals, a panel of two
+* firm groups joined by few movers where a component gets the q = 1
+* interval, and estat inference. Every request it cannot carry
 * (weights, deletion(observation), backend(mata), targetweight(),
 * deletionid()) and a plugin that predates them give the point estimates and
 * a one-line reason, never another kind of standard error.
@@ -56,9 +59,43 @@ program define _split_point_only
     assert "`e(inference_variance_fit)'"==""
 end
 
+* The leading directions and the intervals, posted as after inference(auto).
+program define _split_regime_check
+    tempname table lead ci
+    matrix `table' = e(inference_intervals)
+    matrix `lead' = e(inference_leading)
+    matrix `ci' = e(component_inference)
+    assert rowsof(`table')==4 & colsof(`table')==16
+    assert rowsof(`lead')==4 & colsof(`lead')==28
+    assert "`e(inference_leading_request)'"=="auto"
+    local q1 0
+    forvalues t = 1/4 {
+        local regime = `table'[`t',7]
+        assert inlist(`regime',0,1)
+        assert inlist(`lead'[`t',1],0,1,2,3) & inlist(`lead'[`t',2],0,1)
+        assert `lead'[`t',3]>=1
+        assert `table'[`t',8]<=`table'[`t',9]
+        if `regime'==0 {
+            assert `table'[`t',8]==`table'[`t',3] & `table'[`t',9]==`table'[`t',4]
+            assert `table'[`t',3]<`table'[`t',1] & `table'[`t',1]<`table'[`t',4]
+        }
+        else {
+            assert `t'<4 & `lead'[`t',1]==0
+            assert `table'[`t',8]==`table'[`t',5] & `table'[`t',9]==`table'[`t',6]
+            local ++q1
+        }
+        assert reldif(`table'[`t',1],`ci'[`t',1])<1e-12
+    }
+    assert e(inference_q1_components)==`q1'
+    assert e(inference_joint_posted)==(`q1'==0)
+    capture confirm matrix e(V)
+    assert (_rc==0)==(`q1'==0)
+    assert "`e(status)'"==cond(`q1'>0,"FEVC_SPLIT_SAMPLE_Q1","FEVC_SPLIT_SAMPLE_SE")
+    assert e(inference_leading_steps)>=4
+end
+
 program define _split_check
     args point
-    assert "`e(status)'"=="FEVC_SPLIT_SAMPLE_SE"
     assert "`e(inference)'"=="split" & "`e(inference_variance_fit)'"=="split_sample"
     assert "`e(inference_model)'"=="split_sample" & "`e(backend_selected)'"=="rust"
     assert "`e(deletion)'"=="match"
@@ -67,20 +104,25 @@ program define _split_check
     display "split versus none: " mreldif(`b',`point')
     assert mreldif(`b',`point')<1e-10
     matrix `ci' = e(component_inference)
-    matrix `V' = e(V)
     matrix `panel' = e(split_panel)
     matrix `design' = e(split_panel_design)
-    assert rowsof(`V')==4 & colsof(`V')==4
     assert rowsof(`panel')==4 & colsof(`panel')==8
     assert rowsof(`design')==1 & colsof(`design')==14
     forvalues t = 1/4 {
         assert `ci'[`t',2]>0 & !missing(`ci'[`t',2])
-        assert reldif(`ci'[`t',2]^2,`V'[`t',`t'])<1e-12
         assert inlist(`panel'[`t',7],0,1,2)
         assert `panel'[`t',8]>=0
         assert `ci'[`t',3]<`ci'[`t',1] & `ci'[`t',1]<`ci'[`t',4]
     }
-    assert e(inference_joint_posted)==1
+    _split_regime_check
+    capture confirm matrix e(V)
+    if !_rc {
+        matrix `V' = e(V)
+        assert rowsof(`V')==4 & colsof(`V')==4
+        forvalues t = 1/4 {
+            assert reldif(`ci'[`t',2]^2,`V'[`t',`t'])<1e-12
+        }
+    }
     assert e(inference_draws)==8 & e(inference_simulations)==32
     assert e(inference_offset_pass_solves)>=0
     * Mover units and stayers of the pair frame.
@@ -112,9 +154,9 @@ if `native' {
         estat inference
         * The same request twice gives the same numbers.
         tempname first again
-        matrix `first' = e(V)
+        matrix `first' = e(inference_intervals)
         quietly fevc log_wage `controls', `common' inference(split)
-        matrix `again' = e(V)
+        matrix `again' = e(inference_intervals)
         assert mreldif(`again',`first')==0
     }
     * An explicit native route and stayers(movers).
@@ -122,10 +164,40 @@ if `native' {
     matrix point_movers = e(b)
     quietly fevc log_wage, `common' inference(split) stayers(movers) ///
         backend(rust) algorithm(jla) inferencedraws(16)
-    assert "`e(status)'"=="FEVC_SPLIT_SAMPLE_SE"
+    assert inlist("`e(status)'","FEVC_SPLIT_SAMPLE_SE","FEVC_SPLIT_SAMPLE_Q1")
+    _split_regime_check
     matrix split_movers = e(b)
     assert mreldif(split_movers,point_movers)<1e-10 & e(inference_draws)==16
     assert el(e(split_panel_design),1,9)==0
+
+    * Two groups of 12 firms joined by four movers: the firm variance and the
+    * covariance rest on the few links, and at least one component gets the
+    * q = 1 interval.
+    preserve
+    clear
+    set seed 917
+    set obs 2400
+    generate long worker_id = ceil(_n/4)
+    bysort worker_id: generate byte year = _n
+    generate byte group = worker_id>300
+    generate int base = 1+mod(worker_id*7,12)+12*group
+    generate int other = 1+mod(worker_id*7+1+mod(worker_id,5),12)+12*group
+    generate long firm_id = cond(year<=2,base,other)
+    * The four links between the groups.
+    replace firm_id = 13+mod(worker_id,12) if inlist(worker_id,1,2,3,4) & year>2
+    bysort firm_id: generate double firm_fe = 2*rnormal() if _n==1
+    by firm_id: replace firm_fe = firm_fe[1]
+    replace firm_fe = firm_fe+3*(firm_id>12)
+    bysort worker_id: generate double worker_fe = rnormal() if _n==1
+    by worker_id: replace worker_fe = worker_fe[1]
+    generate double log_wage = worker_fe+firm_fe+rnormal()
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) inferenceseed(4711) ///
+        inference(split) nodisplay
+    _split_regime_check
+    assert e(inference_q1_components)>=1
+    fevc__display
+    estat inference
+    restore
 }
 else {
     * A plugin that predates them, or none at all.

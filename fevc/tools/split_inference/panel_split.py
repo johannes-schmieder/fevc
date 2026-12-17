@@ -40,6 +40,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.sparse import csr_matrix
 
 from . import match_bounds as MB
 from .reference import ctilde, pinv_sym, target_kernel
@@ -601,8 +602,138 @@ def _cell_corrections(C, plan: Plan, mass, lam="exact"):
             np.concatenate(ll).astype(np.int64), np.concatenate(hh), direct)
 
 
+class Reroute:
+    """Predictions made for a pair of matches that use each other.
+
+    The edges are the contrasts of two-match workers and the units of other workers. For edges e
+    and f the product of the variances of their units is estimated by the product of two
+    residuals of e, from disjoint predictions that avoid f, with the leave-out product of a unit
+    of f whose prediction avoids e. It is unbiased whatever the predictions share, because no
+    error enters both residuals of e. The prediction set of e that does not hold f is kept; the
+    other one is replaced by up to two paths of the network that avoid f and the kept set.
+    A two-match worker in the part of e gives the sum of its two variances only and enters with
+    the smaller of its coefficients, so the estimate is at most the product's value in mean.
+    """
+
+    def __init__(self, units: Units, X, plan: Plan, paths: int = 2):
+        self.units, self.X, self.plan, self.paths = units, X, plan, paths
+        self.n, self.J, W = units.n, int(units.firm.max()) + 1, int(units.worker.max()) + 1
+        self.adj = [[] for _ in range(self.J + W)]
+        for u in np.flatnonzero(units.mover):
+            fj, wk = int(units.firm[u]), self.J + int(units.worker[u])
+            self.adj[fj].append((wk, int(u), 1))
+            self.adj[wk].append((fj, int(u), -1))
+        self.nc = nc = len(plan.cell_a)
+        cell = np.full(self.n, -1)
+        cell[plan.cell_a], cell[plan.cell_b] = np.arange(nc), np.arange(nc)
+        self.edge = np.where(cell >= 0, cell, nc + np.arange(self.n))
+        self.k = np.ones(self.n)
+        self.k[plan.cell_a], self.k[plan.cell_b] = plan.ka, plan.kb
+        self.memo = {}
+
+    def own(self, e):
+        return [int(self.plan.cell_a[e]), int(self.plan.cell_b[e])] if e < self.nc else [int(e - self.nc)]
+
+    def rows(self, e):
+        """Prediction rows of the edge, none for a missing second one."""
+        if e < self.nc:
+            return [self.plan.PI1[e], self.plan.PI2[e] if self.plan.cell_two[e] else None]
+        u = e - self.nc
+        return [self.plan.P1[u], self.plan.P2[u] if self.plan.kind[u] == "E" else None]
+
+    def focal(self, e):
+        out = np.zeros(self.n)
+        out[self.own(e)] = self.k[self.own(e)]
+        return out
+
+    def residuals(self, e, f):
+        """(two residual rows of e that avoid f or None, one residual row of e that avoids f or None)."""
+        first, second = self.rows(e)
+        other = self.own(f)
+        in1 = bool(np.any(first[other] != 0))
+        in2 = second is not None and bool(np.any(second[other] != 0))
+        one = None if in1 and second is None else self.focal(e) - (second if in1 else first)
+        if second is None:
+            return None, one
+        if not in1 and not in2:
+            return (self.focal(e) - first, self.focal(e) - second), one
+        kept = second if in1 else first
+        own = self.own(e)
+        banned = set(own) | set(other) | set(int(i) for i in np.flatnonzero(kept))
+        end = int(self.units.firm[own[1]]) if len(own) == 2 else self.J + int(self.units.worker[own[0]])
+        found = []
+        for _ in range(self.paths):
+            path = _paths(self.adj, int(self.units.firm[own[0]]), end, banned, 1)
+            if not path:
+                break
+            found += path[0]
+            banned |= set(path[0])
+        if not found:
+            return None, one
+        target = self.focal(e) @ self.X
+        members = np.array(sorted(found))
+        w = np.linalg.lstsq(self.X[members].T, target, rcond=None)[0]
+        if np.abs(self.X[members].T @ w - target).max() > 1e-9:
+            raise ValueError("a rerouted prediction is not unbiased")
+        row = np.zeros(self.n)
+        row[members] = w
+        return (self.focal(e) - kept, self.focal(e) - row), one
+
+    def pair(self, e, f):
+        """Options (edge with two residuals, other edge, residual rows, residual row of the other)."""
+        key = (int(min(e, f)), int(max(e, f)))
+        if key not in self.memo:
+            res = {key[0]: self.residuals(*key), key[1]: self.residuals(key[1], key[0])}
+            self.memo[key] = [(p, q, *res[p][0], res[q][1]) for p, q in (key, key[::-1])
+                              if res[p][0] is not None and res[q][1] is not None]
+        return self.memo[key]
+
+
+class _Products:
+    """sum of c (d1'y)(d2'y) y_v (r'y) / k_v over rows, by group."""
+
+    def __init__(self, reroute: Reroute):
+        self.r, self.rows = reroute, []
+
+    def add(self, options, coef, group):
+        for p, q, d1, d2, r in options:
+            for v in self.r.own(q):
+                c = min((coef.get((u, v), 0.0) + coef.get((v, u), 0.0)) / self.r.k[u] ** 2 for u in self.r.own(p))
+                if c != 0.0:
+                    self.rows.append((c / len(options) / self.r.k[v], d1, d2, r, v, group))
+
+    def finish(self):
+        if self.rows:
+            c, d1, d2, r, v, g = zip(*self.rows)
+            self.flat = (np.array(c), csr_matrix(np.array(d1)), csr_matrix(np.array(d2)), csr_matrix(np.array(r)),
+                         np.array(v), np.array(g))
+        return self
+
+    def total(self, y, size):
+        if not self.rows:
+            return np.zeros(size)
+        c, d1, d2, r, v, g = self.flat
+        return np.bincount(g, weights=c * (d1 @ y) * (d2 @ y) * y[v] * (r @ y), minlength=size)
+
+
+def least_upper(A, B):
+    """(A + B + |A - B|) / 2: the upper bound of two symmetric 2 x 2 matrices with least trace.
+    A, B: (3, m) arrays of entries 11, 12, 22."""
+    d11, d12, d22 = A - B
+    det, trace = d11 * d22 - d12**2, d11 + d22
+    spread = np.sqrt(np.maximum(trace**2 - 4 * det, 0.0))
+    definite = (det >= 0) | (spread == 0)
+    s = np.where(spread == 0, 1.0, spread)
+    sign = np.where(trace >= 0, 1.0, -1.0)
+    square = np.stack([d11**2 + d12**2, d12 * trace, d12**2 + d22**2])
+    size = np.where(definite, sign * np.stack([d11, d12, d22]),
+                    (square - det * np.array([[1.0], [0.0], [1.0]])) / s)
+    return (A + B + size) / 2
+
+
 def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = True,
-             cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None):
+             cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None,
+             branch: str = "max", reroute: Reroute = None, lead=None):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -630,6 +761,18 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     and a two-unit worker its rule on the loads a_x plus
     sum_x [8 a_x w_x (q - q_bar) / k_x + 4 w_x^2]; (q - q_bar) / k_x has the error of unit x and
     is independent of the other unit's w. The pair term and the corrections are unchanged.
+    branch: "max" takes the larger of the two branches of a cell; "load" takes the branch with
+    the larger squared load, so that the noise of the contrast variance, which can be negative,
+    does not enter through a maximum.
+    reroute: products made for the pair (class Reroute) in place of the rules for pairs without
+    an unbiased product.
+    lead: unit weights w of a leading direction, with C the kernel of the remainder. Adds
+    s11 = Var(w'y) and s12 = Cov(w'y, y'Cy): a unit with two predictions enters with its residual
+    product, a cell with the bound (A + B + |A - B|)/2 on the two branches as 2 x 2 matrices, the
+    corrections in their 22 entries, measured in units of the two standard deviations; the 22
+    entry of that bound replaces the first term above. f11, f12, f22 are sums with unadjusted loads
+    and one squared residual per unit, and no pair term: a positive semidefinite matrix for the
+    draws whose estimate is not positive definite.
     Returns a dict of (R,) arrays: estimate, first-term pieces and the pair term.
     """
     Y = np.atleast_2d(np.asarray(Y, dtype=float))
@@ -666,10 +809,44 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         cc, lidx = np.nonzero(elig)
         repl[a[cc], lidx] = repl[lidx, a[cc]] = repl[b[cc], lidx] = repl[lidx, b[cc]] = True
         Ct_pub = Ct * ~repl
+    keep_d = np.ones(len(kk), bool)
+    pair_own = cell_own = None
+    if reroute is not None:
+        mover = reroute.units.mover
+        done = np.zeros((n, n), bool) if not (nc and cell_pairs and rule != "kss") else repl
+        pair_own, cell_own = _Products(reroute), _Products(reroute)
+        groups = {}
+        for i, l in zip(*np.nonzero(np.triu((case >= 4) & ~done & mover[:, None] & mover[None, :], 1))):
+            e, f = reroute.edge[i], reroute.edge[l]
+            if e != f:
+                groups.setdefault((min(e, f), max(e, f)), []).append((i, l))
+        for (e, f), members in groups.items():
+            options = reroute.pair(e, f)
+            if options:
+                pair_own.add(options, {(i, l): 4.0 * Ct[i, l] for i, l in members}, 0)
+                for i, l in members:
+                    done[i, l] = done[l, i] = True
+        Ct_pub = Ct * ~done
+        groups = {}
+        for j in np.flatnonzero(~unb):
+            e, f = reroute.edge[kk[j]], reroute.edge[ll[j]]
+            if e != f and mover[kk[j]] and mover[ll[j]]:
+                groups.setdefault((bid[j], min(e, f), max(e, f)), []).append(j)
+        for (g, e, f), members in groups.items():
+            options = reroute.pair(e, f)
+            if options:
+                coefs = {}
+                for j in members:
+                    key = (int(kk[j]), int(ll[j]))
+                    coefs[key] = coefs.get(key, 0.0) + hh[j]
+                    keep_d[j] = False
+                cell_own.add(options, coefs, g)
+        pair_own.finish()
+        cell_own.finish()
     exact_share = len(direct["bid"]) / max(len(direct["bid"]) + int(np.sum(kk < 0)) + len(kk), 1)
     out = {k: np.zeros(R) for k in ("estimate", "first_E", "first_N", "first_D", "pair",
                                     "branch_a_share", "first_D_raw", "first_D_unbiased_only",
-                                    "pair_unbiased", "pair_addback", "conservative")}
+                                    "pair_unbiased", "pair_addback", "conservative", "s11", "s12", "f11", "f12", "f22")}
     m1, m2, m3 = case == 1, case == 2, case == 3
     m4, m5, m6 = (case == 4), (case == 5), (case == 6)
     for r in range(R):
@@ -690,6 +867,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
             dd1 = (ka * y[a] + kb * y[b]) - plan.PI1 @ y
             dd2 = (ka * y[a] + kb * y[b]) - plan.PI2 @ y
             pair_u += float((dd1 * dd2) @ (coef @ a1))
+        if pair_own is not None:
+            pair_u += pair_own.total(y, 1)[0]
         pair = pair_u + pair_a
         out["pair_unbiased"][r], out["pair_addback"][r] = pair_u, pair_a
         fE = 4.0 * np.sum(cy[isE] ** 2 * split[isE])
@@ -728,15 +907,49 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                 if len(kk):
                     Du = np.bincount(bid, weights=hh * np.where(unb, prod[kk, ll], 0.0), minlength=2 * nc)
                     out["first_D_unbiased_only"][r] = float(np.sum(np.maximum(Ua - Du[0::2], Ub - Du[1::2])))
-                    vals = hh * np.where(unb, prod[kk, ll], np.where(hh < 0, up[kk, ll], 0.0))
+                    vals = hh * keep_d * np.where(unb, prod[kk, ll], np.where(hh < 0, up[kk, ll], 0.0))
                     D = np.bincount(bid, weights=vals, minlength=2 * nc)
+                    if cell_own is not None:
+                        D += cell_own.total(y, 2 * nc)
                     Ua, Ub = Ua - D[0::2], Ub - D[1::2]
                 extra = float(np.sum(cbar**2 * tau**2)) if cover else 0.0
                 if wi is not None:
                     qres = (d1 + d2) / 2.0
                     extra += float(np.sum(8.0 * qres * (cy[a] * wi[a] / ka + cy[b] * wi[b] / kb)
                                           + 4.0 * (wi[a] ** 2 + wi[b] ** 2)))
-                if rule == "max":
+                La, Lb = sa * cy[a] + shift, sb * cy[b] - shift
+                if rule == "max" and (branch == "load" or lead is not None):
+                    by_load = np.where(La**2 >= Lb**2, Ua, Ub) if branch == "load" else np.maximum(Ua, Ub)
+                    first = np.where(one_path_level, unit_level, by_load)
+                    if lead is not None:
+                        size = np.abs(y * e1)
+                        c = np.sqrt(np.sum(lead**2 * size) / np.sum(4.0 * cy**2 * size))
+                        G = [(sa * lead[a], 2 * c * La), (sb * lead[b], 2 * c * Lb)]
+                        A, B = (np.stack([g * g, g * h, h * h]) for g, h in G)
+                        if branch == "load":
+                            # The bound on the loads, with the corrections of the chosen branch.
+                            N = least_upper(A, B) * tau
+                            N[2] += c**2 * (by_load - 4.0 * np.maximum(La**2, Lb**2) * tau)
+                        else:
+                            # The bound on the two branches with their corrections.
+                            A, B = A * tau, B * tau
+                            A[2], B[2] = c**2 * Ua, c**2 * Ub
+                            N = least_upper(A, B)
+                        first = np.where(one_path_level, first, N[2] / c**2)
+                        raw = [(sa * lead[a], 2 * c * sa * cy[a]), (sb * lead[b], 2 * c * sb * cy[b])]
+                        A, B = (np.stack([g * g, g * h, h * h]) for g, h in raw)
+                        joined = np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max()
+                        bound = np.where(joined, A + B, least_upper(A, B)) * (d1 / kappa) ** 2
+                        for name, entry, scale in (("f11", 0, 1.0), ("f12", 1, 1 / c), ("f22", 2, 1 / c**2)):
+                            out[name][r] += scale * float(np.sum(bound[entry]))
+                        va, vb = e1[a] ** 2, e1[b] ** 2
+                        out["s11"][r] += float(np.sum(np.where(
+                            one_path_level, lead[a] ** 2 * va + lead[b] ** 2 * vb, N[0])))
+                        out["s12"][r] += float(np.sum(np.where(
+                            one_path_level, 2 * lead[a] * cy[a] * va + 2 * lead[b] * cy[b] * vb, N[1] / c)))
+                    fD = float(np.sum(first)) + extra
+                    share = float(np.mean(La**2 >= Lb**2))
+                elif rule == "max":
                     fD = float(np.sum(np.maximum(Ua, Ub))) + extra
                     share = float(np.mean(Ua >= Ub))
                 elif rule == "sum":
@@ -747,12 +960,23 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         if wi is not None:
             cons += 4.0 * np.sum(2.0 * cy[~isD] * wi[~isD] * e1[~isD] + wi[~isD] ** 2)
         if nc:
+            # Unit by unit where the kernel joins the two units of a cell.
             dc = (ka * y[a] + kb * y[b]) - plan.PI1 @ y
-            cons += float(np.sum(np.maximum(4.0 * (sa * cy[a]) ** 2, 4.0 * (sb * cy[b]) ** 2) * (dc / kappa) ** 2))
+            joined = np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max()
+            ga, gb = 4.0 * (sa * cy[a]) ** 2, 4.0 * (sb * cy[b]) ** 2
+            cons += float(np.sum(np.where(joined, ga + gb, np.maximum(ga, gb)) * (dc / kappa) ** 2))
             if wi is not None:
                 cons += float(np.sum(8.0 * dc * (cy[a] * wi[a] / ka + cy[b] * wi[b] / kb)
                                      + 4.0 * (wi[a] ** 2 + wi[b] ** 2)))
         out["conservative"][r] = cons
+        if lead is not None:
+            square = np.where(isE, split, np.where(isN, e1**2, 0.0))
+            out["s11"][r] += float(np.sum(lead**2 * square))
+            out["s12"][r] += float(np.sum(2.0 * lead * cy * square))
+            square = np.where(isD, 0.0, e1**2)
+            out["f11"][r] += float(np.sum(lead**2 * square))
+            out["f12"][r] += float(np.sum(2.0 * lead * cy * square))
+            out["f22"][r] += float(np.sum(4.0 * cy**2 * square))
         out["first_E"][r], out["first_N"][r], out["first_D"][r] = fE, fN, fD
         out["pair"][r], out["branch_a_share"][r] = pair, share
         out["estimate"][r] = fE + fN + fD - pair

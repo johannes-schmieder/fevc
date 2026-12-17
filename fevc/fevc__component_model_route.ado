@@ -123,8 +123,12 @@ program define fevc__component_model_route, rclass
         if !`se_search_suppressed' local se_leading `inference'
         local inference highrank
     }
-    // The split-sample pass is a normal-reference pass with no search.
-    if `se_split' local inference highrank
+    // The split-sample pass finds the leading directions as inference(auto)
+    // does and applies the same rule; a stopped run falls back like it.
+    if `se_split' {
+        local se_leading auto
+        local inference highrank
+    }
     local project_supplied = (strtrim(`"`project'"') != "")
     local projecteffect_supplied = (strtrim(`"`projecteffect'"') != "")
     local projectweight_supplied = (strtrim(`"`projectweight'"') != "")
@@ -319,7 +323,8 @@ program define fevc__component_model_route, rclass
     global VCKSS_SE_MODEL = cond(`residual',"`inferencemodel'","")
     // auto, highrank or q1 when the leading directions are computed; the
     // search is capped at this many linear solves per component.
-    global VCKSS_SE_LEADING = cond(`residual' & "`inferencemodel'"=="repeat_measurement", ///
+    global VCKSS_SE_LEADING = cond(`residual' &                         ///
+        inlist("`inferencemodel'","repeat_measurement","split_sample"),  ///
         "`se_leading'","")
     global VCKSS_SE_LEADING_CAP 40
     // The entry point reruns a stopped highrank run without the search; the

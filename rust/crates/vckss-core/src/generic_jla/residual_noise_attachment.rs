@@ -15,22 +15,22 @@ use crate::residual_noise::{
 
 /// Leading directions of the four reported targets and what the `q = 1`
 /// decomposition along them needs from the realized outcome.
-struct LeadingState {
-    direction: Vec<leading_direction::LeadingDirection>,
+pub(super) struct LeadingState {
+    pub(super) direction: Vec<leading_direction::LeadingDirection>,
     /// Target diagonal net of the direction, over the maker diagonal.
-    ratio: [Vec<f64>; REPORTED_TARGETS],
+    pub(super) ratio: [Vec<f64>; REPORTED_TARGETS],
     /// Realized influence of the remainder.
-    influence: [Vec<f64>; REPORTED_TARGETS],
-    point_estimate: [f64; REPORTED_TARGETS],
-    leading_score: [f64; REPORTED_TARGETS],
-    leading_leave_out: [f64; REPORTED_TARGETS],
-    direct_remainder: [f64; REPORTED_TARGETS],
-    identity_tolerance: [f64; REPORTED_TARGETS],
+    pub(super) influence: [Vec<f64>; REPORTED_TARGETS],
+    pub(super) point_estimate: [f64; REPORTED_TARGETS],
+    pub(super) leading_score: [f64; REPORTED_TARGETS],
+    pub(super) leading_leave_out: [f64; REPORTED_TARGETS],
+    pub(super) direct_remainder: [f64; REPORTED_TARGETS],
+    pub(super) identity_tolerance: [f64; REPORTED_TARGETS],
     /// Sum and sum of squares over draws of `sum_a v_a (K_r zeta)_a^2`, or
     /// with controls of the bilinear form of the remainder image.
-    trace: [(f64, f64); REPORTED_TARGETS],
-    direction_solves: u32,
-    kernel_solves: u32,
+    pub(super) trace: [(f64, f64); REPORTED_TARGETS],
+    pub(super) direction_solves: u32,
+    pub(super) kernel_solves: u32,
 }
 
 fn reported_diagonal(target_diagonal: &[Vec<f64>; PRIMITIVE_TARGETS], target: usize) -> Vec<f64> {
@@ -74,7 +74,7 @@ fn control_normals(
 /// Right-hand sides of the remainder kernels of one unit-space vector:
 /// `A_t beta + X'(ratio_t z / 2)` for the four reported targets.
 #[allow(clippy::too_many_arguments)]
-fn remainder_rhs(
+pub(super) fn remainder_rhs(
     problem: &CompressedProblem,
     inference_rows: ComponentInferenceRows<'_>,
     state: &LeadingState,
@@ -582,6 +582,7 @@ pub(super) fn run(
             maker_inverse,
             target_diagonal,
             &ratios,
+            &proxy,
             addresses,
             match_mass,
             panel,
@@ -1253,7 +1254,7 @@ pub(super) fn match_diagnostics(
 /// direction, minus the rank-one part; its influence on the outcome costs one
 /// solve.
 #[allow(clippy::too_many_arguments)]
-fn prepare_leading(
+pub(super) fn prepare_leading(
     problem: &CompressedProblem,
     prepared: &ComponentExecution<'_>,
     solver: &PreparedModelSolver<'_>,

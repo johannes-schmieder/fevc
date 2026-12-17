@@ -11,6 +11,11 @@
 //! --noise X scales the errors (standard deviation about 0.17).
 //! --years 1 adds year dummies, with year effects and a trend in the wages.
 //!
+//! --mix P is the share of moves that may change the region; a small one leaves a direction
+//! that few movers identify.
+//!
+//! With --mc R and --q1 1 the q = 1 intervals are computed too, and the intervals of the
+//! default rule: q = 1 where the leading direction carries more than a tenth of the variance.
 //! With --mc R: coverage and mean standard error of the model and split arms over R outcome
 //! draws on one panel.
 
@@ -58,7 +63,7 @@ impl Rng {
 /// Mover units (worker, firm) with the six-year Veneto mix: of all workers 29, 8.5 and 2.5 per
 /// cent have two, three and four matches. Pareto firm sizes, moves mostly within regions of
 /// about 250 firms.
-fn movers(workers: usize, firms: usize, rng: &mut Rng) -> (Vec<u32>, Vec<u32>) {
+fn movers(workers: usize, firms: usize, mix: f64, rng: &mut Rng) -> (Vec<u32>, Vec<u32>) {
     let regions = (firms / 250).max(1);
     let mut cumulative: Vec<Vec<f64>> = vec![Vec::new(); regions];
     for _ in 0..firms.div_ceil(regions) {
@@ -88,7 +93,7 @@ fn movers(workers: usize, firms: usize, rng: &mut Rng) -> (Vec<u32>, Vec<u32>) {
         let mut used: Vec<u32> = Vec::new();
         let mut region = usize::MAX;
         while used.len() < matches {
-            if region == usize::MAX || rng.uniform() < 0.15 {
+            if region == usize::MAX || rng.uniform() < mix {
                 let x = rng.uniform() * sum;
                 region = region_cumulative
                     .partition_point(|&c| c < x)
@@ -181,8 +186,8 @@ struct Panel {
 }
 
 /// Retained matches with their number of records: movers, then stayers at retained firms.
-fn panel(workers: usize, firms: usize, degree: u32, rng: &mut Rng) -> Panel {
-    let (w, f) = movers(workers, firms, rng);
+fn panel(workers: usize, firms: usize, degree: u32, mix: f64, rng: &mut Rng) -> Panel {
+    let (w, f) = movers(workers, firms, mix, rng);
     let (w, f) = prune(w, f, workers, firms, degree);
     let mut kept = vec![false; f.iter().max().map_or(0, |&x| x as usize + 1)];
     for &x in &f {
@@ -441,7 +446,13 @@ fn main() {
     let (p, mut y) = if let Some(path) = args.get("input") {
         read(path)
     } else {
-        let p = panel(workers, firms, get("degree", 2.0) as u32, &mut rng);
+        let p = panel(
+            workers,
+            firms,
+            get("degree", 2.0) as u32,
+            get("mix", 0.15),
+            &mut rng,
+        );
         let y = outcomes(&p, seed, get("draw", 0.0) as u64, get("noise", 1.0)).0;
         (p, y)
     };
@@ -508,6 +519,10 @@ fn main() {
         let mut variance: [Vec<[f64; 4]>; 2] = [Vec::new(), Vec::new()];
         let mut replaced = [0_u32; 4];
         let mut truth = [0.0; 4];
+        let q1 = get("q1", 0.0) > 0.0;
+        // By arm and target: q = 1 intervals that cover, their number, intervals of the rule
+        // that cover, and how many of those are q = 1 intervals.
+        let mut leading = [[[0_u32; 4]; 4]; 2];
         for draw in 1..=draws {
             let (mut y, target) = outcomes(&p, seed, draw, get("noise", 1.0));
             add_years(&mut y, year);
@@ -515,7 +530,11 @@ fn main() {
             let hybrid = prepare(&p, &y, year);
             for (k, variance) in variance.iter_mut().enumerate() {
                 let never = &mut NeverInterrupt;
-                let options = inference(ComponentReferenceDistribution::Q0);
+                let options = inference(if q1 {
+                    ComponentReferenceDistribution::Q1
+                } else {
+                    ComponentReferenceDistribution::Q0
+                });
                 let component = if k == 1 {
                     prepare_split_sample_with_interrupt(&hybrid.problem, options, never)
                 } else {
@@ -547,6 +566,36 @@ fn main() {
                     estimate.push([c.worker, c.firm, c.covariance, c.total]);
                     for (n, r) in replaced.iter_mut().zip(x.split_panel.unwrap().replaced) {
                         *n += u32::from(r > 0);
+                    }
+                }
+                let found = x.split_leading.as_ref().or_else(|| {
+                    x.residual_noise
+                        .as_ref()
+                        .and_then(|d| d.repeat.as_ref())
+                        .and_then(|r| r.leading.as_ref())
+                });
+                if let Some(found) = found {
+                    for t in 0..4 {
+                        let (z, v) = (&found.q1[t], x.covariance[5 * t]);
+                        let inside =
+                            |low: f64, high: f64| u32::from(low <= truth[t] && truth[t] <= high);
+                        let interval = z.confidence_lower.is_finite();
+                        let within = inside(z.confidence_lower, z.confidence_upper);
+                        let (l, s11) = (found.spectrum[t].leading_eigenvalue, z.leading_variance);
+                        let share = (4.0 * l * l * (z.leading_score.powi(2) - s11).max(0.0) * s11
+                            + 2.0 * (l * s11).powi(2))
+                            / v;
+                        let use_q1 = interval && t < 3 && (v <= 0.0 || share > 0.1);
+                        let half = 1.959_964 * v.max(0.0).sqrt();
+                        let row = &mut leading[k][t];
+                        row[0] += within;
+                        row[1] += u32::from(interval);
+                        row[2] += if use_q1 {
+                            within
+                        } else {
+                            inside(z.point_estimate - half, z.point_estimate + half)
+                        };
+                        row[3] += u32::from(use_q1);
                     }
                 }
                 variance.push(core::array::from_fn(|t| x.covariance[5 * t]));
@@ -585,6 +634,15 @@ fn main() {
                 );
             }
             println!(" | replaced {}", replaced[t]);
+            if q1 {
+                for (k, arm) in arms.iter().enumerate() {
+                    let row = leading[k][t].map(|x| f64::from(x) / n);
+                    println!(
+                        "           {arm}: q1 interval exists {:.3} covers {:.3} | rule covers {:.3}, q1 used {:.3}",
+                        row[1], row[0], row[2], row[3]
+                    );
+                }
+            }
         }
         return;
     }
@@ -594,16 +652,23 @@ fn main() {
         .unwrap_or_else(|| "none,model,modelq1,split".to_owned());
     let arms: Vec<&str> = arms.split(',').collect();
     let mut seconds: Vec<Vec<f64>> = vec![Vec::new(); arms.len()];
+    let reference = |arm: &str| {
+        if arm.ends_with("q1") {
+            ComponentReferenceDistribution::Q1
+        } else {
+            ComponentReferenceDistribution::Q0
+        }
+    };
     for rep in 0..get("reps", 3.0) as usize {
         for step in 0..arms.len() {
             let k = (step + rep) % arms.len();
             let never = &mut NeverInterrupt;
             let component = match arms[k] {
                 "none" => None,
-                "split" => Some(
+                "split" | "splitq1" => Some(
                     prepare_split_sample_with_interrupt(
                         &hybrid.problem,
-                        inference(ComponentReferenceDistribution::Q0),
+                        inference(reference(arms[k])),
                         never,
                     )
                     .unwrap(),

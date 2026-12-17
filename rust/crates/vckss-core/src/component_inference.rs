@@ -290,6 +290,8 @@ pub struct ComponentInferenceResult {
     /// Present only for the leave-out residual source.
     pub residual_noise: Option<crate::residual_noise::Diagnostic>,
     pub split_panel: Option<crate::split_panel::PanelReport>,
+    /// Leading directions of the split-sample pass, when requested.
+    pub split_leading: Option<crate::residual_noise::RepeatLeading>,
     /// Row-major covariance; diagnostic raw values only when joint_status fails.
     pub primitive_covariance: [f64; PRIMITIVE_TARGETS * PRIMITIVE_TARGETS],
     /// Exact structural map of `primitive_covariance` to the four public
@@ -691,6 +693,7 @@ pub(crate) fn residual_noise_result(
         residual_moments: None,
         residual_noise: Some(diagnostic),
         split_panel: None,
+        split_leading: None,
         primitive_covariance: covariance.primitive,
         covariance: reported,
         influence_term: covariance.signal,
@@ -1901,6 +1904,7 @@ pub fn finish_component_covariance_with_reporting(
         residual_moments: None,
         residual_noise: None,
         split_panel: None,
+        split_leading: None,
         primitive_covariance: primitive,
         covariance,
         influence_term,

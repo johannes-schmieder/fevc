@@ -472,6 +472,89 @@ inequality, $\E\sum_iF_i^2\ge\Var\hat\theta$ for independent units, with fitted 
 sample-mean centre and any error distribution (third review). It is a fallback on every unit, like the one of panel C of Table~\ref{tab:sim} with another
 prediction. It is exact and loose (panel D of Table~\ref{tab:controls}).
 
+\section{Tighter rules and a leading direction}\label{sec:tight}
+
+The native implementation uses \eqref{eq:est} with more unbiased products, which keep the bound of
+Proposition~\ref{prop:main}, and adds the interval for a dominant direction.
+
+\paragraph{Products made for the pair.} An \emph{edge} is the contrast of a worker with two
+matches or a unit of a worker with more; its value is $q$ or $y_i$, and its residuals are
+$q-\hat q_s$ or $y_i-\hat y_{i,s}$. Most of the excess of \eqref{eq:est} over $V$ comes from pairs of
+edges $e$ and $e'$ that use each other: each is in a prediction set of the other, no product of
+Section~\ref{sec:kss} is unbiased, and the pair is dropped or takes squared levels. For such a
+pair let $r_{e,1},r_{e,2}$ be residuals of $e$ from two disjoint sets that avoid the units of $e'$,
+and let $r_{e'}$ be a residual of $e'$ whose prediction avoids the units of $e$. One of the two
+sets of $e$ does not hold $e'$ and is kept; the other one is replaced by up to two paths that avoid
+$e'$ and the kept set. With $\tau_e=\Var$ of the value of $e$ ($\sigma_i^2$ or $\tau_w$), and $l$ a
+unit of $e'$ with $k_l=1$ for a unit of a worker with more than two matches,
+\begin{equation}\label{eq:own}
+ \E\bigl[r_{e,1}r_{e,2}\;y_l\,r_{e'}/k_l\bigr]=\tau_e\,\sigma_l^2 .
+\end{equation}
+The prediction of $e'$ may share units with both sets of $e$. Given coefficients $c_{il}$ of the
+products $\sigma_i^2\sigma_l^2$, $i\in e$, $l\in e'$, the estimate
+$\sum_{l\in e'}\min_{i\in e}(c_{il}/k_i^2)\,r_{e,1}r_{e,2}\,y_lr_{e'}/k_l$ has expectation of at most
+$\sum_{i,l}c_{il}\sigma_i^2\sigma_l^2$ whatever the signs, with equality when $e$ is a single unit.
+Where both orders of $(e,e')$ are possible the two estimates are averaged. The same estimate
+replaces the sign-safe products in $\hat D$ and $\hat\Lambda$.
+
+\paragraph{Stayers.} For records $i,l$ of a stayer with four or more records, the other records
+are split into two groups with means $\bar y_1,\bar y_2$ and joint mean $\bar y_{12}$, and
+$(y_i-\bar y_1)(y_i-\bar y_2)\,y_l(y_l-\bar y_{12})$ is unbiased for $\sigma_i^2\sigma_l^2$ by the
+same argument.
+
+\paragraph{A rule that was not adopted.} $\tilde\tau_w$ is a product of two residuals and is often
+negative, so the maximum in \eqref{eq:rule} adds noise for every worker whose two loads differ.
+Taking the branch with the larger $(\hat g_x^{\circ})^2/k_x^2$ instead of the larger estimate avoids
+this, and in simulations it lowers the standard errors by 3 to 8 per cent. It has no bound: the
+choice depends on the units of the prediction sets, and so do the corrections of the chosen branch.
+The fourth review gives a two-firm panel in which the contribution of one worker falls short. The
+maximum is kept.
+
+\paragraph{A leading direction.} KSS (Section~6) write
+$B=\lambda vv'+B_2$ with $\lambda$ the eigenvalue of largest modulus and $v$ the unit weights of its
+direction, $\sum_iv_i^2=1$, so that with $\hat b=\sum_iv_iy_i$
+\[
+ \hat\theta=\lambda\bigl(\hat b^2-\widehat{\Var}(\hat b)\bigr)+\hat\theta_2,\qquad
+ \hat\theta_2=\sum_i\sum_{l\ne i}C_{2,il}y_iy_l ,
+\]
+with $C_2$ the leave-out kernel of $B_2$ and $\widehat{\Var}(\hat b)$ the leave-out estimate. Their
+interval needs the covariance matrix $\Sigma$ of $(\hat b,\hat\theta_2)$,
+\[
+ \Sigma=\sum_i\sigma_i^2\,G_iG_i'+\begin{pmatrix}0&0\\0&2\sum_{i\ne l}C_{2,il}^2\sigma_i^2\sigma_l^2\end{pmatrix},
+ \qquad G_i=\bigl(v_i,\,2m_{2,i}\bigr)' .
+\]
+With $\hat G_i=(v_i,2\hat g_{2,i})'$ a unit of $\cE$ contributes $\hat G_i\hat G_i'\,\st_i^2$, whose
+12 entry is unbiased because $\hat g_{2,i}$ and the two residuals share no error three times. For a
+two-unit worker $\sigma_a^2G_aG_a'+\sigma_b^2G_bG_b'\preceq\tau_wN$ for every split of $\tau_w$ if
+and only if $N$ is at least $G_aG_a'/k_a^2$ and $G_bG_b'/k_b^2$ in the order of positive
+semidefinite matrices. With $\hat G^{\circ}_x=(v_x,2\hat g^{\circ}_{2,x})'$ and $E_{22}$ the matrix with
+a one in the 22 entry, the worker contributes
+\begin{equation}\label{eq:N}
+ \tfrac12\bigl(\hat X_a+\hat X_b+\lvert\hat X_a-\hat X_b\rvert\bigr),\qquad
+ \hat X_x=\frac{\tilde\tau_w}{k_x^2}\,\hat G^{\circ}_x\hat G^{\circ\prime}_x-(\hat D_{w,x}+\hat\Lambda_{w,x})E_{22},
+\end{equation}
+where $\lvert\cdot\rvert$ is the absolute value of a symmetric matrix: the upper bound of $\hat X_a$ and
+$\hat X_b$ with the smallest trace, after the two coordinates are scaled by their standard
+deviations. For one coordinate it is \eqref{eq:rule}. For the firm variance $\hat X_a=\hat X_b$ and it
+is exact. It is at least $\hat X_a$ and at least $\hat X_b$ for every outcome, so with zero third moments
+and $J_w\ge0$ its expectation is at least the worker's part of $\Sigma$ (weight the two bounds by
+$k_a^2\sigma_a^2/\tau_w$ and $k_b^2\sigma_b^2/\tau_w$). Taking out a direction can leave
+$C_{2,ab}\ne0$ for the covariance as well, and $\hat\Lambda$ then applies to it. The pair term and the
+corrections are those of the kernel $C_2$. The 12 entry is biased, with either sign, for units with
+one prediction.
+
+If the estimate of $\Sigma$ is not positive definite, $\sum_i\hat G_i\hat G_i'(y_i-\hat y_{i,1})^2$ is used,
+with unadjusted loads, every unit by itself and no pair term (for a worker with $C_{2,ab}=0$ the
+bound on its two units with the squared contrast residual). It is positive semidefinite for every
+outcome, and conditioning on the other units shows that its expectation is at least $\Sigma$. The
+interval is KSS's: the range of $\lambda b^2+\theta_2$ over the ellipse of $\hat\Sigma$ with the
+Andrews--Mikusheva critical value at the estimated curvature. Coverage need not rise with
+$\hat\Sigma$, but a fixed matrix above $\Sigma$ keeps at least the nominal coverage for normal
+$(\hat b,\hat\theta_2)$, by Anderson's inequality (fourth review). The component takes this interval when
+the direction carries more than a tenth of the estimated variance, the rule of \fevc{}'s default, and
+when its variance estimate was not positive; the effect of that switch on coverage is examined by
+simulation only.
+
 \section{Simulations}\label{sec:sim}
 
 \paragraph{Design.} Synthetic six-year panels with the Veneto mix of workers (60 per cent
@@ -591,15 +674,21 @@ Proposition~\ref{prop:shift} class by class and found it correct, including the 
 unadjusted load in the added terms of a two-unit worker. It showed by example that the step to
 fitted controls can make the estimate too small, gave the leading term and the effect of the
 sample-mean centre on the kernel, and gave the bound with fitted controls; the statements of
-Section~\ref{sec:controls} follow it. Coverage and the size of the standard errors are simulation
-results; no review could check the simulations or the code.
+Section~\ref{sec:controls} follow it. A fourth review (Astra, extra-high effort) of
+Section~\ref{sec:tight} re-derived the products made for a pair, the stayer product, the smallest
+upper bound of two matrices and the unbiased parts of $\hat\Sigma$, and found them correct. It
+rejected the choice of the branch by the load, and it corrected the order of bound and corrections
+in \eqref{eq:N} and the matrix used when the estimate is not positive definite. Coverage and the
+size of the standard errors are simulation results; no review could check the simulations or the
+code.
 \item \textbf{Centre.} A centre that does not depend on the outcomes is sufficient for the bound.
 A sample mean leaves a remainder; in the simulations it changes nothing visible.
 \item \textbf{Controls.} Proposition~\ref{prop:shift} assumes known control coefficients, a
 fixed centre and fixed load shifts. With fitted controls no bound holds in general. The estimate
 falls by an amount that the leverage of the controls on the predictions governs (at most
 0.073 here), and a control that is concentrated on a few records can make it too small in any
-sample size. A check of that leverage and a fallback for units that fail it are not implemented.
+sample size. The native version replaces the part of a unit by the square of its load-weighted leave-out
+residual when that leverage exceeds 0.05.
 The pair term and the corrections use the two-way kernel. The controls here are five year dummies
 and, in two panels, tenure in the match; many controls are not examined.
 \item \textbf{Skewness and tails} for the worker variance and the sum: $T_w$ and $J_w$. An
@@ -611,13 +700,13 @@ function of the other outcomes) but contains the worker's level and is loose.
 independent. \texttt{stayers(movers)} remains the choice that is robust within every match.
 \item \textbf{Sparse networks} gave the largest standard errors in the simulations, as in KSS's
 own application.
-\item \textbf{Intervals.} Only the normal interval is evaluated. KSS's $q=1$ interval for a
-dominant direction is not carried over, and a non-positive estimate needs a replacement.
-\item \textbf{Size.} Panels of about 2{,}400 units and 30 to 83 firms; no real data; no native
-implementation. The operations are those of the two-period prototype: entries of $C$ on the
-prediction sets, two trace-type sums and one pass over pairs with overlapping sets. With controls
-the record loads are one application of \fevc{}'s kernel to the wages; \fevc{}'s current
-standard-error pass computes the loads of the fixed-offset estimate instead.
+\item \textbf{Intervals.} The tables of Section~\ref{sec:sim} evaluate the normal interval of the
+reference estimator \eqref{eq:est} without the rules of Section~\ref{sec:tight}. The native version
+replaces a non-positive estimate by its first term, as KSS's code does, and then by the bound with
+one squared residual per unit; its simulations, with the $q=1$ intervals, are in
+\texttt{docs/SPLIT\_INFERENCE.md}.
+\item \textbf{Size.} The simulations of this note use panels of about 2{,}400 units and 30 to 83
+firms, and no real data.
 \end{itemize}
 
 \appendix
@@ -711,6 +800,18 @@ $\Gamma_x=(m_x+s_x)^2+\sum_{l\notin w}C_{xl}^2\sigma_l^2$ the worker supplies at
 $V_t$, the double count, $4C_{ab}^2\sigma_a^2\sigma_b^2$ and $T_w+J_w$. With one contrast
 prediction the argument for the units of $\cN$ applies. The pair term is unchanged, and the sum is
 that of Proposition~\ref{prop:main}.
+
+\paragraph{Equation~\eqref{eq:own}.} Let $\varepsilon_e$ be the error of the value of $e$ and
+$\xi_1,\xi_2$ the errors of its two predictions, so $r_{e,s}=\varepsilon_e-\xi_s$; let
+$y_l=\mu_l+\varepsilon_l$ and $r_{e'}=\varepsilon_{e'}-\zeta$ with $\zeta$ the error of the
+prediction of $e'$. The units of $e$, the units of $e'$ and the remaining units are three groups
+of independent errors: $\varepsilon_e$ is of the first, $\varepsilon_l$ and $\varepsilon_{e'}$ of the
+second, $\xi_1,\xi_2,\zeta$ of the third. Hence
+$\E[r_{e,1}r_{e,2}\,\varepsilon_lr_{e'}]=\E[r_{e,1}r_{e,2}]\,\E[\varepsilon_l\varepsilon_{e'}]
+=\tau_e\,k_l\sigma_l^2$, since the part with $\zeta$ has the factor $\E\varepsilon_l=0$. The part with
+$\mu_l$ is $\mu_l\E[r_{e,1}r_{e,2}(\varepsilon_{e'}-\zeta)]=-\mu_l\E[(\varepsilon_e-\xi_1)(\varepsilon_e-\xi_2)\zeta]
+=-\mu_l\bigl(\E\varepsilon_e^2\,\E\zeta+\E[\xi_1\xi_2\zeta]\bigr)=0$, because $\xi_1$ and $\xi_2$ have
+no unit in common and every term of $\E[\xi_1\xi_2\zeta]$ needs the same unit in all three.
 
 \section*{Reference}
 Kline, P., R. Saggio and M. S{\o}lvsten (2020). Leave-out estimation of variance components.

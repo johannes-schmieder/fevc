@@ -9,12 +9,18 @@
 
 use std::time::Instant;
 
+use super::residual_noise_attachment::{prepare_leading, remainder_rhs, LeadingState};
 use super::*;
-use crate::component_inference::{residual_noise_result, ComponentQ0Status};
+use crate::component_inference::{
+    finish_q1_interval, residual_noise_result, ComponentQ0Status, ComponentQ1Status,
+    ComponentQ1TargetResult, ComponentSpectrumDiagnostics,
+};
 use crate::residual_noise::{
     center_units, ControlAdjustment, Diagnostic, NoiseMoments, ResidualCovariance,
 };
-use crate::split_panel::{ControlOutcome, PanelOptions, PanelOutcome, PanelUnits, TARGETS};
+use crate::split_panel::{
+    ControlOutcome, Leading, PanelOptions, PanelOutcome, PanelUnits, TARGETS,
+};
 
 /// Units whose prediction residuals the fitted controls can shrink by more than this share of
 /// the error variance take the leave-out bound in the first term.
@@ -157,32 +163,32 @@ pub(super) fn left_out(
 /// `bound` are the load-weighted deviations of the outcomes from their unit mean and the
 /// load-weighted leave-out residuals.
 struct ControlLoads {
-    unit: [Vec<f64>; PRIMITIVE_TARGETS],
-    within: [Vec<f64>; PRIMITIVE_TARGETS],
-    bound: [Vec<f64>; PRIMITIVE_TARGETS],
-    flagged: Vec<bool>,
+    unit: [Vec<f64>; TARGETS],
+    within: [Vec<f64>; TARGETS],
+    bound: [Vec<f64>; TARGETS],
 }
 
-/// The estimate is a quadratic form in the outcomes net of the fitted controls, so a record's
-/// load is its unit's load less the residualized controls times their fit to all loads. No
-/// solve is needed.
+/// The estimate is a form in the outcomes net of the fitted controls, so a record's load is its
+/// unit's load less the residualized controls times their fit to all loads. No solve is needed.
 fn control_loads(
-    panel: &SplitPanel,
     control: &ControlAdjustment,
     left_out: &LeftOut,
-    influence: &[Vec<f64>; PRIMITIVE_TARGETS],
+    influence: [&[f64]; TARGETS],
 ) -> Result<ControlLoads> {
     let (q, units) = (control.controls, influence[0].len());
-    let column = |x: &[f64], k: usize| -> Vec<f64> { x[k * units..(k + 1) * units].to_vec() };
     let mut out = ControlLoads {
-        unit: influence.clone(),
+        unit: influence.map(<[f64]>::to_vec),
         within: core::array::from_fn(|_| vec![0.0; units]),
         bound: core::array::from_fn(|_| vec![0.0; units]),
-        flagged: Vec::new(),
     };
-    for target in 0..PRIMITIVE_TARGETS {
+    for target in 0..TARGETS {
         let score: Vec<f64> = (0..q)
-            .map(|k| component_prediction_inner(&column(&control.collapsed, k), &influence[target]))
+            .map(|k| {
+                component_prediction_inner(
+                    &control.collapsed[k * units..(k + 1) * units],
+                    influence[target],
+                )
+            })
             .collect::<Result<_>>()?;
         for k in 0..q {
             let fit: f64 = (0..q)
@@ -198,6 +204,16 @@ fn control_loads(
             out.bound[target][unit] += out.unit[target][unit] * left_out.sum[unit];
         }
     }
+    Ok(out)
+}
+
+/// Units whose predictions the fitted controls influence too much.
+fn flagged_units(
+    panel: &SplitPanel,
+    control: &ControlAdjustment,
+    units: usize,
+) -> Result<Vec<bool>> {
+    let q = control.controls;
     // precision = L L', so the residualized controls times L are orthonormal.
     let mut factor = vec![0.0; q * q];
     for k in 0..q {
@@ -230,8 +246,19 @@ fn control_loads(
             x
         })
         .collect();
-    out.flagged = panel.control_leverage(&orthonormal, CONTROL_LEVERAGE_LIMIT);
-    Ok(out)
+    Ok(panel.control_leverage(&orthonormal, CONTROL_LEVERAGE_LIMIT))
+}
+
+/// The three primitive vectors and their combination for the variance of the sum.
+fn with_sum(x: &[Vec<f64>; PRIMITIVE_TARGETS]) -> [Vec<f64>; TARGETS] {
+    let sum = (0..x[0].len())
+        .map(|u| x[0][u] + x[1][u] + 2.0 * x[2][u])
+        .collect();
+    [x[0].clone(), x[1].clone(), x[2].clone(), sum]
+}
+
+fn slices(x: &[Vec<f64>; TARGETS]) -> [&[f64]; TARGETS] {
+    core::array::from_fn(|t| x[t].as_slice())
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -248,6 +275,7 @@ pub(super) fn run(
     maker_inverse: &[f64],
     target_diagonal: &[Vec<f64>; PRIMITIVE_TARGETS],
     ratios: &[Vec<f64>; PRIMITIVE_TARGETS],
+    proxy: &[f64],
     addresses: &ComponentInferenceAddresses,
     mass: Option<&[f64]>,
     (panel, left_out): (SplitPanel, Option<LeftOut>),
@@ -339,6 +367,28 @@ pub(super) fn run(
     }
     drop(solved);
 
+    let leading = if prepared.options.reference_distribution == ComponentReferenceDistribution::Q1 {
+        Some(prepare_leading(
+            problem,
+            prepared,
+            solver,
+            coefficients,
+            units,
+            working_y,
+            centered,
+            residual,
+            maker_inverse,
+            target_diagonal,
+            &influence,
+            proxy,
+            mass,
+            &mut receipts,
+            interrupt,
+        )?)
+    } else {
+        None
+    };
+
     // sum_{u,v} C_uv^2 a_u a_v over all pairs: with v = sqrt(a+) z or sqrt(a-) z, the mean over
     // the normals z of sum_u a_u (Cv)_u^2 is the part of the positive or of the negative a_v.
     let product = panel.leave_out_products(working_y);
@@ -351,6 +401,7 @@ pub(super) fn run(
     let unit = vec![1.0; rows];
     let rng = CounterRng::new(prepared.options.seed);
     let mut separable = vec![[0.0_f64; TARGETS]; draws / 2];
+    let mut remainder = [0.0_f64; TARGETS];
     let width_limit = prepared.options.batch_width.clamp(1, draws);
     for first in (0..draws).step_by(width_limit) {
         crate::progress::advance(crate::progress::INFERENCE, first, draws);
@@ -411,7 +462,43 @@ pub(super) fn run(
         let images =
             solver.solve_batch_with_interrupt(&worker, &firm, &[], columns, width, interrupt)?;
         drop((worker, firm));
-        let mut sums = vec![[0.0; TARGETS]; width];
+        // The remainder kernels of the four targets on the same pseudo-noise.
+        let remainder_images = match &leading {
+            Some(state) => {
+                let columns = width * TARGETS;
+                let mut worker = vec![0.0; workers * columns];
+                let mut firm = vec![0.0; firms * columns];
+                solver.statistical_work(
+                    worker
+                        .chunks_mut(workers * TARGETS)
+                        .zip(firm.chunks_mut(firms * TARGETS)),
+                    "split_panel_remainder_rhs",
+                    |local, (worker, firm), interrupt| {
+                        remainder_rhs(
+                            problem,
+                            units,
+                            state,
+                            &outcome[local * rows..(local + 1) * rows],
+                            &fitted.solution[local].coefficients,
+                            worker,
+                            firm,
+                            interrupt,
+                        )
+                    },
+                    interrupt,
+                )?;
+                Some(solver.solve_batch_with_interrupt(
+                    &worker,
+                    &firm,
+                    &[],
+                    columns,
+                    width,
+                    interrupt,
+                )?)
+            }
+            None => None,
+        };
+        let mut sums = vec![[[0.0; TARGETS]; 2]; width];
         solver.statistical_work(
             sums.iter_mut(),
             "split_panel_kernel_images",
@@ -449,7 +536,38 @@ pub(super) fn run(
                         sum.add(product[row] * value * value);
                     }
                 }
-                *sums = sum.map(|x| x.finish());
+                sums[0] = sum.map(|x| x.finish());
+                if let (Some(state), Some(images)) = (&leading, &remainder_images) {
+                    for (target, sum) in sums[1].iter_mut().enumerate() {
+                        let image = &images.solution[local * TARGETS + target].coefficients;
+                        component_predict(
+                            problem,
+                            units,
+                            solver,
+                            image,
+                            &mut prediction,
+                            interrupt,
+                        )?;
+                        let direction = &state.direction[target];
+                        let mut value = finish_q1_influence(
+                            &prediction,
+                            &state.ratio[target],
+                            outcome,
+                            &residual,
+                            &direction.mode,
+                            direction.eigenvalue,
+                            component_prediction_inner(&direction.mode, outcome)?,
+                        )?;
+                        if centered {
+                            center_units(&mut value, mass, interrupt)?;
+                        }
+                        let mut total = StableAccumulator::default();
+                        for row in 0..rows {
+                            total.add(product[row] * value[row] * value[row]);
+                        }
+                        *sum = total.finish();
+                    }
+                }
                 Ok(())
             },
             interrupt,
@@ -468,9 +586,19 @@ pub(super) fn run(
                     &images.solution[local * PRIMITIVE_TARGETS + target],
                 ));
             }
+            if let Some(images) = &remainder_images {
+                for target in 0..TARGETS {
+                    receipts.push(component_solve_receipt(
+                        ComponentInferenceSolvePhase::Influence,
+                        (PRIMITIVE_TARGETS + target) as u32,
+                        &images.solution[local * TARGETS + target],
+                    ));
+                }
+            }
             let sign = if draw % 2 == 0 { 1.0 } else { -1.0 };
-            for (total, sum) in separable[draw / 2].iter_mut().zip(&sums[local]) {
-                *total += sign * sum;
+            for target in 0..TARGETS {
+                separable[draw / 2][target] += sign * sums[local][0][target];
+                remainder[target] += sign * sums[local][1][target];
             }
         }
     }
@@ -484,10 +612,13 @@ pub(super) fn run(
     });
     let solves = started.elapsed().as_secs_f64();
     interrupt.checkpoint("split_panel_evaluate")?;
+    let all_loads = with_sum(&influence);
+    let all_ratios = with_sum(ratios);
     let controls = match (control, &left_out) {
-        (Some(control), Some(left_out)) => {
-            Some(control_loads(&panel, control, left_out, &influence)?)
-        }
+        (Some(control), Some(left_out)) => Some((
+            control_loads(control, left_out, slices(&all_loads))?,
+            flagged_units(&panel, control, rows)?,
+        )),
         (None, None) => None,
         _ => {
             return Err(BackendError::invariant(
@@ -496,23 +627,43 @@ pub(super) fn run(
             ))
         }
     };
-    let load = controls.as_ref().map_or(&influence, |x| &x.unit);
     let mut report = panel.report(
         PanelOutcome {
             outcome: working_y,
-            load: [&load[0], &load[1], &load[2]],
-            ratio: [&ratios[0], &ratios[1], &ratios[2]],
+            load: slices(controls.as_ref().map_or(&all_loads, |x| &x.0.unit)),
+            ratio: slices(&all_ratios),
             records: problem.physical_total as f64,
-            controls: controls.as_ref().map(|x| ControlOutcome {
-                within: [&x.within[0], &x.within[1], &x.within[2]],
-                flagged: &x.flagged,
-                bound: [&x.bound[0], &x.bound[1], &x.bound[2]],
+            controls: controls.as_ref().map(|(x, flagged)| ControlOutcome {
+                within: slices(&x.within),
+                flagged,
+                bound: slices(&x.bound),
             }),
+            leading: None,
         },
         mean,
         error,
     )?;
     report.seconds.solves = solves;
+    let split_leading = match leading {
+        Some(state) => Some(finish_leading(
+            prepared,
+            &panel,
+            PanelOutcome {
+                outcome: working_y,
+                load: slices(&all_loads),
+                ratio: slices(&all_ratios),
+                records: problem.physical_total as f64,
+                controls: None,
+                leading: None,
+            },
+            &state,
+            control.zip(left_out.as_ref()),
+            controls.as_ref().map(|x| x.1.as_slice()),
+            (remainder.map(|x| x / pairs), mean),
+            draws as u32,
+        )?),
+        None => None,
+    };
 
     let covariance = ResidualCovariance::split(&report)?;
     let moments = NoiseMoments::split(draws as u32);
@@ -566,5 +717,154 @@ pub(super) fn run(
         };
     }
     result.split_panel = Some(report);
+    result.split_leading = split_leading;
     Ok(result)
+}
+
+/// The q = 1 decomposition of every target: theta = value (score^2 - its leave-out variance) +
+/// remainder, with the covariance of the score and the remainder from the split-sample terms.
+/// When that estimate is not positive definite, the bound with one squared residual per unit
+/// takes its place.
+fn finish_leading(
+    prepared: &ComponentExecution<'_>,
+    panel: &SplitPanel,
+    input: PanelOutcome<'_>,
+    state: &LeadingState,
+    control: Option<(&ControlAdjustment, &LeftOut)>,
+    flagged: Option<&[bool]>,
+    (separable, full): ([f64; TARGETS], [f64; TARGETS]),
+    draws: u32,
+) -> Result<crate::residual_noise::RepeatLeading> {
+    let modes: [&[f64]; TARGETS] = core::array::from_fn(|t| state.direction[t].mode.as_slice());
+    let adjusted = control
+        .map(|(control, left_out)| -> Result<_> {
+            Ok((
+                control_loads(control, left_out, slices(&state.influence))?,
+                control_loads(control, left_out, modes)?,
+            ))
+        })
+        .transpose()?;
+    let value = core::array::from_fn(|t| state.direction[t].eigenvalue);
+    let covariance = panel.leading_covariance(
+        PanelOutcome {
+            load: slices(adjusted.as_ref().map_or(&state.influence, |x| &x.0.unit)),
+            ratio: slices(&state.ratio),
+            controls: adjusted
+                .as_ref()
+                .zip(flagged)
+                .map(|((loads, _), flagged)| ControlOutcome {
+                    within: slices(&loads.within),
+                    flagged,
+                    bound: slices(&loads.bound),
+                }),
+            leading: Some(Leading {
+                value,
+                mode: modes,
+                weight: adjusted.as_ref().map_or(modes, |x| slices(&x.1.unit)),
+                within: adjusted.as_ref().map(|x| slices(&x.1.within)),
+                bound: adjusted.as_ref().map(|x| slices(&x.1.bound)),
+            }),
+            ..input
+        },
+        separable,
+    )?;
+    let mut spectrum = [ComponentSpectrumDiagnostics::default(); REPORTED_TARGETS];
+    let mut q1 = [ComponentQ1TargetResult::default(); REPORTED_TARGETS];
+    for t in 0..TARGETS {
+        let found = &state.direction[t];
+        let x = &covariance[t];
+        let determinant = |[a, b, c]: [f64; 3]| 1.0 - b * b / (a * c);
+        let tolerance = prepared.options.psd_tolerance;
+        let definite = |x: [f64; 3]| x[0] > 0.0 && x[2] > 0.0 && determinant(x) > tolerance;
+        let chosen = if definite(x.estimate) {
+            x.estimate
+        } else {
+            x.bound
+        };
+        let [leading, cross, remaining] = chosen;
+        let status = if !(leading > 0.0 && remaining > 0.0) {
+            ComponentQ1Status::NonpositiveVariance
+        } else if !definite(chosen) {
+            ComponentQ1Status::SingularCovariance
+        } else {
+            ComponentQ1Status::Computed
+        };
+        let score = state.leading_score[t];
+        let recentered = found.eigenvalue * (score * score - state.leading_leave_out[t]);
+        let remainder = state.point_estimate[t] - recentered;
+        let error = (remainder - state.direct_remainder[t]).abs();
+        let scale = state.point_estimate[t].abs().max(remainder.abs()).max(1.0);
+        if !error.is_finite() || error > state.identity_tolerance[t] * scale {
+            return Err(BackendError::new(
+                ErrorCode::TargetIdentityFailed,
+                "split_panel_leading",
+                "the q=1 recentering does not reproduce the rank-one-subtracted target",
+            ));
+        }
+        q1[t] = finish_q1_interval(
+            ComponentQ1TargetResult {
+                status,
+                point_estimate: state.point_estimate[t],
+                leading_score: score,
+                leading_variance_correction: state.leading_leave_out[t],
+                leading_variance: leading,
+                leading_recentered_component: recentered,
+                remainder_estimate: remainder,
+                remainder_identity_error: error,
+                leading_remainder_covariance: cross,
+                remainder_variance: remaining,
+                standardized_determinant: determinant(chosen),
+                remainder_influence_variance: x.first,
+                remainder_trace_variance: x.pair,
+                curvature: if status == ComponentQ1Status::Computed {
+                    2.0 * found.eigenvalue.abs() * leading
+                        / (remaining * determinant(chosen)).sqrt()
+                } else {
+                    f64::NAN
+                },
+                critical_value: f64::NAN,
+                confidence_lower: f64::NAN,
+                confidence_upper: f64::NAN,
+                leading_f_statistic: if leading > 0.0 {
+                    score * score / leading
+                } else {
+                    f64::NAN
+                },
+                ..ComponentQ1TargetResult::default()
+            },
+            prepared.options.seed,
+            t,
+            found.eigenvalue,
+            prepared.options.confidence_level,
+            prepared.options.critical_simulations,
+        )?;
+        spectrum[t] = ComponentSpectrumDiagnostics {
+            certified: found.converged,
+            leading_eigenvalue: found.eigenvalue,
+            second_eigenvalue: found.second_eigenvalue,
+            trace_square_raw: full[t],
+            trace_square: full[t],
+            leading_share: if full[t] > 0.0 {
+                (found.eigenvalue * leading).powi(2) / full[t]
+            } else {
+                f64::NAN
+            },
+            maximum_mode_weight_squared: found.mode.iter().fold(0.0, |a, w| a.max(w * w)),
+            leading_residual: found.residual,
+            second_residual: f64::NAN,
+            probes: draws,
+            iterations: found.steps,
+            ..ComponentSpectrumDiagnostics::default()
+        };
+    }
+    Ok(crate::residual_noise::RepeatLeading {
+        spectrum,
+        q1,
+        leading_variance_fitted: core::array::from_fn(|t| q1[t].leading_variance),
+        remainder_pair_term: covariance.map(|x| x.pair),
+        direction_solves: state.direction_solves,
+        influence_solves: REPORTED_TARGETS as u32,
+        kernel_solves: draws * REPORTED_TARGETS as u32,
+        critical_simulations: prepared.options.critical_simulations,
+    })
 }

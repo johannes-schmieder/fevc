@@ -5,7 +5,7 @@
 
 use vckss_core::split_inference::{certify_paths, SplitPaths};
 use vckss_core::split_panel::{
-    ControlOutcome, Network, PanelOptions, PanelOutcome, PanelUnits, SplitPanel,
+    ControlOutcome, Leading, Network, PanelOptions, PanelOutcome, PanelUnits, SplitPanel,
 };
 
 struct Fixture {
@@ -18,16 +18,33 @@ struct Fixture {
     records: f64,
     rows: Vec<[Vec<(u32, f64)>; 2]>,
     entry: Vec<[f64; 4]>,
-    ratio: [Vec<f64>; 3],
+    ratio: [Vec<f64>; 4],
+    /// Eigenvalue, unit weights and ratios of the remainder of every target.
+    direction: Vec<(f64, Vec<f64>, Vec<f64>)>,
     draws: Vec<Draw>,
 }
 
 struct Draw {
     outcome: Vec<f64>,
-    load: [Vec<f64>; 3],
-    within: [Vec<f64>; 3],
+    load: [Vec<f64>; 4],
+    within: [Vec<f64>; 4],
     /// Separable sum, split, single and contrast first terms, pair term, estimate, fallback.
     expected: [[f64; 7]; 4],
+    /// Loads of the remainders, their separable sums, and the covariance of the leading score
+    /// with the remainder: estimate and bound.
+    leading: Vec<(Vec<f64>, [f64; 7])>,
+}
+
+fn with_sum(x: [Vec<f64>; 3]) -> [Vec<f64>; 4] {
+    let sum = (0..x[0].len())
+        .map(|u| x[0][u] + x[1][u] + 2.0 * x[2][u])
+        .collect();
+    let [a, b, c] = x;
+    [a, b, c, sum]
+}
+
+fn slices(x: &[Vec<f64>; 4]) -> [&[f64]; 4] {
+    [&x[0], &x[1], &x[2], &x[3]]
 }
 
 impl Fixture {
@@ -58,16 +75,35 @@ impl Fixture {
             .map(|x| [x[0], x[1], x[2], x[3]])
             .collect();
         let ratios: Vec<Vec<f64>> = lines.by_ref().take(n).collect();
+        let directions = if name == "controls" { 0 } else { 4 };
+        let direction = (0..directions)
+            .map(|_| {
+                (
+                    lines.next().unwrap()[0],
+                    lines.next().unwrap(),
+                    lines.next().unwrap(),
+                )
+            })
+            .collect();
         let mut draws = Vec::new();
         while let Some(outcome) = lines.next() {
-            let load = [0; 3].map(|_| lines.next().unwrap());
-            let within = [0; 3].map(|_| lines.next().unwrap());
-            let expected = [0; 4].map(|_| lines.next().unwrap().try_into().unwrap());
+            let load = with_sum([0; 3].map(|_| lines.next().unwrap()));
+            let within = with_sum([0; 3].map(|_| lines.next().unwrap()));
+            let mut leading = Vec::new();
+            let expected = [0; 4].map(|_| {
+                let row = lines.next().unwrap().try_into().unwrap();
+                if directions > 0 {
+                    let load = lines.next().unwrap();
+                    leading.push((load, lines.next().unwrap().try_into().unwrap()));
+                }
+                row
+            });
             draws.push(Draw {
                 outcome,
                 load,
                 within,
                 expected,
+                leading,
             });
         }
         Self {
@@ -80,7 +116,8 @@ impl Fixture {
             records: records as f64,
             rows,
             entry,
-            ratio: [0, 1, 2].map(|k| ratios.iter().map(|x| x[k]).collect()),
+            ratio: with_sum([0, 1, 2].map(|k| ratios.iter().map(|x| x[k]).collect())),
+            direction,
             draws,
         }
     }
@@ -117,6 +154,7 @@ fn exact_entries_reproduce_the_dense_reference() {
         let options = PanelOptions {
             pairs: usize::MAX >> 1,
             alternatives: false,
+            reroute: false,
             ..PanelOptions::default()
         };
         let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
@@ -126,14 +164,15 @@ fn exact_entries_reproduce_the_dense_reference() {
                 .evaluate(
                     PanelOutcome {
                         outcome: &draw.outcome,
-                        load: [&draw.load[0], &draw.load[1], &draw.load[2]],
-                        ratio: [&x.ratio[0], &x.ratio[1], &x.ratio[2]],
+                        load: slices(&draw.load),
+                        ratio: slices(&x.ratio),
                         records: x.records,
                         controls: (name == "controls").then(|| ControlOutcome {
-                            within: [&draw.within[0], &draw.within[1], &draw.within[2]],
+                            within: slices(&draw.within),
                             flagged: &none,
-                            bound: [&draw.within[0], &draw.within[1], &draw.within[2]],
+                            bound: slices(&draw.within),
                         }),
+                        leading: None,
                     },
                     [0, 1, 2, 3].map(|t| draw.expected[t][0]),
                 )
@@ -204,6 +243,7 @@ fn projected_entries_approach_the_exact_terms() {
     let options = PanelOptions {
         pairs: usize::MAX >> 1,
         alternatives: false,
+        reroute: false,
         ..PanelOptions::default()
     };
     let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
@@ -232,10 +272,11 @@ fn projected_entries_approach_the_exact_terms() {
         .evaluate(
             PanelOutcome {
                 outcome: &draw.outcome,
-                load: [&draw.load[0], &draw.load[1], &draw.load[2]],
-                ratio: [&x.ratio[0], &x.ratio[1], &x.ratio[2]],
+                load: slices(&draw.load),
+                ratio: slices(&x.ratio),
                 records: x.records,
                 controls: None,
+                leading: None,
             },
             [0, 1, 2, 3].map(|t| draw.expected[t][0]),
         )
@@ -258,6 +299,7 @@ fn sampled_pairs_are_unbiased() {
             pairs,
             seed,
             alternatives: false,
+            reroute: false,
             ..PanelOptions::default()
         };
         let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
@@ -267,10 +309,11 @@ fn sampled_pairs_are_unbiased() {
             .evaluate(
                 PanelOutcome {
                     outcome: &draw.outcome,
-                    load: [&draw.load[0], &draw.load[1], &draw.load[2]],
-                    ratio: [&x.ratio[0], &x.ratio[1], &x.ratio[2]],
+                    load: slices(&draw.load),
+                    ratio: slices(&x.ratio),
                     records: x.records,
                     controls: None,
+                    leading: None,
                 },
                 [0, 1, 2, 3].map(|t| draw.expected[t][0]),
             )
@@ -291,5 +334,62 @@ fn sampled_pairs_are_unbiased() {
             "target {t}: {mean} {} {error}",
             full[t]
         );
+    }
+}
+
+#[test]
+fn the_leading_covariance_matches_the_dense_reference() {
+    for name in ["dense", "medium", "sparse"] {
+        let x = Fixture::read(name);
+        let network = Network::new(x.units()).unwrap();
+        let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+        let options = PanelOptions {
+            pairs: usize::MAX >> 1,
+            alternatives: false,
+            reroute: false,
+            ..PanelOptions::default()
+        };
+        let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+        panel.set_exact(|u, v| x.exact(u, v));
+        for draw in &x.draws {
+            let input = PanelOutcome {
+                outcome: &draw.outcome,
+                load: slices(&draw.load),
+                ratio: slices(&x.ratio),
+                records: x.records,
+                controls: None,
+                leading: None,
+            };
+            let mode = [0, 1, 2, 3].map(|t| x.direction[t].1.as_slice());
+            let out = panel
+                .leading_covariance(
+                    PanelOutcome {
+                        load: [0, 1, 2, 3].map(|t| draw.leading[t].0.as_slice()),
+                        ratio: [0, 1, 2, 3].map(|t| x.direction[t].2.as_slice()),
+                        leading: Some(Leading {
+                            value: [0, 1, 2, 3].map(|t| x.direction[t].0),
+                            mode,
+                            weight: mode,
+                            within: None,
+                            bound: None,
+                        }),
+                        ..input
+                    },
+                    [0, 1, 2, 3].map(|t| draw.leading[t].1[0]),
+                )
+                .unwrap();
+            for (t, (got, (_, want))) in out.iter().zip(&draw.leading).enumerate() {
+                let scale = [want[4].sqrt(), want[6].sqrt()];
+                for (k, (i, j)) in [(0, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                    for (got, want) in [(got.estimate[k], want[1 + k]), (got.bound[k], want[4 + k])]
+                    {
+                        assert!(
+                            close(got, want, scale[i] * scale[j]),
+                            "{name} target {t} entry {k}: {got} against {want}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

@@ -756,22 +756,13 @@ impl PreparedProblemWithMask {
             }
             if split_sample {
                 // KSS (2020) split-sample standard errors: match deletion
-                // only, no variance model; the core checks the draws, the
-                // weights and the reference.
+                // only, no variance model; the core checks the draws and the
+                // weights. The q1 reference asks for the leading directions.
                 if inference_unit != ComponentInferenceUnit::Match {
                     return Err(BackendError::new(
                         ErrorCode::UnsupportedFeature,
                         "session_component_inference_augmentation",
                         "split-sample standard errors require match deletion",
-                    ));
-                }
-                if options.reference_distribution
-                    != vckss_core::component_inference::ComponentReferenceDistribution::Q0
-                {
-                    return Err(BackendError::new(
-                        ErrorCode::UnsupportedFeature,
-                        "session_component_inference_augmentation",
-                        "split-sample standard errors use the normal reference only",
                     ));
                 }
                 vckss_core::component_inference::prepare_split_sample_with_interrupt(

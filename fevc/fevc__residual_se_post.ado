@@ -7,7 +7,7 @@ program define fevc__residual_se_post, eclass
     // reported interval of every component before anything is posted; the
     // decision lives in this file and is reached through these two actions.
     if "`1'"=="regime_decide" {
-        _fevc_se_regime_decide `2' `3' `4'
+        _fevc_se_regime_decide `2' `3' `4' `5'
         exit
     }
     if "`1'"=="regime_clear" {
@@ -265,9 +265,14 @@ end
 //   6 q1_ub      7 regime (0 normal, 1 q = 1, missing: none)  8 lb  9 ub
 //  10 variance_share  11 curvature  12 critical_value  13 eigen_share
 //  14 max_weight_sq   15 converged  16 q1_status
+// replaced (optional, split-sample standard errors only): 4 x 1, positive
+// where the variance estimate was not positive and a larger bound replaced
+// it. The rule then counts that component as having no usable normal
+// estimate: it gets the q = 1 interval when that exists, and otherwise
+// keeps the normal interval with the replaced variance.
 program define _fevc_se_regime_decide
     version 15.0
-    args V b level
+    args V b level replaced
     local share_threshold .1
     global VCKSS_SE_ANY_Q1 0
     capture matrix drop __fevc_se_intervals
@@ -291,6 +296,10 @@ program define _fevc_se_regime_decide
         local q1_ok = (`leading'[`t',1]==0 & !missing(`leading'[`t',26]) & ///
             !missing(`leading'[`t',27]))
         local normal_ok = (`variance'>0 & !missing(`variance'))
+        local usable = `normal_ok'
+        if "`replaced'"!="" {
+            if `replaced'[`t',1]>0 local usable = 0
+        }
         local share = .
         if `normal_ok' {
             // Parentheses: a negative macro value must be squared as a whole.
@@ -306,7 +315,7 @@ program define _fevc_se_regime_decide
             if `normal_ok' local regime = 0
         }
         else {
-            if `q1_ok' & `t'<4 & (!`normal_ok' | `share'>`share_threshold') local regime = 1
+            if `q1_ok' & `t'<4 & (!`usable' | `share'>`share_threshold') local regime = 1
             else if `normal_ok' local regime = 0
         }
         matrix `table'[`t',1] = `estimate'
@@ -425,7 +434,8 @@ program define _fevc_se_regime_post, eclass
 end
 
 // inference(split) (development): split-sample standard errors (KSS 2020)
-// for match deletion, with no variance model. Replaces the structured
+// for match deletion, with no variance model, and one interval per
+// component chosen by the rule of inference(auto). Replaces the structured
 // description posted by the native component helper and moves the report
 // that the fetch helper left in __fevc_split_panel and __fevc_split_design
 // into e(split_panel) and e(split_panel_design). draws: pseudo-noise draws.
@@ -455,15 +465,16 @@ program define _fevc_split_se_post, eclass
     ereturn local inference_positivity                           ///
         "a variance estimate that is not positive is replaced by its first term or, if that is not positive either, by the larger bound 4 sum (load times leave-out residual)^2; see e(split_panel)"
     ereturn local inference_kss_scope "the KSS (2020) split-sample variance estimator for match deletion"
-    ereturn local inference_spectral_rule "not applicable; no leading direction is computed"
+    ereturn local inference_spectral_rule                         ///
+        "leading direction of every component found as under inference(auto); q = 1 interval by the rule of inference(auto), and also where the variance estimate was replaced"
     ereturn local inference_support_status "development"
     ereturn local inference_qualification                         ///
         "development: Rust dense references and simulations; not a qualified release claim"
     ereturn local inference_variance_warning                      ///
         "assumes independent deletion units; the variance of each unit is left unrestricted"
     ereturn local inference_reference_guarantee                   ///
-        "normal intervals need no dominant direction and no dominant unit"
-    ereturn local inference_q_condition "not checked"
+        "normal intervals need no dominant direction and no dominant unit; the q = 1 interval needs no dominant unit along the leading direction"
+    ereturn local inference_q_condition "lead share of the estimated sampling variance at most the threshold for a normal interval"
     ereturn local inference_execution_scope                       ///
         "successful computation does not establish the normal approximation"
     ereturn local inference_covariance                            ///
@@ -493,4 +504,17 @@ program define _fevc_split_se_post, eclass
     ereturn local status "FEVC_SPLIT_SAMPLE_SE"
     if e(inference_computed_targets)<4 ereturn local status "FEVC_SPLIT_SAMPLE_SE_PARTIAL"
     if e(inference_computed_targets)==0 ereturn local status "FEVC_STRUCTURED_INFERENCE_UNAVAILABLE"
+    // Leading directions and the interval reported for every component, as
+    // after inference(auto).
+    _fevc_se_regime_post
+    capture confirm scalar e(inference_leading_steps)
+    if !_rc {
+        // The search, four remainder influences and four remainder kernels
+        // per draw are not part of the offset pass.
+        ereturn scalar inference_offset_pass_solves =                ///
+            e(inference_offset_pass_solves)-e(inference_leading_steps)-4- ///
+            4*e(inference_draws)
+        if e(inference_q1_components)>0 ereturn local status "FEVC_SPLIT_SAMPLE_Q1"
+    }
+    fevc__residual_se_post regime_clear
 end

@@ -2184,9 +2184,6 @@ static int vckss_export_component_inference_augmentation(uint64_t generation)
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL &&
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT &&
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE) ||
-        /* Split-sample standard errors use the normal reference only. */
-        (receipt.variance_source == VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE &&
-         receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q0) ||
         (receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q0 &&
          receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q1) ||
         receipt.reserved != 0 ||
@@ -3757,6 +3754,105 @@ static int vckss_store_result_matrix(
     return 0;
 }
 
+/* Leading directions and the q = 1 pieces of every reported target, shared
+ * by repeat-measurement (fit 4) and split-sample (fit 5) standard errors.
+ * They add their search, four remainder influences and four remainder
+ * kernels per pseudo-noise draw. Returns 0, or 1 for a malformed record, 2
+ * for an invalid target, 3 for solves that do not reconcile. controls: the
+ * fitted variance of the score may then have either sign. split: the
+ * split-sample record reports one leading variance and a positive remainder
+ * variance for every computed target. */
+static int vckss_check_leading(const VckssRepeatMeasurementLeadingV1 *leading,
+    uint64_t generation, uint64_t probes, int controls, int split, uint64_t *solves)
+{
+    uint64_t steps = 0u;
+    size_t i;
+    *solves = 0u;
+    if (leading->struct_size != sizeof(*leading) || leading->schema_version != 1u ||
+        leading->generation != generation || leading->present > 1u || leading->reserved != 0u) {
+        return 1;
+    }
+    if (leading->present == 0u) return 0;
+    for (i = 0; i < 4u; ++i) {
+        const VckssRepeatMeasurementLeadingTargetV1 *lead = &leading->target[i];
+        steps += lead->steps;
+        if (lead->status > 3u || lead->converged > 1u || lead->steps < 1u ||
+            !isfinite(lead->eigenvalue) || !isfinite(lead->second_eigenvalue) ||
+            !isfinite(lead->residual) || lead->residual < 0.0 ||
+            !isfinite(lead->maximum_weight_squared) ||
+            lead->maximum_weight_squared < 0.0 ||
+            lead->maximum_weight_squared > 1.0 + 1e-9 ||
+            !isfinite(lead->point_estimate) || !isfinite(lead->leading_score) ||
+            !isfinite(lead->leading_variance_leave_out) ||
+            !isfinite(lead->leading_variance_fitted) ||
+            /* With controls the fitted variance of the score has
+             * cross terms of either sign; the engine reports a
+             * non-positive leading variance as a status. */
+            (!controls && lead->leading_variance_fitted <= 0.0) ||
+            lead->leading_variance < lead->leading_variance_fitted ||
+            (split && lead->leading_variance != lead->leading_variance_fitted) ||
+            !isfinite(lead->remainder_estimate) ||
+            !isfinite(lead->leading_remainder_covariance) ||
+            !isfinite(lead->remainder_variance) ||
+            !isfinite(lead->remainder_pair_term) ||
+            (lead->status == 0u &&
+                ((split && lead->remainder_variance <= 0.0) ||
+                 !isfinite(lead->curvature) || lead->curvature < 0.0 ||
+                 !isfinite(lead->critical_value) || lead->critical_value <= 0.0 ||
+                 !isfinite(lead->confidence_lower) || !isfinite(lead->confidence_upper) ||
+                 lead->confidence_lower > lead->confidence_upper ||
+                 lead->critical_draws != leading->critical_simulations))) {
+            return 2;
+        }
+    }
+    if (leading->direction_solves != steps || leading->influence_solves != 4u ||
+        leading->kernel_solves != probes || leading->critical_simulations < 1000u) {
+        return 3;
+    }
+    *solves = (uint64_t)leading->direction_solves + leading->influence_solves +
+        leading->kernel_solves;
+    return 0;
+}
+
+/* The __vckss_rl_* scalars: counts, then 28 values per reported target in
+ * the order of VckssRepeatMeasurementLeadingTargetV1. */
+static int vckss_save_leading(const VckssRepeatMeasurementLeadingV1 *leading)
+{
+    char name[32];
+    unsigned int index;
+    unsigned int target_index;
+    int status;
+    if ((status = vckss_save_u64("__vckss_rl_present", leading->present)) != 0 ||
+        (status = vckss_save_u64("__vckss_rl_direction_solves", leading->direction_solves)) != 0 ||
+        (status = vckss_save_u64("__vckss_rl_influence_solves", leading->influence_solves)) != 0 ||
+        (status = vckss_save_u64("__vckss_rl_kernel_solves", leading->kernel_solves)) != 0 ||
+        (status = vckss_save_u64("__vckss_rl_critical", leading->critical_simulations)) != 0) return status;
+    if (leading->present != 1u) return 0;
+    for (target_index = 0; target_index < 4u; ++target_index) {
+        const VckssRepeatMeasurementLeadingTargetV1 *lead = &leading->target[target_index];
+        const double values[28] = {
+            (double)lead->status, (double)lead->converged, (double)lead->steps,
+            (double)lead->critical_draws, lead->eigenvalue, lead->second_eigenvalue,
+            lead->residual, lead->leading_share, lead->maximum_weight_squared,
+            lead->point_estimate, lead->leading_score,
+            lead->leading_variance_leave_out, lead->leading_variance_fitted,
+            lead->leading_variance, lead->remainder_estimate,
+            lead->remainder_identity_error, lead->leading_remainder_covariance,
+            lead->remainder_variance, lead->remainder_influence_variance,
+            lead->remainder_trace_variance, lead->remainder_trace_mcse,
+            lead->remainder_pair_term, lead->standardized_determinant,
+            lead->curvature, lead->critical_value, lead->confidence_lower,
+            lead->confidence_upper, lead->leading_f_statistic
+        };
+        for (index = 0; index < 28u; ++index) {
+            snprintf(name, sizeof(name), "__vckss_rl_%u_%u", target_index + 1u, index + 1u);
+            if ((status = vckss_save_double(name,
+                    isfinite(values[index]) ? values[index] : SV_missval)) != 0) return status;
+        }
+    }
+    return 0;
+}
+
 static int vckss_componentresult(int argc, char *argv[], int individual)
 {
     VckssComponentInferenceResultReceiptV4 receipt;
@@ -4125,50 +4221,13 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     generation, &leading, (uint32_t)sizeof(leading));
             }
             if (status != 0) { free(storage); return vckss_rust_failure(status); }
-            /* Leading directions add their search, four remainder influences
-             * and four remainder kernels per pseudo-noise draw. */
-            if (leading.struct_size != sizeof(leading) || leading.schema_version != 1u ||
-                leading.generation != generation || leading.present > 1u || leading.reserved != 0u) {
-                free(storage); return vckss_usage("repeat-measurement leading directions did not reconcile");
-            }
-            if (leading.present == 1u) {
-                uint64_t steps = 0u;
-                for (i = 0; i < 4u; ++i) {
-                    const VckssRepeatMeasurementLeadingTargetV1 *lead = &leading.target[i];
-                    steps += lead->steps;
-                    if (lead->status > 3u || lead->converged > 1u || lead->steps < 1u ||
-                        !isfinite(lead->eigenvalue) || !isfinite(lead->second_eigenvalue) ||
-                        !isfinite(lead->residual) || lead->residual < 0.0 ||
-                        !isfinite(lead->maximum_weight_squared) ||
-                        lead->maximum_weight_squared < 0.0 ||
-                        lead->maximum_weight_squared > 1.0 + 1e-9 ||
-                        !isfinite(lead->point_estimate) || !isfinite(lead->leading_score) ||
-                        !isfinite(lead->leading_variance_leave_out) ||
-                        !isfinite(lead->leading_variance_fitted) ||
-                        /* With controls the fitted variance of the score has
-                         * cross terms of either sign; the engine reports a
-                         * non-positive leading variance as a status. */
-                        (noise.controls == 0u && lead->leading_variance_fitted <= 0.0) ||
-                        lead->leading_variance < lead->leading_variance_fitted ||
-                        !isfinite(lead->remainder_estimate) ||
-                        !isfinite(lead->leading_remainder_covariance) ||
-                        !isfinite(lead->remainder_variance) ||
-                        !isfinite(lead->remainder_pair_term) ||
-                        (lead->status == 0u &&
-                            (!isfinite(lead->curvature) || lead->curvature < 0.0 ||
-                             !isfinite(lead->critical_value) || lead->critical_value <= 0.0 ||
-                             !isfinite(lead->confidence_lower) || !isfinite(lead->confidence_upper) ||
-                             lead->confidence_lower > lead->confidence_upper ||
-                             lead->critical_draws != leading.critical_simulations))) {
-                        free(storage); return vckss_usage("invalid repeat-measurement leading direction");
-                    }
-                }
-                if (leading.direction_solves != steps || leading.influence_solves != 4u ||
-                    leading.kernel_solves != base->probes || leading.critical_simulations < 1000u) {
-                    free(storage); return vckss_usage("repeat-measurement leading solves did not reconcile");
-                }
-                leading_solves = (uint64_t)leading.direction_solves + leading.influence_solves +
-                    leading.kernel_solves;
+            if ((status = vckss_check_leading(&leading, generation, base->probes,
+                    noise.controls != 0u, 0, &leading_solves)) != 0) {
+                free(storage);
+                return vckss_usage(status == 1 ?
+                    "repeat-measurement leading directions did not reconcile" : status == 2 ?
+                    "invalid repeat-measurement leading direction" :
+                    "repeat-measurement leading solves did not reconcile");
             }
             if (noise.struct_size != sizeof(noise) || noise.schema_version != 1u ||
                 noise.generation != generation || noise.draws < 2u ||
@@ -4230,8 +4289,9 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
         if (receipt5.variance_fit == 5u) {
             /* Split-sample standard errors (KSS 2020): no variance model, so
              * no Gram matrix, no working variance, no positivity floor and no
-             * floored units; match deletion and the normal reference only.
-             * The shared pass sends its draws and offset-pass solves. */
+             * floored units; match deletion only. The shared pass sends its
+             * draws and offset-pass solves; the q1 reference adds the leading
+             * directions, whose solves join the solver columns. */
             double scale = 1.0;
             if (q1_present || receipt5.gram_probes != 0u || receipt5.ordering != 0u ||
                 !isnan(receipt5.positivity_floor) ||
@@ -4246,12 +4306,26 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 status = vckss_rust_engine_split_panel_report_v1(
                     generation, &split, (uint32_t)sizeof(split));
             }
+            memset(&leading, 0, sizeof(leading));
+            if (status == 0) {
+                status = vckss_rust_engine_repeat_measurement_leading_v1(
+                    generation, &leading, (uint32_t)sizeof(leading));
+            }
             if (status != 0) { free(storage); return vckss_rust_failure(status); }
+            if ((status = vckss_check_leading(&leading, generation, base->probes,
+                    units.nuisance_uncertainty_omitted == 0u, 1, &leading_solves)) != 0) {
+                free(storage);
+                return vckss_usage(status == 1 ?
+                    "split-sample leading directions did not reconcile" : status == 2 ?
+                    "invalid split-sample leading direction" :
+                    "split-sample leading solves did not reconcile");
+            }
             if (noise.struct_size != sizeof(noise) || noise.schema_version != 1u ||
                 noise.generation != generation || noise.draws < 2u || noise.draws % 2u != 0u ||
                 (uint64_t)noise.draws * 4u != base->probes ||
                 noise.offset_pass_solves % 2u != 0u ||
-                receipt.solver_columns != (uint64_t)base->probes + 3u + noise.offset_pass_solves ||
+                receipt.solver_columns !=
+                    (uint64_t)base->probes + 3u + noise.offset_pass_solves + leading_solves ||
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
@@ -4381,38 +4455,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 snprintf(name, sizeof(name), "__vckss_rm_profile_%u", index + 1u);
                 if ((status = vckss_save_double(name, repeat.profile[index])) != 0) return status;
             }
-            /* Leading directions: counts, then 28 values per reported target
-             * in the order of VckssRepeatMeasurementLeadingTargetV1. */
-            if ((status = vckss_save_u64("__vckss_rl_present", leading.present)) != 0 ||
-                (status = vckss_save_u64("__vckss_rl_direction_solves", leading.direction_solves)) != 0 ||
-                (status = vckss_save_u64("__vckss_rl_influence_solves", leading.influence_solves)) != 0 ||
-                (status = vckss_save_u64("__vckss_rl_kernel_solves", leading.kernel_solves)) != 0 ||
-                (status = vckss_save_u64("__vckss_rl_critical", leading.critical_simulations)) != 0) return status;
-            if (leading.present == 1u) {
-                unsigned int target_index;
-                for (target_index = 0; target_index < 4u; ++target_index) {
-                    const VckssRepeatMeasurementLeadingTargetV1 *lead = &leading.target[target_index];
-                    const double values[28] = {
-                        (double)lead->status, (double)lead->converged, (double)lead->steps,
-                        (double)lead->critical_draws, lead->eigenvalue, lead->second_eigenvalue,
-                        lead->residual, lead->leading_share, lead->maximum_weight_squared,
-                        lead->point_estimate, lead->leading_score,
-                        lead->leading_variance_leave_out, lead->leading_variance_fitted,
-                        lead->leading_variance, lead->remainder_estimate,
-                        lead->remainder_identity_error, lead->leading_remainder_covariance,
-                        lead->remainder_variance, lead->remainder_influence_variance,
-                        lead->remainder_trace_variance, lead->remainder_trace_mcse,
-                        lead->remainder_pair_term, lead->standardized_determinant,
-                        lead->curvature, lead->critical_value, lead->confidence_lower,
-                        lead->confidence_upper, lead->leading_f_statistic
-                    };
-                    for (index = 0; index < 28u; ++index) {
-                        snprintf(name, sizeof(name), "__vckss_rl_%u_%u", target_index + 1u, index + 1u);
-                        if ((status = vckss_save_double(name,
-                                isfinite(values[index]) ? values[index] : SV_missval)) != 0) return status;
-                    }
-                }
-            }
+            if ((status = vckss_save_leading(&leading)) != 0) return status;
         }
         if (receipt5.variance_fit == 5u) {
             /* Per target: variance, first_split, first_single, first_contrast,
@@ -4430,6 +4473,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 split.seconds[0], split.seconds[1], split.seconds[2], split.seconds[3],
                 split.seconds[4]
             };
+            if ((status = vckss_save_leading(&leading)) != 0) return status;
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
                 (status = vckss_save_u64("__vckss_sp_offset_solves", noise.offset_pass_solves)) != 0) return status;
             for (target_index = 0; target_index < 4u; ++target_index) {

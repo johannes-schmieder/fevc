@@ -4780,10 +4780,11 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         vckss_rust_engine_component_inference_augmentation_receipt_v1,
         vckss_rust_engine_component_inference_result_v5,
         vckss_rust_engine_repeat_measurement_diagnostic_v1,
+        vckss_rust_engine_repeat_measurement_leading_v1,
         VckssComponentInferenceAugmentationReceiptV1, VckssComponentInferenceResultReceiptV5,
-        VckssRepeatMeasurementDiagnosticV1, VCKSS_COMPONENT_REFERENCE_Q1,
-        VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT, VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE,
-        VCKSS_CORE_SPLIT_SE_V1_READY,
+        VckssRepeatMeasurementDiagnosticV1, VckssRepeatMeasurementLeadingV1,
+        VCKSS_COMPONENT_REFERENCE_Q1, VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT,
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE, VCKSS_CORE_SPLIT_SE_V1_READY,
     };
     use vckss_plugin::ffi_engine::{
         vckss_rust_engine_split_panel_report_v1, VckssSplitPanelReportV1,
@@ -4841,23 +4842,15 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);
-    // The draws come in pairs and the reference is normal.
-    for (probes, reference, expected) in [
-        (36, 0, ErrorCode::InvalidInput as i32),
-        (
-            32,
-            VCKSS_COMPONENT_REFERENCE_Q1,
-            ErrorCode::UnsupportedFeature as i32,
-        ),
-    ] {
+    // The draws come in pairs.
+    {
         let mut request = augmentation;
-        request.options.probes = probes;
-        request.options.reference_distribution = reference;
+        request.options.probes = 36;
         let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
         let status = vckss_rust_engine_augment_match_component_inference_interrupt_v4(
             generation, &request, 512,
         );
-        assert_eq!(status, expected);
+        assert_eq!(status, ErrorCode::InvalidInput as i32);
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
     }
 
@@ -5002,10 +4995,121 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         vckss_rust_engine_repeat_measurement_diagnostic_v1(generation, &mut shape, 120),
         ErrorCode::UnsupportedFeature as i32
     );
+    // The normal reference asks for no leading direction.
+    let mut leading = VckssRepeatMeasurementLeadingV1::default();
+    assert_eq!(
+        vckss_rust_engine_repeat_measurement_leading_v1(generation, &mut leading, 872),
+        0
+    );
+    assert_eq!((leading.present, leading.direction_solves), (0, 0));
+    assert_eq!(vckss_rust_engine_release_v1(generation), 0);
+
+    // The q1 reference adds the leading directions and the q = 1 pieces of
+    // every target, through the export the repeat-measurement source uses,
+    // with the same solve accounting.
+    let mut request = augmentation;
+    request.options.reference_distribution = VCKSS_COMPONENT_REFERENCE_Q1;
+    request.options.spectrum_iterations = 40;
+    request.options.spectrum_tolerance = 1.0e-3;
+    let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
+    assert_eq!(
+        vckss_rust_engine_augment_match_component_inference_interrupt_v4(generation, &request, 512),
+        0,
+        "{}",
+        unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
+    );
+    assert_eq!(
+        vckss_rust_engine_component_inference_augmentation_receipt_v1(
+            generation,
+            &mut attached,
+            bytes::<VckssComponentInferenceAugmentationReceiptV1>()
+        ),
+        0
+    );
+    assert_eq!(
+        (attached.variance_source, attached.reference_distribution),
+        (
+            VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE,
+            VCKSS_COMPONENT_REFERENCE_Q1
+        )
+    );
+    assert_eq!(
+        vckss_rust_engine_solve_v4(generation, &solve),
+        0,
+        "{}",
+        unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
+    );
+    assert_eq!(
+        vckss_rust_engine_component_inference_result_v5(
+            generation,
+            primitive.as_mut_ptr(),
+            9,
+            covariance.as_mut_ptr(),
+            16,
+            mcse.as_mut_ptr(),
+            9,
+            spectrum.as_mut_ptr(),
+            60,
+            ptr::null_mut(),
+            0,
+            summaries.as_mut_ptr(),
+            24,
+            folds.as_mut_ptr(),
+            150,
+            cv.as_mut_ptr(),
+            490,
+            targets.as_mut_ptr(),
+            8,
+            &mut receipt,
+            288,
+        ),
+        0,
+        "{}",
+        unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
+    );
+    assert_eq!(receipt.variance_fit, 5);
+    assert_eq!(
+        receipt.v4.v3.v2.variance_source,
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE
+    );
+    assert_eq!(
+        vckss_rust_engine_repeat_measurement_leading_v1(generation, &mut leading, 872),
+        0,
+        "{}",
+        unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
+    );
+    assert_eq!(
+        (
+            leading.struct_size,
+            leading.schema_version,
+            leading.generation,
+            leading.present
+        ),
+        (872, 1, generation, 1)
+    );
+    let steps: u32 = leading.target.iter().map(|target| target.steps).sum();
+    assert_eq!(leading.direction_solves, steps);
+    assert_eq!((leading.influence_solves, leading.kernel_solves), (4, 32));
+    assert_eq!(
+        receipt.v4.solver_columns,
+        35 + leading.direction_solves + leading.influence_solves + leading.kernel_solves
+    );
+    for target in &leading.target {
+        assert!(target.status <= 3 && target.steps >= 1);
+        assert_eq!(target.leading_variance_fitted, target.leading_variance);
+        if target.status == 0 {
+            assert!(target.remainder_variance > 0.0);
+            assert!(target.confidence_lower <= target.confidence_upper);
+        }
+    }
+    assert_eq!(
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 512),
+        0
+    );
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);
 
     // A repeat-measurement generation has no split-sample report.
-    let mut request = augmentation;
+    request = augmentation;
     request.options.variance_source = VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT;
     let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
     assert_eq!(

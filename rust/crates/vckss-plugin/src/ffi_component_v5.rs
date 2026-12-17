@@ -544,25 +544,31 @@ pub extern "C" fn vckss_rust_engine_repeat_measurement_leading_v1(
                 "repeat-measurement diagnostics require generic JLA",
             ));
         };
-        let shape = generic
-            .component_inference
-            .as_ref()
-            .and_then(|result| result.residual_noise.as_ref())
-            .and_then(|diagnostic| diagnostic.repeat.as_ref())
-            .ok_or_else(|| {
-                BackendError::new(
-                    ErrorCode::UnsupportedFeature,
-                    "engine_repeat_measurement_leading",
-                    "the generation has no repeat-measurement standard errors",
-                )
-            })?;
+        // Split-sample standard errors keep the same record beside their
+        // report; the repeat-measurement source keeps it in its shape.
+        let result = generic.component_inference.as_ref();
+        let leading = match result.and_then(|result| result.split_panel.as_ref()) {
+            Some(_) => result.and_then(|result| result.split_leading.as_ref()),
+            None => result
+                .and_then(|result| result.residual_noise.as_ref())
+                .and_then(|diagnostic| diagnostic.repeat.as_ref())
+                .ok_or_else(|| {
+                    BackendError::new(
+                        ErrorCode::UnsupportedFeature,
+                        "engine_repeat_measurement_leading",
+                        "the generation has no repeat-measurement standard errors",
+                    )
+                })?
+                .leading
+                .as_ref(),
+        };
         let mut value = VckssRepeatMeasurementLeadingV1 {
             struct_size: struct_size_u32::<VckssRepeatMeasurementLeadingV1>()?,
             schema_version: 1,
             generation,
             ..VckssRepeatMeasurementLeadingV1::default()
         };
-        if let Some(leading) = shape.leading.as_ref() {
+        if let Some(leading) = leading {
             value.present = 1;
             value.direction_solves = leading.direction_solves;
             value.influence_solves = leading.influence_solves;

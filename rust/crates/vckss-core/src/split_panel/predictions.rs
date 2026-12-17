@@ -145,7 +145,7 @@ impl Ball {
     }
 }
 
-struct Scratch {
+pub(super) struct Scratch {
     ball: Ball,
     chain: Vec<u32>,
     /// Edges that may not be used for the current focal edge.
@@ -162,7 +162,7 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new(nodes: usize, edges: usize) -> Self {
+    pub(super) fn new(nodes: usize, edges: usize) -> Self {
         Self {
             ball: Ball::new(nodes),
             chain: Vec::new(),
@@ -183,6 +183,36 @@ impl Scratch {
         let fresh = self.banned[e as usize] != self.focal;
         self.banned[e as usize] = self.focal;
         fresh
+    }
+
+    /// Weights of a prediction of edge `e` from at most `paths` disjoint paths that use neither
+    /// edge `avoid` nor the edges `taken`.
+    pub(super) fn reroute(
+        &mut self,
+        graph: &MoverGraph,
+        (e, avoid): (u32, u32),
+        taken: &[u32],
+        paths: usize,
+    ) -> Result<Option<Vec<(u32, f64)>>> {
+        self.focal += 1;
+        for &x in taken.iter().chain(&[e, avoid]) {
+            self.ban(x);
+        }
+        let (tail, head) = (graph.tail()[e as usize], graph.head()[e as usize]);
+        let (mut set, mut found) = (Vec::new(), Vec::new());
+        for _ in 0..paths {
+            if !self.shortest(graph, tail, head, e as usize, &mut found) {
+                break;
+            }
+            for &x in &found {
+                self.ban(x);
+            }
+            set.extend_from_slice(&found);
+        }
+        if set.is_empty() {
+            return Ok(None);
+        }
+        self.fit(graph, e as usize, &set).map(Some)
     }
 
     /// The links from `node` to the root of the ball, with unused parallel edges in place of
