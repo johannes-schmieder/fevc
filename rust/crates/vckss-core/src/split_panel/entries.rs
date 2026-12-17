@@ -10,12 +10,10 @@
 
 use rayon::prelude::*;
 
-/// P and the worker, firm and covariance entries of B, for each half of the probes.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Entry {
-    pub p: [f32; 2],
-    pub b: [[f32; 2]; 3],
-}
+/// P for each half of the probes.
+pub type Leverage = [f32; 2];
+/// The worker, firm and covariance entries of B for each half of the probes.
+pub type Target = [[f32; 2]; 3];
 
 const BLOCK: usize = 2_048;
 
@@ -60,7 +58,7 @@ fn halves(first: usize, width: usize, probes: usize) -> [core::ops::Range<usize>
 
 /// Adds one batch of leverage probes; `value(column, unit)` is sqrt(f) times the prediction.
 pub(super) fn add_leverage(
-    entries: &mut [Entry],
+    entries: &mut [Leverage],
     pair: impl Fn(usize) -> (u32, u32) + Sync,
     units: usize,
     (first, width, probes): (usize, usize, usize),
@@ -77,7 +75,7 @@ pub(super) fn add_leverage(
                 let (u, v) = (u as usize * width, v as usize * width);
                 for h in 0..2 {
                     let (x, y) = (&rows[u..u + width], &rows[v..v + width]);
-                    entry.p[h] += dot(&x[half[h].clone()], &y[half[h].clone()]);
+                    entry[h] += dot(&x[half[h].clone()], &y[half[h].clone()]);
                 }
             }
         });
@@ -85,7 +83,7 @@ pub(super) fn add_leverage(
 
 /// Adds one batch of target probes with the worker-side and firm-side values.
 pub(super) fn add_target(
-    entries: &mut [Entry],
+    entries: &mut [Target],
     pair: impl Fn(usize) -> (u32, u32) + Sync,
     units: usize,
     (first, width, probes): (usize, usize, usize),
@@ -105,9 +103,9 @@ pub(super) fn add_target(
                 let (fu, fv) = (&f[u..u + width], &f[v..v + width]);
                 for h in 0..2 {
                     let c = half[h].clone();
-                    entry.b[0][h] += dot(&wu[c.clone()], &wv[c.clone()]);
-                    entry.b[1][h] += dot(&fu[c.clone()], &fv[c.clone()]);
-                    entry.b[2][h] +=
+                    entry[0][h] += dot(&wu[c.clone()], &wv[c.clone()]);
+                    entry[1][h] += dot(&fu[c.clone()], &fv[c.clone()]);
+                    entry[2][h] +=
                         0.5 * (dot(&wu[c.clone()], &fv[c.clone()]) + dot(&fu[c.clone()], &wv[c]));
                 }
             }

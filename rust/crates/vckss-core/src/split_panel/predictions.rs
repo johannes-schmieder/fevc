@@ -11,6 +11,8 @@
 //! An edge that enters many sets makes many pairs of predictions dependent. The parallel edges
 //! are therefore taken in cyclic order from the focal edge, and their number is capped.
 
+use std::sync::Mutex;
+
 use rayon::prelude::*;
 
 use crate::error::{BackendError, Result};
@@ -23,6 +25,8 @@ use crate::split_inference::{MoverGraph, SplitPaths, WitnessStatus};
 const BALL_VISITS: usize = 64;
 /// Edge visits of one search towards these surroundings before the general search takes over.
 const SEARCH_VISITS: usize = 4_000;
+/// A general search is cheap where one more level around the root takes fewer edge visits.
+const LARGE_LEVEL: usize = 4 * SEARCH_VISITS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PredictionOptions {
@@ -102,6 +106,19 @@ struct Ball {
     link: Vec<(u32, u32)>,
     depth: Vec<u32>,
     levels: u32,
+    /// Nodes of the last level, and the edge visits of adding the next one.
+    level: Vec<u32>,
+    cost: usize,
+}
+
+/// Result of a search towards the surroundings of a root.
+#[derive(PartialEq)]
+enum Near {
+    Found,
+    /// No path by this route.
+    None,
+    /// The limit on the edge visits was reached first.
+    TooFar,
 }
 
 impl Ball {
@@ -117,36 +134,49 @@ impl Ball {
         self.levels = 0;
         self.seen[root as usize] = self.epoch;
         self.depth[root as usize] = 0;
-        let mut level = vec![root];
+        self.level.clear();
+        self.level.push(root);
+        self.cost = graph.neighbours(root as usize).len();
         let mut left = visits;
-        loop {
-            let cost: usize = level
-                .iter()
-                .map(|&x| graph.neighbours(x as usize).len())
-                .sum();
-            if level.is_empty() || cost > left {
-                return;
-            }
-            left -= cost;
-            self.levels += 1;
-            let mut next = Vec::new();
-            for &x in &level {
-                for &(y, e) in graph.neighbours(x as usize) {
-                    if self.seen[y as usize] != self.epoch {
-                        self.seen[y as usize] = self.epoch;
-                        self.link[y as usize] = (x, e);
-                        self.depth[y as usize] = self.levels;
-                        next.push(y);
-                    }
+        while !self.level.is_empty() && self.cost <= left {
+            left -= self.cost;
+            self.extend(graph);
+        }
+    }
+
+    /// Adds the next level.
+    fn extend(&mut self, graph: &MoverGraph) {
+        self.levels += 1;
+        let mut next = Vec::new();
+        for &x in &self.level {
+            for &(y, e) in graph.neighbours(x as usize) {
+                if self.seen[y as usize] != self.epoch {
+                    self.seen[y as usize] = self.epoch;
+                    self.link[y as usize] = (x, e);
+                    self.depth[y as usize] = self.levels;
+                    next.push(y);
                 }
             }
-            level = next;
         }
+        self.cost = next
+            .iter()
+            .map(|&x| graph.neighbours(x as usize).len())
+            .sum();
+        self.level = next;
+    }
+
+    /// In a large network the ball can be too small to be met, and many paths then need a long
+    /// general search. One more level costs about as much as one such search, and the focal edges
+    /// of the root that are left, `sharing`, all use it.
+    fn worth_extending(&self, sharing: usize) -> bool {
+        (LARGE_LEVEL..=SEARCH_VISITS * sharing).contains(&self.cost)
     }
 }
 
 pub(super) struct Scratch {
     ball: Ball,
+    /// Focal edges that still share the ball, the current one included.
+    sharing: usize,
     chain: Vec<u32>,
     /// Edges that may not be used for the current focal edge.
     banned: Vec<u32>,
@@ -165,6 +195,7 @@ impl Scratch {
     pub(super) fn new(nodes: usize, edges: usize) -> Self {
         Self {
             ball: Ball::default(),
+            sharing: 0,
             chain: Vec::new(),
             banned: vec![0; edges],
             focal: 0,
@@ -234,8 +265,8 @@ impl Scratch {
         true
     }
 
-    /// Shortest path from `s` to the root of the ball over edges that are not banned. None if
-    /// the walk ended before it met the surroundings of the root.
+    /// Shortest path from `s` to the root of the ball over edges that are not banned, unless the
+    /// walk ends before it meets the surroundings of the root.
     fn towards(
         &mut self,
         graph: &MoverGraph,
@@ -243,7 +274,7 @@ impl Scratch {
         (s, root): (u32, u32),
         rotate: usize,
         path: &mut Vec<u32>,
-    ) -> bool {
+    ) -> Near {
         self.epoch += 1;
         let epoch = self.epoch;
         self.seen[0][s as usize] = epoch;
@@ -285,7 +316,7 @@ impl Scratch {
             if let Some((_, meet)) = best {
                 self.frontier[0] = frontier;
                 if !self.chain(parallel, meet, root) {
-                    return false;
+                    return Near::None;
                 }
                 path.clear();
                 path.extend_from_slice(&self.chain);
@@ -293,16 +324,19 @@ impl Scratch {
                 while node != s {
                     let (previous, edge) = self.link[0][node as usize];
                     if path.contains(&edge) {
-                        return false;
+                        return Near::None;
                     }
                     path.push(edge);
                     node = previous;
                 }
-                return true;
+                return Near::Found;
             }
             self.frontier[0] = core::mem::replace(&mut self.next, frontier);
-            if self.frontier[0].is_empty() || visits > SEARCH_VISITS {
-                return false;
+            if visits > SEARCH_VISITS {
+                return Near::TooFar;
+            }
+            if self.frontier[0].is_empty() {
+                return Near::None;
             }
             depth += 1;
         }
@@ -477,8 +511,12 @@ impl Plan<'_> {
     fn path(&self, sc: &mut Scratch, i: usize, root: u32, found: &mut Vec<u32>) -> bool {
         let (tail, head) = (self.graph.tail()[i], self.graph.head()[i]);
         let other = if root == tail { head } else { tail };
-        let any = sc.towards(self.graph, &self.parallel, (other, root), i, found)
-            || sc.shortest(self.graph, tail, head, i, found);
+        let mut near = sc.towards(self.graph, &self.parallel, (other, root), i, found);
+        while near == Near::TooFar && sc.ball.worth_extending(sc.sharing) {
+            sc.ball.extend(self.graph);
+            near = sc.towards(self.graph, &self.parallel, (other, root), i, found);
+        }
+        let any = near == Near::Found || sc.shortest(self.graph, tail, head, i, found);
         if any {
             for &e in found.iter() {
                 sc.ban(e);
@@ -595,25 +633,30 @@ pub fn predictions(graph: &MoverGraph, options: PredictionOptions) -> Result<Spl
         .chunk_by(|a, b| a.0 == b.0)
         .flat_map(|group| group.chunks(1_024))
         .collect();
+    // The work arrays are as long as the network, and most of a search is access to them. They are
+    // kept from group to group: new ones for every share of the parallel loop are slow to touch.
+    let idle = Mutex::new(Vec::new());
     let found: Result<Vec<Block>> = groups
         .into_par_iter()
-        .map_init(
-            || (Scratch::new(graph.n_firms(), n), None, Vec::new()),
-            |scratch, group| {
-                let root = group[0].0;
-                scratch.0.ball.grow(graph, root, BALL_VISITS * group.len());
-                let mut block = Block::default();
-                for &(_, e) in group {
-                    let [first, second] = plan.row(scratch, e as usize, root)?;
-                    block
-                        .rows
-                        .push((e, [first.len() as u32, second.len() as u32]));
-                    block.weights.extend(first.into_iter().chain(second));
-                }
-                block.weights.shrink_to_fit();
-                Ok(block)
-            },
-        )
+        .map(|group| {
+            let free = idle.lock().expect("no search panics").pop();
+            let mut scratch =
+                free.unwrap_or_else(|| (Scratch::new(graph.n_firms(), n), None, Vec::new()));
+            let root = group[0].0;
+            scratch.0.ball.grow(graph, root, BALL_VISITS * group.len());
+            let mut block = Block::default();
+            for (k, &(_, e)) in group.iter().enumerate() {
+                scratch.0.sharing = group.len() - k;
+                let [first, second] = plan.row(&mut scratch, e as usize, root)?;
+                block
+                    .rows
+                    .push((e, [first.len() as u32, second.len() as u32]));
+                block.weights.extend(first.into_iter().chain(second));
+            }
+            block.weights.shrink_to_fit();
+            idle.lock().expect("no search panics").push(scratch);
+            Ok(block)
+        })
         .collect();
     assemble(found?, n)
 }

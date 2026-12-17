@@ -12,12 +12,12 @@
 //! one factor from each, and so do the corrections for the noise of the leave-out ratios: the
 //! kernel that the point estimate uses has the small diagonal B_uu - M_uu r_u.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use rayon::prelude::*;
 
-use super::entries::{add_leverage, add_target, Entry};
+use super::entries::{add_leverage, add_target, Leverage, Target};
 use super::network::{Network, PanelUnits, NONE};
 use super::pairs::{exceptional_pairs, inverted, EdgePair, FrameSize, Supports};
 use super::predictions::{predictions, PredictionOptions, Scratch};
@@ -56,7 +56,9 @@ impl Default for PanelOptions {
 
 #[derive(Debug)]
 enum Values {
-    Projected(Vec<Entry>),
+    /// The entries of B are allocated with the first target probes: the leverage probes are the
+    /// point where the memory of the command peaks.
+    Projected(Vec<Leverage>, Vec<Target>),
     /// P and the three primitive entries of B.
     Exact(Vec<[f64; 4]>),
 }
@@ -80,7 +82,8 @@ pub struct SplitPanel {
     support_slot: [Vec<u32>; 2],
     frame_slot: Vec<u32>,
     /// Three-plus-match units with two predictions that use an edge: (edge, side and position).
-    users: (Vec<usize>, Vec<(u32, u32)>),
+    /// Made by the first evaluation.
+    users: OnceLock<(Vec<usize>, Vec<(u32, u32)>)>,
     values: Values,
     /// Inverse number of leverage and of target probes in each half.
     scale: [[f64; 2]; 2],
@@ -363,7 +366,48 @@ impl SplitPanel {
                 "too many listed pairs",
             ));
         }
-        let split = |e: usize| !sup(&paths).one(e);
+        let mut by_worker: Vec<(u32, u32)> = (units.movers..units.worker.len())
+            .map(|u| (units.worker[u], u as u32))
+            .collect();
+        by_worker.par_sort_unstable();
+        let mut stayers = Vec::new();
+        for (k, x) in by_worker.iter().enumerate() {
+            if k == 0 || by_worker[k - 1].0 != x.0 {
+                stayers.push((k as u32, k as u32));
+            }
+            stayers.last_mut().expect("a group was opened").1 = k as u32 + 1;
+        }
+        if stayers.iter().any(|x| x.1 - x.0 < 2) {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "a stayer has one record",
+            ));
+        }
+        let values = Values::Projected(vec![Leverage::default(); slots.len()], Vec::new());
+        Ok(Self {
+            movers: units.movers,
+            options,
+            mass: units.mass.to_vec(),
+            network,
+            paths,
+            frame,
+            frame_size,
+            stayers,
+            stayer_units: by_worker.into_iter().map(|x| x.1).collect(),
+            slots,
+            support_slot,
+            frame_slot,
+            users: OnceLock::new(),
+            values,
+            scale: [[0.0; 2]; 2],
+            pool: None,
+            seconds: Seconds::default(),
+        })
+    }
+
+    /// The units that use an edge, edge by edge.
+    fn users(&self) -> (Vec<usize>, Vec<(u32, u32)>) {
+        let (paths, edges) = (&self.paths, self.network.edges());
         let (start, position) = inverted(edges, |add| {
             for s in 0..2 {
                 for (k, &l) in paths.edges[s].iter().enumerate() {
@@ -387,7 +431,7 @@ impl SplitPanel {
         for l in 0..edges {
             for &code in &position[start[l]..start[l + 1]] {
                 let m = owner[(code & 1) as usize][(code >> 1) as usize];
-                if split(m as usize) {
+                if !self.supports().one(m as usize) {
                     users.push((m, code));
                 }
             }
@@ -395,43 +439,7 @@ impl SplitPanel {
             users_start.push(users.len());
         }
         users.shrink_to_fit();
-        let mut by_worker: Vec<(u32, u32)> = (units.movers..units.worker.len())
-            .map(|u| (units.worker[u], u as u32))
-            .collect();
-        by_worker.par_sort_unstable();
-        let mut stayers = Vec::new();
-        for (k, x) in by_worker.iter().enumerate() {
-            if k == 0 || by_worker[k - 1].0 != x.0 {
-                stayers.push((k as u32, k as u32));
-            }
-            stayers.last_mut().expect("a group was opened").1 = k as u32 + 1;
-        }
-        if stayers.iter().any(|x| x.1 - x.0 < 2) {
-            return Err(BackendError::invalid(
-                "split_panel",
-                "a stayer has one record",
-            ));
-        }
-        let values = Values::Projected(vec![Entry::default(); slots.len()]);
-        Ok(Self {
-            movers: units.movers,
-            options,
-            mass: units.mass.to_vec(),
-            network,
-            paths,
-            frame,
-            frame_size,
-            stayers,
-            stayer_units: by_worker.into_iter().map(|x| x.1).collect(),
-            slots,
-            support_slot,
-            frame_slot,
-            users: (users_start, users),
-            values,
-            scale: [[0.0; 2]; 2],
-            pool: None,
-            seconds: Seconds::default(),
-        })
+        (users_start, users)
     }
 
     fn supports(&self) -> Supports<'_> {
@@ -522,7 +530,7 @@ impl SplitPanel {
     ) {
         let start = Instant::now();
         let (slots, movers) = (&self.slots, self.movers);
-        if let Values::Projected(entries) = &mut self.values {
+        if let Values::Projected(entries, _) = &mut self.values {
             self.scale[0] = inverse_halves(probes);
             let value = &value;
             within(&self.pool, || {
@@ -541,7 +549,10 @@ impl SplitPanel {
     ) {
         let start = Instant::now();
         let (slots, movers) = (&self.slots, self.movers);
-        if let Values::Projected(entries) = &mut self.values {
+        if let Values::Projected(_, entries) = &mut self.values {
+            if entries.is_empty() {
+                *entries = vec![Target::default(); slots.len()];
+            }
             self.scale[1] = inverse_halves(probes);
             let (worker, firm) = (&worker, &firm);
             within(&self.pool, || {
@@ -572,7 +583,7 @@ impl SplitPanel {
     fn leverage_probes(&self) -> Option<f64> {
         match &self.values {
             Values::Exact(_) => None,
-            Values::Projected(_) => Some(self.scale[0].iter().map(|x| 1.0 / x).sum()),
+            Values::Projected(..) => Some(self.scale[0].iter().map(|x| 1.0 / x).sum()),
         }
     }
 
@@ -591,12 +602,12 @@ impl SplitPanel {
                 let x = x[slot];
                 ([x[0]; 2], expand([[x[1]; 2], [x[2]; 2], [x[3]; 2]]))
             }
-            Values::Projected(x) => {
-                let x = &x[slot];
+            Values::Projected(x, y) => {
+                let (x, y) = (&x[slot], &y[slot]);
                 let [p, b] = self.scale;
                 (
-                    [0, 1].map(|h| f64::from(x.p[h]) * p[h]),
-                    expand(x.b.map(|value| [0, 1].map(|h| f64::from(value[h]) * b[h]))),
+                    [0, 1].map(|h| f64::from(x[h]) * p[h]),
+                    expand(y.map(|value| [0, 1].map(|h| f64::from(value[h]) * b[h]))),
                 )
             }
         }
@@ -885,6 +896,7 @@ impl SplitPanel {
             .into_par_iter()
             .map(|u| input.ratio.map(|x| x[u]))
             .collect();
+        self.users.get_or_init(|| self.users());
         let out = Evaluation {
             panel: self,
             input,
@@ -1680,7 +1692,7 @@ impl Evaluation<'_> {
                 *c = x.map(|x| x[0] * x[1]);
             }
         }
-        let (start, users) = &panel.users;
+        let (start, users) = panel.users.get_or_init(|| panel.users());
         let mine = &users[start[e]..start[e + 1]];
         let theirs = &users[start[l]..start[l + 1]];
         let (mut x, mut y) = (0, 0);

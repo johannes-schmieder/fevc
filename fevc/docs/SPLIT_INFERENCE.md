@@ -18,9 +18,9 @@ two-period prototype described in the rest of this file is separate code.
 **How it runs.** Before the first projection the command builds, from the mobility network alone,
 two disjoint prediction sets for every match and a list of unit pairs. The point estimate's own
 leverage and target projections then supply the kernel entries of these pairs, in two halves, so
-that a product of two entries stays unbiased. What the pass adds is the work of the model-based
-standard errors: three solves for the loads, four per pseudo-noise draw, and the search for the
-leading directions with its remainder solves.
+that a product of two entries stays unbiased. What the pass adds is three solves for the loads, six
+per pseudo-noise draw (the model-based pass needs four; the firm variance has its own pseudo-noise
+here), and the search for the leading directions with its remainder solves.
 
 | Piece | Path |
 |---|---|
@@ -35,7 +35,10 @@ leading directions with its remainder solves.
 **Rules beyond the note's reference estimator.** Pairs of matches that use each other in their
 predictions get predictions made for the pair; stayers with four or more records get unbiased
 products for every pair of records; a two-match worker may use either of its two contrast
-predictions in a pair. With controls the loads are those of the fixed-offset estimate (in small
+predictions in a pair. The firm variance takes the contrast of a two-match worker as one unit with
+KSS's pair rules, as in their first-difference design. A unit with one prediction, and the bound on
+every unit, use the residual from the fit without the unit, or the contrast itself where its expected
+square is smaller. With controls the loads are those of the fixed-offset estimate (in small
 panels with five or six controls its variance is within 1 per cent of the joint estimate's with
 year dummies and within 4 per cent with tenure), and a unit whose predictions the fitted controls
 influence by more than 0.05 of the error variance takes the squared load-weighted leave-out
