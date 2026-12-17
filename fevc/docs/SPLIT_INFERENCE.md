@@ -1,13 +1,81 @@
-# Split-sample inference prototype
+# Split-sample inference
 
-Development record for branch `claude/fevc-split-inference`, November 19, 2026.
-This is a prototype of the KSS (2020) split-sample standard error and the KSS
-Remark 6 test of many restrictions for the **two-period first-differenced
-design**. It is not reachable from `fevc`, is not listed in `fevc.pkg`, and the
-distributed plugins are not rebuilt; a merge, a package default or a release
-are owner decisions.
+Development record for branch `claude/fevc-split-inference`. The first section describes
+`inference(split)`, the development option of `fevc` for general panels. The sections after it
+record the two-period prototype of November 2026: the KSS (2020) split-sample standard error and
+the KSS Remark 6 test of many restrictions for the **two-period first-differenced design**, which
+are not reachable from `fevc` and not listed in `fevc.pkg`. The distributed plugins are not
+rebuilt; a merge, a package default or a release are owner decisions.
 
-## What is implemented
+## `inference(split)`: the general-panel estimator in `fevc` (December 17, 2026)
+
+`fevc ..., inference(split)` reports split-sample standard errors for the worker variance, the
+firm variance, their covariance and the variance of the sum, on panels of any length, with or
+without controls. It is a development option; the default is unchanged. The method is in
+[split_panel/panel_split_note.tex](split_panel/panel_split_note.tex) (Sections 2 to 8). The
+two-period prototype described in the rest of this file is separate code.
+
+**How it runs.** Before the first projection the command builds, from the mobility network alone,
+two disjoint prediction sets for every match and a list of unit pairs. The point estimate's own
+leverage and target projections then supply the kernel entries of these pairs, in two halves, so
+that a product of two entries stays unbiased. What the pass adds is the work of the model-based
+standard errors: three solves for the loads, four per pseudo-noise draw, and the search for the
+leading directions with its remainder solves.
+
+| Piece | Path |
+|---|---|
+| Network, predictions, pairs, entries, estimator | `rust/crates/vckss-core/src/split_panel/` |
+| Attachment to the point estimate | `rust/crates/vckss-core/src/generic_jla/split_panel_attachment.rs` |
+| Parity with the dense reference | `rust/crates/vckss-core/tests/split_panel.rs`, fixtures from `fevc/tools/split_inference/make_panel_fixtures.py` |
+| Dense reference | `fevc/tools/split_inference/panel_split.py` |
+| Timing and coverage benchmark | `rust/crates/vckss-core/examples/split_panel_bench.rs` |
+| Command, transport, posting | `fevc__component_model_route.ado`, `fevc_rust.ado`, `fevc__rust_component_fetch.ado`, `fevc__residual_se_post.ado`, variance source 5 in the plugin |
+| Stata test | `fevc/tests/stata/test_split_inference.do` |
+
+**Rules beyond the note's reference estimator.** Pairs of matches that use each other in their
+predictions get predictions made for the pair; stayers with four or more records get unbiased
+products for every pair of records; a two-match worker may use either of its two contrast
+predictions in a pair. With controls the loads are those of the fixed-offset estimate (in small
+panels with five or six controls its variance is within 1 per cent of the joint estimate's with
+year dummies and within 4 per cent with tenure), and a unit whose predictions the fitted controls
+influence by more than 0.05 of the error variance takes the squared load-weighted leave-out
+residual. A variance estimate that is not positive is replaced by its first term, then by the bound
+with one squared residual per unit.
+
+**Not supported** (the command returns point estimates with a reason): weights, `targetweight()`,
+`deletionid()`, `project()`, observation deletion, the Mata backend.
+
+**Checks.** With exact entries the native terms equal the dense reference to 1e-8 on four panels
+(one with year dummies and tenure), and so does the covariance of the leading score with the
+remainder on three. The products made for a pair and the stayer products are unbiased in
+simulation with skewed errors and unequal variances. `inference(auto)` and `inference(none)` are
+bitwise unchanged (33 result matrices of one example, match and observation deletion).
+
+**Time** (one Mac, 16 threads, 200 projections, 8 draws, medians of three; point estimate = 1).
+
+| Input | Point estimate (s) | Model, no search | Split, no search | Default (model, search) | Split (search) |
+|---|---:|---:|---:|---:|---:|
+| Veneto-like six years, 0.27 million records | 1.2 | 1.27 | 1.47 | 1.88 | 2.16 |
+| same, 1.06 million | 5.0 | 1.29 | 1.41 | 1.87 | 2.07 |
+| same with year dummies | 9.7 | 1.50 | 1.54 | 1.84 | 1.89 |
+| movers only, well mixed, 0.8 million | 5.5 | 1.25 | 1.58 | 2.45 | 2.74 |
+| movers only, unequal firm sizes, 0.8 million | 5.3 | 1.25 | 1.74 | 2.31 | 2.83 |
+| movers only, local moves, 0.8 million | 5.4 | 1.25 | 1.31 | 1.62 | 1.62 |
+
+**Coverage with known truth** (synthetic six-year panel, 98,819 records, 300 draws; nominal 0.95).
+
+| Component | Split: SE over true SD | Coverage | Model-based: SE over true SD | Coverage |
+|---|---:|---:|---:|---:|
+| Worker variance | 1.53 | 0.997 | 1.01 | 0.943 |
+| Firm variance | 1.27 | 0.987 | 1.09 | 0.970 |
+| Covariance | 1.68 | 1.000 | 1.01 | 0.960 |
+| Sum | 1.42 | 0.993 | 1.17 | 0.970 |
+
+The excess has two sources. A two-match worker shows only the sum of its two error variances, and
+the bound on the rest costs most where the two matches differ in length (worker variance,
+covariance). Some pairs of matches allow no unbiased product.
+
+## The two-period prototype: what is implemented
 
 **Model and estimand.** One wage change per worker, `Δy_i = ψ_{f2(i)} − ψ_{f1(i)} + Δε_i`,
 independent workers with unrestricted variances, fixed design. Movers are the
