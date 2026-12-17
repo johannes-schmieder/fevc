@@ -77,7 +77,7 @@ program define fevc_rust, rclass
         // successful response fails during collection.
         local probe_scalars abi_compiled abi_runtime core_flags support_flags ///
             deterministic progress_api execution_api numerical_api centering_api ///
-            proj_center_api comp_center_api comp_mixed_api comp_residual_api comp_repeat_api exact_api exact_resolved_api exact_legacy_api
+            proj_center_api comp_center_api comp_mixed_api comp_residual_api comp_repeat_api comp_split_api exact_api exact_resolved_api exact_legacy_api
         foreach name of local probe_scalars {
             capture scalar drop __vckss_rust_`name'
         }
@@ -132,6 +132,12 @@ program define fevc_rust, rclass
             if !_rc local component_repeat_api = scalar(__vckss_rust_comp_repeat_api)
             capture scalar drop __vckss_rust_comp_repeat_api
             return scalar component_repeat_api = `component_repeat_api'
+            // Split-sample standard errors (KSS 2020): a later capability bit.
+            local component_split_api = 0
+            capture confirm scalar __vckss_rust_comp_split_api
+            if !_rc local component_split_api = scalar(__vckss_rust_comp_split_api)
+            capture scalar drop __vckss_rust_comp_split_api
+            return scalar component_split_api = `component_split_api'
             return scalar exact_api = `exact_api'
             return scalar exact_resolved_api = `exact_resolved_api'
             return scalar exact_legacy_api = `exact_legacy_api'
@@ -612,8 +618,15 @@ program define fevc_rust, rclass
             di as err "invalid leave-out residual standard-error request"
             exit 198
         }
+        // Split-sample standard errors: match deletion, the normal
+        // reference, and an even number of draws (four probes per draw).
+        if "`model'"=="split_sample" & ("`reference'"!="q0" | ///
+            "`deletion'"!="match" | `probes' < 8 | mod(`probes',8) != 0) {
+            di as err "invalid split-sample standard-error request"
+            exit 198
+        }
         if !inlist("`model'", "structured_common", "structured_leverage", ///
-            "leaveout_residual", "repeat_measurement") | ///
+            "leaveout_residual", "repeat_measurement", "split_sample") | ///
             !inlist("`reference'", "q0", "q1") | `probes' < 2 | ///
             (`batch' < 1 & "`subcommand'"!="augmentcomponentv5") | ///
             ("`subcommand'"=="augmentcomponentv5" & `batch'!=0) | ///
@@ -761,6 +774,7 @@ program define fevc_rust, rclass
         capture scalar drop __vckss_comp_unit_movers
         capture scalar drop __vckss_comp_unit_stayers
         capture scalar drop __vckss_rse_draws
+        capture scalar drop __vckss_sp_draws
         if "`reference'" == "q1" {
             fevc__rust_plugin_call `plugin', `result_command' `handle' q1       ///
                 `primitive' `covariance' `mcse' `spectrum' `q1'              ///
@@ -826,6 +840,42 @@ program define fevc_rust, rclass
                 capture scalar drop __vckss_rm_profile_`index'
             }
             return matrix repeat_measurement = `repeat_shape'
+        }
+        // Split-sample standard errors (KSS 2020) send their own report:
+        // per component the estimate, the three parts of its first term,
+        // the pair sum, the fallback bound, whether a nonpositive estimate
+        // was replaced, and the Monte Carlo error of the pair sum; then the
+        // design of the pair frame and the timings of the pass.
+        capture confirm scalar __vckss_sp_draws
+        if !_rc {
+            tempname split_panel split_design
+            matrix `split_panel' = J(4,8,.)
+            forvalues row = 1/4 {
+                forvalues column = 1/8 {
+                    matrix `split_panel'[`row',`column'] = scalar(__vckss_sp_`row'_`column')
+                    capture scalar drop __vckss_sp_`row'_`column'
+                }
+            }
+            matrix rownames `split_panel' = worker_variance firm_variance ///
+                worker_firm_covariance total_variance
+            matrix colnames `split_panel' = variance first_split first_single ///
+                first_contrast pair fallback replaced numerical_error
+            matrix `split_design' = J(1,14,.)
+            forvalues column = 1/14 {
+                matrix `split_design'[1,`column'] = scalar(__vckss_sp_d_`column')
+                capture scalar drop __vckss_sp_d_`column'
+            }
+            matrix rownames `split_design' = split_sample
+            matrix colnames `split_design' = direct shared sampled_direct ///
+                sampled_shared listed_pairs mover_units two_match_workers ///
+                one_prediction stayers plan_seconds leverage_seconds ///
+                target_seconds solve_seconds evaluate_seconds
+            return scalar split_draws = scalar(__vckss_sp_draws)
+            return scalar split_offset_solves = scalar(__vckss_sp_offset_solves)
+            return matrix split_panel = `split_panel'
+            return matrix split_panel_design = `split_design'
+            capture scalar drop __vckss_sp_draws
+            capture scalar drop __vckss_sp_offset_solves
         }
         // Leading directions: one row per reported target, 28 values in the
         // order of the native export; the solves they added.

@@ -1,3 +1,29 @@
+# Branch plan: native split-sample SEs in `fevc` — December 16, 2026
+
+Owner's goal (December 16): the split-sample SEs become the default of `fevc`, at a speed close to
+the model-based SEs, for any two-way panel and all four components. The default changes only on the
+owner's decision after the paper's benchmarks.
+
+Status:
+- **Native estimator** (`rust/crates/vckss-core/src/split_panel/`, attached in
+  `generic_jla/split_panel_attachment.rs`). The kernel entries come from the point estimate's own
+  leverage and target probes, accumulated in two halves on a list of unit pairs that the network
+  alone determines; the pass adds the 3 + 4 x draws solves of the model-based SEs. All four
+  components, controls (loads of the fixed-offset estimate with the fitted-control term, and the
+  leave-out bound for units with control leverage above 0.05), replacement of non-positive
+  estimates. With exact entries it equals the dense reference to 1e-8 on four panels.
+- **Speed** (one Mac, 16 threads, 200 probes, 8 draws; time over the point estimate alone).
+  Veneto-like six-year panels of 0.27, 1.06 and 5.4 million records: 1.37, 1.33 and 1.37; the
+  model-based SEs 1.25, 1.28 and 1.28. With year dummies at 1.06 million: 1.51 against 1.49.
+- **Numerical noise of the SE** across seeds: 0.8 to 1.8 per cent at 1.06 million records, at most
+  2.4 per cent at 0.27 million.
+- **Coverage** on a six-year panel of 99,000 records, 300 draws: 0.990 to 1.000; SE over true SD
+  1.62 worker variance, 1.35 firm variance, 1.77 covariance, 1.48 sum.
+- **Command.** `inference(split)` (development) with the outputs of the default, `e(split_panel)`
+  and `estat inference`; requests it cannot carry return point estimates with a reason.
+- **Next.** Tighter products for pairs of matches that use each other in their predictions (they
+  cause most of the excess), `q = 1` intervals, the paper's benchmarks.
+
 # Branch plan: split-sample SEs for the full decomposition on general panels — December 12, 2026
 
 Owner's goal (December 12): standard errors taken from the KSS (2020) paper, model-free, for the

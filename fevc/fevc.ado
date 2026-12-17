@@ -186,7 +186,7 @@ program define _fevc_command, eclass
     quietly fevc__numerical init `nmc_cond' `nmc_lev' `nmc_raw' `nmc_all' ///
         `nmc_se' `nmc_meta' `nmc_rhs'
     capture macro drop VCKSS_INFERENCE_ERROR VCKSS_INFERENCE_DETAIL
-    capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON
+    capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     capture macro drop VCKSS_DISPLAY_DEFERRED
     capture noisily _vckss_impl `0'
     local command_rc = _rc
@@ -197,8 +197,10 @@ program define _fevc_command, eclass
     if !`command_rc' & "$VCKSS_SE_AUTO"=="1" {
         ereturn scalar inference_auto = 1
         ereturn local inference_auto_reason "$VCKSS_SE_AUTO_REASON"
+        // inference(split) shares the fallback of inference(auto).
+        if "$VCKSS_SE_SPLIT"=="1" ereturn local inference_request "split"
     }
-    capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON
+    capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     if !`command_rc' {
         capture noisily fevc__numerical post
         local command_rc = _rc

@@ -497,6 +497,7 @@ pub(super) fn run(
     point_correction: VarianceComponents,
     peak_forecast_bytes: u64,
     counter_plan: ComponentInferenceCounterPlan,
+    split_panel: Option<(SplitPanel, Option<split_panel_attachment::LeftOut>)>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<ComponentInferenceResult> {
     let rows = inference_rows.len(problem);
@@ -566,6 +567,30 @@ pub(super) fn run(
                 "retained target diagonals do not reproduce the unchanged JLA point correction",
             ));
         }
+    }
+    if let Some(panel) = split_panel {
+        return split_panel_attachment::run(
+            problem,
+            prepared,
+            solver,
+            coefficients,
+            inference_rows,
+            working_y,
+            centered,
+            residual,
+            leverage,
+            maker_inverse,
+            target_diagonal,
+            &ratios,
+            addresses,
+            match_mass,
+            panel,
+            control,
+            peak_forecast_bytes,
+            counter_plan,
+            identity_error,
+            interrupt,
+        );
     }
     // Either source ends in one positive variance per unit for the
     // pseudo-noise; they differ in how it is formed and assembled.
@@ -1178,6 +1203,25 @@ pub(super) fn run(
     result.mixed_units = prepared
         .mixed_units
         .map(|(movers, stayers)| (movers as u64, stayers as u64));
+    match_diagnostics(
+        &mut result,
+        match_mass,
+        mover_units,
+        leverage,
+        maker_inverse,
+    )?;
+    result.variance_source = prepared.variance_source;
+    Ok(result)
+}
+
+/// Mass and leverage diagnostics of the collapsed matches of movers.
+pub(super) fn match_diagnostics(
+    result: &mut ComponentInferenceResult,
+    match_mass: Option<&[f64]>,
+    mover_units: usize,
+    leverage: &[f64],
+    maker_inverse: &[f64],
+) -> Result<()> {
     if let Some(match_mass) = match_mass {
         let match_mass = &match_mass[..mover_units];
         let total = match_mass.iter().sum::<f64>();
@@ -1197,8 +1241,7 @@ pub(super) fn run(
             .map(|value| value.recip())
             .fold(f64::INFINITY, f64::min);
     }
-    result.variance_source = prepared.variance_source;
-    Ok(result)
+    Ok(())
 }
 
 /// Leading directions and the realized pieces of the `q = 1` decomposition.

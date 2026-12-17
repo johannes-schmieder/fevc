@@ -158,6 +158,7 @@ mod tests {
             variance_source: ComponentVarianceSource::Oracle,
             leave_out_residual: false,
             repeat_measurement: false,
+            split_sample: false,
             variance: vec![0.04; 5],
             options: ComponentInferenceOptions {
                 probes: 129,

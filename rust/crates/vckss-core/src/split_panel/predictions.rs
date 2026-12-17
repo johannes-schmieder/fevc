@@ -1,0 +1,591 @@
+// SPDX-License-Identifier: MIT
+
+//! Two predictions of every edge value from disjoint sets of other edges.
+//!
+//! The first two paths are shortest paths found one after the other. Where the second search
+//! fails although the network allows two disjoint paths, both come from the residual-flow
+//! search instead. Further paths that avoid every edge used so far are added alternately to the
+//! two sets, and each step of a path is widened by unused parallel edges. A prediction is the least-squares fit of the focal contrast on its set: the
+//! unit electrical flow between the focal nodes. The sets depend on the network only.
+//!
+//! An edge that enters many sets makes many pairs of predictions dependent. The parallel edges
+//! are therefore taken in cyclic order from the focal edge, and their number is capped.
+
+use rayon::prelude::*;
+
+use crate::error::{BackendError, Result};
+use crate::split_inference::graph::{cut_pair_classes, witnesses_search, Scratch as FlowScratch};
+use crate::split_inference::{MoverGraph, SplitPaths};
+
+/// Edge visits spent on the surroundings of a node per focal edge that uses them.
+const BALL_VISITS: usize = 64;
+/// Edge visits of one search towards these surroundings before the general search takes over.
+const SEARCH_VISITS: usize = 4_000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PredictionOptions {
+    /// Disjoint paths per edge over both sets.
+    pub paths: usize,
+    /// Parallel edges added per step of a path.
+    pub parallel: usize,
+    /// A set is not enlarged beyond this many edges.
+    pub cap: usize,
+}
+
+impl Default for PredictionOptions {
+    fn default() -> Self {
+        Self {
+            paths: 6,
+            parallel: 3,
+            cap: 40,
+        }
+    }
+}
+
+/// Edges grouped by their unordered pair of nodes.
+struct Parallel {
+    of: Vec<u32>,
+    position: Vec<u32>,
+    start: Vec<usize>,
+    edges: Vec<u32>,
+}
+
+impl Parallel {
+    fn new(graph: &MoverGraph) -> Self {
+        let n = graph.n_edges();
+        let mut keyed: Vec<(u64, u32)> = (0..n)
+            .into_par_iter()
+            .map(|e| {
+                let (a, b) = (graph.tail()[e], graph.head()[e]);
+                ((u64::from(a.min(b)) << 32) | u64::from(a.max(b)), e as u32)
+            })
+            .collect();
+        keyed.par_sort_unstable();
+        let mut of = vec![0_u32; n];
+        let mut position = vec![0_u32; n];
+        let mut start = Vec::new();
+        for (k, &(key, e)) in keyed.iter().enumerate() {
+            if k == 0 || keyed[k - 1].0 != key {
+                start.push(k);
+            }
+            of[e as usize] = (start.len() - 1) as u32;
+            position[e as usize] = k as u32;
+        }
+        start.push(n);
+        Self {
+            of,
+            position,
+            start,
+            edges: keyed.into_iter().map(|x| x.1).collect(),
+        }
+    }
+
+    /// Edges parallel to `e` (itself included) and the position of `e` among them.
+    fn of(&self, e: u32) -> (&[u32], usize) {
+        let g = self.of[e as usize] as usize;
+        (
+            &self.edges[self.start[g]..self.start[g + 1]],
+            self.position[e as usize] as usize - self.start[g],
+        )
+    }
+}
+
+/// The nodes around a root, each with its link towards the root. Focal edges that share the
+/// root share this work, so a search needs to walk only from the other end until it meets them.
+struct Ball {
+    epoch: u32,
+    seen: Vec<u32>,
+    link: Vec<(u32, u32)>,
+    depth: Vec<u32>,
+    levels: u32,
+}
+
+impl Ball {
+    fn new(nodes: usize) -> Self {
+        Self {
+            epoch: 0,
+            seen: vec![0; nodes],
+            link: vec![(0, 0); nodes],
+            depth: vec![0; nodes],
+            levels: 0,
+        }
+    }
+
+    /// Complete levels around `root` within the number of edge visits.
+    fn grow(&mut self, graph: &MoverGraph, root: u32, visits: usize) {
+        self.epoch += 1;
+        self.levels = 0;
+        self.seen[root as usize] = self.epoch;
+        self.depth[root as usize] = 0;
+        let mut level = vec![root];
+        let mut left = visits;
+        loop {
+            let cost: usize = level
+                .iter()
+                .map(|&x| graph.neighbours(x as usize).len())
+                .sum();
+            if level.is_empty() || cost > left {
+                return;
+            }
+            left -= cost;
+            self.levels += 1;
+            let mut next = Vec::new();
+            for &x in &level {
+                for &(y, e) in graph.neighbours(x as usize) {
+                    if self.seen[y as usize] != self.epoch {
+                        self.seen[y as usize] = self.epoch;
+                        self.link[y as usize] = (x, e);
+                        self.depth[y as usize] = self.levels;
+                        next.push(y);
+                    }
+                }
+            }
+            level = next;
+        }
+    }
+}
+
+struct Scratch {
+    ball: Ball,
+    chain: Vec<u32>,
+    /// Edges that may not be used for the current focal edge.
+    banned: Vec<u32>,
+    focal: u32,
+    seen: [Vec<u32>; 2],
+    link: [Vec<(u32, u32)>; 2],
+    epoch: u32,
+    frontier: [Vec<u32>; 2],
+    next: Vec<u32>,
+    local: Vec<u32>,
+    matrix: Vec<f64>,
+    potential: Vec<f64>,
+}
+
+impl Scratch {
+    fn new(nodes: usize, edges: usize) -> Self {
+        Self {
+            ball: Ball::new(nodes),
+            chain: Vec::new(),
+            banned: vec![0; edges],
+            focal: 0,
+            seen: [vec![0; nodes], vec![0; nodes]],
+            link: [vec![(0, 0); nodes], vec![(0, 0); nodes]],
+            epoch: 0,
+            frontier: [Vec::new(), Vec::new()],
+            next: Vec::new(),
+            local: vec![u32::MAX; nodes],
+            matrix: Vec::new(),
+            potential: Vec::new(),
+        }
+    }
+
+    fn ban(&mut self, e: u32) -> bool {
+        let fresh = self.banned[e as usize] != self.focal;
+        self.banned[e as usize] = self.focal;
+        fresh
+    }
+
+    /// The links from `node` to the root of the ball, with unused parallel edges in place of
+    /// the stored ones in cyclic order from the focal edge. False if a link has none left.
+    fn chain(&mut self, parallel: &Parallel, mut node: u32, root: u32) -> bool {
+        self.chain.clear();
+        while node != root {
+            let (previous, edge) = self.ball.link[node as usize];
+            let (peers, _) = parallel.of(edge);
+            let Some(edge) = (0..peers.len().min(8))
+                .map(|j| peers[(self.focal as usize + j) % peers.len()])
+                .find(|&e| self.banned[e as usize] != self.focal)
+            else {
+                return false;
+            };
+            self.chain.push(edge);
+            node = previous;
+        }
+        true
+    }
+
+    /// Shortest path from `s` to the root of the ball over edges that are not banned. None if
+    /// the walk ended before it met the surroundings of the root.
+    fn towards(
+        &mut self,
+        graph: &MoverGraph,
+        parallel: &Parallel,
+        (s, root): (u32, u32),
+        rotate: usize,
+        path: &mut Vec<u32>,
+    ) -> bool {
+        self.epoch += 1;
+        let epoch = self.epoch;
+        self.seen[0][s as usize] = epoch;
+        self.frontier[0].clear();
+        self.frontier[0].push(s);
+        let mut visits = 0;
+        let mut depth = 1;
+        loop {
+            let frontier = core::mem::take(&mut self.frontier[0]);
+            self.next.clear();
+            // While nothing was met a level earlier, the remaining distance exceeds the levels
+            // of the ball by that much, so the first meeting is on a shortest path.
+            let enough = depth + self.ball.levels;
+            let mut best: Option<(u32, u32)> = None;
+            'level: for &x in &frontier {
+                let near = graph.neighbours(x as usize);
+                let d = near.len();
+                let off = if d > 0 { rotate % d } else { 0 };
+                for j in 0..d {
+                    visits += 1;
+                    let (y, e) = near[if j + off < d { j + off } else { j + off - d }];
+                    if self.banned[e as usize] == self.focal || self.seen[0][y as usize] == epoch {
+                        continue;
+                    }
+                    self.seen[0][y as usize] = epoch;
+                    self.link[0][y as usize] = (x, e);
+                    self.next.push(y);
+                    if self.ball.seen[y as usize] == self.ball.epoch {
+                        let total = depth + self.ball.depth[y as usize];
+                        if best.is_none_or(|b| total < b.0) && self.chain(parallel, y, root) {
+                            best = Some((total, y));
+                        }
+                    }
+                    if best.is_some_and(|b| depth > 1 && b.0 <= enough) || visits > SEARCH_VISITS {
+                        break 'level;
+                    }
+                }
+            }
+            if let Some((_, meet)) = best {
+                self.frontier[0] = frontier;
+                if !self.chain(parallel, meet, root) {
+                    return false;
+                }
+                path.clear();
+                path.extend_from_slice(&self.chain);
+                let mut node = meet;
+                while node != s {
+                    let (previous, edge) = self.link[0][node as usize];
+                    if path.contains(&edge) {
+                        return false;
+                    }
+                    path.push(edge);
+                    node = previous;
+                }
+                return true;
+            }
+            self.frontier[0] = core::mem::replace(&mut self.next, frontier);
+            if self.frontier[0].is_empty() || visits > SEARCH_VISITS {
+                return false;
+            }
+            depth += 1;
+        }
+    }
+
+    /// Shortest path between two nodes over edges that are not banned, by searches from both
+    /// ends that expand the cheaper frontier.
+    fn shortest(
+        &mut self,
+        graph: &MoverGraph,
+        s: u32,
+        t: u32,
+        rotate: usize,
+        path: &mut Vec<u32>,
+    ) -> bool {
+        self.epoch += 1;
+        let epoch = self.epoch;
+        self.seen[0][s as usize] = epoch;
+        self.seen[1][t as usize] = epoch;
+        for (side, node) in [(0, s), (1, t)] {
+            self.frontier[side].clear();
+            self.frontier[side].push(node);
+        }
+        let meet = 'search: loop {
+            if self.frontier[0].is_empty() || self.frontier[1].is_empty() {
+                break None;
+            }
+            let cost = |side: usize| -> usize {
+                self.frontier[side]
+                    .iter()
+                    .map(|&x| graph.neighbours(x as usize).len())
+                    .sum()
+            };
+            let side = usize::from(cost(0) > cost(1));
+            self.next.clear();
+            let frontier = core::mem::take(&mut self.frontier[side]);
+            for &x in &frontier {
+                let near = graph.neighbours(x as usize);
+                let d = near.len();
+                let off = if d > 0 { rotate % d } else { 0 };
+                for j in 0..d {
+                    let (y, e) = near[if j + off < d { j + off } else { j + off - d }];
+                    if self.banned[e as usize] == self.focal {
+                        continue;
+                    }
+                    if self.seen[1 - side][y as usize] == epoch {
+                        break 'search Some((side, x, e, y));
+                    }
+                    if self.seen[side][y as usize] != epoch {
+                        self.seen[side][y as usize] = epoch;
+                        self.link[side][y as usize] = (x, e);
+                        self.next.push(y);
+                    }
+                }
+            }
+            self.frontier[side] = core::mem::replace(&mut self.next, frontier);
+        };
+        path.clear();
+        let Some((side, x, e, y)) = meet else {
+            return false;
+        };
+        path.push(e);
+        for (end, mut node, goal) in [(side, x, [s, t][side]), (1 - side, y, [s, t][1 - side])] {
+            while node != goal {
+                let (previous, edge) = self.link[end][node as usize];
+                path.push(edge);
+                node = previous;
+            }
+        }
+        true
+    }
+
+    /// Unit electrical flow from tail to head of the focal edge on `set`.
+    fn fit(&mut self, graph: &MoverGraph, focal: usize, set: &[u32]) -> Result<Vec<(u32, f64)>> {
+        let (tail, head) = (graph.tail(), graph.head());
+        let mut nodes: Vec<u32> = Vec::with_capacity(set.len() + 1);
+        // The focal tail is grounded: it gets the last index.
+        let ground = tail[focal];
+        let fail = |message: &str| BackendError::invalid("split_panel_predictions", message);
+        for node in core::iter::once(head[focal]).chain(
+            set.iter()
+                .flat_map(|&e| [tail[e as usize], head[e as usize]]),
+        ) {
+            if node != ground && self.local[node as usize] == u32::MAX {
+                self.local[node as usize] = nodes.len() as u32;
+                nodes.push(node);
+            }
+        }
+        let m = nodes.len();
+        self.local[ground as usize] = m as u32;
+        self.matrix.clear();
+        self.matrix.resize(m * m, 0.0);
+        self.potential.clear();
+        self.potential.resize(m + 1, 0.0);
+        for &e in set {
+            let p = self.local[tail[e as usize] as usize] as usize;
+            let q = self.local[head[e as usize] as usize] as usize;
+            for (x, y) in [(p, q), (q, p)] {
+                if x < m {
+                    self.matrix[x * m + x] += 1.0;
+                    if y < m {
+                        self.matrix[x * m + y] -= 1.0;
+                    }
+                }
+            }
+        }
+        let a = &mut self.matrix;
+        let u = &mut self.potential;
+        u[0] = 1.0; // The focal head has index 0.
+        let mut connected = true;
+        for j in 0..m {
+            for i in j..m {
+                let (mut s, (ri, rj)) = (a[i * m + j], (i * m, j * m));
+                for r in 0..j {
+                    s -= a[ri + r] * a[rj + r];
+                }
+                if i == j {
+                    connected &= s > 1e-12;
+                    a[ri + j] = s.max(1e-300).sqrt();
+                } else {
+                    a[ri + j] = s / a[rj + j];
+                }
+            }
+        }
+        for i in 0..m {
+            let mut s = u[i];
+            for r in 0..i {
+                s -= a[i * m + r] * u[r];
+            }
+            u[i] = s / a[i * m + i];
+        }
+        for i in (0..m).rev() {
+            let mut s = u[i];
+            for r in i + 1..m {
+                s -= a[r * m + i] * u[r];
+            }
+            u[i] = s / a[i * m + i];
+        }
+        let mut weights: Vec<(u32, f64)> = set
+            .iter()
+            .map(|&e| {
+                let p = self.local[tail[e as usize] as usize] as usize;
+                let q = self.local[head[e as usize] as usize] as usize;
+                (e, self.potential[q] - self.potential[p])
+            })
+            .filter(|x| x.1.abs() > 1e-13)
+            .collect();
+        weights.sort_unstable_by_key(|x| x.0);
+        self.local[ground as usize] = u32::MAX;
+        for &node in &nodes {
+            self.local[node as usize] = u32::MAX;
+        }
+        if connected {
+            Ok(weights)
+        } else {
+            Err(fail("a prediction set does not connect the focal nodes"))
+        }
+    }
+}
+
+/// What the searches of all focal edges share.
+struct Plan<'a> {
+    graph: &'a MoverGraph,
+    parallel: Parallel,
+    /// 1 where the network allows one prediction only.
+    class: Vec<u8>,
+    options: PredictionOptions,
+}
+
+impl Plan<'_> {
+    /// A path between the ends of the focal edge over unused edges, which it then bans.
+    fn path(&self, sc: &mut Scratch, i: usize, root: u32, found: &mut Vec<u32>) -> bool {
+        let (tail, head) = (self.graph.tail()[i], self.graph.head()[i]);
+        let other = if root == tail { head } else { tail };
+        let any = sc.towards(self.graph, &self.parallel, (other, root), i, found)
+            || sc.shortest(self.graph, tail, head, i, found);
+        if any {
+            for &e in found.iter() {
+                sc.ban(e);
+            }
+        }
+        any
+    }
+
+    /// Adds unused edges parallel to those from position `from` on.
+    fn widen(&self, sc: &mut Scratch, set: &mut Vec<u32>, from: usize) {
+        for k in from..set.len() {
+            let (peers, at) = self.parallel.of(set[k]);
+            let mut added = 0;
+            for j in 1..peers.len() {
+                if added == self.options.parallel || set.len() >= self.options.cap {
+                    break;
+                }
+                let e = peers[(at + j) % peers.len()];
+                if sc.ban(e) {
+                    set.push(e);
+                    added += 1;
+                }
+            }
+        }
+    }
+
+    fn row(
+        &self,
+        (sc, flow, found): &mut (Scratch, FlowScratch, Vec<u32>),
+        i: usize,
+        root: u32,
+    ) -> Result<[Vec<(u32, f64)>; 2]> {
+        // Focal edges are visited once, so the index itself is a fresh stamp.
+        sc.focal = i as u32 + 1;
+        sc.ban(i as u32);
+        let single = self.class[i] == 1;
+        let mut set = [Vec::new(), Vec::new()];
+        if !self.path(sc, i, root, found) {
+            return Err(BackendError::invalid(
+                "split_panel_predictions",
+                "a mover unit has no leave-out prediction",
+            ));
+        }
+        set[0].extend_from_slice(found);
+        if single {
+            return Ok([sc.fit(self.graph, i, &set[0])?, Vec::new()]);
+        }
+        if self.path(sc, i, root, found) {
+            set[1].extend_from_slice(found);
+        } else {
+            // The first path blocks every second one. The residual-flow search reroutes it.
+            for &e in &set[0] {
+                sc.banned[e as usize] = 0;
+            }
+            let mut paths = witnesses_search(self.graph, i as u32, flow, 2, true).0;
+            paths.sort_by_key(Vec::len);
+            set = [0, 1].map(|s| {
+                paths
+                    .get(s)
+                    .map_or(Vec::new(), |p| p.iter().map(|x| x.0).collect())
+            });
+            for &e in set.iter().flatten() {
+                sc.ban(e);
+            }
+            if set[1].is_empty() {
+                return Ok([sc.fit(self.graph, i, &set[0])?, Vec::new()]);
+            }
+        }
+        for set in &mut set {
+            self.widen(sc, set, 0);
+        }
+        for k in 2..self.options.paths {
+            let set = &mut set[k % 2];
+            if set.len() >= self.options.cap {
+                continue;
+            }
+            if !self.path(sc, i, root, found) {
+                break;
+            }
+            let from = set.len();
+            set.extend_from_slice(found);
+            self.widen(sc, set, from);
+        }
+        Ok([
+            sc.fit(self.graph, i, &set[0])?,
+            sc.fit(self.graph, i, &set[1])?,
+        ])
+    }
+}
+
+/// Predictions of every edge of the network, as weights on other edges.
+pub fn predictions(graph: &MoverGraph, options: PredictionOptions) -> Result<SplitPaths> {
+    type Row = [Vec<(u32, f64)>; 2];
+    let n = graph.n_edges();
+    let plan = Plan {
+        graph,
+        parallel: Parallel::new(graph),
+        class: cut_pair_classes(graph, 0x5EED_CAFE_F00D),
+        options,
+    };
+    // Focal edges are handled together at their end with more edges.
+    let degree = |x: u32| graph.neighbours(x as usize).len();
+    let mut order: Vec<(u32, u32)> = (0..n)
+        .into_par_iter()
+        .map(|e| {
+            let (a, b) = (graph.tail()[e], graph.head()[e]);
+            (if degree(a) >= degree(b) { a } else { b }, e as u32)
+        })
+        .collect();
+    order.par_sort_unstable();
+    let groups: Vec<&[(u32, u32)]> = order
+        .chunk_by(|a, b| a.0 == b.0)
+        .flat_map(|group| group.chunks(1_024))
+        .collect();
+    let found: Result<Vec<Vec<(u32, Row)>>> = groups
+        .into_par_iter()
+        .map_init(
+            || {
+                (
+                    Scratch::new(graph.n_firms(), n),
+                    FlowScratch::new(graph.n_firms(), n),
+                    Vec::new(),
+                )
+            },
+            |scratch, group| {
+                let root = group[0].0;
+                scratch.0.ball.grow(graph, root, BALL_VISITS * group.len());
+                group
+                    .iter()
+                    .map(|&(_, e)| Ok((e, plan.row(scratch, e as usize, root)?)))
+                    .collect()
+            },
+        )
+        .collect();
+    let mut rows: Vec<Row> = vec![[Vec::new(), Vec::new()]; n];
+    for (e, row) in found?.into_iter().flatten() {
+        rows[e as usize] = row;
+    }
+    SplitPaths::from_weighted_rows(rows, n)
+}

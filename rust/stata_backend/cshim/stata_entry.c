@@ -927,6 +927,8 @@ static int vckss_probe(void)
             (capabilities.core_ready_flags & VCKSS_CORE_RESIDUAL_SE_V1_READY) != 0 ? 1u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_comp_repeat_api",
             (capabilities.core_ready_flags & VCKSS_CORE_REPEAT_SE_V1_READY) != 0 ? 1u : 0u)) != 0 ||
+        (status = vckss_save_u64("__vckss_rust_comp_split_api",
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 1u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -1143,6 +1145,10 @@ static int vckss_parse_component_variance(const char *text, uint32_t *output)
     }
     if (strcmp(text, "repeat_measurement") == 0) {
         *output = VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT;
+        return 0;
+    }
+    if (strcmp(text, "split_sample") == 0) {
+        *output = VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE;
         return 0;
     }
     return -1;
@@ -2176,7 +2182,11 @@ static int vckss_export_component_inference_augmentation(uint64_t generation)
         (receipt.variance_source != VCKSS_COMPONENT_VARIANCE_STRUCTURED_COMMON &&
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_STRUCTURED_LEVERAGE &&
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL &&
-         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT) ||
+         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT &&
+         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE) ||
+        /* Split-sample standard errors use the normal reference only. */
+        (receipt.variance_source == VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE &&
+         receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q0) ||
         (receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q0 &&
          receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q1) ||
         receipt.reserved != 0 ||
@@ -3755,6 +3765,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
     VckssLeaveoutResidualDiagnosticV1 noise;
     VckssRepeatMeasurementDiagnosticV1 repeat;
     VckssRepeatMeasurementLeadingV1 leading;
+    VckssSplitPanelReportV1 split;
     uint64_t leading_solves = 0u;
     VckssComponentInferenceResultReceiptV2 *base = &receipt.v3.v2;
     uint64_t generation = 0;
@@ -3782,6 +3793,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
     memset(&noise, 0, sizeof(noise));
     memset(&repeat, 0, sizeof(repeat));
     memset(&leading, 0, sizeof(leading));
+    memset(&split, 0, sizeof(split));
 
     if ((base_argc != 10 && base_argc != 11) ||
         vckss_parse_u64(argv[1], &generation) != 0 || generation == 0 ||
@@ -3869,6 +3881,10 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
              * and report the absent offset as held fixed without them, on
              * either unit; the diagnostic check below pins which. */
             !(base->variance_source == VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT &&
+              units.nuisance_uncertainty_omitted <= 1u) &&
+            /* Split-sample standard errors carry a control term exactly when
+             * the pass had controls to account for. */
+            !(base->variance_source == VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE &&
               units.nuisance_uncertainty_omitted <= 1u)) ||
         !isfinite(units.effective_match_count) || !isfinite(units.largest_match_mass_share) ||
         !isfinite(units.largest_match_leverage) || !isfinite(units.smallest_maker_denominator) ||
@@ -3890,9 +3906,13 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
         (base->variance_source != VCKSS_COMPONENT_VARIANCE_STRUCTURED_COMMON &&
          base->variance_source != VCKSS_COMPONENT_VARIANCE_STRUCTURED_LEVERAGE &&
          base->variance_source != VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL &&
-         base->variance_source != VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT) ||
-        /* Fit 3 is the leave-out residual source and fit 4 its
-         * repeat-measurement variant; no other source may claim either. */
+         base->variance_source != VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT &&
+         base->variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE) ||
+        /* Fit 3 is the leave-out residual source, fit 4 its
+         * repeat-measurement variant and fit 5 the split-sample standard
+         * errors; no other source may claim any of them. */
+        ((base->variance_source == VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE) !=
+            (individual && receipt5.variance_fit == 5u)) ||
         ((base->variance_source == VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL) !=
             (individual && receipt5.variance_fit == 3u)) ||
         ((base->variance_source == VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT) !=
@@ -3910,7 +3930,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
         !isfinite(base->full_residual_tolerance) ||
         base->maximum_complete_residual > base->full_residual_tolerance ||
         (individual && (receipt5.variance_fit == 2u || receipt5.variance_fit == 3u ||
-                receipt5.variance_fit == 4u) ?
+                receipt5.variance_fit == 4u || receipt5.variance_fit == 5u) ?
             (base->structured_schema_version != 0 || base->fold_rows != 0 || base->cv_rows != 0) :
             (base->structured_schema_version == 0 || base->fold_rows != 10 || base->cv_rows != 70)) ||
         receipt.v3.q1_columns != (q1_present ? 20u : 0u) ||
@@ -3921,7 +3941,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
         !isfinite(receipt.v3.maximum_remainder_identity_error) ||
         receipt.v3.maximum_remainder_identity_error < 0.0 ||
         (!(individual && (receipt5.variance_fit == 2u || receipt5.variance_fit == 3u ||
-                receipt5.variance_fit == 4u)) &&
+                receipt5.variance_fit == 4u || receipt5.variance_fit == 5u)) &&
             (!isfinite(base->median_absolute_log_ratio) ||
         !isfinite(base->p90_absolute_log_ratio) ||
         !isfinite(base->maximum_absolute_log_ratio) ||
@@ -3987,7 +4007,8 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
         size_t i;
         if (receipt5.joint_status > 2u ||
             (receipt5.variance_fit != 1u && receipt5.variance_fit != 2u &&
-             receipt5.variance_fit != 3u && receipt5.variance_fit != 4u)) {
+             receipt5.variance_fit != 3u && receipt5.variance_fit != 4u &&
+             receipt5.variance_fit != 5u)) {
             free(storage);
             return vckss_usage("invalid individual-inference method or joint status");
         }
@@ -4206,6 +4227,74 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
             base->maximum_absolute_log_ratio = SV_missval;
             base->log_variance_correlation = SV_missval;
         }
+        if (receipt5.variance_fit == 5u) {
+            /* Split-sample standard errors (KSS 2020): no variance model, so
+             * no Gram matrix, no working variance, no positivity floor and no
+             * floored units; match deletion and the normal reference only.
+             * The shared pass sends its draws and offset-pass solves. */
+            double scale = 1.0;
+            if (q1_present || receipt5.gram_probes != 0u || receipt5.ordering != 0u ||
+                !isnan(receipt5.positivity_floor) ||
+                receipt5.floored_predictions != 0u || receipt5.nonpositive_predictions != 0u ||
+                units.deletion_mode != VCKSS_DELETION_MATCH) {
+                free(storage); return vckss_usage("invalid split-sample diagnostics");
+            }
+            memset(&noise, 0, sizeof(noise));
+            status = vckss_rust_engine_leaveout_residual_diagnostic_v1(
+                generation, &noise, (uint32_t)sizeof(noise));
+            if (status == 0) {
+                status = vckss_rust_engine_split_panel_report_v1(
+                    generation, &split, (uint32_t)sizeof(split));
+            }
+            if (status != 0) { free(storage); return vckss_rust_failure(status); }
+            if (noise.struct_size != sizeof(noise) || noise.schema_version != 1u ||
+                noise.generation != generation || noise.draws < 2u || noise.draws % 2u != 0u ||
+                (uint64_t)noise.draws * 4u != base->probes ||
+                noise.offset_pass_solves % 2u != 0u ||
+                receipt.solver_columns != (uint64_t)base->probes + 3u + noise.offset_pass_solves ||
+                noise.mover_terms != 0u || noise.stayer_terms != 0u ||
+                noise.working_floored != 0u || noise.working_floor != 0.0 ||
+                noise.signal_truncation != 0.0 ||
+                split.struct_size != sizeof(split) || split.schema_version != 1u ||
+                split.generation != generation ||
+                split.counts[0] == 0u || split.counts[0] > units.independent_units) {
+                free(storage); return vckss_usage("split-sample diagnostics did not reconcile");
+            }
+            for (i = 0; i < 4u; ++i) scale = fmax(scale, fabs(split.covariance[5u * i]));
+            for (i = 0; i < 16u; ++i) {
+                const size_t row = i / 4u;
+                const size_t column = i % 4u;
+                if (!isfinite(split.covariance[i]) ||
+                    fabs(split.covariance[i] - split.covariance[4u * column + row]) > 1e-12 * scale ||
+                    (receipt5.joint_status == 0u && split.covariance[i] != covariance[i])) {
+                    free(storage); return vckss_usage("invalid split-sample covariance");
+                }
+            }
+            for (i = 0; i < 5u; ++i) {
+                if (!isfinite(split.seconds[i]) || split.seconds[i] < 0.0) {
+                    free(storage); return vckss_usage("invalid split-sample timings");
+                }
+            }
+            for (target = 0; target < 4u; ++target) {
+                const VckssSplitPanelTargetV1 *terms = &split.target[target];
+                if (!isfinite(terms->variance) || !isfinite(terms->first_split) ||
+                    !isfinite(terms->first_single) || !isfinite(terms->first_contrast) ||
+                    !isfinite(terms->pair) || !isfinite(terms->fallback) ||
+                    !isfinite(terms->numerical_error) || terms->numerical_error < 0.0 ||
+                    terms->replaced > 2u || terms->reserved != 0u ||
+                    split.covariance[5u * target] != targets[2u * target]) {
+                    free(storage); return vckss_usage("invalid split-sample target");
+                }
+            }
+            for (i = 0; i < 664u; ++i) {
+                if (!isnan(summaries[i])) { free(storage); return vckss_usage("split-sample source exported inapplicable CV results"); }
+                summaries[i] = SV_missval;
+            }
+            base->median_absolute_log_ratio = SV_missval;
+            base->p90_absolute_log_ratio = SV_missval;
+            base->maximum_absolute_log_ratio = SV_missval;
+            base->log_variance_correlation = SV_missval;
+        }
         if ((status = vckss_store_result_matrix(argv[argc-1], 4, 2, targets)) != 0) {
             free(storage); return status;
         }
@@ -4323,6 +4412,41 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                                 isfinite(values[index]) ? values[index] : SV_missval)) != 0) return status;
                     }
                 }
+            }
+        }
+        if (receipt5.variance_fit == 5u) {
+            /* Per target: variance, first_split, first_single, first_contrast,
+             * pair, fallback, replaced, numerical_error. Design: frame direct,
+             * shared, sampled direct, sampled shared, listed pairs, the four
+             * counts, then the five timings. */
+            char name[32];
+            unsigned int index;
+            unsigned int target_index;
+            const double design[14] = {
+                (double)split.frame_direct, (double)split.frame_shared,
+                (double)split.frame_sampled_direct, (double)split.frame_sampled_shared,
+                (double)split.listed_pairs, (double)split.counts[0],
+                (double)split.counts[1], (double)split.counts[2], (double)split.counts[3],
+                split.seconds[0], split.seconds[1], split.seconds[2], split.seconds[3],
+                split.seconds[4]
+            };
+            if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
+                (status = vckss_save_u64("__vckss_sp_offset_solves", noise.offset_pass_solves)) != 0) return status;
+            for (target_index = 0; target_index < 4u; ++target_index) {
+                const VckssSplitPanelTargetV1 *terms = &split.target[target_index];
+                const double values[8] = {
+                    terms->variance, terms->first_split, terms->first_single,
+                    terms->first_contrast, terms->pair, terms->fallback,
+                    (double)terms->replaced, terms->numerical_error
+                };
+                for (index = 0; index < 8u; ++index) {
+                    snprintf(name, sizeof(name), "__vckss_sp_%u_%u", target_index + 1u, index + 1u);
+                    if ((status = vckss_save_double(name, values[index])) != 0) return status;
+                }
+            }
+            for (index = 0; index < 14u; ++index) {
+                snprintf(name, sizeof(name), "__vckss_sp_d_%u", index + 1u);
+                if ((status = vckss_save_double(name, design[index])) != 0) return status;
             }
         }
         if (receipt5.variance_fit == 3u || receipt5.variance_fit == 4u) {

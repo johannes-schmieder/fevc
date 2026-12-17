@@ -74,6 +74,7 @@ int32_t vckss_rust_split_inference_v3(
 #define VCKSS_CORE_MIXED_COMPONENT_V1_READY (UINT64_C(1) << 17)
 #define VCKSS_CORE_RESIDUAL_SE_V1_READY (UINT64_C(1) << 18)
 #define VCKSS_CORE_REPEAT_SE_V1_READY (UINT64_C(1) << 19)
+#define VCKSS_CORE_SPLIT_SE_V1_READY (UINT64_C(1) << 20)
 #define VCKSS_SUPPORT_EXACT (UINT64_C(1) << 0)
 #define VCKSS_SUPPORT_JLA (UINT64_C(1) << 1)
 #define VCKSS_SUPPORT_MATCH_DELETION (UINT64_C(1) << 2)
@@ -100,6 +101,7 @@ int32_t vckss_rust_split_inference_v3(
 #define VCKSS_COMPONENT_VARIANCE_STRUCTURED_LEVERAGE 2u
 #define VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL 3u
 #define VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT 4u
+#define VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE 5u
 #define VCKSS_COMPONENT_REFERENCE_Q0 0u
 #define VCKSS_COMPONENT_REFERENCE_Q1 1u
 #define VCKSS_COMPONENT_INFERENCE_SCHEMA_V1 1u
@@ -1064,6 +1066,43 @@ typedef struct VckssRepeatMeasurementLeadingV1 {
     VckssRepeatMeasurementLeadingTargetV1 target[4];
 } VckssRepeatMeasurementLeadingV1;
 
+/* Split-sample standard errors (KSS 2020), one reported target: the
+ * estimate, the parts of its first term, the separable pair sum, the
+ * fallback bound, the Monte Carlo error of the pair sum, and whether a
+ * nonpositive estimate was replaced (0 no, 1 by its first term, 2 by the
+ * fallback). */
+typedef struct VckssSplitPanelTargetV1 {
+    double variance;
+    double first_split;
+    double first_single;
+    double first_contrast;
+    double pair;
+    double fallback;
+    double numerical_error;
+    uint32_t replaced;
+    uint32_t reserved;
+} VckssSplitPanelTargetV1;
+
+/* Report of split-sample standard errors for worker variance, firm
+ * variance, covariance and variance of the sum. covariance is row-major
+ * with the reported variances on its diagonal. counts: mover units,
+ * two-match workers, edges with one prediction, stayers. seconds: plan,
+ * leverage, target, solves, evaluate. */
+typedef struct VckssSplitPanelReportV1 {
+    uint32_t struct_size;
+    uint32_t schema_version;
+    uint64_t generation;
+    uint64_t listed_pairs;
+    uint64_t frame_direct;
+    uint64_t frame_shared;
+    uint64_t frame_sampled_direct;
+    uint64_t frame_sampled_shared;
+    uint64_t counts[4];
+    double covariance[16];
+    double seconds[5];
+    VckssSplitPanelTargetV1 target[4];
+} VckssSplitPanelReportV1;
+
 typedef struct VckssComponentVectorV1 {
     double worker;
     double firm;
@@ -1888,6 +1927,11 @@ int32_t vckss_rust_engine_repeat_measurement_diagnostic_v1(
 int32_t vckss_rust_engine_repeat_measurement_leading_v1(
     uint64_t generation,
     VckssRepeatMeasurementLeadingV1 *output,
+    uint32_t output_capacity_bytes
+);
+int32_t vckss_rust_engine_split_panel_report_v1(
+    uint64_t generation,
+    VckssSplitPanelReportV1 *output,
     uint32_t output_capacity_bytes
 );
 /* V2 changes policy, not the frozen V1 tuning-request layout. */

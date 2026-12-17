@@ -1,0 +1,1361 @@
+// SPDX-License-Identifier: MIT
+
+//! The variance estimate of a component from its loads, leave-out products and kernel entries.
+//!
+//! Notation of the note: y the scaled unit outcomes net of their mean, g = Cy the loads, f the
+//! unit mass, r = B_uu / M_uu the leave-out ratios, so that C_uv = B_uv + P_uv (r_u + r_v) / 2
+//! for u != v. An edge e has the value d (a match mean or the contrast of two) and residuals
+//! R_s = d - prediction s. All formulas are in unit means, where the two matches of a
+//! two-match worker have loads sqrt(f) g and the contrast variance is estimated by R_1 R_2.
+//!
+//! Entries from projections come in two independent halves. Every product of two entries takes
+//! one factor from each, and so do the corrections for the noise of the leave-out ratios: the
+//! kernel that the point estimate uses has the small diagonal B_uu - M_uu r_u.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use rayon::prelude::*;
+
+use super::entries::{add_leverage, add_target, Entry};
+use super::network::{Network, PanelUnits, NONE};
+use super::pairs::{exceptional_pairs, inverted, EdgePair, FrameSize, Supports};
+use super::predictions::{predictions, PredictionOptions};
+use crate::error::{BackendError, Result};
+use crate::split_inference::SplitPaths;
+
+/// Worker variance, firm variance, covariance, variance of the sum.
+pub const TARGETS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelOptions {
+    pub predictions: PredictionOptions,
+    /// Sampled pairs of each exceptional class.
+    pub pairs: usize,
+    pub seed: u64,
+    /// Pair rules may use either leave-out product of a match of a two-match worker.
+    pub alternatives: bool,
+    /// Worker threads; zero uses the caller's pool.
+    pub threads: usize,
+}
+
+impl Default for PanelOptions {
+    fn default() -> Self {
+        Self {
+            predictions: PredictionOptions::default(),
+            pairs: 2_000_000,
+            seed: 8_675_309,
+            alternatives: true,
+            threads: 0,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Values {
+    Projected(Vec<Entry>),
+    /// P and the three primitive entries of B.
+    Exact(Vec<[f64; 4]>),
+}
+
+/// Everything that depends on the network only, and the kernel entries collected for it.
+#[derive(Debug)]
+pub struct SplitPanel {
+    movers: usize,
+    alternatives: bool,
+    mass: Vec<f64>,
+    network: Network,
+    paths: SplitPaths,
+    frame: Vec<EdgePair>,
+    frame_size: FrameSize,
+    /// Units of every stayer, as (first, end) in `stayer_units`.
+    stayers: Vec<(u32, u32)>,
+    stayer_units: Vec<u32>,
+    /// Listed pairs of units: every mover unit with itself, the two matches of every two-match
+    /// worker, the units of every edge with those of its supports, and the exceptional pairs.
+    slots: Vec<(u32, u32)>,
+    support_slot: [Vec<u32>; 2],
+    frame_slot: Vec<u32>,
+    /// Three-plus-match units with two predictions that use an edge: (edge, side and position).
+    users: (Vec<usize>, Vec<(u32, u32)>),
+    values: Values,
+    /// Inverse number of leverage and of target probes in each half.
+    scale: [[f64; 2]; 2],
+    pool: Option<Arc<rayon::ThreadPool>>,
+    seconds: Seconds,
+}
+
+/// Wall time of the parts of the pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seconds {
+    pub plan: f64,
+    pub leverage: f64,
+    pub target: f64,
+    pub solves: f64,
+    pub evaluate: f64,
+}
+
+/// What the pass reports for the four components.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelReport {
+    /// Covariance matrix of the components, row-major. Its diagonal holds the reported
+    /// variances; the correlations are those of the units' influences.
+    pub covariance: [f64; TARGETS * TARGETS],
+    pub terms: [TargetVariance; TARGETS],
+    /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the fallback.
+    pub replaced: [u8; TARGETS],
+    /// Largest share of one unit in the squared influences.
+    pub concentration: [f64; TARGETS],
+    /// Numerical standard error of the estimate from the separable pair sum and the sampled
+    /// pairs. The noise of the projected kernel entries is not part of it.
+    pub numerical_error: [f64; TARGETS],
+    pub frame: FrameSize,
+    pub listed_pairs: u64,
+    /// Mover units, two-match workers, edges with one prediction, stayers.
+    pub counts: [u64; 4],
+    pub seconds: Seconds,
+}
+
+fn inverse_halves(probes: usize) -> [f64; 2] {
+    [probes / 2, probes - probes / 2].map(|n| 1.0 / n as f64)
+}
+
+fn within<T: Send>(pool: &Option<Arc<rayon::ThreadPool>>, f: impl FnOnce() -> T + Send) -> T {
+    match pool {
+        Some(pool) => pool.install(f),
+        None => f(),
+    }
+}
+
+/// Inputs of one evaluation, all in unit order and scaled as the point estimate's units.
+#[derive(Clone, Copy, Debug)]
+pub struct PanelOutcome<'a> {
+    pub outcome: &'a [f64],
+    /// Loads Cy of the worker variance, the firm variance and the covariance.
+    pub load: [&'a [f64]; 3],
+    /// Leave-out ratios B_uu / M_uu of the same targets.
+    pub ratio: [&'a [f64]; 3],
+    /// Number of records N.
+    pub records: f64,
+    pub controls: Option<ControlOutcome<'a>>,
+}
+
+/// What a model with controls adds. The loads are then those of the joint estimate, summed over
+/// the records of a unit.
+#[derive(Clone, Copy, Debug)]
+pub struct ControlOutcome<'a> {
+    /// Load-weighted deviations of the records of a unit from their mean.
+    pub within: [&'a [f64]; 3],
+    /// Units whose predictions the fitted controls influence too much, and the load-weighted
+    /// leave-out residual that bounds the part of such a unit.
+    pub flagged: &'a [bool],
+    pub bound: [&'a [f64]; 3],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TargetVariance {
+    pub variance: f64,
+    pub first_split: f64,
+    pub first_single: f64,
+    pub first_contrast: f64,
+    pub pair: f64,
+    /// The bound 4 sum (load times one leave-out residual)^2 on every unit.
+    /// Standard error of `pair` from the sampling of exceptional pairs.
+    pub sampling_error: f64,
+    pub fallback: f64,
+}
+
+const SUM: [[f64; 3]; TARGETS] = [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [1.0, 1.0, 2.0],
+];
+
+fn combine(target: usize, value: [f64; 3]) -> f64 {
+    let c = SUM[target];
+    c[0] * value[0] + c[1] * value[1] + c[2] * value[2]
+}
+
+/// Mean over the two assignments of halves to the factors.
+fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
+    0.5 * (a[0] * b[1] + a[1] * b[0])
+}
+
+/// Outcome-dependent products of all units.
+struct Products {
+    /// R_1, R_2 of every edge (R_2 = R_1 for an edge with one prediction).
+    residual: [Vec<f64>; 2],
+    /// Leave-out products y (y - prediction) with either prediction.
+    single: [Vec<f64>; 2],
+}
+
+impl SplitPanel {
+    pub fn plan(units: PanelUnits<'_>, options: PanelOptions) -> Result<Self> {
+        let start = Instant::now();
+        let pool = if options.threads > 0 {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(options.threads)
+                .build()
+                .map_err(|error| BackendError::invalid("split_panel", error.to_string()))?;
+            Some(Arc::new(pool))
+        } else {
+            None
+        };
+        let mut panel = within(&pool, || {
+            let network = Network::new(units)?;
+            let paths = predictions(&network.graph, options.predictions)?;
+            Self::with_predictions(units, network, paths, options)
+        })?;
+        panel.pool = pool;
+        panel.seconds.plan = start.elapsed().as_secs_f64();
+        Ok(panel)
+    }
+
+    /// The plan for given predictions of the edges of `network`.
+    pub fn with_predictions(
+        units: PanelUnits<'_>,
+        network: Network,
+        paths: SplitPaths,
+        options: PanelOptions,
+    ) -> Result<Self> {
+        let edges = network.edges();
+        if paths.rows() != edges {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "the predictions do not match the network",
+            ));
+        }
+        let contrasts = network.contrasts;
+        let sup = |paths| Supports {
+            paths,
+            contrasts,
+            alternatives: options.alternatives,
+        };
+        let (frame, frame_size) = exceptional_pairs(sup(&paths), options.pairs, options.seed)?;
+        let own = |e: usize| {
+            let [a, b] = network.edge_units[e];
+            (a, b, if b == NONE { 1_usize } else { 2 })
+        };
+        let mut slots: Vec<(u32, u32)> = (0..units.movers as u32).map(|u| (u, u)).collect();
+        slots.extend(
+            network.edge_units[..network.contrasts]
+                .iter()
+                .map(|x| (x[0], x[1])),
+        );
+        let push = |slots: &mut Vec<(u32, u32)>, e: usize, l: usize| {
+            let at = slots.len() as u32;
+            for x in &network.edge_units[e][..own(e).2] {
+                for v in &network.edge_units[l][..own(l).2] {
+                    slots.push((*x, *v));
+                }
+            }
+            at
+        };
+        let mut support_slot = [Vec::new(), Vec::new()];
+        for e in 0..edges {
+            for (s, list) in support_slot.iter_mut().enumerate() {
+                for &l in sup(&paths).get(s, e) {
+                    list.push(push(&mut slots, e, l as usize));
+                }
+            }
+        }
+        let frame_slot = frame
+            .iter()
+            .map(|pair| push(&mut slots, pair.i as usize, pair.l as usize))
+            .collect();
+        if slots.len() >= u32::MAX as usize {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "too many listed pairs",
+            ));
+        }
+        let split = |e: usize| !network.is_contrast(e) && !sup(&paths).one(e);
+        let (start, position) = inverted(edges, |add| {
+            for s in 0..2 {
+                for (k, &l) in paths.edges[s].iter().enumerate() {
+                    add(l, (k as u32) << 1 | s as u32);
+                }
+            }
+        });
+        // Positions back to the edges they belong to; only split units enter the H term.
+        let mut owner = [
+            vec![0_u32; paths.edges[0].len()],
+            vec![0_u32; paths.edges[1].len()],
+        ];
+        for e in 0..edges {
+            for s in 0..2 {
+                owner[s][paths.offsets[s][e]..paths.offsets[s][e + 1]].fill(e as u32);
+            }
+        }
+        let mut users_start = vec![0_usize];
+        let mut users = Vec::new();
+        for l in 0..edges {
+            for &code in &position[start[l]..start[l + 1]] {
+                let m = owner[(code & 1) as usize][(code >> 1) as usize];
+                if split(m as usize) {
+                    users.push((m, code));
+                }
+            }
+            users[users_start[l]..].sort_unstable();
+            users_start.push(users.len());
+        }
+        let mut by_worker: Vec<(u32, u32)> = (units.movers..units.worker.len())
+            .map(|u| (units.worker[u], u as u32))
+            .collect();
+        by_worker.par_sort_unstable();
+        let mut stayers = Vec::new();
+        for (k, x) in by_worker.iter().enumerate() {
+            if k == 0 || by_worker[k - 1].0 != x.0 {
+                stayers.push((k as u32, k as u32));
+            }
+            stayers.last_mut().expect("a group was opened").1 = k as u32 + 1;
+        }
+        if stayers.iter().any(|x| x.1 - x.0 < 2) {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "a stayer has one record",
+            ));
+        }
+        let values = Values::Projected(vec![Entry::default(); slots.len()]);
+        Ok(Self {
+            movers: units.movers,
+            alternatives: options.alternatives,
+            mass: units.mass.to_vec(),
+            network,
+            paths,
+            frame,
+            frame_size,
+            stayers,
+            stayer_units: by_worker.into_iter().map(|x| x.1).collect(),
+            slots,
+            support_slot,
+            frame_slot,
+            users: (users_start, users),
+            values,
+            scale: [[0.0; 2]; 2],
+            pool: None,
+            seconds: Seconds::default(),
+        })
+    }
+
+    fn supports(&self) -> Supports<'_> {
+        Supports {
+            paths: &self.paths,
+            contrasts: self.network.contrasts,
+            alternatives: self.alternatives,
+        }
+    }
+
+    /// Units for which the fitted controls have leverage above `limit` on the predictions.
+    ///
+    /// `control[k]` holds the unit sums, over the root of the mass, of control k net of the
+    /// worker and firm effects, in a basis in which these controls are orthonormal over the
+    /// records. With v the records of a unit net of those of a prediction, the leverage is
+    /// v_1'P v_2, and fitting the controls lowers the expected product of the two residuals by
+    /// about this share of the error variance.
+    pub fn control_leverage(&self, control: &[Vec<f64>], limit: f64) -> Vec<bool> {
+        let mut flagged = vec![false; self.mass.len()];
+        let mut total = vec![[0.0_f64; 2]; self.mass.len()];
+        for column in control {
+            let x = self.products(column);
+            for (e, units) in self.network.edge_units.iter().enumerate() {
+                let (r1, r2) = (x.residual[0][e], x.residual[1][e]);
+                let scale = if units[1] == NONE {
+                    self.mass[units[0] as usize]
+                } else {
+                    let [a, b] = units.map(|u| self.mass[u as usize]);
+                    a * b / (a + b)
+                };
+                total[units[0] as usize][0] += scale * r1 * r2;
+                total[units[0] as usize][1] += scale * (r1 * r1).max(r2 * r2);
+            }
+            for &(first, end) in &self.stayers {
+                let group = &self.stayer_units[first as usize..end as usize];
+                for (k, &u) in group.iter().enumerate() {
+                    let (p1, p2) = stayer_predictions(group, k, column);
+                    let (e1, e2) = (column[u as usize] - p1, column[u as usize] - p2);
+                    total[u as usize][0] += e1 * e2;
+                    total[u as usize][1] += (e1 * e1).max(e2 * e2);
+                }
+            }
+        }
+        for (u, x) in total.iter().enumerate() {
+            flagged[u] = x[0].abs().max(x[1]) > limit;
+        }
+        for units in &self.network.edge_units {
+            if units[1] != NONE {
+                flagged[units[1] as usize] = flagged[units[0] as usize];
+            }
+        }
+        for &(first, end) in &self.stayers {
+            let group = &self.stayer_units[first as usize..end as usize];
+            if let [p, q] = *group {
+                let either = flagged[p as usize] || flagged[q as usize];
+                (flagged[p as usize], flagged[q as usize]) = (either, either);
+            }
+        }
+        flagged
+    }
+
+    /// Runs `f` on the threads of the pass.
+    pub fn install<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
+        within(&self.pool, f)
+    }
+
+    pub fn frame_size(&self) -> FrameSize {
+        self.frame_size
+    }
+
+    pub fn listed_pairs(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn network(&self) -> &Network {
+        &self.network
+    }
+
+    pub fn predictions(&self) -> &SplitPaths {
+        &self.paths
+    }
+
+    /// Adds a batch of leverage probes; `value(column, unit)` is the scaled prediction.
+    pub fn record_leverage(
+        &mut self,
+        (first, width, probes): (usize, usize, usize),
+        value: impl Fn(usize, usize) -> f64 + Sync,
+    ) {
+        let start = Instant::now();
+        let (slots, movers) = (&self.slots, self.movers);
+        if let Values::Projected(entries) = &mut self.values {
+            self.scale[0] = inverse_halves(probes);
+            let value = &value;
+            within(&self.pool, || {
+                add_leverage(entries, |k| slots[k], movers, (first, width, probes), value);
+            });
+        }
+        self.seconds.leverage += start.elapsed().as_secs_f64();
+    }
+
+    /// Adds a batch of target probes with their worker-side and firm-side predictions.
+    pub fn record_target(
+        &mut self,
+        (first, width, probes): (usize, usize, usize),
+        worker: impl Fn(usize, usize) -> f64 + Sync,
+        firm: impl Fn(usize, usize) -> f64 + Sync,
+    ) {
+        let start = Instant::now();
+        let (slots, movers) = (&self.slots, self.movers);
+        if let Values::Projected(entries) = &mut self.values {
+            self.scale[1] = inverse_halves(probes);
+            let (worker, firm) = (&worker, &firm);
+            within(&self.pool, || {
+                add_target(
+                    entries,
+                    |k| slots[k],
+                    movers,
+                    (first, width, probes),
+                    worker,
+                    firm,
+                );
+            });
+        }
+        self.seconds.target += start.elapsed().as_secs_f64();
+    }
+
+    /// Uses exact entries: `value(u, v)` is (P, B worker, B firm, B covariance).
+    pub fn set_exact(&mut self, value: impl Fn(usize, usize) -> [f64; 4]) {
+        self.values = Values::Exact(
+            self.slots
+                .iter()
+                .map(|&(u, v)| value(u as usize, v as usize))
+                .collect(),
+        );
+    }
+
+    /// Number of leverage probes behind the entries, none for exact entries.
+    fn leverage_probes(&self) -> Option<f64> {
+        match &self.values {
+            Values::Exact(_) => None,
+            Values::Projected(_) => Some(self.scale[0].iter().map(|x| 1.0 / x).sum()),
+        }
+    }
+
+    /// P_uv and the entries of B of all targets, in both halves.
+    fn raw(&self, slot: usize) -> ([f64; 2], [[f64; 2]; TARGETS]) {
+        let expand = |b: [[f64; 2]; 3]| {
+            [
+                b[0],
+                b[1],
+                b[2],
+                [0, 1].map(|h| b[0][h] + b[1][h] + 2.0 * b[2][h]),
+            ]
+        };
+        match &self.values {
+            Values::Exact(x) => {
+                let x = x[slot];
+                ([x[0]; 2], expand([[x[1]; 2], [x[2]; 2], [x[3]; 2]]))
+            }
+            Values::Projected(x) => {
+                let x = &x[slot];
+                let [p, b] = self.scale;
+                (
+                    [0, 1].map(|h| f64::from(x.p[h]) * p[h]),
+                    expand(x.b.map(|value| [0, 1].map(|h| f64::from(value[h]) * b[h]))),
+                )
+            }
+        }
+    }
+
+    fn products(&self, y: &[f64]) -> Products {
+        let edges = self.network.edges();
+        let value: Vec<f64> = (0..edges)
+            .map(|e| {
+                let [a, b] = self.network.edge_units[e];
+                let mean = |u: u32| y[u as usize] / self.mass[u as usize].sqrt();
+                mean(a) - if b == NONE { 0.0 } else { mean(b) }
+            })
+            .collect();
+        let sup = self.supports();
+        let mut residual: [Vec<f64>; 2] = [0, 1].map(|s| {
+            (0..edges)
+                .into_par_iter()
+                .map(|e| {
+                    let prediction: f64 = sup
+                        .get(s, e)
+                        .iter()
+                        .zip(self.paths.weights_of(s, e))
+                        .map(|(&l, &w)| w * value[l as usize])
+                        .sum();
+                    value[e] - prediction
+                })
+                .collect()
+        });
+        for e in 0..edges {
+            if sup.one(e) {
+                residual[1][e] = residual[0][e];
+            }
+        }
+        let mut single = [vec![0.0; y.len()], vec![0.0; y.len()]];
+        for u in 0..self.movers {
+            let e = self.network.unit_edge[u] as usize;
+            let sign = self.sign(u);
+            for s in 0..2 {
+                single[s][u] = y[u] * sign * self.mass[u].sqrt() * residual[s][e];
+            }
+        }
+        for &(first, end) in &self.stayers {
+            let group = &self.stayer_units[first as usize..end as usize];
+            for (k, &u) in group.iter().enumerate() {
+                let (p1, p2) = stayer_predictions(group, k, y);
+                single[0][u as usize] = y[u as usize] * (y[u as usize] - p1);
+                single[1][u as usize] = y[u as usize] * (y[u as usize] - p2);
+            }
+        }
+        Products { residual, single }
+    }
+
+    /// -1 for the second match of a two-match worker.
+    fn sign(&self, u: usize) -> f64 {
+        let e = self.network.unit_edge[u] as usize;
+        if self.network.edge_units[e][1] == u as u32 {
+            -1.0
+        } else {
+            1.0
+        }
+    }
+
+    /// First leave-out products y (y - prediction) of all units: the variance products of the
+    /// separable part of the pair term.
+    pub fn leave_out_products(&self, outcome: &[f64]) -> Vec<f64> {
+        let [first, _] = self.products(outcome).single;
+        first
+    }
+
+    /// The estimates with replacements for values that are not positive: the first term, as in
+    /// KSS's replication code, and then the bound on every unit.
+    pub fn report(
+        &self,
+        input: PanelOutcome<'_>,
+        separable: [f64; TARGETS],
+        separable_error: [f64; TARGETS],
+    ) -> Result<PanelReport> {
+        let start = Instant::now();
+        let (terms, (influence, concentration)) = within(&self.pool, || -> Result<_> {
+            Ok((
+                self.evaluate(input, separable)?,
+                self.influence_products(input),
+            ))
+        })?;
+        let mut variance = [0.0; TARGETS];
+        let mut replaced = [0_u8; TARGETS];
+        for (t, x) in terms.iter().enumerate() {
+            let first = x.first_split + x.first_single + x.first_contrast;
+            (variance[t], replaced[t]) = if x.variance > 0.0 {
+                (x.variance, 0)
+            } else if first > 0.0 {
+                (first, 1)
+            } else {
+                (x.fallback, 2)
+            };
+        }
+        let covariance = core::array::from_fn(|k| {
+            let (t, s) = (k / TARGETS, k % TARGETS);
+            if t == s {
+                return variance[t];
+            }
+            let scale = (influence[t * TARGETS + t] * influence[s * TARGETS + s]).sqrt();
+            if scale > 0.0 {
+                influence[k] / scale * (variance[t] * variance[s]).max(0.0).sqrt()
+            } else {
+                0.0
+            }
+        });
+        let edges = self.network.edges();
+        let one = (0..edges).filter(|&e| self.supports().one(e)).count();
+        let mut seconds = self.seconds;
+        seconds.evaluate = start.elapsed().as_secs_f64();
+        Ok(PanelReport {
+            covariance,
+            terms,
+            replaced,
+            concentration,
+            numerical_error: core::array::from_fn(|t| {
+                (2.0 * separable_error[t]).hypot(terms[t].sampling_error)
+            }),
+            frame: self.frame_size,
+            listed_pairs: self.slots.len() as u64,
+            counts: [
+                self.movers as u64,
+                self.network.contrasts as u64,
+                one as u64,
+                self.stayers.len() as u64,
+            ],
+            seconds,
+        })
+    }
+
+    /// Cross products over units of load times leave-out residual, for the correlations, and the
+    /// largest share of one unit in the sum of squares of each target.
+    fn influence_products(&self, input: PanelOutcome<'_>) -> ([f64; TARGETS * TARGETS], Each) {
+        let products = self.products(input.outcome);
+        let mut out = [0.0; TARGETS * TARGETS];
+        let mut largest = [0.0_f64; TARGETS];
+        for u in 0..self.mass.len() {
+            let y = input.outcome[u];
+            // y (y - prediction) over y is the scaled residual; an outcome of zero has none.
+            let residual = if y == 0.0 {
+                0.0
+            } else {
+                products.single[0][u] / y
+            };
+            let score: [f64; TARGETS] =
+                core::array::from_fn(|t| combine(t, input.load.map(|x| x[u])) * residual);
+            for t in 0..TARGETS {
+                largest[t] = largest[t].max(score[t] * score[t]);
+                for s in 0..TARGETS {
+                    out[t * TARGETS + s] += score[t] * score[s];
+                }
+            }
+        }
+        let share = core::array::from_fn(|t| {
+            let total = out[t * TARGETS + t];
+            if total > 0.0 {
+                largest[t] / total
+            } else {
+                0.0
+            }
+        });
+        (out, share)
+    }
+
+    /// The variance estimates. `separable[t]` is sum_{u,v} C_uv^2 a_u a_v over all pairs, the
+    /// diagonal included, with a the products of `leave_out_products`.
+    pub fn evaluate(
+        &self,
+        input: PanelOutcome<'_>,
+        separable: [f64; TARGETS],
+    ) -> Result<[TargetVariance; TARGETS]> {
+        let n = self.mass.len();
+        if input.outcome.len() != n
+            || input.load.iter().chain(&input.ratio).any(|x| x.len() != n)
+            || input.controls.is_some_and(|c| {
+                c.flagged.len() != n || c.within.iter().chain(&c.bound).any(|x| x.len() != n)
+            })
+        {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "evaluation lengths disagree",
+            ));
+        }
+        let products = self.products(input.outcome);
+        let ratio = (0..self.movers)
+            .into_par_iter()
+            .map(|u| all(input.ratio.map(|x| x[u])))
+            .collect();
+        let out = Evaluation {
+            panel: self,
+            input,
+            products: &products,
+            ratio,
+        }
+        .run(separable);
+        if out
+            .iter()
+            .any(|x| !x.variance.is_finite() || !x.fallback.is_finite())
+        {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "nonfinite variance estimate",
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// Means of the two groups of the other records of a stayer (the other record for both when
+/// there is only one).
+fn stayer_predictions(group: &[u32], k: usize, y: &[f64]) -> (f64, f64) {
+    let (mut sum, mut count) = ([0.0; 2], [0_u32; 2]);
+    for (position, &v) in group.iter().enumerate() {
+        if position != k {
+            let s = stayer_side(position, k);
+            sum[s] += y[v as usize];
+            count[s] += 1;
+        }
+    }
+    let first = sum[0] / f64::from(count[0]);
+    (
+        first,
+        if count[1] == 0 {
+            first
+        } else {
+            sum[1] / f64::from(count[1])
+        },
+    )
+}
+
+/// Group (0 or 1) of the record at `position` in the predictions of record `k`.
+fn stayer_side(position: usize, k: usize) -> usize {
+    (position - usize::from(position > k)) % 2
+}
+
+/// Values of the four targets from those of the three primitive ones.
+fn all(value: [f64; 3]) -> [f64; TARGETS] {
+    core::array::from_fn(|t| combine(t, value))
+}
+
+/// Targets with the worker effect: the two matches of a two-match worker, and the records of a
+/// stayer, have a nonzero kernel entry (A_ww > 0).
+const LEVEL: [bool; TARGETS] = [true, false, false, true];
+
+/// One number per target.
+type Each = [f64; TARGETS];
+/// Kernel entries: target, half of the probes.
+type Entries = [[f64; 2]; TARGETS];
+
+fn add(a: Each, b: Each) -> Each {
+    core::array::from_fn(|t| a[t] + b[t])
+}
+
+fn sum_each<const K: usize>(
+    count: core::ops::Range<usize>,
+    term: impl Fn(usize) -> [Each; K] + Sync + Send,
+) -> [Each; K] {
+    const BLOCK: usize = 1_024;
+    // Fixed blocks in a fixed order: the sums do not depend on the number of threads.
+    let blocks: Vec<[Each; K]> = (0..count.len().div_ceil(BLOCK))
+        .into_par_iter()
+        .map(|block| {
+            let start = count.start + block * BLOCK;
+            let mut sum = [[0.0; TARGETS]; K];
+            for k in start..(start + BLOCK).min(count.end) {
+                for (sum, value) in sum.iter_mut().zip(term(k)) {
+                    *sum = add(*sum, value);
+                }
+            }
+            sum
+        })
+        .collect();
+    let mut total = [[0.0; TARGETS]; K];
+    for block in blocks {
+        for (total, value) in total.iter_mut().zip(block) {
+            *total = add(*total, value);
+        }
+    }
+    total
+}
+
+/// A unit of a support: edge, unit, weight of its scaled outcome in the prediction, and the
+/// kernel entries with the own units of the focal edge.
+type SupportUnit = (usize, u32, f64, [Entries; 2]);
+
+struct Evaluation<'a> {
+    panel: &'a SplitPanel,
+    input: PanelOutcome<'a>,
+    products: &'a Products,
+    /// Leave-out ratios of the mover units.
+    ratio: Vec<Each>,
+}
+
+impl Evaluation<'_> {
+    /// C_uv of a listed pair.
+    fn kernel(&self, slot: usize) -> Entries {
+        let (u, v) = self.panel.slots[slot];
+        let (p, b) = self.panel.raw(slot);
+        let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
+        core::array::from_fn(|t| {
+            if u == v {
+                [0, 1].map(|h| b[t][h] - (1.0 - p[h]) * ru[t])
+            } else {
+                let half = 0.5 * (ru[t] + rv[t]);
+                [0, 1].map(|h| b[t][h] + p[h] * half)
+            }
+        })
+    }
+
+    /// Estimates the square of the entry (u, v) that the estimated ratios leave where the kernel
+    /// is zero: on the diagonal, and between the two matches of a worker for the targets without
+    /// the worker effect. It is the error of B_uv and of the leverages behind the ratios.
+    fn leftover(&self, slot: usize) -> Each {
+        let (u, v) = self.panel.slots[slot];
+        let (p, b) = self.panel.raw(slot);
+        let Some(probes) = self.panel.leverage_probes() else {
+            return self.kernel(slot).map(|c| c[0] * c[1]);
+        };
+        let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
+        // At u = v the normalized leverage estimate has variance 4 P^2 M^2 / probes. Within a
+        // worker with two matches M_uv^2 = M_uu M_vv and the ratio errors are in proportion.
+        let leverage =
+            |slot: usize| (self.panel.raw(slot).0.iter().sum::<f64>() / 2.0).clamp(0.0, 1.0);
+        let spread = if u == v {
+            let p = (p[0] + p[1]) / 2.0;
+            (p * (1.0 - p)).powi(2)
+        } else {
+            let [p, q] = [u, v].map(|x| leverage(x as usize));
+            p * q * (1.0 - p) * (1.0 - q)
+        };
+        core::array::from_fn(|t| {
+            let ratio = (ru[t] + rv[t]) / 2.0;
+            ((b[t][0] - b[t][1]) / 2.0).powi(2) + 4.0 * ratio * ratio * spread / probes
+        })
+    }
+
+    fn load(&self, u: usize) -> Each {
+        all(self.input.load.map(|x| x[u]))
+    }
+
+    /// Within term w and, for a flagged unit, the bound 4 F^2 that replaces its first term.
+    fn control(&self, u: usize) -> Option<(Each, Option<Each>)> {
+        self.input.controls.map(|c| {
+            let bound = c.flagged[u].then(|| all(c.bound.map(|x| x[u])).map(|f| 4.0 * f * f));
+            (all(c.within.map(|x| x[u])), bound)
+        })
+    }
+
+    fn units(&self, e: usize) -> &[u32] {
+        let x = &self.panel.network.edge_units[e];
+        &x[..if x[1] == NONE { 1 } else { 2 }]
+    }
+
+    fn square(&self, u: u32) -> f64 {
+        let y = self.input.outcome[u as usize];
+        y * y
+    }
+
+    /// Sign-safe products for the ordered pair (u, v) of units of edges (e, l): for a
+    /// nonnegative and for a negative coefficient.
+    fn product(&self, case: u8, (e, u): (usize, u32), (l, v): (usize, u32)) -> [f64; 2] {
+        let panel = self.panel;
+        let sup = panel.supports();
+        let single = |e: usize, u: u32, other: usize| {
+            self.products.single[usize::from(sup.has(0, e, other))][u as usize]
+        };
+        let split = |e: usize, u: u32| {
+            panel.mass[u as usize] * self.products.residual[0][e] * self.products.residual[1][e]
+        };
+        match case {
+            1 => [single(e, u, l) * single(l, v, e); 2],
+            2 => [split(e, u) * single(l, v, e); 2],
+            3 => [single(e, u, l) * split(l, v); 2],
+            4 => [0.0, single(e, u, l) * self.square(v)],
+            5 => [0.0, self.square(u) * single(l, v, e)],
+            _ => [0.0, self.square(u) * self.square(v)],
+        }
+    }
+
+    fn run(&self, separable: Each) -> [TargetVariance; TARGETS] {
+        let panel = self.panel;
+        let single = &self.products.single[0];
+        let [diagonal] = sum_each(0..panel.movers, |u| {
+            let square = single[u] * single[u];
+            [self.leftover(u).map(|c| c * square)]
+        });
+
+        // Units of workers with three or more matches, and the H term of those with two
+        // predictions: 4 sum_m (sum_i C_mi P_mi,1 a_i) (sum_l C_ml P_ml,2 a_l).
+        let contrasts = panel.network.contrasts;
+        let [split, one, unit_fallback, h_term] = sum_each(contrasts..panel.network.edges(), |e| {
+            let u = self.units(e)[0] as usize;
+            let mass = panel.mass[u];
+            let load = self.load(u);
+            let square: Each = load.map(|g| 4.0 * mass * g * g);
+            let (r1, r2) = (self.products.residual[0][e], self.products.residual[1][e]);
+            let mut fallback = square.map(|x| x * r1 * r1);
+            let mut first = square.map(|x| x * r1 * r2);
+            if let Some((w, bound)) = self.control(u) {
+                for t in 0..TARGETS {
+                    let g = mass.sqrt() * load[t];
+                    fallback[t] += 8.0 * g * w[t] * r1 + 4.0 * w[t] * w[t];
+                    first[t] += 4.0 * g * w[t] * (r1 + r2) + 4.0 * w[t] * w[t];
+                }
+                if let Some(bound) = bound {
+                    (first, fallback) = (bound, bound);
+                }
+            }
+            if panel.supports().one(e) {
+                return [[0.0; TARGETS], fallback, fallback, [0.0; TARGETS]];
+            }
+            let side = [0, 1].map(|s| {
+                let mut sum = [[0.0; 2]; TARGETS];
+                self.support(e, s, |slot, v, weight, _, _| {
+                    let c = self.kernel(slot);
+                    let scale = weight * single[v as usize];
+                    for t in 0..TARGETS {
+                        for h in 0..2 {
+                            sum[t][h] += c[t][h] * scale;
+                        }
+                    }
+                });
+                sum
+            });
+            let h = core::array::from_fn(|t| 4.0 * mass * cross(side[0][t], side[1][t]));
+            [first, [0.0; TARGETS], fallback, h]
+        });
+        let [contrast, contrast_fallback] = sum_each(0..contrasts, |e| self.two_match(e));
+        // With the variance of the sampling of these pairs: (1 - p) / p^2 x^2 at probability p.
+        let [corrections, sampling] = sum_each(0..panel.frame.len(), |k| {
+            let value = self.exceptional(k);
+            let share = 1.0 - 1.0 / f64::from(panel.frame[k].weight).max(1.0);
+            [value, value.map(|x| share * x * x)]
+        });
+        // The two matches of one two-match worker have no product.
+        let [own] = sum_each(0..contrasts, |e| {
+            let [a, b] = panel.network.edge_units[e];
+            let product = single[a as usize] * single[b as usize];
+            let (entry, zero) = (
+                self.kernel(panel.movers + e),
+                self.leftover(panel.movers + e),
+            );
+            [core::array::from_fn(|t| {
+                let square = if LEVEL[t] {
+                    entry[t][0] * entry[t][1]
+                } else {
+                    zero[t]
+                };
+                -2.0 * square * product
+            })]
+        });
+        let stayers = sum_each(0..panel.stayers.len(), |k| {
+            let (first, end) = panel.stayers[k];
+            self.stayer(&panel.stayer_units[first as usize..end as usize])
+        });
+        core::array::from_fn(|t| {
+            let first_split = split[t] + stayers[0][t];
+            let first_contrast = contrast[t] + stayers[1][t];
+            let pair = 2.0
+                * (separable[t] - diagonal[t] - stayers[4][t]
+                    + h_term[t]
+                    + corrections[t]
+                    + own[t]
+                    + stayers[3][t]);
+            TargetVariance {
+                variance: first_split + one[t] + first_contrast - pair,
+                first_split,
+                first_single: one[t],
+                first_contrast,
+                pair,
+                sampling_error: 2.0 * sampling[t].sqrt(),
+                fallback: unit_fallback[t] + contrast_fallback[t] + stayers[2][t],
+            }
+        })
+    }
+
+    /// Visits the units of support `s` of edge `e`, for its own unit 0: slot, unit, weight of
+    /// the unit's scaled outcome in the prediction of the edge value, number of units of the
+    /// support edge (the slots of the second own unit follow at that distance), and the edge.
+    fn support(&self, e: usize, s: usize, mut visit: impl FnMut(usize, u32, f64, usize, usize)) {
+        let panel = self.panel;
+        for k in panel.paths.offsets[s][e]..panel.paths.offsets[s][e + 1] {
+            let l = panel.paths.edges[s][k] as usize;
+            let units = self.units(l);
+            for (j, &v) in units.iter().enumerate() {
+                let sign = if j == 1 { -1.0 } else { 1.0 };
+                visit(
+                    panel.support_slot[s][k] as usize + j,
+                    v,
+                    sign * panel.paths.weights[s][k] / panel.mass[v as usize].sqrt(),
+                    units.len(),
+                    l,
+                );
+            }
+        }
+    }
+
+    /// First-term contribution of a two-match worker and its fallback.
+    fn two_match(&self, e: usize) -> [Each; 2] {
+        let panel = self.panel;
+        let sup = panel.supports();
+        let own = panel.network.edge_units[e].map(|u| u as usize);
+        let mass = own.map(|u| panel.mass[u]);
+        let (r1, r2) = (self.products.residual[0][e], self.products.residual[1][e]);
+        let within = self.kernel(panel.movers + e);
+        let load = own.map(|u| self.load(u));
+        let bound = |x: usize, t: usize| 4.0 * mass[x] * load[x][t] * load[x][t] * r1 * r1;
+        // The part of the records' deviations from their match means needs no bound: the
+        // contrast residual over k_x has the error of match x.
+        let mut within_match = [[0.0; TARGETS]; 2];
+        if let [Some((wa, fa)), Some((wb, fb))] = own.map(|u| self.control(u)) {
+            if let (Some(fa), Some(fb)) = (fa, fb) {
+                return [add(fa, fb); 2];
+            }
+            for (k, mean) in [(r1 + r2) / 2.0, r1].into_iter().enumerate() {
+                for (x, w) in [wa, wb].iter().enumerate() {
+                    let residual = if x == 0 { mean } else { -mean } * mass[x].sqrt();
+                    for t in 0..TARGETS {
+                        within_match[k][t] +=
+                            8.0 * load[x][t] * w[t] * residual + 4.0 * w[t] * w[t];
+                    }
+                }
+            }
+        }
+        let fallback: Each =
+            core::array::from_fn(|t| bound(0, t).max(bound(1, t)) + within_match[1][t]);
+        if sup.one(e) {
+            // With a within-worker entry the two matches are single units, each with its own
+            // squared residual.
+            let first = core::array::from_fn(|t| {
+                if LEVEL[t] {
+                    bound(0, t) + bound(1, t) + within_match[1][t]
+                } else {
+                    fallback[t]
+                }
+            });
+            return [first, fallback];
+        }
+        let side: [Vec<SupportUnit>; 2] = [0, 1].map(|s| {
+            let mut list = Vec::with_capacity(32);
+            self.support(e, s, |slot, v, weight, size, l| {
+                list.push((l, v, weight, [self.kernel(slot), self.kernel(slot + size)]));
+            });
+            list
+        });
+        let root = (mass[0] * mass[1]).sqrt();
+        let mut branch = [[0.0; TARGETS]; 2];
+        // Entries u_l of the corrections, by branch, target and half.
+        let entry = |c: &[Entries; 2], weight: f64| -> [Entries; 2] {
+            [0, 1].map(|x| {
+                let (sign, scale) = (if x == 0 { -0.25 } else { 0.25 }, mass[x].sqrt());
+                core::array::from_fn(|t| {
+                    [0, 1].map(|h| {
+                        let extra = if LEVEL[t] {
+                            sign * within[t][h] * root * weight
+                        } else {
+                            0.0
+                        };
+                        (scale * c[x][t][h] + extra) * weight
+                    })
+                })
+            })
+        };
+        for (x, branch) in branch.iter_mut().enumerate() {
+            let sign = if x == 0 { 0.25 } else { -0.25 };
+            for t in 0..TARGETS {
+                let adjusted = [0, 1].map(|h| {
+                    let shift = if LEVEL[t] {
+                        sign * within[t][h] * root * (r1 + r2)
+                    } else {
+                        0.0
+                    };
+                    mass[x].sqrt() * load[x][t] + shift
+                });
+                branch[t] = 4.0 * adjusted[0] * adjusted[1] * r1 * r2;
+            }
+        }
+        // 8 sum over the two supports of u_l u_l' var_l var_l'.
+        let second: Vec<[Entries; 2]> = side[1].iter().map(|z| entry(&z.3, z.2)).collect();
+        for (l, u, weight, c) in &side[0] {
+            let left = entry(c, *weight);
+            let (mut previous, mut case) = (usize::MAX, 0);
+            for ((m, v, _, _), right) in side[1].iter().zip(&second) {
+                if *m != previous {
+                    previous = *m;
+                    case = sup.case(*l, *m);
+                }
+                let product = self.product(case, (*l, *u), (*m, *v));
+                for x in 0..2 {
+                    for t in 0..TARGETS {
+                        let coefficient = 8.0 * cross(left[x][t], right[x][t]);
+                        branch[x][t] -= coefficient * product[usize::from(coefficient < 0.0)];
+                    }
+                }
+            }
+        }
+        self.level_correction(e, own, mass, &within, &side, &mut branch);
+        [
+            core::array::from_fn(|t| branch[0][t].max(branch[1][t]) + within_match[0][t]),
+            fallback,
+        ]
+    }
+
+    /// Subtracts the correction Lambda from both branches: products of the variance of each own
+    /// match with the variances of the units of both supports.
+    fn level_correction(
+        &self,
+        e: usize,
+        own: [usize; 2],
+        mass: [f64; 2],
+        within: &Entries,
+        side: &[Vec<SupportUnit>; 2],
+        branch: &mut [Each; 2],
+    ) {
+        let sup = self.panel.supports();
+        let total = mass[0] + mass[1];
+        let k = [(mass[1] / total).sqrt(), -(mass[0] / total).sqrt()];
+        let kappa = (mass[0] * mass[1] / total).sqrt();
+        for s in 0..2 {
+            let other = sup.get(1 - s, e);
+            let (mut previous, mut case) = (usize::MAX, 0);
+            for (l, v, weight, c) in &side[s] {
+                if *l != previous {
+                    previous = *l;
+                    case = sup.case(e, *l);
+                }
+                let pi = kappa * weight;
+                let products = [0, 1].map(|x| match self.independent_product(e, *l, *v, other) {
+                    Some(product) => [self.products.single[1 - s][own[x]] * product; 2],
+                    None => self.product(case, (e, own[x] as u32), (*l, *v)),
+                });
+                for (x, branch) in branch.iter_mut().enumerate() {
+                    let o = 1 - x;
+                    for t in (0..TARGETS).filter(|&t| LEVEL[t]) {
+                        let d = within[t].map(|c| c / (2.0 * k[o]));
+                        let a =
+                            [0, 1].map(|h| (c[x][t][h] + within[t][h] * pi / (4.0 * k[o])) * pi);
+                        let da = cross(d, a);
+                        let quarter = d[0] * d[1] * pi * pi / 4.0;
+                        for (unit, coefficient) in [
+                            (x, 4.0 * (3.0 * da - quarter)),
+                            (o, 4.0 * (k[o] / k[x]).powi(2) * (-da - quarter)),
+                        ] {
+                            branch[t] -=
+                                coefficient * products[unit][usize::from(coefficient < 0.0)];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A product for the variance of unit v of edge l that is independent of worker `e` and of
+    /// its prediction from the set `other`.
+    fn independent_product(&self, e: usize, l: usize, v: u32, other: &[u32]) -> Option<f64> {
+        let sup = self.panel.supports();
+        let disjoint = |a: &[u32]| !a.iter().any(|z| other.binary_search(z).is_ok());
+        let v = v as usize;
+        if self.panel.network.is_contrast(l) {
+            (0..if sup.one(l) { 1 } else { 2 })
+                .find(|&s| !sup.has(s, l, e) && disjoint(sup.get(s, l)))
+                .map(|s| self.products.single[s][v])
+        } else if sup.one(l) {
+            (!sup.has(0, l, e) && disjoint(sup.get(0, l))).then(|| self.products.single[0][v])
+        } else {
+            (!sup.has(0, l, e) && !sup.has(1, l, e)).then(|| {
+                self.panel.mass[v] * self.products.residual[0][l] * self.products.residual[1][l]
+            })
+        }
+    }
+
+    /// Correction of the separable sum for one exceptional pair of edges, both orders.
+    fn exceptional(&self, index: usize) -> Each {
+        let panel = self.panel;
+        let sup = panel.supports();
+        let pair = panel.frame[index];
+        let (e, l) = (pair.i as usize, pair.l as usize);
+        let (us, vs) = (self.units(e), self.units(l));
+        // C_uv^2 and 2 sum_m C_mu P_mu,s C_mv P_mv,s' over units m with u and v in opposite sets.
+        let mut coefficient = [[[0.0_f64; TARGETS]; 2]; 2];
+        for (a, row) in coefficient.iter_mut().enumerate().take(us.len()) {
+            for (b, c) in row.iter_mut().enumerate().take(vs.len()) {
+                let x = self.kernel(panel.frame_slot[index] as usize + a * vs.len() + b);
+                *c = x.map(|x| x[0] * x[1]);
+            }
+        }
+        let (start, users) = &panel.users;
+        let mine = &users[start[e]..start[e + 1]];
+        let theirs = &users[start[l]..start[l + 1]];
+        let (mut x, mut y) = (0, 0);
+        while x < mine.len() && y < theirs.len() {
+            match mine[x].0.cmp(&theirs[y].0) {
+                core::cmp::Ordering::Less => x += 1,
+                core::cmp::Ordering::Greater => y += 1,
+                core::cmp::Ordering::Equal => {
+                    let m = mine[x].0 as usize;
+                    let (p, q) = (mine[x].1, theirs[y].1);
+                    if p & 1 != q & 1 {
+                        let f = panel.mass[self.units(m)[0] as usize];
+                        let term = |code: u32, j: usize, unit: u32| -> Entries {
+                            let (s, k) = ((code & 1) as usize, (code >> 1) as usize);
+                            let sign = if j == 1 { -1.0 } else { 1.0 };
+                            let weight =
+                                sign * panel.paths.weights[s][k] / panel.mass[unit as usize].sqrt();
+                            self.kernel(panel.support_slot[s][k] as usize + j)
+                                .map(|c| c.map(|c| c * weight))
+                        };
+                        for (a, &u) in us.iter().enumerate() {
+                            let left = term(p, a, u);
+                            for (b, &v) in vs.iter().enumerate() {
+                                let right = term(q, b, v);
+                                for t in 0..TARGETS {
+                                    coefficient[a][b][t] += 2.0 * f * cross(left[t], right[t]);
+                                }
+                            }
+                        }
+                    }
+                    x += 1;
+                    y += 1;
+                }
+            }
+        }
+        let single = &self.products.single[0];
+        let weight = f64::from(pair.weight);
+        // Contrast product: the variance of the contrast of a two-match worker times the
+        // leave-out product of a unit that neither uses it nor is used by it.
+        let contrast = |w: usize, other: usize| {
+            panel.network.is_contrast(w)
+                && !sup.one(w)
+                && !sup.has(0, w, other)
+                && !sup.has(1, w, other)
+                && !sup.has(0, other, w)
+                && (!panel.network.is_contrast(other) || other > w)
+        };
+        let swapped = !contrast(e, l) && contrast(l, e);
+        let mut sum = [0.0; TARGETS];
+        if contrast(e, l) || swapped {
+            let (w, own, outside) = if swapped { (l, vs, us) } else { (e, us, vs) };
+            let tau = self.products.residual[0][w] * self.products.residual[1][w];
+            let mass = [0, 1].map(|a| panel.mass[own[a] as usize]);
+            let own = [0, 1].map(|a| single[own[a] as usize]);
+            for (b, &v) in outside.iter().enumerate() {
+                let c = [0, 1].map(|a| {
+                    if swapped {
+                        coefficient[b][a]
+                    } else {
+                        coefficient[a][b]
+                    }
+                });
+                for (t, sum) in sum.iter_mut().enumerate() {
+                    let least = (c[0][t] * mass[0]).min(c[1][t] * mass[1]);
+                    *sum +=
+                        single[v as usize] * (least * tau - c[0][t] * own[0] - c[1][t] * own[1]);
+                }
+            }
+            return sum.map(|x| 2.0 * weight * x);
+        }
+        let (forward, backward) = (sup.case(e, l), sup.case(l, e));
+        for (a, &u) in us.iter().enumerate() {
+            for (b, &v) in vs.iter().enumerate() {
+                let one = self.product(forward, (e, u), (l, v));
+                let two = self.product(backward, (l, v), (e, u));
+                let default = 2.0 * single[u as usize] * single[v as usize];
+                for (sum, &c) in sum.iter_mut().zip(&coefficient[a][b]) {
+                    let sign = usize::from(c < 0.0);
+                    *sum += c * (one[sign] + two[sign] - default);
+                }
+            }
+        }
+        sum.map(|x| weight * x)
+    }
+
+    /// Records of one stayer: split and contrast first terms, fallback, correction of the pair
+    /// sum, and the diagonal in the separable sum. The entries are known: a record has leverage
+    /// 1/T, and only the targets with the worker effect have entries between the records of
+    /// one worker.
+    fn stayer(&self, group: &[u32]) -> [Each; 5] {
+        let y = self.input.outcome;
+        let single = &self.products.single;
+        let size = group.len();
+        let t = size as f64;
+        let n = self.input.records;
+        let ratio = all(self.input.ratio.map(|x| x[group[0] as usize]));
+        let b = 1.0 / (n * t) - 1.0 / (n * n);
+        let entry = |k: usize, value: f64| if LEVEL[k] { value } else { 0.0 };
+        let diagonal: Each = core::array::from_fn(|k| entry(k, b) - (1.0 - 1.0 / t) * ratio[k]);
+        let c: Each = core::array::from_fn(|k| entry(k, b + ratio[k] / t));
+        let load = |u: u32| -> Each {
+            let g = self.load(u as usize);
+            core::array::from_fn(|k| g[k] - diagonal[k] * y[u as usize])
+        };
+        let mut out = [[0.0; TARGETS]; 5];
+        for &u in group {
+            let a = single[0][u as usize];
+            out[4] = add(out[4], diagonal.map(|d| d * d * a * a));
+        }
+        if let [p, q] = *group {
+            let difference = y[p as usize] - y[q as usize];
+            let tau = difference * difference;
+            let (g, h) = (load(p), load(q));
+            for k in 0..TARGETS {
+                let shift = c[k] * difference / 2.0;
+                let (a, b) = (g[k] + shift, h[k] - shift);
+                out[1][k] = 4.0 * (a * a).max(b * b) * tau;
+                out[2][k] = 4.0 * (g[k] * g[k]).max(h[k] * h[k]) * tau;
+                out[3][k] = -2.0 * c[k] * c[k] * single[0][p as usize] * single[0][q as usize];
+            }
+            if let [Some((_, Some(f))), Some((_, Some(g)))] =
+                [p, q].map(|u| self.control(u as usize))
+            {
+                (out[1], out[2]) = (add(f, g), add(f, g));
+            }
+            return out;
+        }
+        for (k, &u) in group.iter().enumerate() {
+            let (p1, p2) = stayer_predictions(group, k, y);
+            let (e1, e2) = (y[u as usize] - p1, y[u as usize] - p2);
+            let square = load(u).map(|g| 4.0 * g * g);
+            if let Some((_, Some(bound))) = self.control(u as usize) {
+                out[0] = add(out[0], bound);
+                out[2] = add(out[2], bound);
+                continue;
+            }
+            out[0] = add(out[0], square.map(|x| x * e1 * e2));
+            out[2] = add(out[2], square.map(|x| x * e1 * e1));
+        }
+        let count = [size / 2, (size - 1) / 2].map(|x| x as f64);
+        let mut pair = 0.0;
+        for i in 0..size {
+            for l in 0..size {
+                if l == i {
+                    continue;
+                }
+                let opposite = (0..size)
+                    .filter(|&m| m != i && m != l && stayer_side(i, m) != stayer_side(l, m))
+                    .count() as f64;
+                let coefficient = 1.0 + 2.0 * opposite / (count[0] * count[1]);
+                let (u, v) = (group[i] as usize, group[l] as usize);
+                // The prediction of each record that avoids the other.
+                let (a, b) = (1 - stayer_side(l, i), 1 - stayer_side(i, l));
+                let used = |k: usize, s: usize, z: usize| z != k && stayer_side(z, k) == s;
+                let shared = (0..size).any(|z| used(i, a, z) && used(l, b, z));
+                let product = if shared {
+                    0.0
+                } else {
+                    single[a][u] * single[b][v]
+                };
+                pair += coefficient * product - single[0][u] * single[0][v];
+            }
+        }
+        out[3] = c.map(|c| c * c * pair);
+        out
+    }
+}

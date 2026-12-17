@@ -277,7 +277,7 @@ program define _fevc_estat_diagnostics
         "`e(inference_variance_fit)'"=="leaveout_residual" {
         fevc__display, inferencediagnosticsonly
     }
-    if "`e(inference_variance_fit)'"=="repeat_measurement" {
+    if inlist("`e(inference_variance_fit)'","repeat_measurement","split_sample") {
         di as txt _newline "Standard errors of the components: type " ///
             as result "estat inference" as txt "."
     }
@@ -294,12 +294,17 @@ program define _fevc_estat_inference
         di as err "estat inference does not allow options"
         exit 198
     }
-    if "`e(inference_variance_fit)'"=="repeat_measurement" {
+    if inlist("`e(inference_variance_fit)'","repeat_measurement","split_sample") {
         fevc__display, inferencediagnosticsonly
         exit
     }
     di as txt _newline "Standard errors of the components: not computed for this fit."
-    if e(inference_auto)==1 & `"`e(inference_auto_reason)'"'!="" {
+    if e(inference_auto)==1 & `"`e(inference_auto_reason)'"'!="" & ///
+        "`e(inference_request)'"=="split" {
+        di as txt "{p 0 2 2}inference(split) returned point estimates only: " ///
+            `"`e(inference_auto_reason)'"' ".{p_end}"
+    }
+    else if e(inference_auto)==1 & `"`e(inference_auto_reason)'"'!="" {
         di as txt "{p 0 2 2}The default returned point estimates only: " ///
             `"`e(inference_auto_reason)'"' ".{p_end}"
     }

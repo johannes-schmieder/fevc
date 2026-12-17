@@ -50,6 +50,7 @@ pub mod residual_noise;
 pub mod rng;
 pub mod solver;
 pub mod split_inference;
+pub mod split_panel;
 pub mod stayer_hybrid;
 pub mod structured_variance;
 pub mod types;

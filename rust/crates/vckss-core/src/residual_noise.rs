@@ -755,6 +755,43 @@ pub fn finish_covariance(
     })
 }
 
+/// Shells for the split-sample pass, which shares the result transport but fits no variances.
+impl ResidualCovariance {
+    pub(crate) fn split(report: &crate::split_panel::PanelReport) -> Result<Self> {
+        let primitive = core::array::from_fn(|index| {
+            report.covariance
+                [index / PRIMITIVE_TARGETS * REPORTED_TARGETS + index % PRIMITIVE_TARGETS]
+        });
+        if primitive.iter().any(|value| !value.is_finite()) {
+            return Err(nonfinite("the split-sample covariance is nonfinite"));
+        }
+        Ok(Self {
+            primitive,
+            model_primitive: primitive,
+            signal: primitive,
+            trace_term: [0.0; SQUARE],
+            trace_mcse: [0.0; SQUARE],
+            signal_truncation: 0.0,
+            smallest_signal_eigenvalue: 0.0,
+            largest_signal_eigenvalue: 0.0,
+            influence_concentration: report.concentration,
+        })
+    }
+}
+
+impl NoiseMoments {
+    pub(crate) fn split(draws: u32) -> Self {
+        Self {
+            trace: [0.0; SQUARE],
+            trace_mcse: [0.0; SQUARE],
+            residual_noise: [0.0; SQUARE],
+            residual_noise_mcse: [0.0; SQUARE],
+            draws,
+            effective_rank: [f64::NAN; REPORTED_TARGETS],
+        }
+    }
+}
+
 /// What a caller needs to judge the pass beyond the covariance itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diagnostic {
@@ -823,6 +860,24 @@ pub struct RepeatLeading {
 }
 
 impl Diagnostic {
+    pub(crate) fn split(moments: &NoiseMoments) -> Result<Self> {
+        Ok(Self {
+            draws: moments.draws,
+            working_terms: [0, 0],
+            working_floor: 0.0,
+            working_floored: 0,
+            controls: 0,
+            offset_pass_solves: 0,
+            effective_rank: moments.effective_rank,
+            signal_truncation: 0.0,
+            residual_noise: [0.0; SQUARE],
+            residual_noise_mcse: [0.0; SQUARE],
+            model_primitive: [0.0; SQUARE],
+            model_covariance: [0.0; REPORTED_TARGETS * REPORTED_TARGETS],
+            repeat: None,
+        })
+    }
+
     pub fn new(
         fit: &WorkingVariance,
         controls: usize,

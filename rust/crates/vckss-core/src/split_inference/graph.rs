@@ -93,7 +93,7 @@ impl MoverGraph {
         &self.head
     }
 
-    fn neighbours(&self, firm: usize) -> &[(u32, u32)] {
+    pub(crate) fn neighbours(&self, firm: usize) -> &[(u32, u32)] {
         &self.incidence[self.offsets[firm]..self.offsets[firm + 1]]
     }
 
@@ -319,7 +319,7 @@ impl SplitPaths {
 }
 
 /// Query-local scratch. Stamps avoid clearing O(J) and O(m) arrays between queries.
-struct Scratch {
+pub(crate) struct Scratch {
     node_stamp: Vec<u32>,
     parent_edge: Vec<u32>,
     parent_node: Vec<u32>,
@@ -337,7 +337,7 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new(n_firms: usize, n_edges: usize) -> Self {
+    pub(crate) fn new(n_firms: usize, n_edges: usize) -> Self {
         Self {
             node_stamp: vec![0; n_firms],
             parent_edge: vec![0; n_firms],
@@ -647,7 +647,7 @@ fn witnesses_limited(
     witnesses_search(graph, focal, sc, max, false)
 }
 
-fn witnesses_search(
+pub(crate) fn witnesses_search(
     graph: &MoverGraph,
     focal: u32,
     sc: &mut Scratch,

@@ -13,7 +13,14 @@ program define fevc__residual_se_post, eclass
     if "`1'"=="regime_clear" {
         capture matrix drop __fevc_se_leading
         capture matrix drop __fevc_se_intervals
+        capture matrix drop __fevc_split_panel
+        capture matrix drop __fevc_split_design
         capture macro drop VCKSS_SE_ANY_Q1
+        exit
+    }
+    // inference(split): split-sample standard errors from the native pass.
+    if "`1'"=="split" {
+        _fevc_split_se_post `2'
         exit
     }
     // draws: pseudo-noise draws. omitted: 1 when no control term was needed
@@ -415,4 +422,75 @@ program define _fevc_se_regime_post, eclass
         `"$VCKSS_SE_SEARCH_REASON"',"")
     ereturn matrix inference_leading = `leading'
     ereturn matrix inference_intervals = `table'
+end
+
+// inference(split) (development): split-sample standard errors (KSS 2020)
+// for match deletion, with no variance model. Replaces the structured
+// description posted by the native component helper and moves the report
+// that the fetch helper left in __fevc_split_panel and __fevc_split_design
+// into e(split_panel) and e(split_panel_design). draws: pseudo-noise draws.
+program define _fevc_split_se_post, eclass
+    version 15.0
+    args draws
+    ereturn local inference "split"
+    ereturn scalar inference_draws = `draws'
+    ereturn scalar inference_simulations = 4*`draws'
+    ereturn scalar inference_offset_pass_solves = ///
+        e(inference_solver_columns)-4*`draws'-3
+    ereturn local inference_variance_fit "split_sample"
+    ereturn local inference_model "split_sample"
+    ereturn local inference_model_requested "split_sample"
+    ereturn local inference_model_selected "split_sample"
+    ereturn local inference_method                              ///
+        "split-sample standard errors (KSS 2020, Lemma 5) for match deletion: no variance model; the separable pair sum is estimated from pairs of pseudo-noise draws"
+    ereturn local inference_rng "Counter-V1 Gaussian pseudo-noise draws, used in pairs"
+    ereturn local inference_reference "normal approximation"
+    ereturn local inference_reference_requested "q0"
+    ereturn local inference_reference_selected "q0 normal"
+    ereturn local inference_variance_response "not applicable; no variance model"
+    ereturn local inference_variance_conditioning "not applicable; no variance model"
+    ereturn local inference_crossfit "not applicable; no model selection"
+    ereturn local inference_ordering "not applicable"
+    ereturn local inference_gram_method "not applicable"
+    ereturn local inference_positivity                           ///
+        "a variance estimate that is not positive is replaced by its first term or, if that is not positive either, by the larger bound 4 sum (load times leave-out residual)^2; see e(split_panel)"
+    ereturn local inference_kss_scope "the KSS (2020) split-sample variance estimator for match deletion"
+    ereturn local inference_spectral_rule "not applicable; no leading direction is computed"
+    ereturn local inference_support_status "development"
+    ereturn local inference_qualification                         ///
+        "development: Rust dense references and simulations; not a qualified release claim"
+    ereturn local inference_variance_warning                      ///
+        "assumes independent deletion units; the variance of each unit is left unrestricted"
+    ereturn local inference_reference_guarantee                   ///
+        "normal intervals need no dominant direction and no dominant unit"
+    ereturn local inference_q_condition "not checked"
+    ereturn local inference_execution_scope                       ///
+        "successful computation does not establish the normal approximation"
+    ereturn local inference_covariance                            ///
+        "each variance estimated on its own; correlations from the units' influences"
+    ereturn local inference_capability                            ///
+        "split-sample standard errors; generic JLA; match deletion; no weights, targetweight(), deletionid() or project()"
+    ereturn local inference_deletion                              ///
+        "match deletion; one unit per mover match and per stayer observation"
+    ereturn local inference_independence "independence across deletion units"
+    // The flag is 0 exactly when the pass carried a control term.
+    ereturn local inference_offset_warning = cond(e(inference_nuisance_omitted)==0, ///
+        "control-coefficient estimation enters the split-sample variance", ///
+        "no control term: control coefficients, if any, treated as known")
+    capture confirm matrix __fevc_split_panel
+    if !_rc {
+        tempname panel
+        matrix `panel' = __fevc_split_panel
+        local replaced = 0
+        forvalues t = 1/4 {
+            if `panel'[`t',7]>0 local ++replaced
+        }
+        ereturn scalar inference_split_replaced = `replaced'
+        ereturn matrix split_panel = __fevc_split_panel
+    }
+    capture confirm matrix __fevc_split_design
+    if !_rc ereturn matrix split_panel_design = __fevc_split_design
+    ereturn local status "FEVC_SPLIT_SAMPLE_SE"
+    if e(inference_computed_targets)<4 ereturn local status "FEVC_SPLIT_SAMPLE_SE_PARTIAL"
+    if e(inference_computed_targets)==0 ereturn local status "FEVC_STRUCTURED_INFERENCE_UNAVAILABLE"
 end

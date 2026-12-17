@@ -13,6 +13,7 @@ program define fevc__display
     // estat inference: the details of the standard errors of the components.
     if "`inferencediagnosticsonly'" != "" {
         if "`e(inference_variance_fit)'"=="repeat_measurement" _fevc_display_inference_details
+        else if "`e(inference_variance_fit)'"=="split_sample" _fevc_display_split_details
         else if "`e(inference_variance_fit)'"=="leaveout_residual" _fevc_display_residual_se
         else _fevc_display_structured
         exit
@@ -92,6 +93,10 @@ program define fevc__display
     }
     else if "`e(inference_variance_fit)'"=="leaveout_residual" {
         _fevc_display_residual_se
+    }
+    else if "`e(inference_variance_fit)'"=="split_sample" {
+        _fevc_display_split_notes
+        local se_details 1
     }
     else if "`e(inference_variance_fit)'"!="" & e(inference_joint_posted)==0 {
         di as txt _newline "Inference: use the reported individual intervals; component e(V) is not posted."
@@ -243,7 +248,7 @@ program define _fevc_display_inference
     // interval per component (normal or q = 1).
     capture confirm matrix e(inference_intervals)
     local by_component = (_rc==0)
-    if !`by_component' & inlist("`e(inference)'","highrank","q1") & ///
+    if !`by_component' & inlist("`e(inference)'","highrank","q1","split") & ///
         !inlist("`e(inference_model)'","structured_common","structured_leverage") {
         capture confirm matrix e(component_inference)
         local by_component = (_rc==0)
@@ -350,6 +355,7 @@ program define _fevc_display_intervals
     else if "`request'"=="q1" {
         local title "(* q = 1 interval requested by inference(q1))"
     }
+    else if "`request'"=="split" local title "(split-sample standard errors)"
     else local title "(q = 1 interval when the lead share exceeds `threshold_text'%)"
     di as txt _newline "Component inference `title'"
     di as txt "{hline 78}"
@@ -693,6 +699,84 @@ end
 // What the standard errors assume and how they are formed: the method text
 // of estat inference (repeat-measurement) and of the removed leave-out
 // residual model.
+// inference(split): what the table shows, in a line or two.
+program define _fevc_display_split_notes
+    version 15.0
+    di as txt "Split-sample standard errors (KSS 2020) without a variance model."
+    capture confirm matrix e(split_panel)
+    if !_rc {
+        tempname panel
+        matrix `panel' = e(split_panel)
+        forvalues row = 1/4 {
+            if `panel'[`row',7]>0 {
+                if `row' == 1 local row_label "Worker variance"
+                else if `row' == 2 local row_label "Firm variance"
+                else if `row' == 3 local row_label "Worker-firm cov."
+                else local row_label "Total worker-firm"
+                di as txt "`row_label': its variance estimate was not positive; a larger bound is shown."
+            }
+        }
+    }
+    if e(inference_joint_posted)==1 di as txt "e(V) is posted for the four components."
+    else di as txt "e(V) is not posted: a variance estimate is not positive."
+end
+
+// estat inference after inference(split): the parts of every variance
+// estimate, the pair frame, and the method.
+program define _fevc_display_split_details
+    version 15.0
+    capture confirm matrix e(split_panel)
+    if _rc {
+        di as txt _newline "Split-sample standard errors: no report was posted."
+        exit
+    }
+    tempname panel design
+    matrix `panel' = e(split_panel)
+    matrix `design' = e(split_panel_design)
+    di as txt _newline "Split-sample standard errors (KSS 2020; " ///
+        as result e(inference_draws) as txt " pseudo-noise draws)"
+    di as txt "{hline 78}"
+    di as txt %-17s "Component" %11s "Reported" %11s "Estimate" %11s "First term" ///
+        %11s "Pair sum" %11s "Pair MCSE" %6s "Repl."
+    di as txt "{hline 78}"
+    forvalues row = 1/4 {
+        if `row' == 1 local row_label "Worker variance"
+        else if `row' == 2 local row_label "Firm variance"
+        else if `row' == 3 local row_label "Worker-firm cov."
+        else local row_label "Total worker-firm"
+        local replaced = `panel'[`row',7]
+        local reported = cond(`replaced'==0,`panel'[`row',1], ///
+            cond(`replaced'==1,`panel'[`row',2]+`panel'[`row',3]+`panel'[`row',4], ///
+            `panel'[`row',6]))
+        di as txt %-17s "`row_label'" as result                    ///
+            "  " %9.0g `reported' "  " %9.0g `panel'[`row',1]      ///
+            "  " %9.0g `panel'[`row',2]+`panel'[`row',3]+`panel'[`row',4] ///
+            "  " %9.0g `panel'[`row',5] "  " %9.0g `panel'[`row',8]   ///
+            %6.0f `replaced'
+    }
+    di as txt "{hline 78}"
+    di as txt "Reported: the variance of the estimate (squared standard error)."
+    di as txt "Repl.: 0 the estimate; 1 not positive, replaced by its first term;"
+    di as txt "       2 replaced by the bound 4 sum (load times leave-out residual)^2."
+    local units : display %15.0fc `design'[1,6]
+    local stayers : display %15.0fc `design'[1,9]
+    local pairs : display %15.0fc `design'[1,5]
+    di as txt "Mover units: " as result strtrim("`units'") ///
+        as txt "; stayers: " as result strtrim("`stayers'") ///
+        as txt "; listed pairs of units: " as result strtrim("`pairs'")
+    local seconds = `design'[1,10]+`design'[1,11]+`design'[1,12]+ ///
+        `design'[1,13]+`design'[1,14]
+    di as txt "Time in the split-sample pass: " as result %9.2f `seconds' as txt " seconds"
+    di as txt _newline "Method and assumptions"
+    di as txt "{p 0 2 2}The variance of each component is estimated without a "  ///
+        "model of the error variances, as in KSS (2020) for match deletion; "     ///
+        "deletion units are assumed independent. The intervals are normal. "     ///
+        "This option is in development.{p_end}"
+    if e(inference_joint_posted)==1 di as txt "e(V) is posted for the four components."
+    else di as txt "e(V) is not posted: a variance estimate is not positive."
+    di as txt "Full report: e(split_panel) and e(split_panel_design)."
+end
+
 program define _fevc_display_residual_se
     version 15.0
     local repeat = ("`e(inference_variance_fit)'"=="repeat_measurement")

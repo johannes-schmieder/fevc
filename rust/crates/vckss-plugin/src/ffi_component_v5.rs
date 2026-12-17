@@ -9,7 +9,8 @@ use vckss_core::component_inference::{ComponentJointStatus, ComponentQ0Status};
 pub struct VckssComponentInferenceResultReceiptV5 {
     pub v4: VckssComponentInferenceResultReceiptV4,
     pub joint_status: u32,
-    /// 1: legacy cross-fitted match/observation; 2: residual moments.
+    /// 1: legacy cross-fitted match/observation; 2: residual moments;
+    /// 3: leave-out residual; 4: repeat measurement; 5: split sample.
     pub variance_fit: u32,
     pub q0_status: [u32; 4],
     pub gram_probes: u32,
@@ -268,6 +269,16 @@ fn receipt_v5(
         receipt.floored_predictions = to_u64(fit.fit.floored_predictions, "floored predictions")?;
         receipt.nonpositive_predictions =
             to_u64(fit.fit.nonpositive_predictions, "nonpositive predictions")?;
+    } else if result.split_panel.is_some() {
+        // Split-sample standard errors fit no variances: no Gram matrix, no
+        // working variance and so no positivity floor.
+        if result.residual_noise.is_none() {
+            return Err(BackendError::invalid(
+                "component_result_v5",
+                "split-sample standard errors need the shared pass diagnostic",
+            ));
+        }
+        receipt.variance_fit = 5;
     } else if let Some(noise) = &result.residual_noise {
         // No Gram matrix and no ordering contract: the working variance is an
         // ordinary least-squares fit of the leave-out products.
@@ -593,6 +604,127 @@ pub extern "C" fn vckss_rust_engine_repeat_measurement_leading_v1(
             }
         }
         write_output(output, value);
+        Ok(())
+    })
+}
+
+/// One reported target of split-sample standard errors. `variance` is the
+/// estimate; `first_split`, `first_single` and `first_contrast` the parts of
+/// its first term, `pair` the separable pair sum and `fallback` the bound
+/// 4 sum (load times one leave-out residual)^2. `numerical_error` is the
+/// standard error of the pair sum from its probes and from the sampled pairs. `replaced` is 0 for the
+/// estimate, 1 when a nonpositive estimate was replaced by its first term,
+/// 2 when it was replaced by the fallback.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct VckssSplitPanelTargetV1 {
+    pub variance: f64,
+    pub first_split: f64,
+    pub first_single: f64,
+    pub first_contrast: f64,
+    pub pair: f64,
+    pub fallback: f64,
+    pub numerical_error: f64,
+    pub replaced: u32,
+    pub reserved: u32,
+}
+
+/// Report of split-sample standard errors (KSS 2020) for the four reported
+/// targets (worker variance, firm variance, covariance, variance of the
+/// sum). `covariance` is row-major; its diagonal holds the reported
+/// variances. `counts` are mover units, two-match workers, edges with one
+/// prediction and stayers; `seconds` the wall time of plan, leverage,
+/// target, solves and evaluation.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct VckssSplitPanelReportV1 {
+    pub struct_size: u32,
+    pub schema_version: u32,
+    pub generation: u64,
+    pub listed_pairs: u64,
+    pub frame_direct: u64,
+    pub frame_shared: u64,
+    pub frame_sampled_direct: u64,
+    pub frame_sampled_shared: u64,
+    pub counts: [u64; 4],
+    pub covariance: [f64; 16],
+    pub seconds: [f64; 5],
+    pub target: [VckssSplitPanelTargetV1; 4],
+}
+
+const _: [(); 64] = [(); size_of::<VckssSplitPanelTargetV1>()];
+const _: [(); 512] = [(); size_of::<VckssSplitPanelReportV1>()];
+
+#[no_mangle]
+pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
+    generation: u64,
+    output: *mut VckssSplitPanelReportV1,
+    output_capacity_bytes: u32,
+) -> i32 {
+    ffi_status(|| {
+        require_output_capacity::<VckssSplitPanelReportV1>(
+            output.cast::<u8>(),
+            output_capacity_bytes,
+            "split-sample report",
+        )?;
+        let handle = ContextHandle::from_generation(generation)?;
+        let state = lock_engine("engine_split_panel_report")?;
+        let solved = state.registry.result(handle)?;
+        let EngineEstimate::GenericJla(generic) = &solved.result else {
+            return Err(BackendError::new(
+                ErrorCode::UnsupportedFeature,
+                "engine_split_panel_report",
+                "split-sample standard errors require generic JLA",
+            ));
+        };
+        let report = generic
+            .component_inference
+            .as_ref()
+            .and_then(|result| result.split_panel.as_ref())
+            .ok_or_else(|| {
+                BackendError::new(
+                    ErrorCode::UnsupportedFeature,
+                    "engine_split_panel_report",
+                    "the generation has no split-sample standard errors",
+                )
+            })?;
+        let seconds = &report.seconds;
+        write_output(
+            output,
+            VckssSplitPanelReportV1 {
+                struct_size: struct_size_u32::<VckssSplitPanelReportV1>()?,
+                schema_version: 1,
+                generation,
+                listed_pairs: report.listed_pairs,
+                frame_direct: report.frame.direct,
+                frame_shared: report.frame.shared,
+                frame_sampled_direct: report.frame.sampled_direct,
+                frame_sampled_shared: report.frame.sampled_shared,
+                counts: report.counts,
+                covariance: report.covariance,
+                seconds: [
+                    seconds.plan,
+                    seconds.leverage,
+                    seconds.target,
+                    seconds.solves,
+                    seconds.evaluate,
+                ],
+                target: core::array::from_fn(|index| {
+                    let terms = &report.terms[index];
+                    VckssSplitPanelTargetV1 {
+                        variance: terms.variance,
+                        first_split: terms.first_split,
+                        first_single: terms.first_single,
+                        first_contrast: terms.first_contrast,
+                        pair: terms.pair,
+                        fallback: terms.fallback,
+                        numerical_error: report.numerical_error[index],
+                        replaced: u32::from(report.replaced[index]),
+                        reserved: 0,
+                    }
+                }),
+            },
+        );
         Ok(())
     })
 }

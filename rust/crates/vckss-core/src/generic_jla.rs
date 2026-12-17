@@ -23,6 +23,7 @@ mod pooled_component;
 pub(crate) mod residual_moment_attachment;
 mod residual_noise_attachment;
 mod spectrum_batches;
+mod split_panel_attachment;
 mod statistical_batches;
 pub use numerical::{NumericalMcResult, NumericalReplayRhs, NumericalRhsPhase};
 
@@ -87,6 +88,7 @@ use crate::projection::{
     accumulate_projection_covariance, projection_coefficients, PreparedProjection, ProjectionResult,
 };
 use crate::rng::{CounterRng, ProbeDomain, MAX_PHYSICAL_WORDS_PER_ATOM};
+use crate::split_panel::SplitPanel;
 use crate::structured_variance::{
     fit_grouped_structured_variance_with_interrupt, fit_structured_variance_with_interrupt,
     STRUCTURED_OUTER_FOLDS,
@@ -1407,6 +1409,9 @@ fn run_generic_jla_with_execution_interrupt(
             || routing.route == ModelSolverRoute::Cmg
             || (routing.route == ModelSolverRoute::Auto
                 && automatic_route == ModelSolverRoute::Cmg));
+    let split_threads = full_cmg
+        .as_ref()
+        .map_or(diagonal_threads.unwrap_or(1), |options| options.threads);
     let diagonal_threads = if direct_selected {
         None
     } else {
@@ -2374,6 +2379,23 @@ fn run_generic_jla_with_execution_interrupt(
     } else {
         None
     };
+    let mut split_panel = match component_inference {
+        Some(prepared) if prepared.split_sample => Some(split_panel_attachment::plan(
+            problem,
+            prepared,
+            pooled_plan
+                .as_ref()
+                .map(|mixed| (&mixed.plan, mixed.mover_units))
+                .or_else(|| {
+                    prepared_match_plan
+                        .as_ref()
+                        .map(|plan| (plan, plan.rows.len()))
+                }),
+            (split_threads, options.probes),
+            interrupt,
+        )?),
+        _ => None,
+    };
     let rng = CounterRng::new(options.seed);
     // Match row order remains live through the target contractions. Observation
     // contractions use the global canonical row order directly.
@@ -2404,6 +2426,7 @@ fn run_generic_jla_with_execution_interrupt(
             #[cfg(test)]
             numerical_state.as_mut(),
             center_pools.as_mut(),
+            split_panel.as_mut(),
             interrupt,
         )?;
         let active_geometry = if options.nuisance == NuisanceMode::Joint {
@@ -2573,6 +2596,7 @@ fn run_generic_jla_with_execution_interrupt(
                     #[cfg(test)]
                     numerical_state.as_mut(),
                     center_pools.as_mut(),
+                    split_panel.as_mut(),
                     interrupt,
                 )?;
                 let active_geometry = if options.nuisance == NuisanceMode::Joint {
@@ -2823,6 +2847,26 @@ fn run_generic_jla_with_execution_interrupt(
         }
         _ => None,
     };
+    let mut split_left_out = if split_panel.is_some() && controls > 0 {
+        let movers = match_rows_for_target.as_ref().ok_or_else(|| {
+            BackendError::invariant("split_panel", "the split pass lost its match plan")
+        })?;
+        let (plan, mover_units) = pooled_plan
+            .as_ref()
+            .map_or((movers, movers.rows.len()), |mixed| {
+                (&mixed.plan, mixed.mover_units)
+            });
+        Some(split_panel_attachment::left_out(
+            problem,
+            plan,
+            mover_units,
+            &canonical.columns,
+            &deleted_adjusted,
+            interrupt,
+        )?)
+    } else {
+        None
+    };
     drop(geometry);
     drop(row_rank);
 
@@ -2858,6 +2902,11 @@ fn run_generic_jla_with_execution_interrupt(
         numerical_state.as_mut(),
         &residual,
         center_map.as_ref(),
+        if offset_pass {
+            None
+        } else {
+            split_panel.as_mut()
+        },
         interrupt,
     )?;
     let mut offset_receipts = Vec::new();
@@ -2881,6 +2930,7 @@ fn run_generic_jla_with_execution_interrupt(
             None,
             &residual,
             None,
+            split_panel.as_mut(),
             interrupt,
         )?),
         (None, None) => None,
@@ -2996,6 +3046,9 @@ fn run_generic_jla_with_execution_interrupt(
                     row_correction,
                     memory.component_inference,
                     counter_plan,
+                    split_panel
+                        .take()
+                        .map(|panel| (panel, split_left_out.take())),
                     interrupt,
                 )?
             }
@@ -3096,6 +3149,9 @@ fn run_generic_jla_with_execution_interrupt(
                     unit_correction,
                     memory.component_inference,
                     counter_plan,
+                    split_panel
+                        .take()
+                        .map(|panel| (panel, split_left_out.take())),
                     interrupt,
                 )?
             }
@@ -5319,6 +5375,7 @@ fn match_leverage_moments(
     rhs_receipts: &mut Vec<GenericJlaRhsReceipt>,
     #[cfg(test)] mut numerical_cache: Option<&mut numerical::State>,
     mut center_pools: Option<&mut centering::Pools>,
+    mut split: Option<&mut SplitPanel>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<(Vec<FiveMoments>, f64)> {
     let _profile = ProfileScope::new(ProfilePhase::Leverage);
@@ -5437,6 +5494,15 @@ fn match_leverage_moments(
                 interrupt,
             )?;
         }
+        if let Some(split) = split.as_deref_mut() {
+            split_panel_attachment::record_leverage(
+                split,
+                problem,
+                plan,
+                &solved.solution,
+                (first, options.probes as usize),
+            );
+        }
         statistical_batches::match_moments(
             fe_solver,
             plan,
@@ -5489,6 +5555,7 @@ fn observation_leverage_moments(
         #[cfg(test)]
         numerical_cache,
         center_pools,
+        None,
         interrupt,
     )?;
     debug_assert!(match_moments.is_none());
@@ -5506,6 +5573,7 @@ fn hybrid_leverage_moments(
     rhs_receipts: &mut Vec<GenericJlaRhsReceipt>,
     #[cfg(test)] numerical_cache: Option<&mut numerical::State>,
     center_pools: Option<&mut centering::Pools>,
+    split: Option<&mut SplitPanel>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<(
     Vec<FiveMoments>,
@@ -5524,6 +5592,7 @@ fn hybrid_leverage_moments(
         #[cfg(test)]
         numerical_cache,
         center_pools,
+        split,
         interrupt,
     )?;
     Ok((
@@ -5547,6 +5616,7 @@ fn observation_and_match_leverage_moments(
     rhs_receipts: &mut Vec<GenericJlaRhsReceipt>,
     #[cfg(test)] mut numerical_cache: Option<&mut numerical::State>,
     mut center_pools: Option<&mut centering::Pools>,
+    mut split: Option<&mut SplitPanel>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<(
     ObservationMoments,
@@ -5820,6 +5890,15 @@ fn observation_and_match_leverage_moments(
             options.probes as usize,
             interrupt,
         )?;
+        if let (Some(plan), Some(split)) = (match_plan, split.as_deref_mut()) {
+            split_panel_attachment::record_leverage(
+                split,
+                problem,
+                plan,
+                &solved.solution,
+                (first_probe, options.probes as usize),
+            );
+        }
         if let (Some(plan), Some(moments)) = (match_plan, match_moments.as_mut()) {
             statistical_batches::match_moments(
                 fe_solver,
@@ -7886,6 +7965,7 @@ fn run_component_inference_attachment(
     point_correction: VarianceComponents,
     peak_forecast_bytes: u64,
     counter_plan: ComponentInferenceCounterPlan,
+    split_panel: Option<(SplitPanel, Option<split_panel_attachment::LeftOut>)>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<ComponentInferenceResult> {
     crate::progress::stage(crate::progress::INFERENCE);
@@ -7940,6 +8020,7 @@ fn run_component_inference_attachment(
             point_correction,
             peak_forecast_bytes,
             counter_plan,
+            split_panel,
             interrupt,
         );
     }
@@ -8568,6 +8649,7 @@ fn target_correction(
     mut numerical: Option<&mut numerical::State>,
     residual: &[f64],
     center_map: Option<&crate::centering::jla::Map>,
+    mut split: Option<&mut SplitPanel>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<TargetCorrection> {
     let _profile = ProfileScope::new(ProfilePhase::Target);
@@ -8866,6 +8948,15 @@ fn target_correction(
                     interrupt,
                 )?;
             }
+        }
+        if let (Some(split), Some(plan)) = (split.as_deref_mut(), match_plan_for_numerical) {
+            split_panel_attachment::record_target(
+                split,
+                problem,
+                plan,
+                &solved.solution,
+                (first, probes),
+            );
         }
         if let Some(diagonal) = diagonal_sum.as_mut() {
             statistical_batches::target_diagonal(solver, &solved.solution, diagonal, interrupt)?;
@@ -10551,6 +10642,7 @@ mod tests {
             variance_source: ComponentVarianceSource::Oracle,
             leave_out_residual: false,
             repeat_measurement: false,
+            split_sample: false,
             variance: Vec::new(),
             options: crate::component_inference::ComponentInferenceOptions {
                 probes: 7,

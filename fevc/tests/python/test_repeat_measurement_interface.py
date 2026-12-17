@@ -27,7 +27,7 @@ def test_capability_bit_and_source_code_agree_across_layers():
     header = read("rust/stata_backend/include/vckss_rust.h")
     shim = read("rust/stata_backend/cshim/stata_entry.c")
     assert "pub const VCKSS_CORE_REPEAT_SE_V1_READY: u64 = 1 << 19;" in plugin
-    assert "| VCKSS_CORE_REPEAT_SE_V1_READY;" in plugin
+    assert "| VCKSS_CORE_REPEAT_SE_V1_READY\n" in plugin
     assert "#define VCKSS_CORE_REPEAT_SE_V1_READY (UINT64_C(1) << 19)" in header
     assert "pub const VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT: u32 = 4;" in plugin
     assert "#define VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT 4u" in header

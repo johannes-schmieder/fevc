@@ -1,0 +1,127 @@
+"""Fixtures that bind the native general-panel split variance to the dense reference.
+
+Each fixture holds one small synthetic panel: the deletion units, the reference's predictions as
+weights on the edges of the native network, exact P and B entries between movers' units, two
+outcome draws with their loads and within-unit terms, and the reference's terms for the four
+components. The last panel has year dummies and tenure as controls; its loads are those of the
+fixed-offset estimate.
+
+    ./.venv/bin/python fevc/tools/split_inference/make_panel_fixtures.py
+"""
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from split_inference import panel_design as PD  # noqa: E402
+from split_inference import panel_split as PS  # noqa: E402
+from split_inference.reference import pinv_sym  # noqa: E402
+
+OUT = Path(__file__).resolve().parents[3] / "rust/crates/vckss-core/tests/fixtures/split_panel"
+PANELS = [("dense", 5, 60, 6), ("medium", 2, 110, 16), ("sparse", 3, 90, 22), ("controls", 2, 110, 16)]
+
+
+def edges_of(units):
+    """Native edge order: two-match workers as contrasts, then every other mover unit."""
+    movers = np.flatnonzero(units.mover)
+    by_worker = {}
+    for u in movers:
+        by_worker.setdefault(int(units.worker[u]), []).append(int(u))
+    pairs = [tuple(v) for _, v in sorted(by_worker.items()) if len(v) == 2]
+    return pairs + [(u,) for _, v in sorted(by_worker.items()) if len(v) > 2 for u in v]
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name, seed, workers, firms in PANELS:
+        with_controls = name == "controls"
+        if with_controls:
+            w, f, year, rng = PD.synthetic_panel_years(seed, workers, firms)
+        else:
+            w, f, rng = PD.synthetic_panel(seed, workers, firms)
+        units = PS.collapse(w, f)
+        X, targets, kernels, P = PS.design(w, f, units)
+        plan = PS.build_plan(units, X, P)
+        # The one-path contrasts of the reference are dense leave-worker-out fits whose zero weights
+        # are rounding noise. Remove the noise, which the pair cases would count as support.
+        for c in np.flatnonzero(~plan.cell_two):
+            row = np.where(np.abs(plan.PI1[c]) > 1e-10, plan.PI1[c], 0.0)
+            a, b = plan.cell_a[c], plan.cell_b[c]
+            plan.PI1[c] = plan.PI2[c] = row
+            for u, v, ku, kv in ((a, b, plan.ka[c], plan.kb[c]), (b, a, plan.kb[c], plan.ka[c])):
+                plan.P1[u] = row / ku
+                plan.P1[u, v] = -kv / ku
+        plan.case, plan.use2 = PS.pair_cases_fast(plan.P1 != 0, plan.P2 != 0)
+        n, m = units.n, int(units.mover.sum())
+        assert units.mover[:m].all() and not units.mover[m:].any()
+        root = np.sqrt(units.mass)
+        edges = edges_of(units)
+        cell = {(int(a), int(b)): c for c, (a, b) in enumerate(zip(plan.cell_a, plan.cell_b))}
+        sinv = pinv_sym(X.T @ X)
+        primitive = ("worker", "firm", "sorting")
+        B = {k: X @ sinv @ targets[k] @ sinv @ X.T for k in primitive}
+        ratio = {k: np.diag(B[k]) / (1.0 - np.diag(P)) for k in primitive}
+        lines = [f"{n} {m} {len(edges)} {int(units.worker.max()) + 1} {int(units.firm.max()) + 1} {len(w)}"]
+        for u in range(n):
+            lines.append(f"{units.worker[u]} {units.firm[u]} {units.mass[u]:.17g}")
+        for e in edges:
+            if len(e) == 2:
+                c = cell[e]
+                scale = root[e[0]] * root[e[1]] / np.sqrt(units.mass[e[0]] + units.mass[e[1]])
+                rows = [plan.PI1[c] / scale, plan.PI2[c] / scale if plan.cell_two[c] else np.zeros(n)]
+            else:
+                rows = [plan.P1[e[0]] / root[e[0]], plan.P2[e[0]] / root[e[0]]]
+            for row in rows:
+                value = row * root
+                support = [(k, value[x[0]]) for k, x in enumerate(edges) if abs(value[x[0]]) > 1e-12]
+                for k, x in enumerate(edges):
+                    if len(x) == 2:
+                        assert abs(value[x[0]] + value[x[1]]) < 1e-9
+                lines.append(" ".join([str(len(support))] + [f"{k} {v:.17g}" for k, v in support]))
+        for u in range(m):
+            for v in range(u, m):
+                lines.append(" ".join(f"{x:.17g}" for x in (P[u, v], *(B[k][u, v] for k in primitive))))
+        for u in range(n):
+            lines.append(" ".join(f"{ratio[k][u]:.17g}" for k in primitive))
+        psi = 0.15 * rng.standard_normal(int(units.firm.max()) + 1)
+        alpha = 0.30 * rng.standard_normal(int(units.worker.max()) + 1)
+        if with_controls:
+            T = int(year.max()) + 1
+            Z = np.zeros((len(w), T - 1))
+            Z[np.arange(len(w)), np.maximum(year - 1, 0)] = year > 0
+            key = w.astype(np.int64) * (int(f.max()) + 1) + f
+            began = np.full(int(key.max()) + 1, T)
+            np.minimum.at(began, key, year)
+            Z = np.column_stack([Z, year - began[key]])
+            rec = PS.record_design(w, f, units, Z, targets, "fixedoffset")
+            Yrec = alpha[w] + psi[f] + 0.02 * year + 0.2 * (rng.exponential(1.0, (2, len(w))) - 1.0)
+            draws = []
+            for y in Yrec:
+                terms = {k: PS.record_terms(y, y[None] @ rec.kernels[k], rec, center="sample")
+                         for k in (*primitive, "sum")}
+                draws.append((terms["worker"][0][0], {k: (x[1][0], x[2][0]) for k, x in terms.items()}))
+        else:
+            mu = (alpha[units.worker] + psi[units.firm]) * root
+            Y = mu + 0.2 * (rng.exponential(1.0, (2, n)) - 1.0) * root ** 0.5
+            draws = [(y, {k: (kernels[k] @ y, np.zeros(n)) for k in (*primitive, "sum")}) for y in Y]
+        for y, terms in draws:
+            lines.append(" ".join(f"{x:.17g}" for x in y))
+            for part in (0, 1):
+                for k in primitive:
+                    lines.append(" ".join(f"{x:.17g}" for x in terms[k][part]))
+            a = y * (y - plan.P1 @ y)
+            for k in ("worker", "firm", "sorting", "sum"):
+                C = kernels[k]
+                load, within = terms[k]
+                est = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None], within=within[None])
+                row = [float(a @ (C * C) @ a)] + [float(est[key][0]) for key in
+                                                 ("first_E", "first_N", "first_D", "pair", "estimate", "conservative")]
+                lines.append(" ".join(f"{x:.17g}" for x in row))
+        (OUT / f"{name}.txt").write_text("\n".join(lines) + "\n")
+        print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})
+
+
+if __name__ == "__main__":
+    main()

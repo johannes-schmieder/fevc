@@ -34,6 +34,9 @@ program define fevc__rust_component_post, eclass
         ereturn scalar variance_floor = `receipt'[1,31]
         ereturn scalar variance_floor_share = `receipt'[1,32]/`units'[1,3]
     }
+    else if `variance_fit'==5 {
+        // Split-sample standard errors fit no variances: nothing to post here.
+    }
     else {
         tempname fit_diagnostics
         matrix `fit_diagnostics' = `receipt'[1,26..33]
@@ -188,6 +191,10 @@ program define fevc__rust_component_post, eclass
     if inlist(`variance_fit',3,4) {
         fevc__residual_se_post `=`simulations'/4' "`deletion'" ///
             `=e(inference_nuisance_omitted)' rust
+        exit
+    }
+    if `variance_fit'==5 {
+        fevc__residual_se_post split `=`simulations'/4'
         exit
     }
     ereturn local status = cond("`inference'"=="q1",             ///

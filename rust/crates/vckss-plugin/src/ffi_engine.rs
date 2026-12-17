@@ -154,6 +154,9 @@ pub const VCKSS_CORE_RESIDUAL_SE_V1_READY: u64 = 1 << 18;
 /// Repeat-measurement standard errors on the same attachment: stayers' own
 /// sample variances and a two-step fitted model for mover units.
 pub const VCKSS_CORE_REPEAT_SE_V1_READY: u64 = 1 << 19;
+/// Split-sample standard errors (KSS 2020) on the same attachment, match
+/// deletion only: no variance model.
+pub const VCKSS_CORE_SPLIT_SE_V1_READY: u64 = 1 << 20;
 const VCKSS_CORE_FULL_CMG_V2_PLATFORM_READY: u64 = if cfg!(any(
     target_os = "macos",
     target_os = "linux",
@@ -189,7 +192,8 @@ const VCKSS_BACKEND_CAPABILITIES_V1_CORE_READY_FLAGS: u64 = VCKSS_CORE_MATCH_GRA
     | VCKSS_CORE_COMPONENT_CENTERING_V1_READY
     | VCKSS_CORE_MIXED_COMPONENT_V1_READY
     | VCKSS_CORE_RESIDUAL_SE_V1_READY
-    | VCKSS_CORE_REPEAT_SE_V1_READY;
+    | VCKSS_CORE_REPEAT_SE_V1_READY
+    | VCKSS_CORE_SPLIT_SE_V1_READY;
 const VCKSS_BACKEND_CAPABILITIES_V1_SUPPORT_FLAGS: u64 =
     VCKSS_SUPPORT_JLA | VCKSS_SUPPORT_MATCH_DELETION | VCKSS_SUPPORT_DIAGONAL;
 pub const VCKSS_INTERRUPT_CONTINUE: i32 = 0;
@@ -255,6 +259,7 @@ pub const VCKSS_COMPONENT_VARIANCE_STRUCTURED_COMMON: u32 = 1;
 pub const VCKSS_COMPONENT_VARIANCE_STRUCTURED_LEVERAGE: u32 = 2;
 pub const VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL: u32 = 3;
 pub const VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT: u32 = 4;
+pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE: u32 = 5;
 pub const VCKSS_COMPONENT_REFERENCE_Q0: u32 = 0;
 pub const VCKSS_COMPONENT_REFERENCE_Q1: u32 = 1;
 pub const VCKSS_COMPONENT_INFERENCE_SCHEMA_V1: u32 = 1;
@@ -4041,12 +4046,15 @@ fn attach_component_inference_inner(
             "component-inference augmentation request is malformed",
         ));
     }
-    // Codes 3 and 4 are the leave-out residual source and its
-    // repeat-measurement variant: flags on the prepared attachment rather
+    // Codes 3, 4 and 5 are the leave-out residual source, its
+    // repeat-measurement variant and the split-sample standard errors that
+    // share its units and solves: flags on the prepared attachment rather
     // than named variance models.
+    let split_sample = request.variance_source == VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE;
     let repeat_measurement = request.variance_source == VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT;
-    let leave_out_residual =
-        repeat_measurement || request.variance_source == VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL;
+    let leave_out_residual = split_sample
+        || repeat_measurement
+        || request.variance_source == VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL;
     let variance_source = if leave_out_residual {
         ComponentVarianceSource::Oracle
     } else {
@@ -4100,6 +4108,7 @@ fn attach_component_inference_inner(
             variance_source,
             leave_out_residual,
             repeat_measurement,
+            split_sample,
             options,
             structured_options,
             policy,
@@ -4147,7 +4156,11 @@ pub extern "C" fn vckss_rust_engine_component_inference_augmentation_receipt_v1(
                 schema_version: VCKSS_COMPONENT_INFERENCE_SCHEMA_V1,
                 generation,
                 rows: receipt.rows,
-                variance_source: if component.core.repeat_measurement {
+                // The split-sample flag sits on top of the repeat-measurement
+                // one, so it is read first.
+                variance_source: if component.core.split_sample {
+                    VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE
+                } else if component.core.repeat_measurement {
                     VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT
                 } else if component.core.leave_out_residual {
                     VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL
@@ -9854,7 +9867,9 @@ fn component_inference_result_receipt(
         struct_size: struct_size_u32::<VckssComponentInferenceResultReceiptV2>()?,
         schema_version: VCKSS_COMPONENT_INFERENCE_RESULT_SCHEMA_V2,
         generation,
-        variance_source: if result
+        variance_source: if result.split_panel.is_some() {
+            VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE
+        } else if result
             .residual_noise
             .as_ref()
             .is_some_and(|diagnostic| diagnostic.repeat.is_some())

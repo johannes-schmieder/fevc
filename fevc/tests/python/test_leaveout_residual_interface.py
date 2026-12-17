@@ -67,11 +67,13 @@ def test_probe_count_convention_is_four_solves_per_draw():
 def test_helpers_map_the_model_to_source_three_and_fit_three():
     attach = read("fevc/fevc__rust_component_attach.ado")
     fetch = read("fevc/fevc__rust_component_fetch.ado")
-    # Code 4 is the repeat-measurement variant of the same pass.
-    mapping = """cond("`model'"=="leaveout_residual",3,cond("`model'"=="repeat_measurement",4,2))"""
+    # Code 4 is the repeat-measurement variant of the same pass and code 5
+    # the split-sample standard errors that share it.
+    mapping = """cond("`model'"=="leaveout_residual",3,cond("`model'"=="repeat_measurement",4, ///
+        cond("`model'"=="split_sample",5,2))))"""
     for text in (attach, fetch):
         assert mapping in text
-    assert "local expectedfit = cond(inlist(`modelcode',3,4),`modelcode',2)" in fetch
+    assert "local expectedfit = cond(inlist(`modelcode',3,4,5),`modelcode',2)" in fetch
     assert "fevc__residual_se_post" in read("fevc/fevc__rust_component_post.ado")
     batch = read("fevc/fevc__rust_comp_batch_receipt.ado")
     assert "`batch'[1,7]==(`gram_probes'>0)" in batch
@@ -80,7 +82,7 @@ def test_helpers_map_the_model_to_source_three_and_fit_three():
 def test_standard_errors_are_the_default_and_never_reroute_or_cost_the_estimate():
     route = read("fevc/fevc__component_model_route.ado")
     assert "local inference auto" in route
-    assert """inlist("`inference'", "none", "auto", "highrank", "q1")""" in route
+    assert """inlist("`inference'", "none", "auto", "highrank", "q1", "split")""" in route
     # Suites written for the point-only default keep it without editing.
     assert "FEVC_DEFAULT_INFERENCE" in route
     assert 'environment.setdefault("FEVC_DEFAULT_INFERENCE", "none")' in read(

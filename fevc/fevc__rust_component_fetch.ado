@@ -8,15 +8,19 @@ program define fevc__rust_component_fetch, rclass
         outsummaries outfolds outcv outreceipt outresults outq1results      ///
         outunits deletion expectedunits expectedgramprobes
     local modelcode = cond("`model'"=="structured_common",1, ///
-        cond("`model'"=="leaveout_residual",3,cond("`model'"=="repeat_measurement",4,2)))
+        cond("`model'"=="leaveout_residual",3,cond("`model'"=="repeat_measurement",4, ///
+        cond("`model'"=="split_sample",5,2))))
     // Leave-out residual standard errors: a probe is one pseudo-noise solve
     // (four per draw); there is no Gram fit and no spectral iteration. Under
     // joint nuisance with controls the solver count also holds the offset
     // pass, two solves per point probe.
-    // Repeat-measurement standard errors (code 4) share that accounting.
-    local expectedfit = cond(inlist(`modelcode',3,4),`modelcode',2)
-    local expectedspectrumprobes = cond(inlist(`modelcode',3,4),`simulations'/4,128)
+    // Repeat-measurement standard errors (code 4) and split-sample
+    // standard errors (code 5) share that accounting.
+    local expectedfit = cond(inlist(`modelcode',3,4,5),`modelcode',2)
+    local expectedspectrumprobes = cond(inlist(`modelcode',3,4,5),`simulations'/4,128)
     local referencecode = ("`reference'"=="q1")
+    capture matrix drop __fevc_split_panel
+    capture matrix drop __fevc_split_design
     capture noisily fevc__rust_public_call componentresultv5 `handle', reference(`reference')
     // The owning fevc program releases the prepared generation on any error;
     // its private abort routine is not visible from an autoloaded helper.
@@ -32,6 +36,23 @@ program define fevc__rust_component_fetch, rclass
         capture local residual_present = (rowsof(`residual_diagnostic')==1 & ///
             colsof(`residual_diagnostic')==26)
         if _rc local residual_present = 0
+    }
+    // Split-sample standard errors send their own report; kept under fixed
+    // names for the posting helper.
+    local split_present = 0
+    local split_draws = .
+    local split_offset = .
+    capture matrix __fevc_split_panel = r(split_panel)
+    if !_rc {
+        capture matrix __fevc_split_design = r(split_panel_design)
+        if !_rc {
+            capture local split_present = (rowsof(__fevc_split_panel)==4 & ///
+                colsof(__fevc_split_panel)==8 & rowsof(__fevc_split_design)==1 & ///
+                colsof(__fevc_split_design)==14)
+            if _rc local split_present = 0
+            local split_draws = r(split_draws)
+            local split_offset = r(split_offset_solves)
+        }
     }
     tempname repeat_shape
     local repeat_present = 0
@@ -114,7 +135,8 @@ program define fevc__rust_component_fetch, rclass
             (`modelcode'==3 & `units'[1,4]==0) |                    ///
             (`modelcode'==4 & `units'[1,4]==1 & !`residual_present') | ///
             (`modelcode'==4 & `residual_present' &                  ///
-                `units'[1,4]==(`residual_diagnostic'[1,2]==0)))
+                `units'[1,4]==(`residual_diagnostic'[1,2]==0)) |     ///
+            (`modelcode'==5 & inlist(`units'[1,4],0,1)))
     if "`deletion'"=="match" local ok = `ok' &                     ///
         `units'[1,5]>=1 & `units'[1,5]<=`expectedunits'*(1+1e-12) &  ///
         `units'[1,6]>0 & `units'[1,6]<=1 &                         ///
@@ -131,9 +153,10 @@ program define fevc__rust_component_fetch, rclass
                 forvalues column = 1/`=colsof(``matrix_name'')' {
                     local expected_missing =                              ///
                         (`joint_status'>0 & inlist("`matrix_name'","primitive","covariance")) | ///
-                        (inlist(`variance_fit',2,3,4) & inlist("`matrix_name'","summaries","folds","cv")) | ///
-                        ("`matrix_name'"=="receipt" & inlist(`variance_fit',2,3,4) & inrange(`column',16,19)) | ///
+                        (inlist(`variance_fit',2,3,4,5) & inlist("`matrix_name'","summaries","folds","cv")) | ///
+                        ("`matrix_name'"=="receipt" & inlist(`variance_fit',2,3,4,5) & inrange(`column',16,19)) | ///
                         ("`matrix_name'"=="receipt" & inlist(`variance_fit',3,4) & inrange(`column',28,30)) | ///
+                        ("`matrix_name'"=="receipt" & `variance_fit'==5 & inrange(`column',28,31)) | ///
                         ("`matrix_name'"=="receipt" & `variance_fit'==1 & inrange(`column',28,31))
                     if missing(``matrix_name''[`row',`column']) != `expected_missing' local ok = 0
                 }
@@ -152,6 +175,16 @@ program define fevc__rust_component_fetch, rclass
             mod(`receipt'[1,22]-`simulations'-3-`leading_solves',2)==0 & ///
             "`reference'"=="q0" &                                  ///
             (`leading_solves'>0)==("$VCKSS_SE_LEADING"!="" & `variance_fit'==4)
+        // Split-sample standard errors: no variance model, so no floor and
+        // no floored units; draws in pairs; the solves of the shared pass
+        // and the offset pass with controls; match deletion and q0 only.
+        else if `variance_fit'==5 local ok = `ok' & `split_present' &      ///
+            `receipt'[1,26]==0 & `receipt'[1,27]==0 & `receipt'[1,32]==0 & ///
+            `receipt'[1,33]==0 & `simulations'>=8 & mod(`simulations',8)==0 & ///
+            `split_draws'==`simulations'/4 & `split_offset'>=0 &           ///
+            mod(`split_offset',2)==0 &                                     ///
+            `receipt'[1,22]==`simulations'+3+`split_offset' &              ///
+            "`reference'"=="q0" & "`deletion'"=="match" & `leading_solves'==0
         else local ok = `ok' & `receipt'[1,26]==0 & `receipt'[1,27]==0 & ///
             `receipt'[1,32]==0 & `receipt'[1,33]==0
         local q0computed = 0
@@ -200,7 +233,7 @@ program define fevc__rust_component_fetch, rclass
         forvalues row = 1/4 {
             if `joint_status'==0 & reldif(`target_status'[`row',1],`covariance'[`row',`row'])>1e-12 local ok = 0
             if `spectrum'[`row',13]!=`expectedspectrumprobes' | `spectrum'[`row',14]!= ///
-                cond(inlist(`modelcode',3,4),0,cond("`deletion'"=="observation" | "`reference'"=="q0",512,128)) local ok = 0
+                cond(inlist(`modelcode',3,4,5),0,cond("`deletion'"=="observation" | "`reference'"=="q0",512,128)) local ok = 0
             local spectral_missing_allowed = (`target_status'[`row',2]==6)
             if "`reference'"=="q1" local spectral_missing_allowed = (`q1_raw'[`row',17]==6)
             forvalues column = 1/15 {
@@ -226,6 +259,28 @@ program define fevc__rust_component_fetch, rclass
             if missing(`diagonal') | (`diagonal'<=0 & `variance_fit'==3) local ok = 0
         }
     }
+    if `ok' & `variance_fit'==5 {
+        // Every reported variance is the split-sample estimate, or, when
+        // that is not positive (replaced 1 or 2), its first term or the
+        // fallback bound.
+        forvalues row = 1/4 {
+            local replaced = __fevc_split_panel[`row',7]
+            local expected = cond(`replaced'==0,__fevc_split_panel[`row',1], ///
+                cond(`replaced'==1,__fevc_split_panel[`row',2]+              ///
+                __fevc_split_panel[`row',3]+__fevc_split_panel[`row',4],      ///
+                __fevc_split_panel[`row',6]))
+            if !inlist(`replaced',0,1,2) | missing(`expected') | ///
+                reldif(`target_status'[`row',1],`expected')>1e-12 local ok = 0
+            forvalues column = 1/8 {
+                if missing(__fevc_split_panel[`row',`column']) local ok = 0
+            }
+            if __fevc_split_panel[`row',8]<0 local ok = 0
+        }
+        forvalues column = 1/14 {
+            if missing(__fevc_split_design[1,`column']) | ///
+                __fevc_split_design[1,`column']<0 local ok = 0
+        }
+    }
     if `ok' & `joint_status'==0 {
         local scale = max(1,abs(`covariance'[4,4]))
         forvalues row = 1/4 {
@@ -238,13 +293,17 @@ program define fevc__rust_component_fetch, rclass
             forvalues column = 1/3 {
                 if reldif(`primitive'[`row',`column'],`covariance'[`row',`column'])>1e-12 local ok = 0
             }
+            // Split-sample standard errors estimate the variance of the sum
+            // on its own; its covariances follow the units' influences.
             local mapped = `primitive'[`row',1]+`primitive'[`row',2]+ ///
                 2*`primitive'[`row',3]
-            if abs(`covariance'[`row',4]-`mapped')>1e-12*`scale' local ok = 0
+            if `variance_fit'!=5 & ///
+                abs(`covariance'[`row',4]-`mapped')>1e-12*`scale' local ok = 0
         }
         local mapped44 = `primitive'[1,1]+`primitive'[2,2]+4*`primitive'[3,3]+ ///
             2*`primitive'[1,2]+4*`primitive'[1,3]+4*`primitive'[2,3]
-        if abs(`covariance'[4,4]-`mapped44')>1e-12*`scale' local ok = 0
+        if `variance_fit'!=5 & ///
+            abs(`covariance'[4,4]-`mapped44')>1e-12*`scale' local ok = 0
     }
     local names worker_variance firm_variance worker_firm_covariance total_variance
     matrix rownames `primitive' = worker_variance firm_variance worker_firm_covariance
@@ -317,6 +376,8 @@ program define fevc__rust_component_fetch, rclass
             cov_b1_theta1 var_theta1 b1 theta1 F curvature critical_value
     }
     if !`ok' {
+        capture matrix drop __fevc_split_panel
+        capture matrix drop __fevc_split_design
         exit 498
     }
     matrix `outprimitive' = `primitive'
@@ -382,6 +443,6 @@ program define fevc__rust_component_fetch, rclass
             local leading_plan_gap = `leading_plan_gap'-__fevc_se_leading[`row',3]
         }
     }
-    return scalar plan_rhs = cond(inlist(`variance_fit',3,4),          ///
+    return scalar plan_rhs = cond(inlist(`variance_fit',3,4,5),        ///
         `receipt'[1,22]+`leading_plan_gap',`simulations'+3+`expectedgramprobes')
 end

@@ -61,16 +61,33 @@ program define fevc__component_model_route, rclass
             lower(strtrim("$FEVC_DEFAULT_INFERENCE"))=="none" local inference none
     }
     local inference = lower(strtrim(`"`inference'"'))
-    if !inlist("`inference'", "none", "auto", "highrank", "q1") {
+    if !inlist("`inference'", "none", "auto", "highrank", "q1", "split") {
         quietly _fevc_component_route_failure "INVALID_INFERENCE"          ///
-            "inference() must be none, auto, highrank, or q1."
-        di as error "inference() must be none, auto, highrank, or q1"
+            "inference() must be none, auto, highrank, q1, or split."
+        di as error "inference() must be none, auto, highrank, q1, or split"
         exit 198
     }
     if !inrange(`inferencedraws',2,4096) {
         quietly _fevc_component_route_failure "INVALID_INFERENCE_TUNING"   ///
             "inferencedraws() must be an integer in [2,4096]."
         di as error "inferencedraws() must be an integer in [2,4096]"
+        exit 198
+    }
+    // inference(split) (development): split-sample standard errors (KSS
+    // 2020) without a variance model, on the native pass of the default
+    // method without its leading-direction search. The draws are used in
+    // pairs.
+    local se_split = ("`inference'"=="split")
+    if `se_split' & mod(`inferencedraws',2) {
+        quietly _fevc_component_route_failure "INVALID_INFERENCE_TUNING"   ///
+            "inference(split) needs an even inferencedraws()."
+        di as error "inference(split) needs an even inferencedraws()"
+        exit 198
+    }
+    if `se_split' & strtrim(`"`inferencemodel'"')!="" {
+        quietly _fevc_component_route_failure "INFERENCE_MODEL_WITH_SPLIT" ///
+            "inferencemodel() cannot be combined with inference(split)."
+        di as error "inferencemodel() cannot be combined with inference(split)"
         exit 198
     }
     // inference(auto), the default, asks for repeat-measurement standard
@@ -82,7 +99,10 @@ program define fevc__component_model_route, rclass
     // select the resolved automatic executor in place of the point-only
     // full-CMG one, and the generic engine for a mover-only request without
     // controls; both compute the same estimates.
-    local se_auto = ("`inference'"=="auto")
+    // inference(split) shares the fallback of inference(auto): a request it
+    // cannot carry, or a pass that stops, returns the point estimates with
+    // a one-line reason and never another kind of standard error.
+    local se_auto = ("`inference'"=="auto" | `se_split')
     local se_auto_reason ""
     local se_suppressed = (`se_auto' & "$VCKSS_SE_SUPPRESS"=="1")
     local supplied = (strtrim(`"`inferencemodel'"') != "")
@@ -103,6 +123,8 @@ program define fevc__component_model_route, rclass
         if !`se_search_suppressed' local se_leading `inference'
         local inference highrank
     }
+    // The split-sample pass is a normal-reference pass with no search.
+    if `se_split' local inference highrank
     local project_supplied = (strtrim(`"`project'"') != "")
     local projecteffect_supplied = (strtrim(`"`projecteffect'"') != "")
     local projectweight_supplied = (strtrim(`"`projectweight'"') != "")
@@ -169,6 +191,7 @@ program define fevc__component_model_route, rclass
     // A request without component standard errors keeps the internal
     // target_lowess sentinel of the exact projection runtime.
     local inferencemodel = cond("`inference'"=="none","target_lowess","repeat_measurement")
+    if `se_split' local inferencemodel split_sample
     // Repeat-measurement standard errors are a variant of the leave-out
     // residual pass: same units, solves and routes. Units that share a
     // worker-firm cell receive the sample variance of their outcomes (an
@@ -205,6 +228,24 @@ program define fevc__component_model_route, rclass
     if `residual' & !`residual_native' & !`residual_mata' {
         local residual_reason "this combination of options does not carry them (see help fevc, Standard errors)"
     }
+    // Split-sample standard errors exist on the native route for match
+    // deletion without weights, deletionid() or project() only.
+    if `se_split' {
+        local residual_mata = 0
+        local split_reason ""
+        if !inlist("`backend_requested'","auto","rust") local split_reason "need the native backend"
+        else if !inlist(lower(strtrim("`algorithm'")),"","jla") local split_reason "need algorithm(jla)"
+        else if !inlist("`residual_deletion'","","match") local split_reason "need deletion(match)"
+        else if strtrim(`"`weighted'"')!="" local split_reason "do not support weights"
+        else if `targetweight_supplied' local split_reason "do not support targetweight()"
+        else if `deletionid_supplied' local split_reason "do not support deletionid()"
+        else if `project_supplied' local split_reason "do not support project()"
+        else if !`residual_native' local split_reason "are not carried by this combination of options (see help fevc, Standard errors)"
+        if "`split_reason'"!="" {
+            local residual_native = 0
+            local residual_reason "split-sample standard errors `split_reason'"
+        }
+    }
     if `se_suppressed' {
         local residual_native = 0
         local residual_mata = 0
@@ -217,7 +258,8 @@ program define fevc__component_model_route, rclass
         local residual_rc = _rc
         if !`residual_rc' {
             if r(component_residual_api)!=1 | r(component_mixed_api)!=1 | ///
-                (`repeat' & r(component_repeat_api)!=1) {
+                (`repeat' & r(component_repeat_api)!=1) |                ///
+                (`se_split' & r(component_split_api)!=1) {
                 local residual_native = 0
                 local residual_reason "the installed native plugin predates them; reinstall the matching plugin"
             }
@@ -229,7 +271,9 @@ program define fevc__component_model_route, rclass
                 }
             }
         }
-        else if "`backend_requested'"=="rust" {
+        else if "`backend_requested'"=="rust" | `se_split' {
+            // Without a plugin backend(auto) would carry the default method
+            // on the Mata runtime; split-sample standard errors have none.
             local residual_native = 0
             local residual_reason "the native plugin is not available"
         }
@@ -267,6 +311,7 @@ program define fevc__component_model_route, rclass
     // public entry point reruns the command without them if this attempt
     // fails, which it recognizes by VCKSS_SE_ATTACHED.
     global VCKSS_SE_AUTO `se_auto'
+    global VCKSS_SE_SPLIT `se_split'
     global VCKSS_SE_AUTO_REASON "`se_auto_reason'"
     global VCKSS_SE_ATTACHED = (`se_auto' & `residual')
     // Read by the Mata runtimes and the posting helper; empty unless this

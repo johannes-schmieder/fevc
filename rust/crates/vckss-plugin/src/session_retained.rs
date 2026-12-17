@@ -629,6 +629,7 @@ impl PreparedProblemWithMask {
             variance_source,
             false,
             false,
+            false,
             options,
             structured_options,
             ComponentInferencePolicy::Legacy,
@@ -649,6 +650,7 @@ impl PreparedProblemWithMask {
             variance_source,
             false,
             false,
+            false,
             options,
             structured_options,
             ComponentInferencePolicy::IndividualV2,
@@ -663,6 +665,7 @@ impl PreparedProblemWithMask {
         variance_source: ComponentVarianceSource,
         leave_out_residual: bool,
         repeat_measurement: bool,
+        split_sample: bool,
         options: ComponentInferenceOptions,
         structured_options: StructuredVarianceOptions,
         policy: ComponentInferencePolicy,
@@ -751,7 +754,32 @@ impl PreparedProblemWithMask {
                     "leave-out residual standard errors require the V4 or V5 attachment",
                 ));
             }
-            if repeat_measurement {
+            if split_sample {
+                // KSS (2020) split-sample standard errors: match deletion
+                // only, no variance model; the core checks the draws, the
+                // weights and the reference.
+                if inference_unit != ComponentInferenceUnit::Match {
+                    return Err(BackendError::new(
+                        ErrorCode::UnsupportedFeature,
+                        "session_component_inference_augmentation",
+                        "split-sample standard errors require match deletion",
+                    ));
+                }
+                if options.reference_distribution
+                    != vckss_core::component_inference::ComponentReferenceDistribution::Q0
+                {
+                    return Err(BackendError::new(
+                        ErrorCode::UnsupportedFeature,
+                        "session_component_inference_augmentation",
+                        "split-sample standard errors use the normal reference only",
+                    ));
+                }
+                vckss_core::component_inference::prepare_split_sample_with_interrupt(
+                    inference_problem,
+                    options,
+                    interrupt,
+                )?
+            } else if repeat_measurement {
                 vckss_core::component_inference::prepare_repeat_measurement_with_interrupt(
                     inference_problem,
                     inference_unit,

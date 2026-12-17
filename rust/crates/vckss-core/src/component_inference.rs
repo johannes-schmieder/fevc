@@ -249,6 +249,9 @@ pub struct PreparedComponentInference {
     /// sample variance, mover units a two-step fitted model, and the
     /// covariance is the high-rank form with a closed-form stayer pair term.
     pub repeat_measurement: bool,
+    /// Split-sample standard errors (KSS 2020, Lemma 5) in place of the variances of the
+    /// repeat-measurement source, whose units, routing and solves they share.
+    pub split_sample: bool,
     pub variance: Vec<f64>,
     pub options: ComponentInferenceOptions,
     pub structured_options: StructuredVarianceOptions,
@@ -286,6 +289,7 @@ pub struct ComponentInferenceResult {
     pub residual_moments: Option<crate::residual_moment_inference::Diagnostic>,
     /// Present only for the leave-out residual source.
     pub residual_noise: Option<crate::residual_noise::Diagnostic>,
+    pub split_panel: Option<crate::split_panel::PanelReport>,
     /// Row-major covariance; diagnostic raw values only when joint_status fails.
     pub primitive_covariance: [f64; PRIMITIVE_TARGETS * PRIMITIVE_TARGETS],
     /// Exact structural map of `primitive_covariance` to the four public
@@ -399,6 +403,7 @@ pub fn prepare_oracle_component_inference_with_interrupt(
         variance_source: ComponentVarianceSource::Oracle,
         leave_out_residual: false,
         repeat_measurement: false,
+        split_sample: false,
         variance: owned_variance,
         options,
         structured_options: StructuredVarianceOptions::default(),
@@ -459,6 +464,7 @@ pub fn prepare_structured_component_inference_with_interrupt(
         variance_source,
         leave_out_residual: false,
         repeat_measurement: false,
+        split_sample: false,
         variance: Vec::new(),
         options,
         structured_options,
@@ -511,6 +517,7 @@ pub fn prepare_residual_noise_with_interrupt(
         variance_source: ComponentVarianceSource::Oracle,
         leave_out_residual: true,
         repeat_measurement: false,
+        split_sample: false,
         variance: Vec::new(),
         options,
         structured_options,
@@ -551,6 +558,43 @@ pub fn prepare_repeat_measurement_with_interrupt(
     )?;
     prepared.repeat_measurement = true;
     prepared.options.reference_distribution = reference;
+    Ok(prepared)
+}
+
+/// Prepare split-sample standard errors (KSS 2020, Lemma 5) for match deletion: no variance
+/// model. The pseudo-noise solves of the shared pass carry the separable pair sum instead.
+pub fn prepare_split_sample_with_interrupt(
+    problem: &CompressedProblem,
+    options: ComponentInferenceOptions,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<PreparedComponentInference> {
+    let mut prepared = prepare_repeat_measurement_with_interrupt(
+        problem,
+        ComponentInferenceUnit::Match,
+        options,
+        StructuredVarianceOptions::default(),
+        interrupt,
+    )?;
+    if problem
+        .frequency
+        .iter()
+        .zip(&problem.target_weight)
+        .any(|(&f, &w)| w != f as f64)
+    {
+        return Err(BackendError::new(
+            ErrorCode::UnsupportedFeature,
+            "component_inference_prepare",
+            "split-sample standard errors need target weights equal to the frequency weights",
+        ));
+    }
+    if residual_noise_draws(options.probes)? % 2 != 0 {
+        return Err(BackendError::new(
+            ErrorCode::InvalidInput,
+            "component_inference_prepare",
+            "split-sample standard errors need an even number of draws",
+        ));
+    }
+    prepared.split_sample = true;
     Ok(prepared)
 }
 
@@ -646,6 +690,7 @@ pub(crate) fn residual_noise_result(
         structured_variance: None,
         residual_moments: None,
         residual_noise: Some(diagnostic),
+        split_panel: None,
         primitive_covariance: covariance.primitive,
         covariance: reported,
         influence_term: covariance.signal,
@@ -704,6 +749,7 @@ pub fn prepare_grouped_structured_component_inference(
         variance_source,
         leave_out_residual: false,
         repeat_measurement: false,
+        split_sample: false,
         variance: Vec::new(),
         options,
         structured_options,
@@ -738,6 +784,7 @@ pub fn prepare_grouped_oracle_component_inference(
         variance_source: ComponentVarianceSource::Oracle,
         leave_out_residual: false,
         repeat_measurement: false,
+        split_sample: false,
         variance: variance.to_vec(),
         options,
         structured_options: StructuredVarianceOptions::default(),
@@ -1853,6 +1900,7 @@ pub fn finish_component_covariance_with_reporting(
         structured_variance: None,
         residual_moments: None,
         residual_noise: None,
+        split_panel: None,
         primitive_covariance: primitive,
         covariance,
         influence_term,

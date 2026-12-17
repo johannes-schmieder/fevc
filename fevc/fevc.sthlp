@@ -403,6 +403,7 @@ controls are not silently dropped. See the
   {it:Option}{col 40}Description
   {hline 76}
     {cmd:inference(auto|none|highrank|q1)}{col 40}standard errors and intervals; default auto
+    {cmd:inference(split)}{col 40}split-sample standard errors (development)
     {cmd:inferencemodel(repeat_measurement)}{col 40}the only variance model; may be omitted
     {cmd:inferencedraws(}{it:#}{cmd:)}{col 40}pseudo-noise draws; default 8
     {cmd:level(}{it:#}{cmd:)}{col 40}confidence level; default 95
@@ -485,6 +486,28 @@ search did not resolve shows no share either. {cmd:estat inference} also shows t
 ranks and warns when one is low. Examples
 {help fevc##highrank_example:6} and {help fevc##q1_example:7} show both
 overrides and how to read their results.
+
+{marker split}{...}
+{pstd}
+{it:Split-sample standard errors (development).} {cmd:inference(split)}
+reports the split-sample standard errors of Kline, Saggio and
+S{c o/}lvsten (2020) instead: the variance of each component is estimated
+without a model of the error variances, and every component receives the
+normal interval. A variance estimate that is not positive is replaced by a
+larger bound, and the line under the table names the component. They are
+available on the native backend with {cmd:algorithm(jla)} and
+{cmd:deletion(match)}, with {cmd:stayers(both)} or {cmd:stayers(movers)},
+and without weights, {cmd:targetweight()}, {cmd:deletionid()} or
+{cmd:project()}. For any other request, and when the calculation stops, the
+command returns the point estimates with a one-line reason, as the default
+does; it never reports another kind of standard error in their place. The
+draws are used in pairs, so {cmd:inferencedraws()} must be even. No leading
+direction is computed. {cmd:e(split_panel)} holds, for each component, the
+estimate, the three parts of its first term, the pair sum, the bound, whether
+the estimate was replaced, and the Monte Carlo error of the pair sum;
+{cmd:e(split_panel_design)} describes the pairs of units and the time spent.
+{cmd:estat inference} shows both. This option is in development and its
+results may change.
 
 {pstd}
 {it:Cost.} On the native backend the standard errors add about 90 linear
