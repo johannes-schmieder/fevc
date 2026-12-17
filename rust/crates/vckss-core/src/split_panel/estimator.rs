@@ -284,7 +284,30 @@ impl SplitPanel {
             let [a, b] = network.edge_units[e];
             (a, b, if b == NONE { 1_usize } else { 2 })
         };
-        let mut slots: Vec<(u32, u32)> = (0..units.movers as u32).map(|u| (u, u)).collect();
+        let width = |e: usize| own(e).2;
+        // A pair with an edge in the other's first set is listed with that set.
+        let listed = |pair: &EdgePair| sup(&paths).position(0, pair.i as usize, pair.l as usize);
+        let count = units.movers
+            + network.contrasts
+            + (0..edges)
+                .map(|e| {
+                    let used = [0, 1].map(|s| {
+                        sup(&paths)
+                            .get(s, e)
+                            .iter()
+                            .map(|&l| width(l as usize))
+                            .sum::<usize>()
+                    });
+                    width(e) * (used[0] + used[1])
+                })
+                .sum::<usize>()
+            + frame
+                .iter()
+                .filter(|pair| listed(pair).is_none())
+                .map(|pair| width(pair.i as usize) * width(pair.l as usize))
+                .sum::<usize>();
+        let mut slots: Vec<(u32, u32)> = Vec::with_capacity(count);
+        slots.extend((0..units.movers as u32).map(|u| (u, u)));
         slots.extend(
             network.edge_units[..network.contrasts]
                 .iter()
@@ -299,7 +322,7 @@ impl SplitPanel {
             }
             at
         };
-        let mut support_slot = [Vec::new(), Vec::new()];
+        let mut support_slot = [0, 1].map(|s| Vec::with_capacity(paths.edges[s].len()));
         for e in 0..edges {
             for (s, list) in support_slot.iter_mut().enumerate() {
                 for &l in sup(&paths).get(s, e) {
@@ -309,7 +332,10 @@ impl SplitPanel {
         }
         let frame_slot = frame
             .iter()
-            .map(|pair| push(&mut slots, pair.i as usize, pair.l as usize))
+            .map(|pair| match listed(pair) {
+                Some(k) => support_slot[0][k],
+                None => push(&mut slots, pair.i as usize, pair.l as usize),
+            })
             .collect();
         if slots.len() >= u32::MAX as usize {
             return Err(BackendError::invalid(
@@ -347,6 +373,7 @@ impl SplitPanel {
             users[users_start[l]..].sort_unstable();
             users_start.push(users.len());
         }
+        users.shrink_to_fit();
         let mut by_worker: Vec<(u32, u32)> = (units.movers..units.worker.len())
             .map(|u| (units.worker[u], u as u32))
             .collect();

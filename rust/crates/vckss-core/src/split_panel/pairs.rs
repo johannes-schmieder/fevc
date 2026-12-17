@@ -34,7 +34,13 @@ impl<'a> Supports<'a> {
     }
 
     pub fn has(self, s: usize, e: usize, l: usize) -> bool {
-        self.get(s, e).binary_search(&(l as u32)).is_ok()
+        self.position(s, e, l).is_some()
+    }
+
+    /// Position of edge `l` of set `s` of edge `e` in the list of all sets `s`.
+    pub fn position(self, s: usize, e: usize, l: usize) -> Option<usize> {
+        let found = self.get(s, e).binary_search(&(l as u32)).ok()?;
+        Some(self.paths.offsets[s][e] + found)
     }
 
     pub fn one(self, e: usize) -> bool {

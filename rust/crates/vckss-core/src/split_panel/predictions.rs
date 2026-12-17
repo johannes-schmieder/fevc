@@ -14,8 +14,10 @@
 use rayon::prelude::*;
 
 use crate::error::{BackendError, Result};
-use crate::split_inference::graph::{cut_pair_classes, witnesses_search, Scratch as FlowScratch};
-use crate::split_inference::{MoverGraph, SplitPaths};
+use crate::split_inference::graph::{
+    cut_pair_classes, witnesses_search, PathTelemetry, Scratch as FlowScratch,
+};
+use crate::split_inference::{MoverGraph, SplitPaths, WitnessStatus};
 
 /// Edge visits spent on the surroundings of a node per focal edge that uses them.
 const BALL_VISITS: usize = 64;
@@ -92,6 +94,8 @@ impl Parallel {
 
 /// The nodes around a root, each with its link towards the root. Focal edges that share the
 /// root share this work, so a search needs to walk only from the other end until it meets them.
+/// The arrays are allocated with the first use.
+#[derive(Default)]
 struct Ball {
     epoch: u32,
     seen: Vec<u32>,
@@ -101,18 +105,14 @@ struct Ball {
 }
 
 impl Ball {
-    fn new(nodes: usize) -> Self {
-        Self {
-            epoch: 0,
-            seen: vec![0; nodes],
-            link: vec![(0, 0); nodes],
-            depth: vec![0; nodes],
-            levels: 0,
-        }
-    }
-
     /// Complete levels around `root` within the number of edge visits.
     fn grow(&mut self, graph: &MoverGraph, root: u32, visits: usize) {
+        if self.seen.is_empty() {
+            let nodes = graph.n_firms();
+            self.seen = vec![0; nodes];
+            self.link = vec![(0, 0); nodes];
+            self.depth = vec![0; nodes];
+        }
         self.epoch += 1;
         self.levels = 0;
         self.seen[root as usize] = self.epoch;
@@ -164,7 +164,7 @@ pub(super) struct Scratch {
 impl Scratch {
     pub(super) fn new(nodes: usize, edges: usize) -> Self {
         Self {
-            ball: Ball::new(nodes),
+            ball: Ball::default(),
             chain: Vec::new(),
             banned: vec![0; edges],
             focal: 0,
@@ -507,7 +507,7 @@ impl Plan<'_> {
 
     fn row(
         &self,
-        (sc, flow, found): &mut (Scratch, FlowScratch, Vec<u32>),
+        (sc, flow, found): &mut (Scratch, Option<FlowScratch>, Vec<u32>),
         i: usize,
         root: u32,
     ) -> Result<[Vec<(u32, f64)>; 2]> {
@@ -533,6 +533,9 @@ impl Plan<'_> {
             for &e in &set[0] {
                 sc.banned[e as usize] = 0;
             }
+            let flow = flow.get_or_insert_with(|| {
+                FlowScratch::new(self.graph.n_firms(), self.graph.n_edges())
+            });
             let mut paths = witnesses_search(self.graph, i as u32, flow, 2, true).0;
             paths.sort_by_key(Vec::len);
             set = [0, 1].map(|s| {
@@ -571,7 +574,6 @@ impl Plan<'_> {
 
 /// Predictions of every edge of the network, as weights on other edges.
 pub fn predictions(graph: &MoverGraph, options: PredictionOptions) -> Result<SplitPaths> {
-    type Row = [Vec<(u32, f64)>; 2];
     let n = graph.n_edges();
     let plan = Plan {
         graph,
@@ -593,29 +595,90 @@ pub fn predictions(graph: &MoverGraph, options: PredictionOptions) -> Result<Spl
         .chunk_by(|a, b| a.0 == b.0)
         .flat_map(|group| group.chunks(1_024))
         .collect();
-    let found: Result<Vec<Vec<(u32, Row)>>> = groups
+    let found: Result<Vec<Block>> = groups
         .into_par_iter()
         .map_init(
-            || {
-                (
-                    Scratch::new(graph.n_firms(), n),
-                    FlowScratch::new(graph.n_firms(), n),
-                    Vec::new(),
-                )
-            },
+            || (Scratch::new(graph.n_firms(), n), None, Vec::new()),
             |scratch, group| {
                 let root = group[0].0;
                 scratch.0.ball.grow(graph, root, BALL_VISITS * group.len());
-                group
-                    .iter()
-                    .map(|&(_, e)| Ok((e, plan.row(scratch, e as usize, root)?)))
-                    .collect()
+                let mut block = Block::default();
+                for &(_, e) in group {
+                    let [first, second] = plan.row(scratch, e as usize, root)?;
+                    block
+                        .rows
+                        .push((e, [first.len() as u32, second.len() as u32]));
+                    block.weights.extend(first.into_iter().chain(second));
+                }
+                block.weights.shrink_to_fit();
+                Ok(block)
             },
         )
         .collect();
-    let mut rows: Vec<Row> = vec![[Vec::new(), Vec::new()]; n];
-    for (e, row) in found?.into_iter().flatten() {
-        rows[e as usize] = row;
+    assemble(found?, n)
+}
+
+/// Predictions of some edges, one after the other: edge, sizes of its two sets, weights.
+#[derive(Default)]
+struct Block {
+    rows: Vec<(u32, [u32; 2])>,
+    weights: Vec<(u32, f64)>,
+}
+
+fn assemble(blocks: Vec<Block>, n: usize) -> Result<SplitPaths> {
+    let mut offsets = [vec![0_usize; n + 1], vec![0_usize; n + 1]];
+    let mut status = vec![WitnessStatus::None; n];
+    for &(e, sizes) in blocks.iter().flat_map(|block| &block.rows) {
+        for s in 0..2 {
+            offsets[s][e as usize + 1] = sizes[s] as usize;
+        }
+        status[e as usize] = if sizes[1] > 0 {
+            WitnessStatus::Two
+        } else {
+            WitnessStatus::One
+        };
     }
-    SplitPaths::from_weighted_rows(rows, n)
+    for offsets in &mut offsets {
+        for e in 0..n {
+            offsets[e + 1] += offsets[e];
+        }
+    }
+    let mut edges = [0, 1].map(|s| vec![0_u32; offsets[s][n]]);
+    let mut weights = [0, 1].map(|s| vec![0.0_f64; offsets[s][n]]);
+    for block in blocks {
+        let mut from = 0;
+        for (e, sizes) in block.rows {
+            for s in 0..2 {
+                let at = offsets[s][e as usize];
+                for (k, &(l, w)) in block.weights[from..from + sizes[s] as usize]
+                    .iter()
+                    .enumerate()
+                {
+                    if !w.is_finite() || w == 0.0 {
+                        return Err(BackendError::invalid(
+                            "split_panel_predictions",
+                            "invalid prediction weight",
+                        ));
+                    }
+                    edges[s][at + k] = l;
+                    weights[s][at + k] = w;
+                }
+                from += sizes[s] as usize;
+            }
+        }
+    }
+    let signs = [0, 1].map(|s| {
+        weights[s]
+            .iter()
+            .map(|&w| if w > 0.0 { 1 } else { -1 })
+            .collect()
+    });
+    Ok(SplitPaths {
+        offsets,
+        edges,
+        signs,
+        weights,
+        status,
+        telemetry: PathTelemetry::default(),
+    })
 }
