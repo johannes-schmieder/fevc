@@ -11,6 +11,7 @@
 //! --noise X scales the errors (standard deviation about 0.17).
 //! --years 1 adds year dummies, with year effects and a trend in the wages.
 //!
+//! --horizon T: panels of 2, 3, 6 (default) or 15 years.
 //! --mix P is the share of moves that may change the region; a small one leaves a direction
 //! that few movers identify.
 //!
@@ -20,6 +21,7 @@
 //! draws on one panel.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use vckss_core::batch_plan::BatchRequest;
@@ -84,12 +86,18 @@ fn movers(workers: usize, firms: usize, mix: f64, rng: &mut Rng) -> (Vec<u32>, V
     let (mut w_out, mut f_out) = (Vec::new(), Vec::new());
     for w in 0..workers {
         let u = rng.uniform();
-        let matches = match u {
-            u if u < 0.60 => continue,
-            u if u < 0.89 => 2,
-            u if u < 0.975 => 3,
-            _ => 4,
-        };
+        let mut matches = 1;
+        let mut below = 0.0;
+        for share in match_shares() {
+            below += share;
+            if u >= below {
+                matches += 1;
+            }
+        }
+        let matches = matches.min(match_shares().len());
+        if matches == 1 {
+            continue;
+        }
         let mut used: Vec<u32> = Vec::new();
         let mut region = usize::MAX;
         while used.len() < matches {
@@ -175,7 +183,22 @@ fn prune(
     }
 }
 
-const YEARS: usize = 6;
+/// Length of the panel in years.
+static HORIZON: AtomicUsize = AtomicUsize::new(6);
+
+fn years() -> usize {
+    HORIZON.load(Ordering::Relaxed)
+}
+
+/// Shares of workers with one, two, ... matches.
+fn match_shares() -> &'static [f64] {
+    match years() {
+        2 => &[0.80, 0.20],
+        3 => &[0.75, 0.20, 0.05],
+        6 => &[0.60, 0.29, 0.085, 0.025],
+        _ => &[0.35, 0.28, 0.18, 0.11, 0.08],
+    }
+}
 
 struct Panel {
     worker: Vec<u32>,
@@ -210,9 +233,9 @@ fn panel(workers: usize, firms: usize, degree: u32, mix: f64, rng: &mut Rng) -> 
         let end = (k..w.len()).find(|&j| w[j] != w[k]).unwrap_or(w.len());
         let m = end - k;
         let years = if rng.uniform() < 0.55 {
-            YEARS
+            years()
         } else {
-            m + (rng.uniform() * (YEARS - m + 1) as f64) as usize
+            m + (rng.uniform() * (years() - m + 1) as f64) as usize
         };
         let mut length = vec![1_u32; m];
         for _ in m..years {
@@ -228,11 +251,11 @@ fn panel(workers: usize, firms: usize, degree: u32, mix: f64, rng: &mut Rng) -> 
     }
     out.stayer_from = id as usize;
     // Stayers sit at firms in proportion to the movers' matches.
-    for _ in 0..(workers as f64 * 0.6) as usize {
+    for _ in 0..(workers as f64 * match_shares()[0]) as usize {
         let years = if rng.uniform() < 0.55 {
-            YEARS
+            years()
         } else {
-            1 + (rng.uniform() * YEARS as f64) as usize
+            1 + (rng.uniform() * years() as f64) as usize
         };
         if years < 2 {
             continue;
@@ -356,8 +379,8 @@ fn calendar(p: &Panel, design: u64) -> Vec<usize> {
             .find(|&j| p.worker[j] != p.worker[k])
             .unwrap_or(p.worker.len());
         let total = p.records[k..end].iter().sum::<u32>() as usize;
-        let first = (rng.uniform() * (YEARS.max(total) - total + 1) as f64) as usize;
-        out.extend((0..total).map(|t| (first + t) % YEARS));
+        let first = (rng.uniform() * (years().max(total) - total + 1) as f64) as usize;
+        out.extend((0..total).map(|t| (first + t) % years()));
         k = end;
     }
     out
@@ -367,13 +390,13 @@ fn calendar(p: &Panel, design: u64) -> Vec<usize> {
 fn add_years(y: &mut [f64], year: Option<&[usize]>) {
     if let Some(year) = year {
         for (y, &t) in y.iter_mut().zip(year) {
-            *y += [0.0, 0.03, 0.02, 0.07, 0.08, 0.12][t];
+            *y += [0.0, 0.03, 0.02, 0.07, 0.08, 0.12][t % 6];
         }
     }
 }
 
 fn prepare(p: &Panel, y: &[f64], year: Option<&[usize]>) -> PreparedExactStayerHybrid {
-    let dummies = if year.is_some() { YEARS - 1 } else { 0 };
+    let dummies = if year.is_some() { years() - 1 } else { 0 };
     let mut mover = InputColumns {
         worker: Vec::new(),
         firm: Vec::new(),
@@ -440,6 +463,7 @@ fn main() {
     // Every region has the same number of firms.
     let regions = (firms / 250).max(1);
     let firms = firms.div_ceil(regions) * regions;
+    HORIZON.store(get("horizon", 6.0) as usize, Ordering::Relaxed);
     let threads = get("threads", 16.0) as usize;
     let seed = get("seed", 20_261_216.0) as u64;
     let mut rng = Rng(seed);
