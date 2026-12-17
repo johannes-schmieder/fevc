@@ -1034,7 +1034,50 @@ history and the simulations. Code: `fevc/tools/split_inference/panel_split.py` a
 `fevc/tools/split_inference/panel_split_sim.py` (`grid` runs the thirteen cases, `table` writes
 the note's table from them); the records are in [split_panel/sim/](split_panel/sim/) and each is
 reproduced exactly by its command. The review prompts and responses are kept with the
-development files (`.local/ceiling-20261212/`, untracked).
+development files (`.local/ceiling-20261212/` and `.local/controls-20261212/`, untracked).
+
+### Controls (December 12, 2026; Section 7 of the note)
+
+With controls the estimator is applied to wages net of the fitted controls and of their mean, and
+every record carries the load of fevc's own point estimate (controls in every leave-out fit,
+centred correction outcome). These loads vary within a match, so a unit enters the first term
+through its load-weighted residual `a_i r_i + w_i`: `a_i` is the scaled sum of the record loads,
+`r_i` a prediction residual of the unit mean and `w_i` the load-weighted deviations of the records
+from the unit mean, which need no prediction. For a two-match mover the covariance between the
+match mean and `w` is identified by the contrast.
+
+What is proved and what is not:
+- Proposition 2 gives the expectation bound for known control coefficients, a fixed centre and
+  loads shifted by fixed amounts. An independent numerical check (1e-15, skewed errors) and the
+  third outside review confirmed it.
+- With fitted controls no bound holds in general (third review). The control fit absorbs part of
+  the errors: every residual product loses `v_1'(P Om + Om P - P Om P) v_2`, with `v` the contrast
+  of a unit's records against its predictors and `P` the fit of the controls net of the two-way
+  effects. A control concentrated on a few records can make the estimate too small in any sample
+  size. The condition is small leverage `v_1'Pv_2` of the controls on the predictions, not a small
+  number of controls. A leverage check and a fallback for units that fail it are not implemented.
+- The Efron-Stein bound `sum_i F_i^2` (every unit replaced by its leave-unit-out fit) holds with
+  fitted controls, the sample-mean centre and any errors. It is the fallback on every unit and is
+  loose.
+
+Ten panels (600 workers, 400 draws; five year dummies, two panels with tenure in the match as a
+sixth control):
+- coverage 0.94 to 1.00, mean of the estimate at least 1.12 V, SE over true SD 1.04 to 2.09;
+- leverage of the controls on the predictions at most 0.073; the loss it implies for the first
+  term is -1.4 to -0.3 per cent of V. For the sum with year dummies only it is -0.57 to -0.32 per
+  cent, against a measured difference between the fitted and the known-coefficient estimator of
+  -0.67 to -0.25 (standard errors 0.04 to 0.20); with tenure the measured difference (-0.26) is
+  smaller in size than the implied loss (-0.75);
+- the Efron-Stein bound gives SE over true SD 1.48 to 2.63;
+- the loads matter when the control index is large. fevc's joint estimate keeps the index in the
+  outcome of its correction, and its variance is 1.00 to 1.02 times the two-way variance for a
+  year trend of 0.03, 1.00 to 1.32 for 0.10 and 1.08 to 1.99 for 0.30. fevc's current standard
+  errors describe the fixed-offset estimate (limit 1 in `INFERENCE.md`). With the loads of the
+  two-way kernel the mean of the estimate falls to 1.05 V and coverage to 0.925.
+
+Code: `fevc_kernel`, `record_design`, `record_terms`, `efron_stein_bound` and the `shift` and
+`within` arguments of `estimate` in `panel_split.py`; `run-controls`, `grid --controls` and
+`table-controls` in `panel_split_sim.py`; records `split_panel/sim/y_*.json`.
 
 ## Open extensions and items not done
 

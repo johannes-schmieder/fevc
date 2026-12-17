@@ -24,6 +24,14 @@ prediction, on these units, with two changes to the first term only:
 
 Pair products are KSS's: every unit with a prediction has an unbiased leave-out product
 y_i (y_i - p_i), also the units of a two-unit worker, so the pair term needs no new rule.
+
+With controls (record_design, record_terms, the shift and within arguments of estimate) the
+outcomes enter net of the fitted controls and of their mean, and the loads of the first term are
+the record loads of fevc's own point estimate, which vary within a match. The expectation bound
+is proved for known control coefficients and fixed load shifts only. The fit of the controls
+removes its projection from every residual, so the estimate can be too small when a control has
+high leverage on a unit's predictions; efron_stein_bound is the bound that holds with fitted
+controls.
 """
 
 from __future__ import annotations
@@ -36,8 +44,9 @@ import numpy as np
 from . import match_bounds as MB
 from .reference import ctilde, pinv_sym, target_kernel
 
-__all__ = ["Units", "collapse", "design", "Plan", "build_plan", "pair_cases_fast", "estimate",
-           "true_variance", "second_order_terms", "COMPONENTS"]
+__all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_design",
+           "record_terms", "efron_stein_bound", "Plan", "build_plan", "pair_cases_fast", "estimate", "true_variance",
+           "second_order_terms", "COMPONENTS"]
 
 COMPONENTS = ("firm", "sorting", "worker", "sum")
 ZERO_TOL = 1e-10          # a within-pair coefficient below this share of max |C| is zero
@@ -85,6 +94,126 @@ def design(worker_rec, firm_rec, units: Units):
     kernels = {k: target_kernel(X, targets[k]).C for k in COMPONENTS}
     P = X @ pinv_sym(X.T @ X) @ X.T
     return X, targets, kernels, P
+
+
+# --------------------------------------------------------------------------------------------
+# Controls: record-level kernels of fevc's point estimate and the inputs they add
+# --------------------------------------------------------------------------------------------
+
+def fevc_kernel(X, A, unit, center: bool = True):
+    """Record-level kernel C of fevc's exact point estimate, theta_hat = y'Cy.
+
+    theta_hat = beta_hat'A beta_hat - sum_g z_g' B_gg M_gg^{-1} e_g, with e = My the full-sample
+    residual, g the deletion units and z the outcome of the correction: y itself, or y minus its
+    sample mean (centering(mean), the default). X is the record design, with controls if any
+    (nuisance(joint)); A is zero on the controls. Without centring C has zero blocks on the
+    units; with it the blocks are of order 1/N.
+    """
+    N = X.shape[0]
+    sinv = pinv_sym(X.T @ X)
+    Mx = np.eye(N) - X @ sinv @ X.T
+    B = X @ sinv @ A @ sinv @ X.T
+    B = (B + B.T) / 2.0
+    DM = np.zeros((N, N))
+    size = np.bincount(unit)
+    single = np.flatnonzero(size[unit] == 1)
+    DM[single] = (np.diag(B)[single] / np.diag(Mx)[single])[:, None] * Mx[single]
+    for g in np.flatnonzero(size > 1):
+        idx = np.flatnonzero(unit == g)
+        DM[idx] = B[np.ix_(idx, idx)] @ np.linalg.solve(Mx[np.ix_(idx, idx)], Mx[idx])
+    if center:
+        DM -= DM.sum(axis=0)[None, :] / N
+    return B - (DM + DM.T) / 2.0
+
+
+@dataclass
+class Records:
+    """Record-level objects of a model with controls Z (records x p)."""
+    E: np.ndarray           # (N, n): scaled unit sums, y_unit = E'y
+    Z: np.ndarray
+    H: np.ndarray           # (N, p): delta_hat = H'y, the joint least-squares control coefficients
+    kernels: dict           # component -> record kernel of the reported estimate
+    ZMZ: np.ndarray = None  # (p, p): Z'MZ, M the residual maker of the two-way design
+    R: np.ndarray = None    # (N, N): leave-one-unit-out residuals of the joint fit, r = Ry
+
+    def control_projection(self, V):
+        """P V for P = MZ (Z'MZ)^{-1} Z'M, the fit of the controls net of the two-way effects."""
+        return self.H @ (self.ZMZ @ (self.H.T @ V))
+
+
+def record_design(worker_rec, firm_rec, units: Units, Z, targets, nuisance: str = "joint",
+                  center: bool = True) -> Records:
+    """Kernels of fevc's point estimate with controls, and the control-coefficient weights.
+
+    nuisance "joint": the controls are in the design of every leave-out fit (fevc's default).
+    "fixedoffset": the two-way estimate of y - Z delta_hat with delta_hat held fixed.
+    """
+    Xr, _, _ = MB.two_way_design(worker_rec, firm_rec)
+    N, p = Z.shape
+    E = np.zeros((N, units.n))
+    E[np.arange(N), units.rec_unit] = 1.0 / np.sqrt(units.mass[units.rec_unit])
+    MZ = Z - Xr @ (pinv_sym(Xr.T @ Xr) @ (Xr.T @ Z))
+    ZMZ = Z.T @ MZ
+    H = MZ @ np.linalg.inv(ZMZ)
+    kernels = {}
+    XJ = np.hstack([Xr, Z])
+    MJ = np.eye(N) - XJ @ pinv_sym(XJ.T @ XJ) @ XJ.T
+    R = np.zeros((N, N))
+    size = np.bincount(units.rec_unit)
+    single = np.flatnonzero(size[units.rec_unit] == 1)
+    R[single] = MJ[single] / np.diag(MJ)[single][:, None]
+    for g in np.flatnonzero(size > 1):
+        idx = np.flatnonzero(units.rec_unit == g)
+        R[idx] = np.linalg.solve(MJ[np.ix_(idx, idx)], MJ[idx])
+    if nuisance == "joint":
+        for k in COMPONENTS:
+            AJ = np.zeros((XJ.shape[1], XJ.shape[1]))
+            AJ[: Xr.shape[1], : Xr.shape[1]] = targets[k]
+            kernels[k] = fevc_kernel(XJ, AJ, units.rec_unit, center)
+    elif nuisance == "fixedoffset":
+        NZ = np.eye(N) - Z @ H.T
+        for k in COMPONENTS:
+            kernels[k] = NZ.T @ fevc_kernel(Xr, targets[k], units.rec_unit, center) @ NZ
+    else:
+        raise ValueError(f"unknown nuisance {nuisance}")
+    return Records(E, Z, H, kernels, ZMZ, R)
+
+
+def efron_stein_bound(Yrec, C, rec: Records, unit):
+    """sum_i F_i^2 with F_i = 2 r_i'(Cy)_i - r_i' C_ii r_i and r_i the residual of unit i from the
+    joint fit without unit i. F_i is the change of y'Cy when the records of unit i are replaced
+    by that fit, so by the Efron-Stein inequality E[sum_i F_i^2] >= Var(y'Cy) for independent
+    units, with fitted controls, the sample-mean centre and any errors (the fallback on every
+    unit; it is loose).
+    """
+    Yrec = np.atleast_2d(Yrec)
+    res = Yrec @ rec.R.T
+    block = C * (unit[:, None] == unit[None, :])
+    member = rec.E != 0
+    F = 2.0 * ((res * (Yrec @ C)) @ member) - ((res @ block) * res) @ member
+    return np.sum(F**2, axis=1)
+
+
+def record_terms(Yrec, loads, rec: Records, center=0.0, delta=None):
+    """Unit-level inputs of estimate() from record-level outcomes Yrec (R, N).
+
+    The outcomes enter net of the controls and of a centre: yt = y - Z delta_hat - center
+    (delta given: that value instead of the estimate; center "sample": the mean of
+    y - Z delta_hat over the records of each draw, fevc's centre). The leave-out products
+    y_i (y_i - prediction) are unbiased at any level of the outcome, but their variance grows
+    with it, so the centre matters. loads (R, N) are the record loads (Cy)_r
+    of the reported estimate. For unit u with records r,
+        sum_r loads_r (yt_r - prediction) = a_u (yt_u - yhat_u) + w_u,
+    in scaled unit coordinates, with a_u = sum_r loads_r / sqrt(f_u) and
+    w_u = sum_r loads_r (yt_r - unit mean of yt). Returns (Y_unit, a, w).
+    """
+    Yrec = np.atleast_2d(Yrec)
+    d = Yrec @ rec.H if delta is None else np.broadcast_to(delta, (Yrec.shape[0], rec.Z.shape[1]))
+    Yt = Yrec - d @ rec.Z.T
+    Yt = Yt - (Yt.mean(axis=1, keepdims=True) if isinstance(center, str) else center)
+    Yu = Yt @ rec.E
+    dev = Yt - Yu @ rec.E.T
+    return Yu, loads @ rec.E, (loads * dev) @ (rec.E != 0)
 
 
 # --------------------------------------------------------------------------------------------
@@ -473,7 +602,7 @@ def _cell_corrections(C, plan: Plan, mass, lam="exact"):
 
 
 def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = True,
-             cover: bool = False, cell_pairs: bool = True, lam="exact"):
+             cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -494,10 +623,18 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     through min(C~_al / k_a^2, C~_bl / k_b^2) tau~_w y_l (y_l - p_l), whose expectation is at
     most C~_al v_a v_l + C~_bl v_b v_l, unless both pairs already have independent leave-out
     products (case 1).
+    shift, within: (R, n) arrays for a model with controls (record_terms). The load of unit i in
+    the first term is a_i = (Cy)_i + shift_i, and within_i = w_i is the unit's load-weighted
+    within-unit residual, which needs no prediction. With r_s the prediction residuals, a unit
+    with two predictions contributes 4 (a r_1 + w)(a r_2 + w), a unit with one 4 (a r_1 + w)^2,
+    and a two-unit worker its rule on the loads a_x plus
+    sum_x [8 a_x w_x (q - q_bar) / k_x + 4 w_x^2]; (q - q_bar) / k_x has the error of unit x and
+    is independent of the other unit's w. The pair term and the corrections are unchanged.
     Returns a dict of (R,) arrays: estimate, first-term pieces and the pair term.
     """
     Y = np.atleast_2d(np.asarray(Y, dtype=float))
     R, n = Y.shape
+    load_shift = shift                 # `shift` is reused below for the adjusted loads of a cell
     sample_center = isinstance(center, str) and center == "sample"
     P1, P2, case, use2 = plan.P1, plan.P2, plan.case, plan.use2
     sup_like = type("S", (), {"P1": P1, "P2": P2})
@@ -538,6 +675,9 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     for r in range(R):
         y = Y[r]
         cy = C @ y
+        if load_shift is not None:
+            cy = cy + load_shift[r]
+        wi = None if within is None else within[r]
         e1, e2 = y - P1 @ y, y - P2 @ y
         a1, a2, split = y * e1, y * e2, e1 * e2
         cen = np.sqrt(mass) * float(np.sqrt(mass) @ y / mass.sum()) if sample_center else center
@@ -553,11 +693,17 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         pair = pair_u + pair_a
         out["pair_unbiased"][r], out["pair_addback"][r] = pair_u, pair_a
         fE = 4.0 * np.sum(cy[isE] ** 2 * split[isE])
+        if wi is not None:
+            fE += 4.0 * np.sum(cy[isE] * wi[isE] * (e1[isE] + e2[isE]) + wi[isE] ** 2)
         if rule == "kss":
             fN = 4.0 * np.sum(cy[~isE] ** 2 * sq[~isE])
+            if wi is not None:
+                fN += 4.0 * np.sum(2.0 * cy[~isE] * wi[~isE] * (y - cen)[~isE] + wi[~isE] ** 2)
             fD, share = 0.0, np.nan
         else:
             fN = 4.0 * np.sum(cy[isN] ** 2 * e1[isN] ** 2)
+            if wi is not None:
+                fN += 4.0 * np.sum(2.0 * cy[isN] * wi[isN] * e1[isN] + wi[isN] ** 2)
             fD, share = 0.0, np.nan
             if nc:
                 q = ka * y[a] + kb * y[b]
@@ -586,6 +732,10 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                     D = np.bincount(bid, weights=vals, minlength=2 * nc)
                     Ua, Ub = Ua - D[0::2], Ub - D[1::2]
                 extra = float(np.sum(cbar**2 * tau**2)) if cover else 0.0
+                if wi is not None:
+                    qres = (d1 + d2) / 2.0
+                    extra += float(np.sum(8.0 * qres * (cy[a] * wi[a] / ka + cy[b] * wi[b] / kb)
+                                          + 4.0 * (wi[a] ** 2 + wi[b] ** 2)))
                 if rule == "max":
                     fD = float(np.sum(np.maximum(Ua, Ub))) + extra
                     share = float(np.mean(Ua >= Ub))
@@ -594,9 +744,14 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                 else:
                     raise ValueError(f"unknown rule {rule}")
         cons = 4.0 * np.sum(cy[~isD] ** 2 * e1[~isD] ** 2)
+        if wi is not None:
+            cons += 4.0 * np.sum(2.0 * cy[~isD] * wi[~isD] * e1[~isD] + wi[~isD] ** 2)
         if nc:
             dc = (ka * y[a] + kb * y[b]) - plan.PI1 @ y
             cons += float(np.sum(np.maximum(4.0 * (sa * cy[a]) ** 2, 4.0 * (sb * cy[b]) ** 2) * (dc / kappa) ** 2))
+            if wi is not None:
+                cons += float(np.sum(8.0 * dc * (cy[a] * wi[a] / ka + cy[b] * wi[b] / kb)
+                                     + 4.0 * (wi[a] ** 2 + wi[b] ** 2)))
         out["conservative"][r] = cons
         out["first_E"][r], out["first_N"][r], out["first_D"][r] = fE, fN, fD
         out["pair"][r], out["branch_a_share"][r] = pair, share

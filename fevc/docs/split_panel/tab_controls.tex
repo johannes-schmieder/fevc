@@ -1,0 +1,40 @@
+\begin{table}[t]\centering\small
+\caption{Controls: standard errors and coverage for \fevc{}'s point estimate. Entries as in Table~\ref{tab:sim} (400 draws per row). ``Index'': standard deviation of the control index $z_r'\delta$ over records. ``Tenure'': a further control, the years since the match began, with the coefficient shown. The row ``fixed offset'' uses the fixed-offset point estimate, all others the default joint one.}\label{tab:controls}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{5.3cm}r*{4}{rr}@{}}\toprule
+ & & \multicolumn{2}{c}{Firm variance} & \multicolumn{2}{c}{Covariance} & \multicolumn{2}{c}{Worker variance} & \multicolumn{2}{c}{Sum} \\
+Network, controls & Index & SE & cov. & SE & cov. & SE & cov. & SE & cov. \\\midrule
+\multicolumn{10}{@{}l}{\emph{A. The estimator of Section~\ref{sec:controls}}}\\
+Medium, trend 0.03 & 0.05 & 1.15 & 0.96 & 1.50 & 0.99 & 1.48 & 0.99 & 1.25 & 0.98 \\
+Medium, trend 0.03, drift, level 8, sample centre & 0.05 & 1.15 & 0.96 & 1.50 & 0.99 & 1.48 & 0.99 & 1.25 & 0.98 \\
+Dense, trend 0.10, drift & 0.16 & 1.04 & 0.94 & 1.15 & 0.95 & 1.38 & 0.99 & 1.19 & 0.99 \\
+Medium, trend 0.10, drift & 0.17 & 1.16 & 0.96 & 1.48 & 0.99 & 1.47 & 0.99 & 1.25 & 0.98 \\
+Sparse, trend 0.10, drift & 0.17 & 1.58 & 0.99 & 1.93 & 1.00 & 2.09 & 1.00 & 1.66 & 0.99 \\
+Medium, trend 0.10, drift, exponential & 0.17 & 1.19 & 0.97 & 1.49 & 0.99 & 1.49 & 0.99 & 1.32 & 0.98 \\
+Medium, trend 0.30 & 0.49 & 1.17 & 0.95 & 1.38 & 0.98 & 1.43 & 0.99 & 1.29 & 0.99 \\
+Medium, trend 0.10, drift, fixed offset & 0.17 & 1.14 & 0.96 & 1.49 & 0.98 & 1.47 & 0.99 & 1.24 & 0.97 \\
+Medium, trend 0.03, tenure 0.05 & 0.12 & 1.14 & 0.95 & 1.50 & 0.99 & 1.48 & 0.99 & 1.25 & 0.98 \\
+Medium, trend 0.03, tenure 0.15 & 0.28 & 1.14 & 0.95 & 1.48 & 0.99 & 1.49 & 0.99 & 1.25 & 0.98 \\
+\midrule\multicolumn{10}{@{}l}{\emph{B. Loads of the two-way kernel instead of the record loads}}\\
+Medium, trend 0.03 & & 1.14 & 0.95 & 1.49 & 0.98 & 1.48 & 0.99 & 1.25 & 0.98 \\
+Medium, trend 0.10, drift & & 1.12 & 0.95 & 1.41 & 0.98 & 1.45 & 0.99 & 1.24 & 0.98 \\
+Sparse, trend 0.10, drift & & 1.48 & 0.98 & 1.81 & 0.99 & 2.02 & 1.00 & 1.64 & 0.99 \\
+Medium, trend 0.30 & & 1.00 & 0.93 & 1.06 & 0.94 & 1.29 & 0.98 & 1.20 & 0.98 \\
+\midrule\multicolumn{10}{@{}l}{\emph{C. Variance of the point estimate over the variance of the two-way estimate with known year effects}}\\
+Medium, trend 0.03 & & 1.00 &  & 1.01 &  & 1.00 &  & 1.00 &  \\
+Medium, trend 0.03, drift, level 8, sample centre & & 1.00 &  & 1.02 &  & 1.00 &  & 1.00 &  \\
+Dense, trend 0.10, drift & & 1.00 &  & 1.03 &  & 1.04 &  & 1.02 &  \\
+Medium, trend 0.10, drift & & 1.04 &  & 1.12 &  & 1.03 &  & 1.01 &  \\
+Sparse, trend 0.10, drift & & 1.19 &  & 1.32 &  & 1.14 &  & 1.04 &  \\
+Medium, trend 0.10, drift, exponential & & 1.04 &  & 1.12 &  & 1.03 &  & 1.01 &  \\
+Medium, trend 0.30 & & 1.31 &  & 1.99 &  & 1.31 &  & 1.08 &  \\
+Medium, trend 0.10, drift, fixed offset & & 1.00 &  & 1.00 &  & 1.00 &  & 1.00 &  \\
+Medium, trend 0.03, tenure 0.05 & & 1.00 &  & 1.01 &  & 1.00 &  & 1.00 &  \\
+Medium, trend 0.03, tenure 0.15 & & 1.01 &  & 1.02 &  & 1.00 &  & 1.00 &  \\
+\midrule\multicolumn{10}{@{}l}{\emph{D. Fallback on every unit: the bound that holds with fitted controls}}\\
+Medium, trend 0.03 & & 1.67 & 1.00 & 2.07 & 1.00 & 1.74 & 1.00 & 1.52 & 1.00 \\
+Medium, trend 0.10, drift & & 1.67 & 1.00 & 2.03 & 1.00 & 1.73 & 1.00 & 1.53 & 1.00 \\
+Sparse, trend 0.10, drift & & 2.29 & 1.00 & 2.63 & 1.00 & 2.34 & 1.00 & 1.84 & 1.00 \\
+Medium, trend 0.30 & & 1.66 & 1.00 & 1.86 & 1.00 & 1.71 & 1.00 & 1.54 & 1.00 \\
+\bottomrule\end{tabular}
+\end{table}

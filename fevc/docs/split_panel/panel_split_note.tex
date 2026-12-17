@@ -23,7 +23,7 @@
 
 \title{Split-sample standard errors for the full variance decomposition\\ on a general panel}
 \author{Development note for the \fevc{} package}
-\date{Draft of December 12, 2026 (revised after two reviews)}
+\date{Draft of December 12, 2026 (controls added; revised after three reviews)}
 
 \begin{document}
 \maketitle
@@ -44,7 +44,11 @@ heavy as the normal. Coverage is studied by simulation. On six-year panels the n
 cover in 94 to 100 per cent of samples, also with skewed and light-tailed errors; the
 standard errors are 1.00 to 1.43 times the true standard deviation on a dense network, 1.12 to 1.91
 times on a medium one and 1.57 to 2.18 times on a sparse one. KSS's conservative fallback applied
-to every unit gives 1.5 to 3.0 times.
+to every unit gives 1.5 to 3.0 times. With controls such as year dummies the estimator is applied
+to wages net of the fitted controls, with the loads of \fevc{}'s own point estimate. The bound
+then holds for known control coefficients. With fitted coefficients it can fail when a control
+has high leverage, and that step is examined by simulation only: in ten panels with year dummies
+coverage is 0.94 to 1.00.
 \end{abstract}
 
 \section{What the note shows}
@@ -67,11 +71,21 @@ kurtosis condition that normal and heavier-tailed errors satisfy. Skewness adds 
 \item \textbf{Simulations} (Section~\ref{sec:sim}). In all 48 cases (twelve panels and error
 distributions, four components) the mean of $\hat V$ is at least 1.05$\,V$ and coverage of
 the normal interval is 0.94 to 1.00.
+\item \textbf{Controls} (Section~\ref{sec:controls}). Wages enter net of the fitted controls and of
+their mean, and each record carries the load of \fevc{}'s own point estimate. The loads then vary
+within a match, so a unit enters through its load-weighted residual; the part within the match
+needs no prediction. The bound carries over when the control coefficients are known and the loads
+are shifted by fixed amounts (Proposition~\ref{prop:shift}). With fitted coefficients no bound
+holds in general: the fit absorbs part of the errors, by an amount that the leverage of the
+controls on the predictions governs. In ten panels with year dummies this lowers the first term
+by 1.4 per cent of the variance at most, and coverage is 0.94 to 1.00.
 \end{enumerate}
-The note was reviewed twice by outside models (GPT Pro, then Astra) and checked numerically by an
-independent agent. The first review found the main proposition wrong; this version has the
-corrections, and the second review found the corrected proposition and proof correct
-(Section~\ref{sec:scope}). Limits are collected in
+The note was reviewed three times by outside models (GPT Pro, then Astra twice) and checked
+numerically by an independent agent. The first review found the main proposition wrong; this
+version has the corrections, and the second review found the corrected proposition and proof
+correct. The third review found Proposition~\ref{prop:shift} correct and showed that its
+conclusion does not extend to fitted controls in general (Sections~\ref{sec:controls}
+and~\ref{sec:scope}). Limits are collected in
 Section~\ref{sec:scope}. The method exists only as a dense reference for small panels
 (\texttt{fevc/tools/split\_inference/panel\_split.py}).
 
@@ -307,6 +321,157 @@ simulation only, and KSS's conditions for asymptotic inference are not re-derive
 rule. $J_w\ge-4C_{ab}^2\sigma_a^2\sigma_b^2$ always, so light tails cost at most the product of the
 worker's own two units in \eqref{eq:V}.
 
+\section{Controls and the centre}\label{sec:controls}
+
+\paragraph{\fevc{}'s estimate.} With controls the wage of record $r$ of unit $i$ is
+\[
+ y_r=\alpha_{w(i)}+\psi_{j(i)}+z_r'\delta+\varepsilon_r ,
+\]
+with $z_r$ a short vector (year dummies, for example). Errors are independent across units, and
+the records of a mover's match may have any covariance matrix $\Omega_i$. \fevc{} keeps the
+controls in every leave-out fit and centres the outcome in the correction. Let $X^{\rm f}$ be the
+record design with the controls, $M^{\rm f}$ its residual maker,
+$B^{\rm f}=X^{\rm f}S^{-1}AS^{-1}X^{\rm f\prime}$ with $S=X^{\rm f\prime}X^{\rm f}$ and $A$ zero on
+the controls, $\hat e=M^{\rm f}y$, $\bar y$ the mean wage, and let a subscript $i$ select the
+records of unit $i$. Then
+\[
+ \hat\theta=\hat\beta'A\hat\beta-\sum_i(\mathbf y_i-\bar y\mathbf 1)'B^{\rm f}_{ii}
+ (M^{\rm f}_{ii})^{-1}\hat e_i=\sum_r\sum_{r'}C^{\rm f}_{rr'}\,y_ry_{r'} .
+\]
+Call $\hat g^{\rm f}_r=\sum_{r'}C^{\rm f}_{rr'}y_{r'}$ the \emph{record loads} and $m^{\rm f}_r$
+their means. The variance of $\hat\theta$ is
+\begin{equation}\label{eq:Vf}
+ V^{\rm f}=4\sum_i\Var\Bigl(\sum_{r\in i}m^{\rm f}_r\varepsilon_r\Bigr)
+ +2\sum_i\sum_{l\ne i}\operatorname{tr}\bigl(C^{\rm f}_{il}\Omega_lC^{\rm f}_{li}\Omega_i\bigr),
+\end{equation}
+when the centre is a fixed number. The sample mean adds $(\mathbf 1b'+b\mathbf 1')/(2N)$ to the
+kernel, with $N$ the number of records, $b=M^{\rm f}\Delta'\mathbf 1$ and $\Delta$ the
+block-diagonal matrix of the $B^{\rm f}_{ii}(M^{\rm f}_{ii})^{-1}$. This adds the bias
+$\mathbf 1'\Omega b/N$ and, through the diagonal blocks, variance terms that contain third and
+fourth moments. With bounded unit sizes and moments and kernel entries of order $1/N$, the bias is
+of order $1/N$ and the added variance of order $1/N^2$, beside a variance of order $1/N$ (third
+review). Without controls and centring, $m^{\rm f}_r=m_i/\sqrt{f_i}$ for every record of unit $i$
+and \eqref{eq:Vf} is \eqref{eq:V}.
+
+Three things differ from the earlier sections. The loads are not those of the two-way kernel.
+They vary across the records of a match, so the covariances of the errors within a match matter
+and not only the variance of the match mean. And a prediction of a unit needs $\delta$.
+
+\paragraph{The estimator.}
+\begin{enumerate}
+\item \emph{Outcomes.} Let $\hat\delta$ be the least-squares coefficient of the full sample,
+$\tilde y_r=y_r-z_r'\hat\delta-\bar c$ with $\bar c$ the mean of $y_r-z_r'\hat\delta$ over the
+records, and $\tilde y_i=\sum_{r\in i}\tilde y_r/\sqrt{f_i}$. The predictions, the residuals
+$r_{i,s}=\tilde y_i-\hat y_{i,s}$, the products, the pair term and the corrections $\hat D$ and
+$\hat\Lambda$ are those of Sections~\ref{sec:kss} to~\ref{sec:two}, computed from $\tilde y_i$ with the
+two-way kernel $C$. (The leave-out products $y_i(y_i-\hat y_{i,s})$ are unbiased at any wage
+level, but their variance grows with it. This is why wages enter net of their mean, also without
+controls.)
+\item \emph{Loads.} $a_i=\sum_{r\in i}\hat g^{\rm f}_r/\sqrt{f_i}$ and
+$w_i=\sum_{r\in i}\hat g^{\rm f}_r\,(\tilde y_r-\tilde y_i/\sqrt{f_i})$. For any prediction,
+\[
+ \sum_{r\in i}\hat g^{\rm f}_r\bigl(\tilde y_r-\hat y_{i,s}/\sqrt{f_i}\bigr)=a_i\,r_{i,s}+w_i ,
+\]
+the load-weighted residual of the records of unit $i$. The \emph{within term} $w_i$ uses
+deviations from the unit's own mean and needs no prediction. It is zero for a unit with one
+record.
+\item \emph{First term.} A unit of $\cE$ contributes $4(a_ir_{i,1}+w_i)(a_ir_{i,2}+w_i)$ and a
+unit of $\cN$ contributes $4(a_ir_{i,1}+w_i)^2$. A two-unit worker contributes $\hat F_w$ of
+\eqref{eq:rule} with $a_x$ in place of $\hat g_x$, plus
+\[
+ \sum_{x\in\{a,b\}}\Bigl[\frac{8\,a_xw_x\,(q-\bar q)}{k_x}+4w_x^2\Bigr],
+\]
+where $\bar q=\hat q_1$ if the contrast has one prediction. The pair term is unchanged.
+\end{enumerate}
+Without controls and with wages centred at a fixed number, $a_i=\hat g_i$ and $w_i=0$, and this
+is \eqref{eq:est}. With the sample mean as centre, $a_i$ differs from $\hat g_i$ by
+$\sqrt{f_i}\,b'y/(2N)$, which has mean zero.
+
+\paragraph{Why it works.} With $\delta$ known and two predictions,
+$(\tilde y_r-\hat y_{i,1}/\sqrt{f_i})(\tilde y_{r'}-\hat y_{i,2}/\sqrt{f_i})$ is unbiased for the
+covariance of $\varepsilon_r$ and $\varepsilon_{r'}$ for any two records of unit $i$: the split
+residuals estimate the whole matrix $\Omega_i$. For a two-match mover the level of a match has no
+two predictions, but the deviations within a match are observed directly, and their covariance
+with the error of the match mean is identified by the contrast:
+$\E[(q-\hat q_s)w_x]/k_x$ is the covariance of $\varepsilon_x$ and $w_x$, because the worker's
+other match is independent of $w_x$. Only $a_a^2\sigma_a^2+a_b^2\sigma_b^2$ needs the bound of
+Lemma~\ref{lem:bound}.
+
+\begin{proposition}[Fixed load shift]\label{prop:shift}
+Let $\delta$ and a centre $c$ be known, $\tilde y_r=y_r-z_r'\delta-c$, and let $t$ be a vector
+with one fixed entry per record. Use the loads $a_i=\hat g_i+s_i$, with $\hat g=C\tilde y$ and
+$s_i=\sum_{r\in i}t_r/\sqrt{f_i}$, and the within terms
+$w_i=\sum_{r\in i}t_r(\tilde y_r-\tilde y_i/\sqrt{f_i})$. Under the conditions of
+Proposition~\ref{prop:main},
+\[
+ \E[\hat V]\;\ge\;V_t+\sum_w(T_w+J_w),\qquad
+ V_t=4\sum_i\Var\Bigl(\sum_{r\in i}\bigl(\tfrac{m_i}{\sqrt{f_i}}+t_r\bigr)\varepsilon_r\Bigr)
+ +2\sum_i\sum_{l\ne i}C_{il}^2\sigma_i^2\sigma_l^2 ,
+\]
+where $m=C\,\E\tilde y$, and $T_w$ and $x^\dagger$ are defined with $m_x+s_x$ in place of $m_x$.
+$V_t$ is the variance of $\tilde y'C\tilde y+2\sum_rt_r\varepsilon_r$. For the firm variance and
+the covariance, $\E[\hat V]\ge V_t$ whatever the distribution of the errors.
+\end{proposition}
+\noindent The proof is in the appendix. An independent numerical check confirmed its moment
+identities to $10^{-15}$ with skewed errors.
+
+\paragraph{From the proposition to \fevc{}'s estimate.} Take $t_r=m^{\rm f}_r-m_i/\sqrt{f_i}$,
+the difference between the mean record loads of \fevc{}'s estimate and those of the two-way
+kernel. The first sum of $V_t$ is then the first sum of \eqref{eq:Vf} exactly. The second sums
+use two kernels. With $K_0$ the two-way kernel written per record and $D$ the difference between
+\fevc{}'s kernel and $K_0$ without its diagonal blocks,
+$V_t-V^{\rm f}=-4\operatorname{tr}(K_0\Omega D\Omega)-2\operatorname{tr}(D\Omega D\Omega)$. This
+has no guaranteed sign. In the panels of Table~\ref{tab:controls}, $V_t$ is 0.996 to 1.000 times
+$V^{\rm f}$.
+
+The shift $t$ has three sources.
+\begin{itemize}
+\item \textbf{The centre.} A constant added to every wage changes the loads of an uncentred
+estimate. \fevc{} centres the outcome of the correction, which removes it.
+\item \textbf{The estimation of $\delta$.} With $M$ the residual maker of the two-way design and
+$H=MZ(Z'MZ)^{-1}$, $\hat\delta-\delta=H'\varepsilon$, and the two-way estimate of the wage net of
+$Z\hat\delta$ (\fevc{}'s \texttt{nuisance(fixedoffset)}) has mean loads $m-HZ'm$, with $m$ written
+per record ($m_i/\sqrt{f_i}$). This is the control term of \fevc{}'s current standard errors.
+\item \textbf{The joint fit.} \fevc{}'s default estimate fits the controls in every leave-out
+fit and keeps the control index $z_r'\delta$ in the outcome of the correction. Against the
+fixed-offset estimate this changes the weights of the correction, and it adds a term to the loads
+that grows with the variation of the index. \fevc{}'s current standard errors describe the
+fixed-offset estimate and leave both out; the record loads include them.
+\end{itemize}
+For the firm variance the two terms of the maximum in \eqref{eq:rule} are no longer equal once
+the loads are shifted, so the two-unit rule is conservative there as well.
+
+\paragraph{Fitted controls.} The estimator above is the feasible version of the proposition's:
+$\hat\delta$ and $\bar c$ replace $\delta$ and $c$, and the realized record loads replace their
+means plus the noise of the two-way loads. The proposition does not cover these replacements,
+and no bound holds for them in general. The leading effect is on the residuals. A residual of
+unit $i$ is $v'\tilde y$ for a vector $v$ over the records that annihilates the two-way design
+(the unit's records minus those of its predictors). With fitted controls its error is
+$v'(I-P)\varepsilon$, where $P=MZ(Z'MZ)^{-1}Z'M$ and $M$ is the residual maker of the two-way
+design: the fit of the controls absorbs part of the errors. The expectation of the product of two
+residuals of a unit therefore changes by
+\[
+ -v_1'\bigl(P\Omega+\Omega P-P\Omega P\bigr)v_2 ,
+\]
+which is $-\sigma^2v_1'Pv_2$ when the errors have one variance. Call $v_1'Pv_2$ the
+\emph{leverage of the controls on the predictions} of the unit. The loss is small when this
+leverage is small for every unit. Few controls are not enough: the third reviewer's example is a
+control that is non-zero on two records of one stayer only. It makes one residual identically
+zero, and the estimate is too small in expectation however large the sample. In the panels of
+Table~\ref{tab:controls} the leverage is at most 0.073, and the loss it implies for the first
+term is $-$1.4 to $-$0.3 per cent of $V^{\rm f}$. A unit with high leverage would need the bound of the next
+paragraph instead; neither the check nor that fallback is implemented.
+
+\paragraph{A bound with fitted controls.} Let $\hat{\mathbf y}_i$ be any prediction of the
+records of unit $i$ that uses other units only, such as the fit of the full design without unit
+$i$, and let
+$F_i=2(\mathbf y_i-\hat{\mathbf y}_i)'\hat g^{\rm f}_i
+-(\mathbf y_i-\hat{\mathbf y}_i)'C^{\rm f}_{ii}(\mathbf y_i-\hat{\mathbf y}_i)$, the change of
+$\hat\theta$ when the records of unit $i$ are replaced by the prediction. By the Efron--Stein
+inequality, $\E\sum_iF_i^2\ge\Var\hat\theta$ for independent units, with fitted controls, the
+sample-mean centre and any error distribution (third review). It is a fallback on every unit, like the one of panel C of Table~\ref{tab:sim} with another
+prediction. It is exact and loose (panel D of Table~\ref{tab:controls}).
+
 \section{Simulations}\label{sec:sim}
 
 \paragraph{Design.} Synthetic six-year panels with the Veneto mix of workers (60 per cent
@@ -355,6 +520,58 @@ estimate; whether a large network does better is not shown here.
 3.0 times too large, and KSS's supplement as written, with centred squares, 2.2 to 3.2 times.
 \end{itemize}
 
+\paragraph{Controls.} The medium, dense and sparse panels of Table~\ref{tab:sim} get a
+calendar year per record (a worker's records are consecutive years from a random first year) and
+five year dummies. The year effects are a linear trend plus noise. ``Drift'' adds 0.05 or 0.10
+to the worker effect per year of later entry, which ties the year dummies to the worker effects.
+Two rows add a sixth control, the years since the match began. It varies within a match, and for
+a stayer it is the year minus a constant, so only the movers identify its coefficient.
+Errors are drawn per record: the records of a mover's match share a component (correlation 0.6)
+and a stayer's records are independent. The point estimate is \fevc{}'s default (controls in
+every leave-out fit, outcome centred), except in the row marked fixed offset. The truth is the
+exact variance of $\hat\theta$ under normal errors,
+$4m^{\rm f\prime}\Omega m^{\rm f}+2\operatorname{tr}(C^{\rm f}\Omega C^{\rm f}\Omega)$, which
+includes the diagonal blocks that the sample-mean centre adds; for the row with exponential
+errors it leaves out their third- and fourth-moment terms. The Monte Carlo variance of the point
+estimate is 0.89 to 1.14 times it (standard error about 0.07). The centre is the true mean of
+the wage net of the true year effects, except in the second row, which adds a wage level of 8 and
+uses the sample mean.
+
+\input{tab_controls.tex}
+
+\begin{itemize}
+\item \textbf{Coverage} is 0.94 to 1.00 in all 40 cases, the mean of $\hat V$ is at least
+1.12$\,V^{\rm f}$, and no draw gives a non-positive $\hat V$.
+\item \textbf{Ordinary year effects.} With a trend of 0.03 per year the variance of \fevc{}'s
+estimate is 1.00 to 1.02 times that of the two-way estimate with known year effects (panel C), and
+the standard errors are close to those of Table~\ref{tab:sim}. A wage level of 8 with the
+sample-mean centre changes nothing (second row).
+\item \textbf{Large year effects.} With a trend of 0.10 the ratio is 1.00 to 1.32, largest on the
+sparse network, and with 0.30 it is 1.08 to 1.99: \fevc{}'s joint estimate becomes noisier than the
+fixed-offset one as the control index grows. The record loads follow this. With the loads of the
+two-way kernel (panel B) the mean of $\hat V$ falls to 1.05$\,V^{\rm f}$ and coverage to
+0.925 at the trend of 0.30.
+\item \textbf{Fixed offset.} For the fixed-offset estimate the ratio is 1.00, and the two kinds of
+loads give the same results.
+\item \textbf{Fitted against known coefficients.} On the same draws, the mean of $\hat V$ minus
+the mean of the estimator of Proposition~\ref{prop:shift} (true $\delta$, true centre, mean
+loads as a fixed shift) is $-$0.9 to 0.9 per cent of $V^{\rm f}$ over the 40 cases, with paired Monte
+Carlo standard errors of 0.04 to 1.11. For the sum, where it is measured best, it is $-$0.67 to $-$0.25
+in the eight panels with year dummies only (standard errors 0.04 to 0.20), and the loss that the
+leverage of the controls implies is $-$0.57 to $-$0.32: the fit of the controls accounts for most of the
+difference there. In the two panels with tenure the difference is $-$0.26 (standard error 0.13) and the
+implied loss $-$0.75, so other terms offset part of the loss. The mean of the
+estimator with known coefficients is at least 1.13 times its target $V_t$.
+\item \textbf{The bound with fitted controls} (panel D) gives standard errors 1.48 to 2.63 times the
+true standard deviation.
+\item \textbf{Tenure.} With the tenure control the ratio is 1.00 to 1.02 and the results are
+those of the first row.
+\item \textbf{The within term} is small here: the unit means account for at least 0.997 of
+the first sum of \eqref{eq:Vf}. It matters when the loads differ strongly across the records of
+a match.
+\end{itemize}
+
+\clearpage
 \section{Scope}\label{sec:scope}
 
 \begin{itemize}
@@ -369,13 +586,22 @@ extra-high effort) re-derived the corrected proposition, the branch identity and
 them correct, and searched without success for a counterexample on small two-firm networks with
 skewed and with symmetric errors. Its clarifications (sign-safety coefficient by coefficient, the
 accounting of pairs) and its exact conditions for the products of $\hat\Lambda$ are included.
-Coverage and the size of the standard errors are simulation results; neither review could check
-the simulations or the code.
+A third review (Astra, extra-high effort) of Section~\ref{sec:controls} re-derived
+Proposition~\ref{prop:shift} class by class and found it correct, including the use of the
+unadjusted load in the added terms of a two-unit worker. It showed by example that the step to
+fitted controls can make the estimate too small, gave the leading term and the effect of the
+sample-mean centre on the kernel, and gave the bound with fitted controls; the statements of
+Section~\ref{sec:controls} follow it. Coverage and the size of the standard errors are simulation
+results; no review could check the simulations or the code.
 \item \textbf{Centre.} A centre that does not depend on the outcomes is sufficient for the bound.
 A sample mean leaves a remainder; in the simulations it changes nothing visible.
-\item \textbf{No controls.} Year effects and other controls are not treated. \fevc{}'s current
-standard errors handle them to first order as a fixed offset, and the same device should carry
-over; this is not derived here.
+\item \textbf{Controls.} Proposition~\ref{prop:shift} assumes known control coefficients, a
+fixed centre and fixed load shifts. With fitted controls no bound holds in general. The estimate
+falls by an amount that the leverage of the controls on the predictions governs (at most
+0.073 here), and a control that is concentrated on a few records can make it too small in any
+sample size. A check of that leverage and a fallback for units that fail it are not implemented.
+The pair term and the corrections use the two-way kernel. The controls here are five year dummies
+and, in two panels, tenure in the match; many controls are not examined.
 \item \textbf{Skewness and tails} for the worker variance and the sum: $T_w$ and $J_w$. An
 estimator that is exactly unbiased for the product of a two-match mover's squared level and the
 variance of its contrast cannot be built from one draw of its two means. A conservative rule that
@@ -389,7 +615,9 @@ own application.
 dominant direction is not carried over, and a non-positive estimate needs a replacement.
 \item \textbf{Size.} Panels of about 2{,}400 units and 30 to 83 firms; no real data; no native
 implementation. The operations are those of the two-period prototype: entries of $C$ on the
-prediction sets, two trace-type sums and one pass over pairs with overlapping sets.
+prediction sets, two trace-type sums and one pass over pairs with overlapping sets. With controls
+the record loads are one application of \fevc{}'s kernel to the wages; \fevc{}'s current
+standard-error pass computes the loads of the fixed-offset estimate instead.
 \end{itemize}
 
 \appendix
@@ -456,6 +684,33 @@ unit by unit the pair of its units is supplied twice and never subtracted, which
 The exactness of the contrast product: with $R$ the noise of $\hat y_{l,1}$,
 $\E[\tilde\tau_w\,y_l(y_l-\hat y_{l,1})]=\tau_w\sigma_l^2-\E y_l\,\E[\xi_1\xi_2R]$, and
 $\E[\xi_1\xi_2R]=\sum_j\pi_{1,j}\pi_{2,j}P_{lj,1}\kappa_{3,j}=0$.
+
+\paragraph{Proposition~\ref{prop:shift}.} Write $\varepsilon_i$ for the error of
+$\tilde y_i$, $e_r=\varepsilon_r-\varepsilon_i/\sqrt{f_i}$ for the deviation of record $r$ from
+the mean error of its unit, and $w_i=\sum_{r\in i}t_re_r$. The within term has mean zero and
+depends on the errors of unit $i$ only; let $\kappa_i$ be its covariance with $\varepsilon_i$.
+Then $\sum_{r\in i}(m_i/\sqrt{f_i}+t_r)\varepsilon_r=(m_i+s_i)\varepsilon_i+w_i$, and the first sum
+of $V_t$ is $4\sum_i[(m_i+s_i)^2\sigma_i^2+2(m_i+s_i)\kappa_i+\Var w_i]$. $V_t$ is the variance of
+$\tilde y'C\tilde y+2t'\varepsilon$ because $C$ has a zero diagonal, so the linear and the
+quadratic part are uncorrelated and the quadratic part has no fourth-cumulant term.
+\emph{Units of $\cE$.} The load $a_i=m_i+s_i+\sum_{l\ne i}C_{il}\varepsilon_l$ does not involve
+unit $i$, and $r_{i,s}=\varepsilon_i-\xi_{i,s}$ with $\xi_{i,s}$ the error of the prediction. As in
+KSS, $\E[a_i^2r_{i,1}r_{i,2}]=\sigma_i^2\bigl((m_i+s_i)^2+\sum_{l\ne i}C_{il}^2\sigma_l^2\bigr)
++2b_{i,1}b_{i,2}$; the shift changes nothing in the last term because the two supports are
+disjoint. $\E[a_iw_i(r_{i,1}+r_{i,2})]=2(m_i+s_i)\kappa_i$, since $w_i$ has mean zero and is
+independent of $a_i$ and of the prediction errors, and $\E w_i^2=\Var w_i$. So the unit supplies
+its part of $V_t$, the double count and $8b_{i,1}b_{i,2}$, as without the shift.
+\emph{Units of $\cN$.} Given the other units, $a_i$ and $\xi_{i,1}$ are fixed and
+$\E(a_ir_{i,1}+w_i)^2=\Var(a_i\varepsilon_i+w_i)+a_i^2\xi_{i,1}^2$, at least the first term.
+\emph{Two-unit workers.} \eqref{eq:branch} holds with $m_x+s_x$ in place of $m_x$, because
+$a_x^{\circ}=m_x+s_x+Z+d(W-U)$. In the added terms, $(q-\bar q)/k_x$ is $\varepsilon_x$ plus terms
+that are independent of $w_x$, and $a_x$ does not involve unit $x$, so
+$\E[a_xw_x(q-\bar q)/k_x]=(m_x+s_x)\kappa_x$ and the added terms have expectation
+$\sum_x[8(m_x+s_x)\kappa_x+4\Var w_x]$. With Lemma~\ref{lem:bound} applied to
+$\Gamma_x=(m_x+s_x)^2+\sum_{l\notin w}C_{xl}^2\sigma_l^2$ the worker supplies at least its part of
+$V_t$, the double count, $4C_{ab}^2\sigma_a^2\sigma_b^2$ and $T_w+J_w$. With one contrast
+prediction the argument for the units of $\cN$ applies. The pair term is unchanged, and the sum is
+that of Proposition~\ref{prop:main}.
 
 \section*{Reference}
 Kline, P., R. Saggio and M. S{\o}lvsten (2020). Leave-out estimation of variance components.

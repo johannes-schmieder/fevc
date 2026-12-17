@@ -120,3 +120,167 @@ def test_conservative_in_expectation_gaussian(panel):
         est = PS.estimate(Y, C, plan, center, units.mass)["estimate"]
         mcse = est.std(ddof=1) / np.sqrt(len(est))
         assert est.mean() + 3.0 * mcse >= V
+
+
+# --------------------------------------------------------------------------------------------
+# Controls
+# --------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def controls():
+    w, f, year, rng = PD.synthetic_panel_years(5, 90, 8)
+    units = PS.collapse(w, f)
+    X, targets, kernels, P = PS.design(w, f, units)
+    plan = PS.build_plan(units, X, P)
+    N, T = len(w), int(year.max()) + 1
+    Z = np.zeros((N, T - 1))
+    Z[np.arange(N), np.maximum(year - 1, 0)] = year > 0
+    Xr, nw, nf = MB.two_way_design(w, f)
+    psi = 0.15 * rng.standard_normal(nf)
+    alpha = 0.30 * rng.standard_normal(nw)
+    delta = 0.1 * np.arange(1, T)
+    s2 = 0.03 * np.exp(0.5 * rng.standard_normal(units.n) - 0.125)
+    ru = units.rec_unit
+    Om = np.where(ru[:, None] == ru[None, :], 0.6 * s2[ru][:, None], 0.0)
+    Om[np.arange(N), np.arange(N)] = s2[ru]
+    return dict(w=w, f=f, units=units, targets=targets, kernels=kernels, plan=plan, Z=Z, Xr=Xr,
+                alpha=alpha, psi=psi, delta=delta, mu0=alpha[w] + psi[f], s2=s2, Om=Om)
+
+
+def test_record_kernel_without_controls_is_the_unit_kernel(controls):
+    c = controls
+    rec = PS.record_design(c["w"], c["f"], c["units"], c["Z"], c["targets"])
+    for k in PS.COMPONENTS:
+        Cr = PS.fevc_kernel(c["Xr"], c["targets"][k], c["units"].rec_unit, center=False)
+        assert np.abs(Cr - rec.E @ c["kernels"][k] @ rec.E.T).max() < 1e-10 * np.abs(Cr).max()
+
+
+def test_joint_kernel_is_unbiased_and_zero_on_the_units(controls):
+    c = controls
+    XJ = np.hstack([c["Xr"], c["Z"]])
+    q = c["Xr"].shape[1]
+    ru = c["units"].rec_unit
+    for k in PS.COMPONENTS:
+        AJ = np.zeros((XJ.shape[1], XJ.shape[1]))
+        AJ[:q, :q] = c["targets"][k]
+        C = PS.fevc_kernel(XJ, AJ, ru, center=False)
+        scale = np.abs(C).max()
+        assert np.abs(XJ.T @ C @ XJ - AJ).max() < 1e-9 * np.abs(AJ).max()
+        assert np.abs(C[ru[:, None] == ru[None, :]]).max() < 1e-10 * scale
+        # Centring the correction outcome leaves the mean of the estimate and adds blocks of
+        # order 1/N: the bias under the true covariance is negligible against the deviation.
+        Cc = PS.fevc_kernel(XJ, AJ, ru, center=True)
+        mu = c["mu0"] + 7.0 + c["Z"] @ c["delta"]
+        assert abs(mu @ Cc @ mu - mu @ C @ mu) < 1e-9 * abs(mu @ C @ mu) + 1e-12
+        sd = np.sqrt(4 * (Cc @ mu) @ c["Om"] @ (Cc @ mu) + 2 * np.sum((Cc @ c["Om"]) * (Cc @ c["Om"]).T))
+        assert abs(np.trace(Cc @ c["Om"])) < 0.01 * sd
+        # A wage level changes the loads of the uncentred estimate and not of the centred one.
+        assert np.abs(Cc @ (mu + 3.0) - Cc @ mu).max() < 1e-9 * np.abs(Cc @ mu).max()
+        assert np.abs(C @ (mu + 3.0) - C @ mu).max() > 1e-3 * np.abs(C @ mu).max()
+
+
+def test_fixed_offset_loads_are_the_two_way_loads_net_of_the_control_fit(controls):
+    c = controls
+    rec = PS.record_design(c["w"], c["f"], c["units"], c["Z"], c["targets"], "fixedoffset", center=False)
+    assert np.abs(rec.H.T @ c["Xr"]).max() < 1e-10 and np.abs(rec.H.T @ c["Z"] - np.eye(c["Z"].shape[1])).max() < 1e-10
+    mu = c["mu0"] + c["Z"] @ c["delta"]
+    for k in PS.COMPONENTS:
+        m0 = rec.E @ (c["kernels"][k] @ (rec.E.T @ c["mu0"]))
+        expect = m0 - rec.H @ (c["Z"].T @ m0)
+        assert np.abs(rec.kernels[k] @ mu - expect).max() < 1e-9 * np.abs(expect).max()
+
+
+def test_record_terms_split_the_load_weighted_residual(controls):
+    c, rng = controls, np.random.RandomState(7)
+    units, plan = c["units"], c["plan"]
+    rec = PS.record_design(c["w"], c["f"], units, c["Z"], c["targets"])
+    N = len(c["w"])
+    Y = c["mu0"] + c["Z"] @ c["delta"] + 0.2 * rng.standard_normal((2, N))
+    loads = rng.standard_normal((2, N))
+    Yu, a, wi = PS.record_terms(Y, loads, rec, center="sample")
+    Yt = Y - (Y @ rec.H) @ c["Z"].T
+    Yt = Yt - Yt.mean(axis=1, keepdims=True)
+    root = np.sqrt(units.mass)
+    for P in (plan.P1, plan.P2):
+        pred = Yu @ P.T                                   # scaled predictions of every unit
+        direct = (loads * (Yt - (pred / root)[:, units.rec_unit])) @ (rec.E != 0)
+        assert np.allclose(direct, a * (Yu - pred) + wi, rtol=1e-9, atol=1e-12)
+    # Without within-unit variation of the loads the within term vanishes.
+    flat = (rng.standard_normal((2, units.n)) / root)[:, units.rec_unit]
+    assert np.abs(PS.record_terms(Y, flat, rec, center="sample")[2]).max() < 1e-12
+
+
+def test_zero_shift_and_within_change_nothing(controls):
+    c, rng = controls, np.random.RandomState(8)
+    units, plan = c["units"], c["plan"]
+    Y = rng.standard_normal((2, units.n))
+    zero = np.zeros((2, units.n))
+    for k in PS.COMPONENTS:
+        base = PS.estimate(Y, c["kernels"][k], plan, np.zeros(units.n), units.mass)
+        same = PS.estimate(Y, c["kernels"][k], plan, np.zeros(units.n), units.mass, shift=zero, within=zero)
+        assert all(np.array_equal(base[key], same[key], equal_nan=True) for key in base)
+
+
+def test_controls_conservative_in_expectation_gaussian(controls):
+    # Year effects as large as the firm effects, a wage level, fevc's joint point estimate.
+    c, rng = controls, np.random.RandomState(9)
+    units, plan = c["units"], c["plan"]
+    rec = PS.record_design(c["w"], c["f"], units, c["Z"], c["targets"])
+    mu = c["mu0"] + 7.0 + c["Z"] @ c["delta"]
+    N = len(c["w"])
+    Y = mu + rng.standard_normal((600, N)) @ np.linalg.cholesky(c["Om"]).T
+    gam = np.concatenate([c["alpha"], c["psi"]])
+    for k in PS.COMPONENTS:
+        C, CJ = c["kernels"][k], rec.kernels[k]
+        V = 4 * (CJ @ mu) @ c["Om"] @ (CJ @ mu) + 2 * np.sum((CJ @ c["Om"]) * (CJ @ c["Om"]).T)
+        T = np.einsum("ri,ij,rj->r", Y, CJ, Y)
+        assert abs(T.mean() - gam @ c["targets"][k] @ gam) < 4.0 * np.sqrt(V / len(T))
+        assert abs(T.var(ddof=1) / V - 1.0) < 0.25
+        Yu, a, wi = PS.record_terms(Y, Y @ CJ, rec, center="sample")
+        est = PS.estimate(Yu, C, plan, "sample", units.mass, shift=a - Yu @ C, within=wi)["estimate"]
+        mcse = est.std(ddof=1) / np.sqrt(len(est))
+        assert est.mean() + 3.0 * mcse >= V
+
+
+def test_fitted_controls_remove_their_projection_from_every_residual(controls):
+    # A prediction residual of the wage net of the fitted controls is v'(I - P) eps, with v the
+    # contrast of the unit's records against its predictors and P the fit of the controls net of
+    # the two-way effects: the control fit absorbs part of the errors.
+    c, rng = controls, np.random.RandomState(10)
+    units, plan = c["units"], c["plan"]
+    rec = PS.record_design(c["w"], c["f"], units, c["Z"], c["targets"])
+    N = len(c["w"])
+    eps = 0.2 * rng.standard_normal((1, N))
+    Y = c["mu0"] + 3.0 + c["Z"] @ c["delta"] + eps
+    Yu = PS.record_terms(Y, np.zeros((1, N)), rec, center="sample")[0]
+    P = rec.control_projection(np.eye(N))
+    assert np.abs(P @ P - P).max() < 1e-10 and abs(np.trace(P) - c["Z"].shape[1]) < 1e-9
+    for Ps, has in ((plan.P1, np.ones(units.n, bool)), (plan.P2, plan.kind == "E")):
+        V = (rec.E @ (np.eye(units.n) - Ps).T)[:, has]
+        assert np.abs(c["Xr"].T @ V).max() < 1e-8                  # contrasts annihilate the design
+        assert np.allclose((Yu @ (np.eye(units.n) - Ps).T)[:, has], eps @ (V - P @ V), rtol=1e-8, atol=1e-10)
+
+
+def test_efron_stein_bound_is_the_replacement_square_and_covers_the_variance(controls):
+    c, rng = controls, np.random.RandomState(11)
+    units = c["units"]
+    rec = PS.record_design(c["w"], c["f"], units, c["Z"], c["targets"])
+    N, ru = len(c["w"]), units.rec_unit
+    mu = c["mu0"] + 7.0 + c["Z"] @ c["delta"]
+    Y = mu + rng.standard_normal((500, N)) @ np.linalg.cholesky(c["Om"]).T
+    XJ = np.hstack([c["Xr"], c["Z"]])
+    CJ = rec.kernels["sum"]
+    # F_i is the change of y'Cy when unit i's records are replaced by the fit without unit i.
+    y, total = Y[0], 0.0
+    for g in range(units.n):
+        idx, rest = np.flatnonzero(ru == g), np.flatnonzero(ru != g)
+        beta = np.linalg.lstsq(XJ[rest], y[rest], rcond=None)[0]
+        z = y.copy()
+        z[idx] = XJ[idx] @ beta
+        total += (y @ CJ @ y - z @ CJ @ z) ** 2
+    assert np.isclose(PS.efron_stein_bound(y, CJ, rec, ru)[0], total, rtol=1e-7)
+    for k in PS.COMPONENTS:
+        CJ = rec.kernels[k]
+        V = 4 * (CJ @ mu) @ c["Om"] @ (CJ @ mu) + 2 * np.sum((CJ @ c["Om"]) * (CJ @ c["Om"]).T)
+        U = PS.efron_stein_bound(Y, CJ, rec, ru)
+        assert U.mean() - 3.0 * U.std(ddof=1) / np.sqrt(len(U)) >= V

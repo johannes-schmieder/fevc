@@ -15,7 +15,8 @@ Status (December 12):
   [docs/split_panel/panel_split_note.tex](docs/split_panel/panel_split_note.tex).
 - **Dense reference.** `tools/split_inference/panel_split.py`, synthetic panels in
   `panel_design.py`, tests in `tests/python/test_panel_split.py`. Simulation driver
-  `tools/split_inference/panel_split_sim.py` (`run`, `grid`, `table`); its thirteen records are in
+  `tools/split_inference/panel_split_sim.py` (`run`, `grid`, `table`, and `run-controls`,
+  `grid --controls`, `table-controls` for the panels with controls); its records are in
   `docs/split_panel/sim/`.
 - **Review.** One GPT Pro round and an independent numerical check found the first statement of
   the bound wrong (branch of the maximum, an uncorrected term, the sample-mean centre, one-path
@@ -26,9 +27,23 @@ Status (December 12):
   the variance estimate at least 1.05 V, coverage 0.94 to 1.00; SE over true SD 1.00 to 1.43 on a
   dense network, 1.12 to 1.91 on a medium one, 1.57 to 2.18 on a sparse one (firm variance 1.00 to
   1.64, worker variance 1.33 to 2.18). The fallback on every unit gives 1.5 to 3.0.
-- **Open.** Tighter fallback products for the term Lambda (the exact products apply to few pairs
-  in small panels; the correction still costs most of the worker-variance excess), controls,
-  `q = 1` intervals, a replacement for non-positive estimates, real data, the native route.
+- **Controls** (Section 7 of the note). Wages enter net of the fitted controls and their mean; the
+  loads are the record loads of fevc's own point estimate (joint fit, centred), and a unit enters
+  through its load-weighted residual. The bound is proved for known coefficients and fixed load
+  shifts (Proposition 2; confirmed by a third review, Astra). With fitted controls no bound holds
+  in general: the fit absorbs part of the errors, by an amount governed by the leverage of the
+  controls on the predictions (the review's counterexample is a control on two records of one
+  stayer). Ten simulated panels with year dummies: coverage 0.94 to 1.00, SE over true SD 1.04 to
+  2.09, leverage at most 0.073, implied loss -1.4 to -0.3 per cent of V. The record loads cover
+  the joint estimate's extra variance when the control index is large (up to 1.99 times the
+  two-way variance at a year trend of 0.30), which fevc's current SEs leave out. The Efron-Stein
+  fallback, which holds with fitted controls, gives SE over true SD 1.48 to 2.63.
+- **Open.** The native route (it needs the record loads of the joint estimate; the current SE
+  pass computes those of the fixed-offset estimate), a leverage check for the controls with a
+  fallback for units that fail it, real data, tighter fallback products for the term Lambda (the
+  exact products apply to few pairs in small panels; the correction still costs most of the
+  worker-variance excess), `q = 1` intervals, a replacement for non-positive estimates, many
+  controls.
 
 # Branch plan: qualified split SEs and the multi-match alternative — November 22, 2026
 

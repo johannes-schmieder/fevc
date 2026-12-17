@@ -9,7 +9,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
-__all__ = ["make_panel", "select_sample", "relabel", "synthetic_panel"]
+__all__ = ["make_panel", "select_sample", "relabel", "synthetic_panel", "synthetic_panel_years"]
 
 T_YEARS = 6
 MATCH_SHARES = [0.60, 0.29, 0.085, 0.025]     # workers with 1, 2, 3, 4 matches (six-year Veneto)
@@ -128,3 +128,21 @@ def synthetic_panel(seed, workers, firms):
     w, f = relabel(worker[sel]), relabel(firm[sel])
     order = np.lexsort((f, w))
     return w[order], f[order], rng
+
+
+def synthetic_panel_years(seed, workers, firms):
+    """synthetic_panel with a calendar year (0..T_YEARS-1) per record.
+
+    A worker's records are consecutive years from a random first year. The years come from a
+    separate generator, so the panel and the returned generator equal synthetic_panel's.
+    """
+    rng = np.random.RandomState(seed)
+    worker, firm, _ = make_panel(rng, workers, firms)
+    count = np.bincount(worker)
+    first = np.concatenate([[0], np.cumsum(count)[:-1]])
+    start = np.floor(np.random.RandomState(seed + 104729).rand(len(count)) * (T_YEARS - count + 1)).astype(np.int64)
+    year = start[worker] + np.arange(len(worker)) - first[worker]
+    sel = select_sample(worker, firm)
+    w, f = relabel(worker[sel]), relabel(firm[sel])
+    order = np.lexsort((f, w))
+    return w[order], f[order], year[sel][order], rng
