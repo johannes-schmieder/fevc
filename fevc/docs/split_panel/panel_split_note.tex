@@ -497,6 +497,25 @@ $\sum_{i,l}c_{il}\sigma_i^2\sigma_l^2$ whatever the signs, with equality when $e
 Where both orders of $(e,e')$ are possible the two estimates are averaged. The same estimate
 replaces the sign-safe products in $\hat D$ and $\hat\Lambda$.
 
+\paragraph{Firm variance in wage changes.} By Lemma~\ref{lem:kernel} the kernel of the firm variance
+sees a two-match worker only through $q$. For this component the contrasts and the units of the
+other movers are therefore taken as the units of the pair term, with KSS's six cases and $\tilde C$
+as in \eqref{eq:kss}, its second part now summed over the contrasts with two predictions as well; the
+separate correction $\hat D_{w,x}$ is then part of the pair term and is left out of \eqref{eq:rule}. In a
+two-period panel these are KSS's pair rules for their first-difference design. The bound is KSS's own argument
+applied to these units. Products of the two wage levels are also valid but contain the worker
+effect, and they gave larger standard errors.
+
+\paragraph{One prediction.} The first term of a unit with one prediction, and the bound on every
+unit, may use the square of any variable that is the unit's error plus a part that is independent
+of it: given the other units, its expectation is at least $\sigma_i^2$. The native rule uses the
+residual from the least-squares fit without the unit, which the point estimate has computed. For the
+contrast of a two-match worker with one prediction it uses $q$ itself, as KSS do, where the expected
+square is smaller: where $k^2\hat d^2<\hat s^2\,(1/M_w-1)$, with $M_w$ the leave-out factor of the
+contrast, $k^2=f_af_b/(f_a+f_b)$, $\hat s^2$ the mean of $\tilde\tau_w$ and $\hat d^2$ the mean squared
+difference of firm effects, both averages over the workers with two predictions. The choice depends on
+the outcomes only through these two averages; their effect on the bound is neglected.
+
 \paragraph{Stayers.} For records $i,l$ of a stayer with four or more records, the other records
 are split into two groups with means $\bar y_1,\bar y_2$ and joint mean $\bar y_{12}$, and
 $(y_i-\bar y_1)(y_i-\bar y_2)\,y_l(y_l-\bar y_{12})$ is unbiased for $\sigma_i^2\sigma_l^2$ by the
@@ -680,7 +699,7 @@ upper bound of two matrices and the unbiased parts of $\hat\Sigma$, and found th
 rejected the choice of the branch by the load, and it corrected the order of bound and corrections
 in \eqref{eq:N} and the matrix used when the estimate is not positive definite. Coverage and the
 size of the standard errors are simulation results; no review could check the simulations or the
-code.
+code. The paragraphs on wage changes and on units with one prediction were added after that review.
 \item \textbf{Centre.} A centre that does not depend on the outcomes is sufficient for the bound.
 A sample mean leaves a remainder; in the simulations it changes nothing visible.
 \item \textbf{Controls.} Proposition~\ref{prop:shift} assumes known control coefficients, a

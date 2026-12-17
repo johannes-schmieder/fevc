@@ -87,8 +87,9 @@ def main():
         for u in range(m):
             for v in range(u, m):
                 lines.append(" ".join(f"{x:.17g}" for x in (P[u, v], *(B[k][u, v] for k in primitive))))
+        maker = 1.0 - np.diag(P)
         for u in range(n):
-            lines.append(" ".join(f"{ratio[k][u]:.17g}" for k in primitive))
+            lines.append(" ".join(f"{x:.17g}" for x in (*(ratio[k][u] for k in primitive), 1.0 / maker[u])))
         psi = 0.15 * rng.standard_normal(int(units.firm.max()) + 1)
         alpha = 0.30 * rng.standard_normal(int(units.worker.max()) + 1)
         if with_controls:
@@ -122,6 +123,8 @@ def main():
                     lines.append(" ".join(f"{x:.17g}" for x in vector))
         for y, terms in draws:
             lines.append(" ".join(f"{x:.17g}" for x in y))
+            left_out = (y - P @ y) / maker
+            lines.append(" ".join(f"{x:.17g}" for x in left_out))
             for part in (0, 1):
                 for k in primitive:
                     lines.append(" ".join(f"{x:.17g}" for x in terms[k][part]))
@@ -131,7 +134,7 @@ def main():
                 load, within = terms[k]
                 changes = PS.Changes(C, plan, units) if k == "firm" else None
                 est = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None],
-                                  within=within[None], changes=changes)
+                                  within=within[None], changes=changes, left_out=(left_out[None], maker))
                 first = changes.first_products(y) if changes else a
                 row = [float(first @ (C * C) @ first)] + [float(est[key][0]) for key in
                                                  ("first_E", "first_N", "first_D", "pair", "estimate", "conservative")]
@@ -140,7 +143,8 @@ def main():
                     C1 = directions[k][2]
                     changes = PS.Changes(C1, plan, units) if k == "firm" else None
                     first = changes.first_products(y) if changes else a
-                    q = PS.estimate(y, C1, plan, np.zeros(n), units.mass, lead=directions[k][1], changes=changes)
+                    q = PS.estimate(y, C1, plan, np.zeros(n), units.mass, lead=directions[k][1], changes=changes,
+                                    left_out=(left_out[None], maker))
                     lines.append(" ".join(f"{x:.17g}" for x in C1 @ y))
                     lines.append(" ".join(f"{x:.17g}" for x in (float(first @ (C1 * C1) @ first), *(float(q[key][0]) for key in (
                         "s11", "s12", "estimate", "f11", "f12", "f22")))))

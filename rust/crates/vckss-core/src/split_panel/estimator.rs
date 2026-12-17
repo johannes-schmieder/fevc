@@ -138,6 +138,9 @@ pub struct PanelOutcome<'a> {
     pub load: [&'a [f64]; TARGETS],
     /// Leave-out ratios B_uu / M_uu of the same targets.
     pub ratio: [&'a [f64]; TARGETS],
+    /// Residuals of the units from the fit without them, and their leave-out factors 1 / M_uu.
+    pub left_out: &'a [f64],
+    pub maker_inverse: &'a [f64],
     /// Number of records N.
     pub records: f64,
     pub controls: Option<ControlOutcome<'a>>,
@@ -235,6 +238,9 @@ struct Products {
     residual: [Vec<f64>; 2],
     /// Leave-out products y (y - prediction) with either prediction.
     single: [Vec<f64>; 2],
+    /// One residual of every edge whose square bounds the error variance: for the edges with one
+    /// prediction, and for the bound on every unit.
+    alone: Vec<f64>,
     /// First leave-out products for the firm variance: the product of the contrast of a two-match
     /// worker, value (value - prediction), in equal parts on its two matches.
     firm: Vec<f64>,
@@ -447,7 +453,7 @@ impl SplitPanel {
         let mut flagged = vec![false; self.mass.len()];
         let mut total = vec![[0.0_f64; 2]; self.mass.len()];
         for column in control {
-            let x = self.products(column);
+            let x = self.products_of(column);
             for (e, units) in self.network.edge_units.iter().enumerate() {
                 let (r1, r2) = (x.residual[0][e], x.residual[1][e]);
                 let scale = if units[1] == NONE {
@@ -596,7 +602,54 @@ impl SplitPanel {
         }
     }
 
-    fn products(&self, y: &[f64]) -> Products {
+    /// The residual from the fit without the edge has the error of the edge and that of its
+    /// prediction, 1 / M - 1 times the error variance when variances are equal. For a contrast
+    /// with one prediction the contrast itself, with its mean, is the alternative (KSS); it is
+    /// taken where its expected square is smaller, at the average error variance and the average
+    /// squared mean of the contrasts with two predictions.
+    fn alone(&self, input: &PanelOutcome<'_>, value: &[f64], residual: &[Vec<f64>; 2]) -> Vec<f64> {
+        let (network, sup) = (&self.network, self.supports());
+        let scale = |e: usize| {
+            let [a, b] = network.edge_units[e].map(|u| self.mass[u as usize]);
+            a * b / (a + b)
+        };
+        let (mut error, mut square, mut inverse, mut count) = (0.0, 0.0, 0.0, 0.0);
+        for e in (0..network.contrasts).filter(|&e| !sup.one(e)) {
+            error += scale(e) * residual[0][e] * residual[1][e];
+            square += scale(e) * value[e] * value[e];
+            inverse += scale(e);
+            count += 1.0;
+        }
+        // Average variance of a scaled contrast and average squared mean of a raw one.
+        let error_mean = error / f64::max(count, 1.0);
+        let mean_square = (square - error) / f64::max(inverse, f64::MIN_POSITIVE);
+        (0..network.edges())
+            .map(|e| {
+                let units = network.edge_units[e];
+                let first = units[0] as usize;
+                let left_out = input.left_out[first] / self.mass[first].sqrt();
+                if network.is_contrast(e) && sup.one(e) && count > 0.0 && error > 0.0 {
+                    let maker: f64 = units
+                        .iter()
+                        .map(|&u| 1.0 / input.maker_inverse[u as usize])
+                        .sum();
+                    if scale(e) * mean_square < error_mean * (1.0 / maker - 1.0) {
+                        return value[e];
+                    }
+                }
+                left_out
+            })
+            .collect()
+    }
+
+    fn products(&self, input: &PanelOutcome<'_>) -> Products {
+        let mut out = self.products_of(input.outcome);
+        out.alone = self.alone(input, &out.value, &out.residual);
+        out
+    }
+
+    /// Everything but `alone`, which needs more than the outcome.
+    fn products_of(&self, y: &[f64]) -> Products {
         let edges = self.network.edges();
         let value: Vec<f64> = (0..edges)
             .map(|e| {
@@ -651,6 +704,7 @@ impl SplitPanel {
             }
         }
         Products {
+            alone: Vec::new(),
             value,
             residual,
             single,
@@ -671,7 +725,7 @@ impl SplitPanel {
     /// First leave-out products of all units, the variance products of the separable part of the
     /// pair term: y (y - prediction), and those of the firm variance.
     pub fn leave_out_products(&self, outcome: &[f64]) -> [Vec<f64>; 2] {
-        let products = self.products(outcome);
+        let products = self.products_of(outcome);
         let [first, _] = products.single;
         [first, products.firm]
     }
@@ -748,7 +802,7 @@ impl SplitPanel {
     ) -> Result<[LeadingCovariance; TARGETS]> {
         within(&self.pool, || {
             let terms = self.evaluate(input, separable)?;
-            let products = self.products(input.outcome);
+            let products = self.products(&input);
             let sums = LeadingSums {
                 panel: self,
                 input,
@@ -775,7 +829,7 @@ impl SplitPanel {
     /// Cross products over units of load times leave-out residual, for the correlations, and the
     /// largest share of one unit in the sum of squares of each target.
     fn influence_products(&self, input: PanelOutcome<'_>) -> ([f64; TARGETS * TARGETS], Each) {
-        let products = self.products(input.outcome);
+        let products = self.products(&input);
         let mut out = [0.0; TARGETS * TARGETS];
         let mut largest = [0.0_f64; TARGETS];
         for u in 0..self.mass.len() {
@@ -815,6 +869,8 @@ impl SplitPanel {
         let n = self.mass.len();
         if input.outcome.len() != n
             || input.load.iter().chain(&input.ratio).any(|x| x.len() != n)
+            || input.left_out.len() != n
+            || input.maker_inverse.len() != n
             || input.controls.is_some_and(|c| {
                 c.flagged.len() != n || c.within.iter().chain(&c.bound).any(|x| x.len() != n)
             })
@@ -824,7 +880,7 @@ impl SplitPanel {
                 "evaluation lengths disagree",
             ));
         }
-        let products = self.products(input.outcome);
+        let products = self.products(&input);
         let ratio = (0..self.movers)
             .into_par_iter()
             .map(|u| input.ratio.map(|x| x[u]))
@@ -1224,12 +1280,13 @@ impl Evaluation<'_> {
             let load = self.load(u);
             let square: Each = load.map(|g| 4.0 * mass * g * g);
             let (r1, r2) = (self.products.residual[0][e], self.products.residual[1][e]);
-            let mut fallback = square.map(|x| x * r1 * r1);
+            let alone = self.products.alone[e];
+            let mut fallback = square.map(|x| x * alone * alone);
             let mut first = square.map(|x| x * r1 * r2);
             if let Some((w, bound)) = self.control(u) {
                 for t in 0..TARGETS {
                     let g = mass.sqrt() * load[t];
-                    fallback[t] += 8.0 * g * w[t] * r1 + 4.0 * w[t] * w[t];
+                    fallback[t] += 8.0 * g * w[t] * alone + 4.0 * w[t] * w[t];
                     first[t] += 4.0 * g * w[t] * (r1 + r2) + 4.0 * w[t] * w[t];
                 }
                 if let Some(bound) = bound {
@@ -1371,7 +1428,8 @@ impl Evaluation<'_> {
         let (r1, r2) = (self.products.residual[0][e], self.products.residual[1][e]);
         let within = self.kernel(panel.movers + e);
         let load = own.map(|u| self.load(u));
-        let bound = |x: usize, t: usize| 4.0 * mass[x] * load[x][t] * load[x][t] * r1 * r1;
+        let alone = self.products.alone[e];
+        let bound = |x: usize, t: usize| 4.0 * mass[x] * load[x][t] * load[x][t] * alone * alone;
         // The part of the records' deviations from their match means needs no bound: the
         // contrast residual over k_x has the error of match x.
         let mut within_match = [[0.0; TARGETS]; 2];
@@ -1380,7 +1438,7 @@ impl Evaluation<'_> {
                 let both = add(fa, fb);
                 return Ok([both, both, NONE_ADDED, NONE_ADDED]);
             }
-            for (k, mean) in [(r1 + r2) / 2.0, r1].into_iter().enumerate() {
+            for (k, mean) in [(r1 + r2) / 2.0, alone].into_iter().enumerate() {
                 for (x, w) in [wa, wb].iter().enumerate() {
                     let residual = if x == 0 { mean } else { -mean } * mass[x].sqrt();
                     for t in 0..TARGETS {
@@ -1842,7 +1900,8 @@ impl Evaluation<'_> {
                 continue;
             }
             out[0] = add(out[0], square.map(|x| x * e1 * e2));
-            out[2] = add(out[2], square.map(|x| x * e1 * e1));
+            let alone = self.input.left_out[u as usize];
+            out[2] = add(out[2], square.map(|x| x * alone * alone));
         }
         let count = [size / 2, (size - 1) / 2].map(|x| x as f64);
         let reroute = self.panel.options.reroute && size >= 4;
@@ -1964,26 +2023,33 @@ impl LeadingSums<'_> {
         let u = self.panel.network.edge_units[e][0] as usize;
         let root = self.panel.mass[u].sqrt();
         let (r1, r2) = (self.products.residual[0][e], self.products.residual[1][e]);
-        self.record(leading, t, u, (root * r1, root * r2))
+        let alone = root * self.products.alone[e];
+        let split = if self.panel.supports().one(e) {
+            (alone, alone)
+        } else {
+            (root * r1, root * r2)
+        };
+        self.record(leading, t, u, split, alone)
     }
 
-    /// One unit with the scaled residuals of its two predictions.
+    /// One unit with the scaled residuals of its two predictions and the one of the bound.
     fn record(
         &self,
         leading: &Leading<'_>,
         t: usize,
         u: usize,
         (r1, r2): (f64, f64),
+        alone: f64,
     ) -> LeadingSum {
         let (g, w, flagged) = self.vectors(leading, t, u);
-        let [x, y] = match flagged {
-            Some(f) => [f; 2],
-            None => [r1, r2].map(|r| [g[0] * r + w[0], g[1] * r + w[1]]),
+        let [x, y, z] = match flagged {
+            Some(f) => [f; 3],
+            None => [r1, r2, alone].map(|r| [g[0] * r + w[0], g[1] * r + w[1]]),
         };
         LeadingSum {
             estimate: [x[0] * y[0], 0.5 * (x[0] * y[1] + x[1] * y[0])],
             excess: 0.0,
-            bound: [x[0] * x[0], x[0] * x[1], x[1] * x[1]],
+            bound: [z[0] * z[0], z[0] * z[1], z[1] * z[1]],
         }
     }
 
@@ -2022,11 +2088,12 @@ impl LeadingSums<'_> {
         let (r1, r2) = (self.products.residual[0][e], self.products.residual[1][e]);
         let parts = own.map(|u| self.vectors(leading, t, u));
         let one = panel.supports().one(e);
+        let alone = self.products.alone[e];
         if parts[0].2.is_some() || (one && LEADING_LEVEL[t]) {
             // The two matches are single units, each with its own squared residual.
             let [a, b] = [(0, 1.0), (1, -1.0)].map(|(x, sign)| {
-                let r = sign * root[x] * r1;
-                self.record(leading, t, own[x], (r, r))
+                let r = sign * root[x] * alone;
+                self.record(leading, t, own[x], (r, r), r)
             });
             return LeadingSum {
                 estimate: [0, 1].map(|k| a.estimate[k] + b.estimate[k]),
@@ -2035,15 +2102,17 @@ impl LeadingSums<'_> {
             };
         }
         let g = [0, 1].map(|x| parts[x].0.map(|v| root[x] * v));
-        let first = if one { r1 * r1 } else { 0.0 };
-        let mut out = Self::pair(metric, g, [g[0][1], g[1][1]], (first, r1 * r1));
+        let square = alone * alone;
+        let first = if one { square } else { 0.0 };
+        let mut out = Self::pair(metric, g, [g[0][1], g[1][1]], (first, square));
         if LEADING_LEVEL[t] {
-            out.bound = unit_bound(&g, r1 * r1);
+            out.bound = unit_bound(&g, square);
         }
         // Deviations within the matches: the contrast residual has the error of either mean.
         for (x, sign) in [(0, 1.0), (1, -1.0)] {
             let w = parts[x].1;
-            let residual = [sign * 0.5 * (r1 + r2), sign * r1];
+            let mean = if one { alone } else { 0.5 * (r1 + r2) };
+            let residual = [sign * mean, sign * alone];
             for (k, (i, j)) in [(0, 0), (0, 1), (1, 1)].into_iter().enumerate() {
                 let term = |r: f64| (g[x][i] * w[j] + g[x][j] * w[i]) * r + w[i] * w[j];
                 if k < 2 {
@@ -2086,7 +2155,8 @@ impl LeadingSums<'_> {
         for (k, &u) in group.iter().enumerate() {
             let (p1, p2) = stayer_predictions(group, k, y);
             let value = y[u as usize];
-            let x = self.record(leading, t, u as usize, (value - p1, value - p2));
+            let alone = self.input.left_out[u as usize];
+            let x = self.record(leading, t, u as usize, (value - p1, value - p2), alone);
             for k in 0..2 {
                 out.estimate[k] += x.estimate[k];
             }
@@ -2192,13 +2262,15 @@ mod tests {
             let y: Vec<f64> = (0..n)
                 .map(|u| mass[u].sqrt() * (mean[u] + scale[u] * rng.error()))
                 .collect();
-            let products = panel.products(&y);
+            let products = panel.products_of(&y);
             let evaluation = Evaluation {
                 panel: &panel,
                 input: PanelOutcome {
                     outcome: &y,
                     load: [&zero; TARGETS],
                     ratio: [&zero; TARGETS],
+                    left_out: &zero,
+                    maker_inverse: &zero,
                     records: n as f64,
                     controls: None,
                     leading: None,

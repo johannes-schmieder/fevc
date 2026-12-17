@@ -19,6 +19,7 @@ struct Fixture {
     rows: Vec<[Vec<(u32, f64)>; 2]>,
     entry: Vec<[f64; 4]>,
     ratio: [Vec<f64>; 4],
+    maker_inverse: Vec<f64>,
     /// Eigenvalue, unit weights and ratios of the remainder of every target.
     direction: Vec<(f64, Vec<f64>, Vec<f64>)>,
     draws: Vec<Draw>,
@@ -26,6 +27,7 @@ struct Fixture {
 
 struct Draw {
     outcome: Vec<f64>,
+    left_out: Vec<f64>,
     load: [Vec<f64>; 4],
     within: [Vec<f64>; 4],
     /// Separable sum, split, single and contrast first terms, pair term, estimate, fallback.
@@ -87,6 +89,7 @@ impl Fixture {
             .collect();
         let mut draws = Vec::new();
         while let Some(outcome) = lines.next() {
+            let left_out = lines.next().unwrap();
             let load = with_sum([0; 3].map(|_| lines.next().unwrap()));
             let within = with_sum([0; 3].map(|_| lines.next().unwrap()));
             let mut leading = Vec::new();
@@ -100,6 +103,7 @@ impl Fixture {
             });
             draws.push(Draw {
                 outcome,
+                left_out,
                 load,
                 within,
                 expected,
@@ -116,6 +120,7 @@ impl Fixture {
             records: records as f64,
             rows,
             entry,
+            maker_inverse: ratios.iter().map(|x| x[3]).collect(),
             ratio: with_sum([0, 1, 2].map(|k| ratios.iter().map(|x| x[k]).collect())),
             direction,
             draws,
@@ -166,6 +171,8 @@ fn exact_entries_reproduce_the_dense_reference() {
                         outcome: &draw.outcome,
                         load: slices(&draw.load),
                         ratio: slices(&x.ratio),
+                        left_out: &draw.left_out,
+                        maker_inverse: &x.maker_inverse,
                         records: x.records,
                         controls: (name == "controls").then(|| ControlOutcome {
                             within: slices(&draw.within),
@@ -274,6 +281,8 @@ fn projected_entries_approach_the_exact_terms() {
                 outcome: &draw.outcome,
                 load: slices(&draw.load),
                 ratio: slices(&x.ratio),
+                left_out: &draw.left_out,
+                maker_inverse: &x.maker_inverse,
                 records: x.records,
                 controls: None,
                 leading: None,
@@ -311,6 +320,8 @@ fn sampled_pairs_are_unbiased() {
                     outcome: &draw.outcome,
                     load: slices(&draw.load),
                     ratio: slices(&x.ratio),
+                    left_out: &draw.left_out,
+                    maker_inverse: &x.maker_inverse,
                     records: x.records,
                     controls: None,
                     leading: None,
@@ -356,6 +367,8 @@ fn the_leading_covariance_matches_the_dense_reference() {
                 outcome: &draw.outcome,
                 load: slices(&draw.load),
                 ratio: slices(&x.ratio),
+                left_out: &draw.left_out,
+                maker_inverse: &x.maker_inverse,
                 records: x.records,
                 controls: None,
                 leading: None,

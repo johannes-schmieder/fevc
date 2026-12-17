@@ -636,6 +636,7 @@ pub(super) fn run(
             target_diagonal,
             &ratios,
             &proxy,
+            deleted_adjusted,
             addresses,
             match_mass,
             panel,

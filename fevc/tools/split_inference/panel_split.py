@@ -778,7 +778,8 @@ def least_upper(A, B):
 
 def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = True,
              cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None,
-             branch: str = "max", reroute: Reroute = None, lead=None, changes: Changes = None):
+             branch: str = "max", reroute: Reroute = None, lead=None, changes: Changes = None,
+             left_out=None):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -809,6 +810,12 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     branch: "max" takes the larger of the two branches of a cell; "load" takes the branch with
     the larger squared load, so that the noise of the contrast variance, which can be negative,
     does not enter through a maximum.
+    left_out: (E, M) with E (R, n) the residuals of every unit from the least-squares fit without it
+    and M (n,) the diagonal of the residual maker. Units with one prediction, and the bound on
+    every unit, then use these residuals in place of the one prediction's; a cell of a mover with
+    one prediction uses its contrast itself where (k^2) d^2 < s^2 (1 / (M_a + M_b) - 1), with s^2
+    the mean split product of the movers' cells with two predictions and d^2 the mean square of
+    their contrasts net of it, per unit of mass.
     changes: the pair term of the firm variance in wage changes (class Changes, built for the same
     C). It holds the dependence terms of the cells, whose own corrections are then left out.
     reroute: products made for the pair (class Reroute) in place of the rules for pairs without
@@ -924,6 +931,19 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         if pair_changes is not None:
             pair = float(pair_changes[r])
         out["pair_unbiased"][r], out["pair_addback"][r] = pair_u, pair_a
+        # One residual per unit and per cell (scaled contrast) for the squares without a split.
+        alone, alone_cell = e1, (ka * y[a] + kb * y[b]) - plan.PI1 @ y if nc else None
+        if left_out is not None:
+            alone, M = left_out[0][r], left_out[1]
+            if nc:
+                z = ka * y[a] + kb * y[b]
+                alone_cell = kappa * alone[a] / sa
+                movers_two = plan.cell_two & (plan.cls[a] == "M2y")
+                split_cell = (z - plan.PI1 @ y) * (z - plan.PI2 @ y)
+                s2 = split_cell[movers_two].mean() if movers_two.any() else 0.0
+                d2 = (np.sum(z[movers_two] ** 2) - np.sum(split_cell[movers_two])) / max(np.sum(kappa[movers_two] ** 2), 1e-300)
+                own = ~plan.cell_two & (s2 > 0) & (kappa**2 * d2 < s2 * (1.0 / (M[a] + M[b]) - 1.0))
+                alone_cell = np.where(own, z, alone_cell)
         fE = 4.0 * np.sum(cy[isE] ** 2 * split[isE])
         if wi is not None:
             fE += 4.0 * np.sum(cy[isE] * wi[isE] * (e1[isE] + e2[isE]) + wi[isE] ** 2)
@@ -933,19 +953,21 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                 fN += 4.0 * np.sum(2.0 * cy[~isE] * wi[~isE] * (y - cen)[~isE] + wi[~isE] ** 2)
             fD, share = 0.0, np.nan
         else:
-            fN = 4.0 * np.sum(cy[isN] ** 2 * e1[isN] ** 2)
+            fN = 4.0 * np.sum(cy[isN] ** 2 * alone[isN] ** 2)
             if wi is not None:
-                fN += 4.0 * np.sum(2.0 * cy[isN] * wi[isN] * e1[isN] + wi[isN] ** 2)
+                fN += 4.0 * np.sum(2.0 * cy[isN] * wi[isN] * alone[isN] + wi[isN] ** 2)
             fD, share = 0.0, np.nan
             if nc:
                 q = ka * y[a] + kb * y[b]
                 d1, d2 = q - plan.PI1 @ y, q - plan.PI2 @ y
-                tau = d1 * d2 / kappa**2                     # unit-mean contrast variance
+                # Unit-mean contrast variance.
+                tau = np.where(plan.cell_two, d1 * d2, alone_cell**2) / kappa**2
                 shift = cbar * (d1 + d2) / (4.0 * kappa) if adjust else 0.0
                 Ua, Ub = 4.0 * (sa * cy[a] + shift) ** 2 * tau, 4.0 * (sb * cy[b] - shift) ** 2 * tau
                 # One contrast prediction and C_ab != 0: the two units keep their own squared
                 # single-prediction residuals (valid by conditioning on the other units).
-                unit_level = 4.0 * cy[a] ** 2 * e1[a] ** 2 + 4.0 * cy[b] ** 2 * e1[b] ** 2
+                va, vb = mass[a] * (alone_cell / kappa) ** 2, mass[b] * (alone_cell / kappa) ** 2
+                unit_level = 4.0 * cy[a] ** 2 * va + 4.0 * cy[b] ** 2 * vb
                 Ua = np.where(one_path_level, unit_level, Ua)
                 Ub = np.where(one_path_level, unit_level, Ub)
                 out["first_D_raw"][r] = float(np.sum(np.maximum(Ua, Ub)))
@@ -967,7 +989,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                     Ua, Ub = Ua - D[0::2], Ub - D[1::2]
                 extra = float(np.sum(cbar**2 * tau**2)) if cover else 0.0
                 if wi is not None:
-                    qres = (d1 + d2) / 2.0
+                    qres = np.where(plan.cell_two, (d1 + d2) / 2.0, alone_cell)
                     extra += float(np.sum(8.0 * qres * (cy[a] * wi[a] / ka + cy[b] * wi[b] / kb)
                                           + 4.0 * (wi[a] ** 2 + wi[b] ** 2)))
                 La, Lb = sa * cy[a] + shift, sb * cy[b] - shift
@@ -992,10 +1014,9 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                         raw = [(sa * lead[a], 2 * c * sa * cy[a]), (sb * lead[b], 2 * c * sb * cy[b])]
                         A, B = (np.stack([g * g, g * h, h * h]) for g, h in raw)
                         joined = np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max()
-                        bound = np.where(joined, A + B, least_upper(A, B)) * (d1 / kappa) ** 2
+                        bound = np.where(joined, A + B, least_upper(A, B)) * (alone_cell / kappa) ** 2
                         for name, entry, scale in (("f11", 0, 1.0), ("f12", 1, 1 / c), ("f22", 2, 1 / c**2)):
                             out[name][r] += scale * float(np.sum(bound[entry]))
-                        va, vb = e1[a] ** 2, e1[b] ** 2
                         out["s11"][r] += float(np.sum(np.where(
                             one_path_level, lead[a] ** 2 * va + lead[b] ** 2 * vb, N[0])))
                         out["s12"][r] += float(np.sum(np.where(
@@ -1009,12 +1030,12 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                     fD = float(np.sum(Ua + Ub)) + extra
                 else:
                     raise ValueError(f"unknown rule {rule}")
-        cons = 4.0 * np.sum(cy[~isD] ** 2 * e1[~isD] ** 2)
+        cons = 4.0 * np.sum(cy[~isD] ** 2 * alone[~isD] ** 2)
         if wi is not None:
-            cons += 4.0 * np.sum(2.0 * cy[~isD] * wi[~isD] * e1[~isD] + wi[~isD] ** 2)
+            cons += 4.0 * np.sum(2.0 * cy[~isD] * wi[~isD] * alone[~isD] + wi[~isD] ** 2)
         if nc:
             # Unit by unit where the kernel joins the two units of a cell.
-            dc = (ka * y[a] + kb * y[b]) - plan.PI1 @ y
+            dc = alone_cell
             joined = np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max()
             ga, gb = 4.0 * (sa * cy[a]) ** 2, 4.0 * (sb * cy[b]) ** 2
             cons += float(np.sum(np.where(joined, ga + gb, np.maximum(ga, gb)) * (dc / kappa) ** 2))
@@ -1023,10 +1044,10 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                                      + 4.0 * (wi[a] ** 2 + wi[b] ** 2)))
         out["conservative"][r] = cons
         if lead is not None:
-            square = np.where(isE, split, np.where(isN, e1**2, 0.0))
+            square = np.where(isE, split, np.where(isN, alone**2, 0.0))
             out["s11"][r] += float(np.sum(lead**2 * square))
             out["s12"][r] += float(np.sum(2.0 * lead * cy * square))
-            square = np.where(isD, 0.0, e1**2)
+            square = np.where(isD, 0.0, alone**2)
             out["f11"][r] += float(np.sum(lead**2 * square))
             out["f12"][r] += float(np.sum(2.0 * lead * cy * square))
             out["f22"][r] += float(np.sum(4.0 * cy**2 * square))
