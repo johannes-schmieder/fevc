@@ -31,10 +31,10 @@ ties closely together. Four rules keep one of them from deciding the standard er
   units' leave-out products times the weights with which the predictions tie them together. The weighted
   sum is unbiased for the full one. With equal probabilities, used before December 17, a single sampled
   pair could make up most of the sum on real data.
-- The pseudo-noise are random signs, not normal draws. The eight units with the largest part in its noise (by
-  the size of the leave-out product, the leave-out ratio and the leverage) are left out of the draws, and so are
-  the units of the next rule; their pairs are summed exactly from the rows of the kernel that the solves for
-  them give. A dense calculation on a panel of 96 workers checks this sum
+- The pseudo-noise are random signs, not normal draws. The eight movers' units with the largest part in its
+  noise (by the size of the leave-out product, the leave-out ratio and the leverage) are left out of the draws,
+  and so are the units of the next rule; their pairs are summed exactly from the rows of the kernel that the
+  solves for them give. A dense calculation on a panel of 96 workers checks this sum
   (`rust/crates/vckss-core/tests/split_panel_attachment.rs`).
 - The kernel entries of at most 16 matches (or pairs of matches of one worker) are solved exactly: those whose
   pairs carry most of the noise that the projections leave, predicted without the entries themselves, until
@@ -47,6 +47,14 @@ ties closely together. Four rules keep one of them from deciding the standard er
   above the one with exact entries at 800 projections and 1 to 9 per cent at 200; on the sparse one (88 workers,
   20 firms) 1 to 4 and 11 to 54 per cent. On simulated two-year and six-year panels of about 110,000 and 277,000
   mover matches the standard errors at 200 projections are 1 to 6 per cent above those at 3,200.
+
+The exact rows are a refinement and can fail: the matches that need them most bridge weakly joined parts of
+the network, the solution for such a unit vector is large against its right-hand side, and rounding can keep
+its residual above the solver's gate (2e-9 to 6e-9 against 1e-9 on the two older-worker Veneto networks). The
+solver certifies or rejects a call as a whole. At the first rejected call the pass stops asking for rows; the
+units without a certified row stay in the draws with their projected entries. On the leave-two-out network
+of older workers no row is certified, on the leave-one-out network some or all are. The fallback has no
+automated test; it was run on simulated draws of these two networks.
 
 The command reports the numerical error of the pair sum from its draws, the sampled pairs and the projected
 entries, and names the components where it exceeds 5 per cent of the standard error.

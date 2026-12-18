@@ -131,7 +131,7 @@ program define _split_check
     * each of at most 16 edges, and the eight with the largest part in the
     * noise of the draws), three for the centering and four more for that
     * of the remainders of the leading directions.
-    assert inrange(`design'[1,15],4*8+7,4*40+7) & mod(`design'[1,15],4)==3
+    assert inrange(`design'[1,15],4*8+7,4*40+7)
     display "solves for exact rows of the kernel: " `design'[1,15]
     assert e(inference_stayer_units)>0
     quietly fevc_rust snapshot

@@ -453,16 +453,26 @@ pub(super) fn run(
     // Rows of the kernel by solves: for the entries with most of the noise of the projections, and
     // for the units with most of the noise of the sum over the draws. The pairs of all these units
     // are summed from their rows and left out of the draws.
-    let mut chosen = panel.heavy_units(input)?;
-    for unit in extreme_units(&product, ratios, leverage) {
-        if !chosen.contains(&unit) {
-            chosen.push(unit);
+    let mut wanted = panel.heavy_units(input)?;
+    let movers = match units {
+        ComponentInferenceRows::Match { mover_units, .. } => mover_units.unwrap_or(rows),
+        ComponentInferenceRows::Observation { .. } => 0,
+    };
+    for unit in extreme_units(&product, ratios, leverage, movers) {
+        if !wanted.contains(&unit) {
+            wanted.push(unit);
         }
     }
     let width_limit = prepared.options.batch_width.clamp(1, draws);
     let mut solved_part = [[0.0_f64; TARGETS]; 2];
-    let center = if centered && !chosen.is_empty() {
-        Some(Center::new(
+    // These rows are a refinement. The matches that need them most bridge weakly joined parts of
+    // the network, and the solution for such a unit vector is large against its right-hand side:
+    // rounding can then keep the residual above the solver's gate. Where the solver does not
+    // certify a solve, its units stay in the draws and keep their projected entries, and no
+    // further rows are asked for.
+    let uncertified = |error: &BackendError| error.code == ErrorCode::FullResidualFailed;
+    let center = if centered && !wanted.is_empty() {
+        let found = Center::new(
             problem,
             solver,
             units,
@@ -471,12 +481,21 @@ pub(super) fn run(
             width_limit,
             &mut receipts,
             interrupt,
-        )?)
+        );
+        match found {
+            Ok(center) => Some(center),
+            Err(error) if uncertified(&error) => {
+                wanted.clear();
+                None
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         None
     };
+    let mut chosen: Vec<u32> = Vec::with_capacity(wanted.len());
     // A unit takes one solve for its row of P and one for each of the three rows of B.
-    for some in chosen.chunks((width_limit * IMAGES.len() / PRIMITIVE_TARGETS).max(2)) {
+    for some in wanted.chunks(width_limit) {
         let sum = exact_rows(
             problem,
             solver,
@@ -488,7 +507,13 @@ pub(super) fn run(
             width_limit,
             &mut receipts,
             interrupt,
-        )?;
+        );
+        let sum = match sum {
+            Ok(sum) => sum,
+            Err(error) if uncertified(&error) => break,
+            Err(error) => return Err(error),
+        };
+        chosen.extend_from_slice(some);
         for (total, sum) in solved_part.iter_mut().zip(sum) {
             for (total, sum) in total.iter_mut().zip(sum) {
                 *total += sum;
@@ -811,17 +836,22 @@ pub(super) fn run(
 /// The units with most of the noise of the sum over the draws, by a rough measure: the square of
 /// the leave-out product times that of the leave-out ratio times the leverage, which stands for the
 /// squared kernel entries of a unit. With long-tailed outcomes a few units carry much of it.
+///
+/// Among the movers' units only. A stayer's record has kernel entries with the records of its own
+/// worker alone, so it adds little noise, and it does not enter the firm effects, so the reduced
+/// system of its row has a right-hand side of zero that no solver can certify.
 fn extreme_units(
     product: &[Vec<f64>; 2],
     ratios: &[Vec<f64>; PRIMITIVE_TARGETS],
     leverage: &[f64],
+    movers: usize,
 ) -> Vec<u32> {
     let score = |u: usize| {
         let ratio = ratios[0][u].abs() + ratios[1][u].abs();
         let product = product[0][u].abs().max(product[1][u].abs());
         (product * ratio).powi(2) * leverage[u].max(0.0)
     };
-    let mut order: Vec<(f64, u32)> = (0..leverage.len())
+    let mut order: Vec<(f64, u32)> = (0..movers.min(leverage.len()))
         .into_par_iter()
         .map(|u| (score(u), u as u32))
         .filter(|x| x.0 > 0.0)
@@ -885,21 +915,11 @@ impl Center {
                 component_transpose_rhs_by(problem, units, |u| ratio[u] * root[u], interrupt)
             })
             .collect::<Result<Vec<_>>>()?;
-        let columns = rhs.len();
-        let worker: Vec<f64> = rhs.iter().flat_map(|x| x.0.iter().copied()).collect();
-        let firm: Vec<f64> = rhs.iter().flat_map(|x| x.1.iter().copied()).collect();
-        drop(rhs);
-        let solved =
-            solver.solve_batch_with_interrupt(&worker, &firm, &[], columns, width, interrupt)?;
-        for (column, solution) in solved.solution.iter().enumerate() {
-            receipts.push(component_solve_receipt(
-                ComponentInferenceSolvePhase::Influence,
-                column as u32,
-                solution,
-            ));
-        }
-        panel.count_exact_solves(columns as u64);
-        let fitted = unit_value(problem, plan, |k| &solved.solution[k].coefficients);
+        let mut counted = 0;
+        let solved = solve_certified(solver, rhs, width, (receipts, &mut counted), interrupt);
+        panel.count_exact_solves(counted);
+        let solved = solved?;
+        let fitted = unit_value(problem, plan, |k| &solved[k].coefficients);
         let of = |k: usize, v: usize| -0.5 * (vectors[k][v] * root[v] - fitted(k, v));
         let primitive = |t: usize| -> Vec<f32> {
             panel.install(|| {
@@ -937,17 +957,49 @@ impl Center {
     }
 }
 
+/// Solves in calls of at most `width` columns. A call is one batch of the solver, which certifies
+/// or rejects it as a whole, and a certified batch is on the solver's own count of its work: the
+/// receipts and `counted` hold every certified call, also when a later one fails.
+fn solve_certified(
+    solver: &PreparedModelSolver<'_>,
+    rhs: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)>,
+    width: usize,
+    (receipts, counted): (&mut Vec<ComponentInferenceSolveReceipt>, &mut u64),
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<Vec<ModelSolve>> {
+    let mut out = Vec::with_capacity(rhs.len());
+    for call in rhs.chunks(width.max(1)) {
+        interrupt.checkpoint("split_panel_exact")?;
+        let columns = call.len();
+        let worker: Vec<f64> = call.iter().flat_map(|x| x.0.iter().copied()).collect();
+        let firm: Vec<f64> = call.iter().flat_map(|x| x.1.iter().copied()).collect();
+        let found =
+            solver.solve_batch_with_interrupt(&worker, &firm, &[], columns, columns, interrupt)?;
+        for solution in &found.solution {
+            receipts.push(component_solve_receipt(
+                ComponentInferenceSolvePhase::Influence,
+                out.len() as u32,
+                solution,
+            ));
+        }
+        *counted += columns as u64;
+        out.extend(found.solution);
+    }
+    Ok(out)
+}
+
 /// Solves for the rows of P and B of the units `some`. They replace the projected entries of the
 /// panel, and give the part of sum_{u,v} C_uv^2 a_u a_v from the pairs of these units, for the four
-/// targets and for their remainder kernels. A pair of two units of `chosen` is in the rows of both,
-/// any other pair (u, v) and (v, u) in one.
+/// targets and for their remainder kernels. Every unordered pair is counted twice: a pair with a
+/// unit of `earlier` chunks was counted there, a pair of two units of `some` is in the rows of both,
+/// any other pair in one row.
 #[allow(clippy::too_many_arguments)]
 fn exact_rows(
     problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
     units: ComponentInferenceRows<'_>,
     panel: &mut SplitPanel,
-    (some, chosen): (&[u32], &[u32]),
+    (some, earlier): (&[u32], &[u32]),
     (product, ratios, leading): (&[Vec<f64>; 2], &[Vec<f64>; TARGETS], Option<&LeadingState>),
     center: Option<&Center>,
     width: usize,
@@ -960,25 +1012,7 @@ fn exact_rows(
             "the split pass needs deletion matches",
         ));
     };
-    let mut solve = |rhs: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)>,
-                     interrupt: &mut dyn InterruptCheck|
-     -> Result<Vec<ModelSolve>> {
-        interrupt.checkpoint("split_panel_exact")?;
-        let columns = rhs.len();
-        let worker: Vec<f64> = rhs.iter().flat_map(|x| x.0.iter().copied()).collect();
-        let firm: Vec<f64> = rhs.iter().flat_map(|x| x.1.iter().copied()).collect();
-        drop(rhs);
-        let solved =
-            solver.solve_batch_with_interrupt(&worker, &firm, &[], columns, width, interrupt)?;
-        for (column, solution) in solved.solution.iter().enumerate() {
-            receipts.push(component_solve_receipt(
-                ComponentInferenceSolvePhase::Influence,
-                column as u32,
-                solution,
-            ));
-        }
-        Ok(solved.solution)
-    };
+    let mut counted = 0;
     let rhs = some
         .iter()
         .map(|&u| {
@@ -986,13 +1020,21 @@ fn exact_rows(
             component_transpose_rhs_by(problem, units, one, interrupt)
         })
         .collect::<Result<Vec<_>>>()?;
-    let fit = solve(rhs, interrupt)?;
+    let fit = match solve_certified(solver, rhs, width, (receipts, &mut counted), interrupt) {
+        Ok(fit) => fit,
+        Err(error) => {
+            panel.count_exact_solves(counted);
+            return Err(error);
+        }
+    };
     let rhs = fit
         .iter()
         .flat_map(|fit| (0..PRIMITIVE_TARGETS).map(move |target| (fit, target)))
         .map(|(fit, target)| primitive_target_rhs(problem, &fit.coefficients, target, interrupt))
         .collect::<Result<Vec<_>>>()?;
-    let image = solve(rhs, interrupt)?;
+    let image = solve_certified(solver, rhs, width, (receipts, &mut counted), interrupt);
+    panel.count_exact_solves(counted);
+    let image = image?;
     let row = unit_value(problem, plan, |k| &fit[k].coefficients);
     let images = unit_value(problem, plan, |k| &image[k].coefficients);
     let value = |k: usize, v: usize| {
@@ -1000,7 +1042,6 @@ fn exact_rows(
         [row(k, v), b(0), b(1), b(2)]
     };
     panel.set_exact_units(some, value);
-    panel.count_exact_solves((some.len() * (1 + PRIMITIVE_TARGETS)) as u64);
 
     // (C (e_h - s s_h / N))_v of the four kernels and of their remainders; C_hv without centering.
     let kernel = |k: usize, h: usize, v: usize| -> [[f64; TARGETS]; 2] {
@@ -1065,7 +1106,10 @@ fn exact_rows(
             over(&|v| kernel(k, h, v).map(|c| c.map(|c| c * center.root[v] / center.total)))
         });
         let part = over(&|v| {
-            let times = if chosen.contains(&(v as u32)) {
+            let v_unit = v as u32;
+            let times = if earlier.contains(&v_unit) {
+                0.0
+            } else if some.contains(&v_unit) {
                 1.0
             } else {
                 2.0
