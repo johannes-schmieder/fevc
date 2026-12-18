@@ -52,9 +52,10 @@ The exact rows are a refinement and can fail: the matches that need them most br
 the network, the solution for such a unit vector is large against its right-hand side, and rounding can keep
 its residual above the solver's gate (2e-9 to 6e-9 against 1e-9 on the two older-worker Veneto networks). The
 solver certifies or rejects a call as a whole. At the first rejected call the pass stops asking for rows; the
-units without a certified row stay in the draws with their projected entries. On the leave-two-out network
-of older workers no row is certified, on the leave-one-out network some or all are. The fallback has no
-automated test; it was run on simulated draws of these two networks.
+units without a certified row stay in the draws with their projected entries. In campaign 4 no row was
+certified in 74 per cent of the draws on the leave-two-out network of older workers and in 16 per cent on
+the leave-one-out network; on the 1996-2001 network rows were certified in every draw. The fallback has no
+automated test; its evidence is these draws.
 
 The command reports the numerical error of the pair sum from its draws, the sampled pairs and the projected
 entries, and names the components where it exceeds 5 per cent of the standard error.
@@ -83,7 +84,8 @@ residual. A variance estimate that is not positive is replaced by its first term
 with one squared residual per unit.
 
 **Not supported** (the command returns point estimates with a reason): weights, `targetweight()`,
-`deletionid()`, `project()`, observation deletion, the Mata backend.
+`deletionid()`, `project()`, observation deletion, `algorithm(exact)`, `rng(stata)`, the Mata backend, and
+any run without the native plugin (the default method then runs on the Mata runtime; split has none).
 
 **Checks.** With exact entries the native terms equal the dense reference to 1e-8 on four panels
 (one with year dummies and tenure), and so does the covariance of the leading score with the
@@ -91,7 +93,8 @@ remainder on three. The products made for a pair and the stayer products are unb
 simulation with skewed errors and unequal variances. `inference(auto)`, `none`, `highrank` and `q1`
 are bitwise unchanged against the package before this work (every stored matrix and scalar except
 elapsed times and the capability flag; one example, match and observation deletion, with and without
-year dummies).
+year dummies; repeated for commit 9d46a065 on December 18: 16 calls, 226,265 of 226,416 stored values
+identical, the others solver timings, the phase profile and the capability flag).
 
 **Time** (one Mac, 16 threads, 200 projections, 8 draws, medians of three; point estimate = 1; version of
 December 16, before the rules under "Numerical noise", which add 35 to 167 solves).
@@ -105,10 +108,11 @@ December 16, before the rules under "Numerical noise", which add 35 to 167 solve
 | movers only, unequal firm sizes, 0.8 million | 5.3 | 1.26 | 1.70 | 2.32 | 2.83 |
 | movers only, local moves, 0.8 million | 5.4 | 1.27 | 1.32 | 1.64 | 1.63 |
 
-Numerical noise of the current version: with 10 to 12 seeds for the projections, the pseudo-noise and the
-sample of pairs, the standard errors of the worker variance, the firm variance, the covariance and the sum vary
-by 0.8, 0.9, 1.6 and 0.2 per cent on a simulated two-year panel (109,000 mover matches) and by 0.9, 0.7, 2.5 and
-0.3 per cent on the pooled two-year Veneto sample. The version before these rules gave 5.7, 1.8, 14.5 and 1.7
+Numerical noise of the current version in the benchmark program (the campaign's numbers through the command
+are below): with 10 to 12 seeds for the projections, the pseudo-noise and the sample of pairs, the standard
+errors of the worker variance, the firm variance, the covariance and the sum vary by 0.8, 0.9, 1.6 and 0.2
+per cent on a simulated two-year panel (109,000 mover matches) and by 0.9, 0.7, 2.5 and 0.3 per cent on the
+pooled two-year Veneto sample. The version before these rules gave 5.7, 1.8, 14.5 and 1.7
 per cent on that sample and 36, 17, 187 and 13 per cent on the 1996-2001 panel; the default gives 0.1 to 1.0.
 With five times the projections and four times the draws the covariance's standard error on the two-year
 sample is 7 per cent smaller than at the defaults.
@@ -136,81 +140,208 @@ normal interval is then too short. KSS's own split-sample standard error does th
 
 Development runs of the version with the first three noise rules and the final rule for the first term (25
 designs: six-year panels of 700 to 20,000 workers, two-year panels of 1,500 to 30,000, two weakly joined
-regions, year dummies, and a tenth of a per cent of the matches with ten times the error scale; 100 to 300
-draws): the reported interval covers 0.917 to 1.000 by design and component, with standard errors of 0.94 to
-1.84 true SDs. The default's interval covers 0.810 to 1.000; its seven values below 0.92 are on the two-year
-panels with the extreme errors.
+regions, year dummies, and one match in 500 with ten times the error scale; 100 to 300 draws, the benchmark
+program, no registered protocol; output in the worktree's `.local/seeds-20261217/coverage_fix2.txt`): the
+reported interval covers 0.917 to 1.000 by design and component, with standard errors of 0.94 to 1.84 true
+SDs. The default's interval covers 0.810 to 1.000; its seven values below 0.92 are on three of the four two-year
+panels of 1,500 and 3,000 workers with the extreme errors. Split's lowest values are on the same panels, for the sum
+(0.917 and 0.940, with standard errors of 0.94 and 0.96 true SDs on the two smallest): it degrades less than
+the default there, but it is not immune. On the two-year panel of 30,000 workers with the same errors both
+methods cover 0.955 or more.
 
 ### The paper's benchmarks (SCC, 28 threads for times, 16 for draws)
 
-**These results are for the version of commit bbf98436, before the rules under "Numerical noise".** They
-are the record of campaigns 1 to 3. The coverage results stand for that version. Its standard errors on the
-real samples, Table IV included, changed with the seed by the amounts given above and are not to be used.
-Campaign 4 repeats coverage, time, memory and Table IV with the current version, on draws that no version
-has been run on, and adds a criterion on the numerical noise.
+Results of campaign 4 (December 18, 2026) for the version of commit 9d46a065. Its limits and criteria
+were written before this version ran on any of its draws or samples. The protocol, the job scripts and the
+aggregates by draw are kept outside the repository, in the worktree's `.local/bench-20261216/`; the simulated
+rows stay in the private SCC folder.
 
-The protocol, with its limits and criteria, was written before the first result. Three campaigns ran:
-the first was stopped because the firm variance's standard error lay well above KSS's own on KSS's
-design, which led to the pair term in wage changes; the second gave the coverage below and missed the
-time limit on two and the memory limit on all five of the largest graphs; the third repeats the times
-with the faster search for predictions.
+| Criterion | Limit | Result |
+|---|---|---|
+| Coverage of the reported interval: four designs with known truth, 2,000 draws | every component at least 0.92, mean at least 0.94, every draw completed, mean variance estimate not more than two simulation standard errors below the variance of the estimates | met on all four designs (0.943 to 1.000) |
+| Numerical noise: 10 seeds through the command on the two-year sample and the 1996-2001 panel | at most 3 per cent of the standard error, every component | met (0.3 to 2.2 per cent) |
+| Time against the default, twelve inputs | at most 1.2 | met (1.09 to 1.14); split's pass costs 0.13 to 0.25 of the point estimate's time more than the default's |
+| Memory against the default, twelve inputs | at most 1.5 | missed on three synthetic graphs (1.51, 1.57, 1.58); 1.12 and 1.15 on the two Veneto inputs |
 
-**Coverage with known truth: KSS's design on the two older-worker Veneto networks** (draws 201 to 1000,
-not seen before; all 800 completed on each network; nominal 0.95). Criteria, set beforehand: lowest
-coverage 0.92, mean 0.94, mean variance estimate not below the true variance. Both networks pass.
+Three campaigns came before. The first was stopped because the firm variance's standard error lay well
+above KSS's own on KSS's design, which led to the pair term in wage changes. The second passed coverage
+and missed the time limit on two and the memory limit on all five of the largest graphs. The third
+(commit bbf98436, with the faster search for predictions) passed coverage and the time limit on all inputs
+but the two-year sample (1.22), and its standard errors on real wages turned out to change with the seed
+(by up to 14.5 per cent on the two-year sample and by more than the covariance's own standard error on the
+1996-2001 panel; see "Numerical noise" above). The simulated normal errors of its coverage runs did not show
+that. Its results on real samples are withdrawn; campaign 4 runs on draws that no version had been
+run on, adds a design with the panel's own residuals as errors, and adds the criterion on the noise.
 
-| Network | Component | Split: SE over true SD | Coverage | Model-based default: SE over true SD | Coverage |
+**Coverage with known truth** (nominal 0.95; draws 1001 to 1800 of KSS's design on the two older-worker
+Veneto networks (425,200 and 301,926 records), draws 201 to 400 of the design on the 1996-2001 network, draws
+1 to 200 of the same design with both error components drawn at random from the pool of the panel's own
+standardized residuals, whose kurtosis is 12.6). In the two panel designs the errors are independent across matches, correlated (0.5) within a
+mover's match and independent across a stayer's years, with a variance of its own for every match; network, effects
+and error variances are the same in every draw, and the two designs differ only in the shape of the errors.
+Length is the median length of the reported interval over 3.92 true SDs.
+
+| Design | Component | Split: SE over true SD | Coverage | Length | Default: SE over true SD | Coverage | Length |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Older workers, leave-one-out (800 draws) | Worker variance | 1.29 | 0.994 | 1.34 | 1.02 | 0.975 | 1.11 |
+|  | Firm variance | 1.37 | 0.995 | 1.38 | 1.00 | 0.970 | 1.08 |
+|  | Covariance | 1.19 | 0.998 | 1.59 | 1.01 | 0.979 | 1.14 |
+|  | Sum | 2.23 | 1.000 | 2.21 | 1.37 | 0.996 | 1.37 |
+| Older workers, leave-two-out (800 draws) | Worker variance | 0.98 | 0.943 | 1.03 | 0.85 | 0.968 | 1.04 |
+|  | Firm variance | 1.10 | 0.979 | 1.46 | 0.95 | 0.984 | 1.44 |
+|  | Covariance | 0.97 | 0.958 | 1.06 | 0.84 | 0.974 | 1.08 |
+|  | Sum | 1.78 | 1.000 | 1.77 | 1.31 | 0.989 | 1.29 |
+| 1996-2001 panel, normal errors (200 draws) | Worker variance | 1.30 | 0.995 | 1.30 | 0.98 | 0.935 | 0.98 |
+|  | Firm variance | 1.16 | 0.980 | 1.15 | 0.97 | 0.945 | 0.96 |
+|  | Covariance | 1.53 | 1.000 | 1.52 | 1.03 | 0.950 | 1.03 |
+|  | Sum | 1.44 | 1.000 | 1.44 | 1.06 | 0.975 | 1.06 |
+| 1996-2001 panel, its own residuals (200 draws) | Worker variance | 1.38 | 0.990 | 1.38 | 1.04 | 0.960 | 1.04 |
+|  | Firm variance | 1.36 | 0.985 | 1.35 | 1.12 | 0.975 | 1.12 |
+|  | Covariance | 1.52 | 1.000 | 1.51 | 1.01 | 0.965 | 1.01 |
+|  | Sum | 1.54 | 1.000 | 1.54 | 1.18 | 0.980 | 1.18 |
+
+All 2,000 draws gave split-sample standard errors of all four components. The mean coverage is 0.997, 0.970,
+0.994 and 0.994 by design.
+
+- **Older-worker networks.** The worker variance and the covariance are reported with the q = 1 interval in
+  every draw by both methods (but one draw of the covariance by split), the firm variance in 34 and 89 per cent
+  of the draws by split (54 and 100 by the default). On the leave-two-out network both methods cover through
+  this rule: split's normal intervals alone would cover 0.919, 0.930 and 0.894, the default's 0.892, 0.908 and
+  0.866, and split's reported intervals are as long as the default's there (0.98 to 1.01 times; 1.37 for the
+  sum). By the same criteria the default passes on three designs and fails two on the leave-two-out network:
+  its mean variance estimate is 0.73 and 0.74 of the true variance for the worker variance and the covariance,
+  and one draw has no standard error of the firm variance. Split replaced a variance estimate that was not
+  positive in 7.1 per cent of the draws there (firm variance) and in at most 1 per cent elsewhere on the two
+  networks.
+- **The sum** has the most conservative standard error on these two networks because KSS's design simulates
+  no error for stayers, so that the sum's variance comes from movers alone. On the panel designs, with
+  errors for stayers, it is 1.44 and 1.54 true SDs.
+- **Errors with long tails.** With the resampled residuals split's standard errors are 1.36 to 1.54 true
+  SDs, against 1.16 to 1.53 with normal errors; neither method's coverage changed. The design changes only the
+  shape of independent errors and does not test extreme errors concentrated in a few matches. No variance
+  estimate was replaced on the panel designs, and the normal interval was the reported one in 97.5 to 100 per
+  cent of the draws.
+- **The excess** is the price of the bound without a variance model: split's intervals are 1.15 to 1.54 times
+  the ideal length on the 1996-2001 panel, the default's 0.96 to 1.18. Against the default's, split's are 1.20
+  to 1.49 times as long there and 1.21 to 1.62 times on the leave-one-out network. In this campaign the
+  default's intervals covered as well, so no design here shows the extra length buying coverage.
+- **Not tested.** Both methods, with `stayers(both)`, treat a stayer's yearly errors as independent, and every
+  design imposes that and independence across matches. All four networks are Veneto networks.
+
+**Against KSS's split-sample standard error** (firm variance, the only component in the recorded KSS
+results; the same simulated draws, 1 to 200 on the leave-two-out and 1 to 100 on the leave-one-out network).
+These draws are development evidence: in campaign 1 the mismatch with KSS on them led to the pair term in wage
+changes. They are not part of the criteria; with them split also passes (coverage 0.940 to 1.000). KSS's
+recorded results exist for no other draws and no other component.
+
+| Network | Method | SE over true SD | Median SE | Normal interval covers | q = 1 interval covers |
 |---|---|---:|---:|---:|---:|
-| Leave-two-out | Worker variance | 1.00 | 0.954 | 0.86 | 0.971 |
-| | Firm variance | 1.10 | 0.966 | 0.92 | 0.984 |
-| | Covariance | 0.99 | 0.961 | 0.85 | 0.975 |
-| | Sum | 1.84 | 1.000 | 1.27 | 0.989 |
-| Leave-one-out | Worker variance | 1.33 | 0.994 | 1.01 | 0.979 |
-| | Firm variance | 1.43 | 0.990 | 1.02 | 0.974 |
-| | Covariance | 1.36 | 0.999 | 0.98 | 0.971 |
-| | Sum | 2.50 | 1.000 | 1.35 | 0.989 |
-
-Coverage is that of the reported interval. On the leave-two-out network that is the q = 1 interval in
-nearly every draw, except for the sum; split's intervals are about as long there as the default's (1.04 and
-1.03 times 3.92 true SDs for the worker variance, 1.47 and 1.40 for the firm variance, 1.08 and 1.09 for the
-covariance). On the leave-one-out network split's are 1.26, 1.33 and 1.56 times as long. By the same
-criteria the default fails on the leave-two-out network: its mean variance estimate is 0.75 of the true
-variance for the worker variance and the covariance, and 2 of the 800 draws have no standard error of the
-firm variance. Split always gave one, after replacing a variance estimate that was not positive in 9 per
-cent of the draws (1 per cent on the leave-one-out network). The standard error of the sum is small
-throughout (about 0.1 per cent of the estimate). It is the most conservative one here because this
-design simulates no error for stayers, so that the sum's variance comes from movers alone: in two-year
-panels of the timing benchmark, taking the stayers' errors away raises split's standard error of the sum
-from 1.10 to 1.38 and from 1.30 to 1.78 true SDs.
-
-**Against KSS's split-sample standard error** (firm variance, the only component in the
-recorded KSS results; the same draws, 200 on the leave-two-out and 100 on the leave-one-out network).
-
-| Network | Method | SE over true SD | Normal interval covers | q = 1 interval covers |
-|---|---|---:|---:|---:|
-| Leave-two-out | KSS | 1.17 | 0.955 | 0.975 |
-| | fevc split | 1.17 | 0.940 | 0.990 |
-| | fevc default | 1.00 | 0.950 | 1.000 |
-| Leave-one-out | KSS | 1.52 | 1.000 | 1.000 |
-| | fevc split | 1.59 | 0.990 | 1.000 |
-| | fevc default | 1.14 | 0.980 | 0.990 |
+| Leave-two-out | KSS | 1.17 | 0.00151 | 0.955 | 0.975 |
+| | fevc split | 1.19 | 0.00154 | 0.955 | 0.995 |
+| | fevc default | 1.00 | 0.00134 | 0.950 | 1.000 |
+| Leave-one-out | KSS | 1.52 | 0.00226 | 1.000 | 1.000 |
+| | fevc split | 1.58 | 0.00233 | 1.000 | 1.000 |
+| | fevc default | 1.14 | 0.00168 | 0.980 | 0.990 |
 
 The excess on the leave-one-out network is a property of the method: matches without a second
 prediction enter through a bound, in KSS's code as here.
 
-**KSS's Table IV samples** (256 projections; standard error of the firm variance).
+**Numerical noise** (SD of the standard error over 10 seeds of the projections, the pseudo-noise and the
+sample of pairs, in per cent of its mean; through the command, default settings).
 
-| Sample | KSS, published | fevc default | fevc split |
-|---|---:|---:|---:|
-| Pooled, leave-one-out | 0.0006 | 0.00049 | 0.00058 |
-| Pooled, leave-two-out | 0.0006 | 0.00052 | 0.00058 |
-| Younger, leave-one-out | 0.0006 | 0.00052 | 0.00063 |
-| Younger, leave-two-out | 0.0006 | 0.00059 | 0.00050 |
-| Older, leave-one-out | 0.0025 | 0.00200 | 0.00264 |
-| Older, leave-two-out | 0.0013 | 0.00095 | 0.00118 |
+| Sample | Method | Worker variance | Firm variance | Covariance | Sum |
+|---|---|---:|---:|---:|---:|
+| Two-year pooled sample (1,320,010 records) | Split | 0.9 | 0.3 | 2.2 | 0.3 |
+| | Default | 0.2 | 0.3 | 0.7 | 0.1 |
+| 1996-2001 panel (5,163,428 records) | Split | 0.5 | 0.4 | 1.7 | 0.5 |
+| | Default | 0.2 | 0.2 | 0.5 | 0.1 |
 
-For the other components split is 1.07 to 1.99 times the default, except the worker variance and the
-covariance of the older leave-two-out sample (0.67). No variance estimate was replaced.
+The numerical error that the command reports agrees with these (0.3 to 2.4 per cent, by its median over
+the seeds). The two older-worker samples are small and weakly connected, and there the noise is larger: over
+the three seeds of the Table IV runs split's standard error varies by 3.8 and 7.8 per cent for the firm
+variance and by 6.9 and 5.0 per cent for the covariance (the default's by 1.5 and 4.4 and by 1.3 and 1.3; the
+point estimates of these two components themselves differ by up to 4.4 per cent between the seeds, at 200
+projections),
+and in the simulation on these networks the reported numerical error exceeds 5 per cent of the standard
+error, so that the command prints its note, for the firm variance in 22 and 56 per cent of the draws and for
+the covariance in 44 and 23 per cent. The solver certified no exact row of the kernel in 16 per cent of the
+draws on the leave-one-out and in 74 per cent on the leave-two-out network. On the 1996-2001 designs it
+certified rows in every draw, and the reported error never exceeded 2.5 per cent (medians 0.3 to 1.1). The
+plan's target, a median numerical error of at most 3 per cent, is therefore met on the two-year sample, the
+1996-2001 panel and the panel designs, narrowly missed for the covariance of the younger leave-one-out Table IV
+sample (3.1 per cent), and missed on the two older-worker networks (medians of 6.5 per cent for the firm
+variance on the leave-two-out network, over the draws with a positive variance estimate, or 5.9 counting the
+replaced ones, and 4.6 for the covariance on the leave-one-out network).
+
+**Time and memory** (the command in Stata, 28 threads, 200 projections, 8 draws; medians of three
+repetitions, of two for the 6.4 million-row graphs; memory is the largest resident set of the Stata process).
+
+| Input | Point estimate (s) | Default / point | Split / point | Split / default | Memory, split (GB) | Memory, split / default |
+|---|---:|---:|---:|---:|---:|---:|
+| degree4_bottleneck, 1.6 million rows | 51 | 1.62 | 1.79 | 1.10 | 10.7 | 1.46 |
+| degree5_segmented, 1.6 million | 131 | 1.74 | 1.95 | 1.12 | 12.0 | 1.41 |
+| degree5_well_mixed, 1.6 million | 122 | 2.15 | 2.34 | 1.09 | 11.6 | 1.34 |
+| mixed_segmented, 1.6 million | 92 | 1.65 | 1.85 | 1.12 | 11.7 | 1.51 |
+| mixed_well_mixed, 1.6 million | 102 | 1.97 | 2.19 | 1.11 | 11.7 | 1.45 |
+| 1996-2001 panel | 220 | 1.24 | 1.36 | 1.10 | 20.8 | 1.15 |
+| Two-year pooled sample | 74 | 1.35 | 1.50 | 1.11 | 11.1 | 1.12 |
+| degree4_bottleneck, 6.4 million | 1219 | 1.67 | 1.87 | 1.12 | 39.3 | 1.48 |
+| degree5_segmented, 6.4 million | 1717 | 1.79 | 1.96 | 1.10 | 41.5 | 1.45 |
+| degree5_well_mixed, 6.4 million | 831 | 2.09 | 2.32 | 1.11 | 41.0 | 1.43 |
+| mixed_segmented, 6.4 million | 571 | 1.66 | 1.88 | 1.14 | 41.6 | 1.57 |
+| mixed_well_mixed, 6.4 million | 603 | 1.90 | 2.15 | 1.13 | 42.1 | 1.58 |
+
+Split takes 9 to 14 per cent longer than the default on every input. The memory limit is missed on three of
+the synthetic graphs, where every record belongs to a mover; on the two Veneto inputs, with their stayers,
+split needs 12 and 15 per cent more than the default. The three arms of an input ran one after the other on
+one node that the job had to itself. With three repetitions their order is balanced; in the two repetitions
+of the 6.4 million-row graphs split always ran directly after the default and never first. On
+mixed_segmented at 1.6 million rows the default's peak memory varied between repetitions (7.4 to 7.8 GB), so
+that this miss depends on the reading (1.51 by the registered one, the largest of each method).
+
+**KSS's Table IV samples** (match deletion, 200 projections, `inferencedraws(256)`; means over three seeds).
+"(q = 1)" marks a component whose reported interval is the q = 1 interval; the last column compares the
+lengths of the reported intervals.
+
+| Sample | Component | Estimate | Default: SE | Split: SE | Split / default | Reported interval, split / default |
+|---|---|---:|---:|---:|---:|---:|
+| Pooled, leave-one-out | Worker variance | 0.1120 | 0.00051 | 0.00076 | 1.51 | 1.51 |
+|  | Firm variance | 0.0240 | 0.00049 | 0.00058 | 1.19 | 1.19 |
+|  | Covariance | 0.0146 | 0.00024 | 0.00037 | 1.53 | 1.53 |
+|  | Sum | 0.1652 | 0.00014 | 0.00017 | 1.20 | 1.20 |
+| Pooled, leave-two-out | Worker variance | 0.1180 | 0.00052 | 0.00070 | 1.33 | 1.33 |
+|  | Firm variance | 0.0238 | 0.00052 | 0.00058 | 1.11 | 1.11 |
+|  | Covariance | 0.0148 | 0.00023 | 0.00031 | 1.35 | 1.35 |
+|  | Sum | 0.1714 | 0.00015 | 0.00017 | 1.10 | 1.10 |
+| Younger, leave-one-out | Worker variance | 0.0599 | 0.00046 | 0.00081 | 1.74 | 1.74 |
+|  | Firm variance | 0.0220 | 0.00052 | 0.00060 | 1.15 | 1.15 |
+|  | Covariance | 0.0074 | 0.00031 | 0.00049 | 1.56 | 1.56 |
+|  | Sum | 0.0966 | 0.00019 | 0.00024 | 1.32 | 1.32 |
+| Younger, leave-two-out | Worker variance | 0.0634 | 0.00046 | 0.00061 | 1.33 | 1.33 |
+|  | Firm variance | 0.0222 | 0.00059 (q = 1) | 0.00050 (q = 1) | 0.85 | 1.27 |
+|  | Covariance | 0.0075 | 0.00029 (q = 1) | 0.00034 (q = 1) | 1.17 | 2.35 |
+|  | Sum | 0.1006 | 0.00020 | 0.00024 | 1.17 | 1.17 |
+| Older, leave-one-out | Worker variance | 0.1913 | 0.00631 (q = 1) | 0.00823 (q = 1) | 1.30 | 1.23 |
+|  | Firm variance | 0.0207 | 0.00196 (q = 1) | 0.00271 | 1.38 | 1.19 |
+|  | Covariance | 0.0169 | 0.00297 (q = 1) | 0.00357 (q = 1) | 1.20 | 1.35 |
+|  | Sum | 0.2458 | 0.00027 | 0.00032 | 1.19 | 1.19 |
+| Older, leave-two-out | Worker variance | 0.2221 | 0.00999 (q = 1) | 0.00652 (q = 1) | 0.65 | 0.60 |
+|  | Firm variance | 0.0179 | 0.00097 (q = 1) | 0.00116 | 1.20 | 0.69 |
+|  | Covariance | 0.0115 | 0.00500 (q = 1) | 0.00329 (q = 1) | 0.66 | 0.57 |
+|  | Sum | 0.2631 | 0.00033 | 0.00035 | 1.08 | 1.08 |
+
+KSS's published standard errors of the firm variance are 0.0006 for the four pooled and younger samples,
+0.0025 for the older leave-one-out and 0.0013 for the older leave-two-out sample; split gives 0.00058, 0.00058,
+0.00060, 0.00050, 0.00271 and 0.00116: within the published rounding on three samples, 17 per cent below, 8 per
+cent above and 11 per cent below on the others. The pooled sample's mismatch with KSS in campaign 1 was one
+reason for the change of the estimator, so this comparison is development evidence. No variance estimate was
+replaced. On the pooled and younger
+samples split's intervals are 1.10 to 1.74 times as long as the default's, 2.35 times for the covariance of the
+younger leave-two-out sample. On the older leave-two-out sample they are shorter (0.57 to 0.69 for the three
+components), with standard errors of the worker variance and the covariance at 0.65 and 0.66 of the default's. In the
+simulation on this network split's standard errors were about 1.15 times the default's and both methods'
+intervals rested on the q = 1 rule, so the simulation does not show how split behaves on this sample; the
+difference is unexplained.
 
 ## The two-period prototype: what is implemented
 

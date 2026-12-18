@@ -4,27 +4,56 @@ Owner's goal (December 16): the split-sample SEs become the default of `fevc`, a
 the model-based SEs, for any two-way panel and all four components. The default changes only on the
 owner's decision after the paper's benchmarks.
 
-Status (December 17, evening):
+Status (December 18):
 - **Native estimator and command.** `inference(split)` (development) reports all four components on
   any panel length, with controls, with the normal or the q = 1 interval by the default's rule. The
   record with files, checks, timings and coverage is the first section of
   [docs/SPLIT_INFERENCE.md](docs/SPLIT_INFERENCE.md); the method is Section 8 of the note.
-- **Campaigns 1 to 3 on SCC** (version bbf98436 and its predecessors). Coverage passed on the two
-  older-worker networks and the 1996-2001 design; time within 1.2 times the default except the two-year
-  sample (1.22); memory above 1.5 times on three of ten synthetic designs.
-- **Numerical noise found and removed.** On real wages the standard errors of that version changed with the
-  seed (the covariance's by 14 per cent on the two-year sample and by more than its size on the 1996-2001
-  panel), which simulated normal errors had hidden. Cause and the five rules against it are under
-  "Numerical noise" in the record. Now 0.3 to 2.5 per cent on the two-year sample; time 1.10 to 1.12 times
-  the default on two real and two synthetic inputs.
+- **Campaign 4 on SCC** (commit 9d46a065; limits and criteria written before its first run; tables in the
+  record). Coverage is met on all four designs with known truth: 2,000 draws that no version had been run on,
+  every draw with standard errors of all four components, reported intervals covering 0.943 to 1.000, standard
+  errors of 0.97 to 1.53 true SDs for the two variances and the covariance and 1.44 to 2.23 for the sum.
+  Numerical noise through the command is 0.3 to 2.2 per cent on the two-year sample and the 1996-2001 panel
+  (limit 3). Time is 1.09 to 1.14 times the default's on all twelve inputs (limit 1.2). The memory limit of
+  1.5 times the default's is missed on three synthetic graphs (1.51, 1.57, 1.58); the two Veneto inputs need
+  1.12 and 1.15 times.
+- **Campaigns 1 to 3 and the numerical noise.** The version of campaign 3 (bbf98436) passed coverage, but on
+  real wages its standard errors changed with the seed (the covariance's by 14 per cent on the two-year sample
+  and by more than its size on the 1996-2001 panel), which simulated normal errors had hidden. Cause and the
+  rules against it are under "Numerical noise" in the record.
 - **Review.** Four independent reviewers with a verifier each, and a dense test written by a fifth, found a
   downward bias in a first form of the new first-term rule, a selection that used its own noise, solves wider
   than the memory forecast, a one-sided centering in the exact rows, and false advice in the display. All
   are fixed and tested.
-- **Next.** Campaign 4 (protocol written before its first run): coverage on new draws, including a design
-  with the 1996-2001 panel's own residuals as errors; numerical noise through the command; time and memory;
-  Table IV. Then the report with a recommendation on the default. Windows and release plugins wait for that
-  decision.
+- **What the campaign does not show.** The default's reported intervals covered in all four designs too, and
+  split's are 1.20 to 1.49 times as long as the default's on the 1996-2001 designs: no confirmation design has
+  split covering where the default does not. That case (a few matches with extreme errors on small two-year
+  panels) rests on development runs, in which split degraded less than the default but was not immune. The
+  agreement with KSS's own standard errors is for the firm variance on draws used in development. Every design
+  has independent errors across matches and across a stayer's years.
+- **Open, for the owner's decision on the default.**
+  1. What `inference(auto)` does for a request that split does not carry: a machine where the native plugin
+     does not load (the default method then runs on the Mata runtime, which split does not have; on this branch
+     split plugins exist for the development Mac and for Linux only), weights, `targetweight()`,
+     `deletionid()`, `project()`, observation deletion, `algorithm(exact)`, `rng(stata)`, the Mata backend.
+     With a fallback to the model-based method the same command reports different standard errors with and
+     without the plugin.
+  2. Observation deletion, which the paper's main-text benchmark on the two-year Veneto sample uses (the
+     supplement reports both deletion rules): split does not carry it, the extension is not sized, and the
+     campaign timed both methods with match deletion only.
+  3. Memory on graphs where every record belongs to a mover (1.34 to 1.58 times the default's).
+  4. The two small older-worker samples: split's standard errors of the firm variance and the covariance vary
+     by 4 to 8 per cent with the seed, the solver often certifies no exact row of the kernel there, and that
+     fallback has no automated test. On the older leave-two-out sample split's standard errors of the worker
+     variance and the covariance are 0.65 and 0.66 of the default's, which the simulation on that network (1.15)
+     does not reproduce.
+  5. Windows and release plugins, and the release checks, which wait for the decision. Side finding of December
+     16 on this development Mac (macOS 27.2.1): the tracked macOS plugin does not load (`fevc_rust probe` returns
+     9999); a build without symbol stripping loads. On December 18 `fevc/tools/run_checks.py` therefore stopped in
+     the Stata quick suite at `test_backend_routing.do` (a stale probe scalar after the failed load), on this
+     branch and in the same place on a clean export of `main`; its audits, the Python tests and the CMG checks
+     passed, and the full Stata suite and the install tests behind it did not run. It needs its own check before
+     a release.
 
 # Branch plan: split-sample SEs for the full decomposition on general panels — December 12, 2026
 
