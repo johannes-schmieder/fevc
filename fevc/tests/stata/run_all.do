@@ -76,6 +76,7 @@ if !_rc {
     do `"`pkgroot'/tests/stata/test_rust_planned_compressed.do"' `"`pkgroot'"'
     do `"`pkgroot'/tests/stata/test_rust_planned_compressed_post.do"' `"`pkgroot'"'
     do `"`pkgroot'/tests/stata/test_rust_full_cmg_v2.do"' `"`pkgroot'"'
+    do `"`pkgroot'/tests/stata/test_explicit_cmg_inference.do"' `"`pkgroot'"'
     do `"`pkgroot'/tests/stata/test_rust_observation_full_cmg.do"' `"`pkgroot'"'
     do `"`pkgroot'/tests/stata/test_rust_pooled_full_cmg.do"' `"`pkgroot'"'
     do `"`pkgroot'/tests/stata/test_rust_point_routes_full_cmg.do"' `"`pkgroot'"'

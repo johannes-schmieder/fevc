@@ -2454,12 +2454,17 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
         matrix `component_b' = r(result)
         matrix `component_b' = `component_b'[3,1..4]
     }
+    // mcse(all) on the CMG route uses the full-CMG executor only where a
+    // native execution plan was requested (resolved or direct). Without one,
+    // as for an explicit preconditioner(cmg) with standard errors, the solve
+    // is the CMG route alone and has no full-CMG receipt.
+    local numerical_full_cmg = `numerical_all' & `phase_batch_code'==0 & ///
+        `native_result_route'==3 & (`resolved_execution' | `generic_execution')
     // Auxiliary receipt getters replace r(), but the solved generation is
     // immutable. Move its already validated export aside while fetching those
     // receipts; tempname ownership also releases it on any failed exit.
     local saved_cmg_result = `native_result_engine'==2 & !`resolved_execution' & ///
-        (`fullcmg'==1 | `generic_execution'==2 | ///
-         (`numerical_all' & `phase_batch_code'==0 & `native_result_route'==3))
+        (`fullcmg'==1 | `generic_execution'==2 | `numerical_full_cmg')
     tempname saved_cmg_returns
     if `saved_cmg_result' _return hold `saved_cmg_returns'
     if `resolved_execution' {
@@ -2539,7 +2544,7 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
     }
 
     local full_cmg_active = (`fullcmg' == 1 | `generic_execution'==2)
-    if `numerical_all' & `phase_batch_code'==0 & `native_result_route'==3 local full_cmg_active = 1
+    if `numerical_full_cmg' local full_cmg_active = 1
     local full_cmg_pre_reconciled = 0
     if `full_cmg_active' & `native_result_engine'==1 {
         if `native_result_engine'!=1 | `native_result_rhs_schema'!=1 {

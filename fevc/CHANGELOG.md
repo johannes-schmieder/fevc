@@ -7,6 +7,11 @@ is attached to these changes; the distributed plugins predate split-sample
 standard errors, so with them the default keeps reporting
 repeat-measurement standard errors and says why.
 
+- An explicit `preconditioner(cmg)` with standard errors no longer stops
+  with "the solved generation did not use CMG_FULL_V2" and reruns without
+  them. The default numerical MCSE on the CMG route asked the plugin for a
+  full-CMG receipt that this route does not produce; 0.6.1 had the same
+  defect.
 - `fevc` typed alone after an estimate redisplays the table and the notes
   under it from `e()` and leaves `e()` unchanged. In 0.6.1 it failed with
   r(100) and replaced the estimates with a failure record; without `fevc`
