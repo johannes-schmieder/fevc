@@ -477,7 +477,7 @@ if `native_split' {
         if worker_id<=400 & year==2
     generate double log_wage = .3*firm_id/30+rnormal()
     quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay ///
-        deletion(observation)
+        deletion(observation) inference(auto)
     _auto_split_check
     assert "`e(deletion)'"=="observation"
     _globals_clean
