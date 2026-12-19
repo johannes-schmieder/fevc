@@ -319,19 +319,15 @@ pub(super) fn run(
                       interrupt: &mut dyn InterruptCheck|
      -> Result<()> {
         let (a, b, _) = primitive_target_rhs(problem, fit, target, interrupt)?;
-        let score = component_transpose_rhs_by(
-            problem,
-            units,
-            |row| 0.5 * ratios[target][row] * outcome[row],
-            interrupt,
-        )?;
+        let value = |row: usize| 0.5 * ratios[target][row] * outcome[row];
+        let score = component_transpose_rhs_by(problem, units, value, interrupt)?;
         for index in 0..workers {
             worker[index] = a[index] + score.0[index];
         }
         for index in 0..firms {
             firm[index] = b[index] + score.1[index];
         }
-        Ok(())
+        settle_kernel_rhs(problem, solver, units, fit, value, worker, firm, interrupt)
     };
     let finish = |image: &ModelCoefficients,
                   target: usize,
@@ -609,6 +605,7 @@ pub(super) fn run(
                         let (outcome, fit) = vector(column / TARGETS, vector_of(target));
                         remainder_target_rhs(
                             problem,
+                            solver,
                             units,
                             (state, target),
                             outcome,
@@ -753,6 +750,17 @@ pub(super) fn run(
     let solves = started.elapsed().as_secs_f64();
     interrupt.checkpoint("split_panel_evaluate")?;
     let mut report = panel.report(input, mean, error)?;
+    // The last replacement is a sum of squares over the units, so a variance that is still
+    // not positive is zero: every leave-out product vanishes. There is then nothing to
+    // estimate a standard error from, and a zero must not be reported as one.
+    if (0..TARGETS).any(|t| report.covariance[t * TARGETS + t] <= 0.0) {
+        return Err(BackendError::new(
+            ErrorCode::JlaConstraintFailed,
+            "split_sample_variance",
+            "the variance estimates are zero: the outcome has no variation left after the \
+             worker and firm effects",
+        ));
+    }
     report.seconds.solves = solves;
     let split_leading = match leading {
         Some(state) => Some(finish_leading(

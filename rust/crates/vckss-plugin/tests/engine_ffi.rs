@@ -4842,15 +4842,21 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);
-    // The draws come in pairs.
-    {
+    // The draws come in pairs, and one pair measures no numerical error: nine draws and two
+    // draws are refused.
+    for probes in [36, 8] {
         let mut request = augmentation;
-        request.options.probes = 36;
+        request.options.probes = probes;
         let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
         let status = vckss_rust_engine_augment_match_component_inference_interrupt_v4(
             generation, &request, 512,
         );
         assert_eq!(status, ErrorCode::InvalidInput as i32);
+        let message = unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy();
+        assert!(
+            message.contains("an even number of draws, at least 4"),
+            "{message}"
+        );
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
     }
 
@@ -5133,6 +5139,36 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);
+
+    // A constant outcome leaves nothing to estimate a standard error from: the solve stops
+    // with its reason, in a class that is not a refusal of the input, and no report exists.
+    columns.outcome.fill(3.0);
+    for reference in [0, VCKSS_COMPONENT_REFERENCE_Q1] {
+        request = augmentation;
+        request.options.reference_distribution = reference;
+        let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
+        assert_eq!(
+            vckss_rust_engine_augment_match_component_inference_interrupt_v4(
+                generation, &request, 512
+            ),
+            0
+        );
+        assert_eq!(
+            vckss_rust_engine_solve_v4(generation, &solve),
+            ErrorCode::JlaConstraintFailed as i32
+        );
+        let message = unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy();
+        assert!(
+            message.contains("[split_sample_variance]")
+                && message.contains("the outcome has no variation left"),
+            "{message}"
+        );
+        assert_ne!(
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 520),
+            0
+        );
+        assert_eq!(vckss_rust_engine_release_v1(generation), 0);
+    }
     reset();
 }
 

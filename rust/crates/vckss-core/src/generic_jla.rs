@@ -17,6 +17,8 @@
 use core::cmp::Ordering;
 
 mod centering;
+#[cfg(test)]
+mod kernel_rhs_tests;
 mod leading_direction;
 mod numerical;
 mod pooled_component;
@@ -52,7 +54,7 @@ use crate::component_inference::{
     fill_gaussian_pseudo_outcome, finish_component_covariance_with_reporting, finish_influence,
     finish_q1_influence, finish_q1_interval, finish_q1_target_with_solve_defect,
     finish_spectrum_diagnostics, primitive_plugins, primitive_target_rhs, probe_scalar,
-    q1_probe_scalar, q1_remainder_ratio, reported_target_rhs, target_ratios,
+    q1_probe_scalar, q1_remainder_ratio, reported_target_rhs, target_ratios, target_rhs_rounding,
     ComponentInferenceResult, ComponentInferenceSolvePhase, ComponentInferenceSolveReceipt,
     ComponentInferenceUnit, ComponentQ1Status, ComponentQ1TargetResult,
     ComponentReferenceDistribution, ComponentSpectrumDiagnostics, ComponentVarianceSource,
@@ -6806,6 +6808,98 @@ fn component_transpose_rhs_by(
             Ok((worker, firm, Vec::new()))
         }
     }
+}
+
+/// Bound on the component along the worker--firm null direction that rounding
+/// leaves in `X'v`. Every unit value enters one worker entry and one firm
+/// entry, so the worker sum and the firm sum differ only by the roundings of
+/// the additions within the entries. An entry has fewer additions than its
+/// worker or firm has units, and no more units than records, so each of the
+/// two sums carries fewer than `records` roundings of the sum of the absolute
+/// values, where `records` is the largest record count of one worker or firm.
+/// The compensated sums of observation units round less. As in
+/// `target_rhs_rounding`, a rounding counts a whole `f64::EPSILON`.
+fn transpose_rounding(
+    problem: &CompressedProblem,
+    rows: ComponentInferenceRows<'_>,
+    value_at: impl Fn(usize) -> f64,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<f64> {
+    let mut gross = 0.0;
+    for unit in 0..rows.len(problem) {
+        checkpoint_chunk(interrupt, unit, "component_transpose_rounding")?;
+        let value = match rows {
+            ComponentInferenceRows::Observation { .. } => value_at(unit),
+            ComponentInferenceRows::Match { plan, .. } => {
+                (plan.physical_count[unit] as f64).sqrt() * value_at(unit)
+            }
+        };
+        gross += value.abs();
+    }
+    let mut records = 0.0_f64;
+    for index in [&problem.worker_index, &problem.firm_index] {
+        for (group, cells) in index.ptr.windows(2).enumerate() {
+            checkpoint_chunk(interrupt, group, "component_transpose_rounding")?;
+            let cells = &index.items[cells[0] as usize..cells[1] as usize];
+            let count = cells.iter().map(|&cell| problem.cell_weight[cell as usize]);
+            records = records.max(count.sum());
+        }
+    }
+    Ok(f64::EPSILON * 2.0 * records * gross)
+}
+
+/// Clears from an internally built right-hand side `A_t beta + X'v` the
+/// component along the worker--firm null direction that rounding left in it.
+///
+/// The exact right-hand side has none, and a solver that reduces to the firm
+/// system accepts a component of 128 `f64::EPSILON` times the sum of the
+/// absolute entries, or times one if that is larger. Rounding leaves more
+/// where the fitted coefficients are large against their spread (an outcome
+/// in levels) or where one worker or firm sums very many terms. Such a
+/// right-hand side is projected onto the compatible ones. These contain the
+/// exact one, so the projection moves the right-hand side no further from it.
+///
+/// Only a right-hand side that `solver` would reject is changed: a solve that
+/// passed before receives the same input. The direct solver has no such test.
+/// It certifies a solution by its complete residual, which holds the
+/// component, so its right-hand sides are left as built. A component larger
+/// than the derived roundings of the construction, on top of the solver's
+/// own tolerance (which covers the last addition and the check itself), is
+/// not rounding: it is left in place and the solver rejects it.
+#[allow(clippy::too_many_arguments)]
+fn settle_kernel_rhs(
+    problem: &CompressedProblem,
+    solver: &PreparedModelSolver<'_>,
+    rows: ComponentInferenceRows<'_>,
+    fit: &ModelCoefficients,
+    value_at: impl Fn(usize) -> f64,
+    worker: &mut [f64],
+    firm: &mut [f64],
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<()> {
+    if !solver.requires_compatible_rhs() {
+        return Ok(());
+    }
+    let (component, tolerance) = crate::model_operator::null_component(worker, firm, interrupt)?;
+    if component.is_nan() || component.abs() <= tolerance {
+        return Ok(());
+    }
+    let allowed = tolerance
+        + target_rhs_rounding(problem, fit, interrupt)?
+        + transpose_rounding(problem, rows, value_at, interrupt)?;
+    if !allowed.is_finite() || component.abs() > allowed {
+        return Ok(());
+    }
+    let step = component / (worker.len() + firm.len()) as f64;
+    for (index, value) in worker.iter_mut().enumerate() {
+        checkpoint_chunk(interrupt, index, "component_settle_rhs")?;
+        *value -= step;
+    }
+    for (index, value) in firm.iter_mut().enumerate() {
+        checkpoint_chunk(interrupt, index, "component_settle_rhs")?;
+        *value += step;
+    }
+    Ok(())
 }
 
 fn component_predict(

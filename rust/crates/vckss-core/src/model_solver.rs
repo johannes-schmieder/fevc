@@ -914,6 +914,16 @@ impl<'a> PreparedModelSolver<'a> {
         self.options
     }
 
+    /// Whether a solve rejects an original right-hand side that has a
+    /// component along the worker--firm null direction. That test belongs to
+    /// the reduction to the firm system. The direct solver takes the original
+    /// right-hand side as it is: such a component stays in the complete
+    /// residual by which it certifies the solution.
+    #[must_use]
+    pub(crate) const fn requires_compatible_rhs(&self) -> bool {
+        self.direct.is_none()
+    }
+
     #[must_use]
     pub const fn control_rank_receipt(&self) -> &ControlRankReceipt {
         &self.control_schur.receipt

@@ -589,11 +589,14 @@ pub fn prepare_split_sample_with_interrupt(
             "split-sample standard errors need target weights equal to the frequency weights",
         ));
     }
-    if residual_noise_draws(options.probes)? % 2 != 0 {
+    // The draws are used in pairs, and the numerical error of the pair sum is its spread
+    // over the pairs: one pair would report none.
+    let draws = residual_noise_draws(options.probes)?;
+    if draws % 2 != 0 || draws < 4 {
         return Err(BackendError::new(
             ErrorCode::InvalidInput,
             "component_inference_prepare",
-            "split-sample standard errors need an even number of draws",
+            "split-sample standard errors need an even number of draws, at least 4",
         ));
     }
     prepared.split_sample = true;
@@ -978,6 +981,59 @@ fn coefficient_means(
         return Err(nonfinite("component coefficient mean is nonfinite"));
     }
     Ok((worker, firm))
+}
+
+/// Bound on the component along the worker--firm null direction that rounding
+/// leaves in a target image of `coefficients`, for any of the four reported
+/// targets.
+///
+/// With exact sums the image has none: its cell terms `m_c (x_c - mean)` sum
+/// to zero. In floating point two things remain.
+///
+/// * The mean is rounded: its products, their compensated sum and the
+///   division, and the masses, whose stored cell sums and total each carry a
+///   rounding. The terms then sum to the error of the mean: at most five
+///   roundings of `level`, the mass-weighted mean absolute coefficient. This
+///   is the part that grows with an outcome in levels.
+/// * A cell term carries three roundings (mass, centred coefficient,
+///   product), the fourth target one more from combining the primitive
+///   images, and an entry that sums `terms` cell terms one for each addition:
+///   fewer than `terms + 4` roundings of `gross`, the mass-weighted sum of the
+///   absolute centred coefficients, which a target enters at most twice. This
+///   is the part that grows with the matches of one firm.
+///
+/// One rounding is at most half of `f64::EPSILON` in relative size. The bound
+/// counts a whole `EPSILON` for each, which covers the second-order terms.
+pub(crate) fn target_rhs_rounding(
+    problem: &CompressedProblem,
+    coefficients: &ModelCoefficients,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<f64> {
+    if coefficients.worker.len() != problem.workers() || coefficients.firm.len() != problem.firms()
+    {
+        return Err(invalid(
+            "target rounding coefficient dimensions are invalid",
+        ));
+    }
+    let (worker_mean, firm_mean) = coefficient_means(problem, coefficients, interrupt)?;
+    let mut level = 0.0;
+    let mut gross = 0.0;
+    for cell in 0..problem.cells() {
+        checkpoint_chunk(interrupt, cell, "component_inference_target_rounding")?;
+        let mass = problem.cell_target_sum[cell] / problem.target_total;
+        let worker = coefficients.worker[problem.cell_worker[cell] as usize];
+        let firm = coefficients.firm[problem.cell_firm[cell] as usize];
+        level += mass * (worker.abs() + firm.abs());
+        gross += mass * ((worker - worker_mean).abs() + (firm - firm_mean).abs());
+    }
+    // The cells of the worker or firm that has most of them.
+    let mut terms = 0_u64;
+    let groups = problem.worker_index.ptr.windows(2);
+    for (group, cells) in groups.chain(problem.firm_index.ptr.windows(2)).enumerate() {
+        checkpoint_chunk(interrupt, group, "component_inference_target_rounding")?;
+        terms = terms.max(cells[1] - cells[0]);
+    }
+    Ok(f64::EPSILON * (5.0 * level + 2.0 * (terms as f64 + 4.0) * gross))
 }
 
 /// Finish `g_t=C_t y` after the one combined target-specific inverse action.

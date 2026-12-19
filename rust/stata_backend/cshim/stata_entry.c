@@ -4321,8 +4321,16 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     "invalid split-sample leading direction" :
                     "split-sample leading solves did not reconcile");
             }
+            /* The numerical error of the pair sum is its spread over the
+             * pairs of draws: one pair reports none. */
+            if (noise.struct_size == sizeof(noise) && noise.schema_version == 1u &&
+                noise.generation == generation &&
+                (noise.draws < 4u || noise.draws % 2u != 0u)) {
+                free(storage);
+                return vckss_usage("split-sample standard errors need an even number of draws, at least 4");
+            }
             if (noise.struct_size != sizeof(noise) || noise.schema_version != 1u ||
-                noise.generation != generation || noise.draws < 2u || noise.draws % 2u != 0u ||
+                noise.generation != generation ||
                 (uint64_t)noise.draws * 4u != base->probes ||
                 noise.offset_pass_solves % 2u != 0u ||
                 receipt.solver_columns !=

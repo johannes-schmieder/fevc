@@ -1211,19 +1211,34 @@ fn validate_rhs(
     Ok(())
 }
 
-fn require_compatible_rhs(rhs: ModelRhs<'_>, interrupt: &mut dyn InterruptCheck) -> Result<()> {
-    let worker_sum =
-        compensated_sum_with_interrupt(rhs.worker, interrupt, "model_rhs_compatibility")?;
-    let firm_sum = compensated_sum_with_interrupt(rhs.firm, interrupt, "model_rhs_compatibility")?;
+/// Component of an original right-hand side along the worker--firm null
+/// direction, the worker sum minus the firm sum, and the largest size of it
+/// that a solve accepts. The component is NaN when a sum is not finite.
+pub(crate) fn null_component(
+    worker: &[f64],
+    firm: &[f64],
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<(f64, f64)> {
+    let worker_sum = compensated_sum_with_interrupt(worker, interrupt, "model_rhs_compatibility")?;
+    let firm_sum = compensated_sum_with_interrupt(firm, interrupt, "model_rhs_compatibility")?;
     let mut scale = 0.0;
-    for (index, value) in rhs.worker.iter().chain(rhs.firm).enumerate() {
+    for (index, value) in worker.iter().chain(firm).enumerate() {
         checkpoint_chunk(interrupt, index, "model_rhs_compatibility")?;
         scale += value.abs();
     }
     scale = scale.max(1.0);
     let tolerance = RHS_COMPATIBILITY_FACTOR * f64::EPSILON * scale;
-    if !worker_sum.is_finite() || !firm_sum.is_finite() || (worker_sum - firm_sum).abs() > tolerance
-    {
+    let component = if worker_sum.is_finite() && firm_sum.is_finite() {
+        worker_sum - firm_sum
+    } else {
+        f64::NAN
+    };
+    Ok((component, tolerance))
+}
+
+fn require_compatible_rhs(rhs: ModelRhs<'_>, interrupt: &mut dyn InterruptCheck) -> Result<()> {
+    let (component, tolerance) = null_component(rhs.worker, rhs.firm, interrupt)?;
+    if component.is_nan() || component.abs() > tolerance {
         return Err(BackendError::invalid(
             "model_rhs",
             "original W+F+Q RHS is incompatible with the worker--firm null direction",

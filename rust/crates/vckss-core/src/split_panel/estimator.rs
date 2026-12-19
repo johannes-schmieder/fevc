@@ -567,7 +567,7 @@ impl SplitPanel {
         let (start, position) = inverted(edges, |add| {
             for s in 0..2 {
                 for (k, &l) in paths.edges[s].iter().enumerate() {
-                    add(l, (k as u32) << 1 | s as u32);
+                    add(l, ((k as u32) << 1) | s as u32);
                 }
             }
         });

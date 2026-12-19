@@ -76,6 +76,7 @@ fn control_normals(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn remainder_rhs(
     problem: &CompressedProblem,
+    solver: &PreparedModelSolver<'_>,
     inference_rows: ComponentInferenceRows<'_>,
     state: &LeadingState,
     outcome: &[f64],
@@ -90,6 +91,7 @@ pub(super) fn remainder_rhs(
     for (target, (worker, firm)) in columns.enumerate().take(REPORTED_TARGETS) {
         remainder_target_rhs(
             problem,
+            solver,
             inference_rows,
             (state, target),
             outcome,
@@ -106,6 +108,7 @@ pub(super) fn remainder_rhs(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn remainder_target_rhs(
     problem: &CompressedProblem,
+    solver: &PreparedModelSolver<'_>,
     inference_rows: ComponentInferenceRows<'_>,
     (state, target): (&LeadingState, usize),
     outcome: &[f64],
@@ -115,19 +118,24 @@ pub(super) fn remainder_target_rhs(
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<()> {
     let (target_worker, target_firm, _) = reported_target_rhs(problem, fit, target, interrupt)?;
-    let score = component_transpose_rhs_by(
-        problem,
-        inference_rows,
-        |row| 0.5 * state.ratio[target][row] * outcome[row],
-        interrupt,
-    )?;
+    let value = |row: usize| 0.5 * state.ratio[target][row] * outcome[row];
+    let score = component_transpose_rhs_by(problem, inference_rows, value, interrupt)?;
     for index in 0..problem.workers() {
         worker[index] = target_worker[index] + score.0[index];
     }
     for index in 0..problem.firms() {
         firm[index] = target_firm[index] + score.1[index];
     }
-    Ok(())
+    settle_kernel_rhs(
+        problem,
+        solver,
+        inference_rows,
+        fit,
+        value,
+        worker,
+        firm,
+        interrupt,
+    )
 }
 
 /// Unit-level inputs for the first-order control-estimation term.
@@ -811,22 +819,30 @@ pub(super) fn run(
         for target in 0..PRIMITIVE_TARGETS {
             let (target_worker, target_firm, target_control) =
                 primitive_target_rhs(problem, fit, target, interrupt)?;
-            let score = component_transpose_rhs_by(
-                problem,
-                inference_rows,
-                |row| 0.5 * ratios[target][row] * outcome[row],
-                interrupt,
-            )?;
+            let value = |row: usize| 0.5 * ratios[target][row] * outcome[row];
+            let score = component_transpose_rhs_by(problem, inference_rows, value, interrupt)?;
+            let worker = &mut worker[target * problem.workers()..][..problem.workers()];
+            let firm = &mut firm[target * problem.firms()..][..problem.firms()];
             for index in 0..problem.workers() {
-                worker[target * problem.workers() + index] = target_worker[index] + score.0[index];
+                worker[index] = target_worker[index] + score.0[index];
             }
             for index in 0..problem.firms() {
-                firm[target * problem.firms() + index] = target_firm[index] + score.1[index];
+                firm[index] = target_firm[index] + score.1[index];
             }
             for index in 0..controls.len() {
                 control_block[target * controls.len() + index] =
                     target_control[index] + score.2[index];
             }
+            settle_kernel_rhs(
+                problem,
+                solver,
+                inference_rows,
+                fit,
+                value,
+                worker,
+                firm,
+                interrupt,
+            )?;
         }
         Ok(())
     };
@@ -1000,6 +1016,7 @@ pub(super) fn run(
                     let base = local * REPORTED_TARGETS;
                     remainder_rhs(
                         problem,
+                        solver,
                         inference_rows,
                         state,
                         &pseudo_outcome[local * rows..(local + 1) * rows],
@@ -1389,6 +1406,7 @@ pub(super) fn prepare_leading(
     let mut firm_rhs = vec![0.0; problem.firms() * REPORTED_TARGETS];
     remainder_rhs(
         problem,
+        solver,
         inference_rows,
         &state,
         working_y,

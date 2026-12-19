@@ -1213,9 +1213,10 @@ int main(void)
     mock_component_repeat_ready = 0;
     assert(vckss_probe() == 0 && saved_component_repeat_api == 0 && saved_component_residual_api == 1);
 
-    /* Split-sample standard errors have their own core bit as well. */
+    /* Split-sample standard errors have their own core bit as well; the
+     * transport reports its second report layout. */
     reset_transport();
-    assert(vckss_probe() == 0 && saved_component_split_api == 1 && saved_component_repeat_api == 1);
+    assert(vckss_probe() == 0 && saved_component_split_api == 2 && saved_component_repeat_api == 1);
     reset_transport();
     mock_component_split_ready = 0;
     assert(vckss_probe() == 0 && saved_component_split_api == 0 && saved_component_repeat_api == 1);
