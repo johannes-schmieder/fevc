@@ -44,6 +44,9 @@ program define fevc, eclass
         SPLIT_SUPPRESS SPLIT_SUPPRESS_REASON {
         capture macro drop VCKSS_SE_`key'
     }
+    // The reason that split-sample standard errors under deletion(observation)
+    // cannot be carried; the same text as the plugin's refusal.
+    global VCKSS_SPLIT_UNITS_REASON "split-sample standard errors under deletion(observation) need every mover match to have one observation"
     capture noisily _fevc_command `0'
     local command_rc = _rc
     if `command_rc' & `command_rc'!=1 & "$VCKSS_SE_SEARCH_ATTACHED"=="1" & ///
@@ -80,6 +83,10 @@ program define fevc, eclass
         if `se_induced' {
             global VCKSS_SE_SPLIT_SUPPRESS 1
             global VCKSS_SE_SPLIT_SUPPRESS_REASON "the run with split-sample standard errors stopped (`se_failure')"
+            // The plugin's refusal of observation units has a reason of its own.
+            if strpos(`"`e(withholding_detail)'"',"$VCKSS_SPLIT_UNITS_REASON") {
+                global VCKSS_SE_SPLIT_SUPPRESS_REASON "$VCKSS_SPLIT_UNITS_REASON"
+            }
             capture macro drop VCKSS_SE_PHASE
             di as txt _newline "Note: the run with split-sample standard errors stopped (`se_failure')."
             di as txt "      Estimating once more with repeat-measurement standard errors."
@@ -103,8 +110,20 @@ program define fevc, eclass
         if `se_induced' {
             global VCKSS_SE_SUPPRESS 1
             global VCKSS_SE_SUPPRESS_REASON "the calculation that carried them stopped (`se_failure')"
-            di as txt _newline "Note: the run with standard errors stopped (`se_failure')."
-            di as txt "      Estimating once more without them; specify inference(none) to skip this attempt."
+            // inference(split) under deletion(observation) on a sample with a
+            // mover match of two or more observations: refused by _vckss_impl
+            // before any native call (INFERENCE_SPLIT_UNITS), or by the plugin
+            // on the retained sample. The reason is the one to report, as for
+            // the requests that the route refuses; the refusal before any
+            // native work is not announced as a stop.
+            if `"`se_failure'"'=="INFERENCE_SPLIT_UNITS" |                ///
+                strpos(`"`e(withholding_detail)'"',"$VCKSS_SPLIT_UNITS_REASON") {
+                global VCKSS_SE_SUPPRESS_REASON "$VCKSS_SPLIT_UNITS_REASON"
+            }
+            if `"`se_failure'"'!="INFERENCE_SPLIT_UNITS" {
+                di as txt _newline "Note: the run with standard errors stopped (`se_failure')."
+                di as txt "      Estimating once more without them; specify inference(none) to skip this attempt."
+            }
             capture noisily _fevc_command `0'
             local command_rc = _rc
         }
@@ -114,6 +133,7 @@ program define fevc, eclass
         SPLIT_SUPPRESS SPLIT_SUPPRESS_REASON {
         capture macro drop VCKSS_SE_`key'
     }
+    capture macro drop VCKSS_SPLIT_UNITS_REASON
     if "`report_timer'" != "" {
         quietly mata: vckss_timer__off(`report_timer')
         if !`command_rc' & "$VCKSS_REPORT_LEVEL"=="2" & ///
@@ -317,7 +337,11 @@ program define _fevc_command, eclass
     capture macro drop VCKSS_DISPLAY_DEFERRED
     // UserBreak is untyped; no partial estimate or prior fit may survive it.
     if `command_rc' == 1 ereturn clear
-    if `command_rc' & `"`e(status)'"' == "WITHHELD" {
+    // The refusal of INFERENCE_SPLIT_UNITS comes before any native work and
+    // is always followed by the rerun without standard errors, which reports
+    // its reason; it prints no failure block.
+    if `command_rc' & `"`e(status)'"' == "WITHHELD" &                    ///
+        `"`e(withholding_status)'"' != "INFERENCE_SPLIT_UNITS" {
         _vckss_display_failure
     }
     quietly _vckss_route_context_clear
@@ -5379,6 +5403,9 @@ program define _vckss_impl, eclass sortpreserve
             "stayers(movers) excluded every complete-case worker."
         exit 2000
     }
+    // Split-sample standard errors under deletion(observation); see the helper.
+    _fevc_split_units_check `deletion' `touse' `unit_count' `pair_first'
+    if "$VCKSS_SE_MODEL"=="repeat_measurement" local inferencemodel repeat_measurement
 
     if `rust_public' {
         tempvar rust_deletion rust_block_rows
@@ -9561,6 +9588,32 @@ program define _fevc_split_backend_guard, eclass
     quietly _vckss_post_failure "INFERENCE_SPLIT_BACKEND_UNAVAILABLE" ///
         "Split-sample standard errors need the native backend, and backend(auto) selected Mata for this request."
     di as error "split-sample standard errors need the native backend; backend(auto) selected Mata"
+    exit 498
+end
+
+// Split-sample standard errors under deletion(observation) take every
+// observation as a unit of match deletion, which needs every mover match to
+// have one observation. The check is on the complete-case sample, before any
+// native call: the pruning of the network removes whole workers, so a sample
+// that passes here passes after it, and the plugin checks the retained sample
+// again. inference(auto) takes the repeat-measurement method in this attempt;
+// inference(split) stops, and the public entry point reruns it without
+// standard errors and with the reason. Kept out of the estimator program to
+// respect Stata's compiled-program size limit.
+program define _fevc_split_units_check, eclass
+    version 15.0
+    args deletion touse unit_count pair_first
+    if "$VCKSS_SE_MODEL"!="split_sample" | "`deletion'"!="observation" exit
+    quietly count if `touse' & `unit_count'>1 & `pair_first'==0
+    if !r(N) exit
+    if "$VCKSS_SE_SPLIT_ATTACHED"=="1" {
+        global VCKSS_SE_MODEL repeat_measurement
+        global VCKSS_SE_SPLIT 0
+        global VCKSS_SE_SPLIT_ATTACHED 0
+        global VCKSS_SE_SPLIT_REASON "$VCKSS_SPLIT_UNITS_REASON"
+        exit
+    }
+    quietly _vckss_post_failure "INFERENCE_SPLIT_UNITS" "$VCKSS_SPLIT_UNITS_REASON"
     exit 498
 end
 

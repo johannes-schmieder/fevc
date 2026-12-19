@@ -282,8 +282,9 @@ These formulas define the ordinary point estimates; the Mean default modifies
 the correction as specified above. The standard errors of the components,
 reported by default, come from two methods on the same deletion units and
 population as the point estimate. Where the request carries them (the
-native backend, match deletion, no weights, `targetweight()`,
-`deletionid()` or `project()`) the default reports the split-sample
+native backend, no weights, `targetweight()`, `deletionid()` or
+`project()`, and under observation deletion joint nuisance and one
+observation in every mover match) the default reports the split-sample
 standard errors of KSS (2020), which use no variance model
 ([`SPLIT_INFERENCE.md`](SPLIT_INFERENCE.md)). Otherwise it reports those of
 the repeat-measurement model of

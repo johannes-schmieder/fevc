@@ -58,9 +58,24 @@ def test_receipts_report_the_split_source_before_the_repeat_flag():
     assert v5.index("} else if result.split_panel.is_some() {") < v5.index(
         "} else if let Some(noise) = &result.residual_noise {"
     )
+    # The attachment is prepared for either deletion unit. Observation units
+    # are refused, with a reason the command reports, unless every mover
+    # match of the retained sample is one observation.
     session = read("rust/crates/vckss-plugin/src/session_retained.rs")
-    assert "prepare_split_sample_with_interrupt(" in session
-    assert "split-sample standard errors require match deletion" in session
+    assert "prepare_split_sample_for_unit_with_interrupt(" in session
+    assert "split-sample standard errors require match deletion" not in session
+    core = read("rust/crates/vckss-core/src/component_inference.rs")
+    reason = (
+        "split-sample standard errors under deletion(observation) need every mover match"
+        " to have one observation"
+    )
+    assert f'"{reason}"' in core
+    assert "pub fn single_record_mover_matches(" in core
+    # The shim's check of fit 5 holds for either deletion mode.
+    shim = read("rust/stata_backend/cshim/stata_entry.c")
+    fit5 = shim[shim.index("if (receipt5.variance_fit == 5u) {") :]
+    fit5 = fit5[: fit5.index('"invalid split-sample diagnostics"')]
+    assert "deletion_mode" not in fit5
 
 
 def test_report_export_layout():
@@ -99,6 +114,7 @@ def test_report_export_layout():
         "deferred_residual",
         "accurate_residual",
     ]
+    assert "fn split_sample_standard_errors_carry_observation_units()" in tests
 
 
 def test_shim_gives_fit_5_its_own_validation():
@@ -151,13 +167,16 @@ def test_stata_front_end_routes_and_posts_split():
         '"need algorithm(jla)"',
         '"do not support rng(stata)"',
         '"do not support engine(compressed)"',
-        '"need deletion(match)"',
+        '"under deletion(observation) need nuisance(joint)"',
         '"do not support weights"',
         '"do not support targetweight()"',
         '"do not support deletionid()"',
         '"do not support project()"',
     ):
         assert f"local split_reason {reason}" in route
+    # deletion(observation) reaches the plugin, which decides on the retained
+    # sample whether every mover match is one observation.
+    assert '"need deletion(match)"' not in route
     # The range of inferenceseed() binds in every mode with standard errors.
     seed_check = route[: route.index('"inferenceseed() must be an integer in [1,2147483629]."')]
     seed_check = seed_check[seed_check.rindex("\n    if ") :]
@@ -169,6 +188,16 @@ def test_stata_front_end_routes_and_posts_split():
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert 'cond("`model\'"=="split_sample",5,2)' in fetch
     assert "else if `variance_fit'==5 local ok" in fetch
+    fit5 = fetch[fetch.index("else if `variance_fit'==5 local ok") :]
+    fit5 = fit5[: fit5.index("else local ok")]
+    assert '"`deletion\'"=="match"' not in fit5
+    # The offset pass of a model with controls is planned for split-sample
+    # standard errors on observation units as well.
+    rust_api = read("fevc/fevc_rust.ado")
+    assert 'inlist("$VCKSS_SE_MODEL","repeat_measurement","split_sample")' in rust_api
+    split_request = rust_api[rust_api.index('if "`model\'"=="split_sample" & (') :]
+    split_request = split_request[: split_request.index("exit 198")]
+    assert "deletion" not in split_request
     post = read("fevc/fevc__residual_se_post.ado")
     assert "program define _fevc_split_se_post, eclass" in post
     assert 'ereturn local inference_variance_fit "split_sample"' in post
@@ -219,6 +248,26 @@ def test_stata_front_end_routes_and_posts_split():
     assert impl.index("    _fevc_split_backend_guard\n") < impl.index(
         'local expected_mata_build "'
     )
+    # Under deletion(observation) every mover match must have one observation.
+    # The command checks the data before any native call, with the plugin's
+    # reason, and the public entry point reports that reason after either
+    # refusal.
+    reason = (
+        "split-sample standard errors under deletion(observation) need every mover match"
+        " to have one observation"
+    )
+    assert f'global VCKSS_SPLIT_UNITS_REASON "{reason}"' in command
+    assert f'"{reason}"' in read("rust/crates/vckss-core/src/component_inference.rs")
+    units = command[command.index("program define _fevc_split_units_check, eclass") :]
+    units = units[: units.index("\nend\n")]
+    assert "quietly count if `touse' & `unit_count'>1 & `pair_first'==0" in units
+    assert '_vckss_post_failure "INFERENCE_SPLIT_UNITS"' in units and "exit 498" in units
+    assert "global VCKSS_SE_MODEL repeat_measurement" in units
+    assert impl.count("    _fevc_split_units_check `deletion' `touse' `unit_count' `pair_first'\n") == 1
+    assert impl.index("_fevc_split_units_check") > impl.index("fevc__observation_population")
+    assert impl.index("_fevc_split_units_check") < impl.index("_fevc_split_backend_guard\n")
+    assert command.count('strpos(`"`e(withholding_detail)\'"\',"$VCKSS_SPLIT_UNITS_REASON")') == 2
+    assert '"INFERENCE_SPLIT_UNITS"' in read("fevc/fevc__failure_guidance.ado")
     help_text = read("fevc/fevc.sthlp")
     assert "{cmd:inference(split)}{col 40}split-sample standard errors\n" in help_text
     assert "{cmd:inference(model)}{col 40}repeat-measurement standard errors\n" in help_text

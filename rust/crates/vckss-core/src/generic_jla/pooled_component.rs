@@ -164,6 +164,83 @@ pub(super) fn plan(
     })
 }
 
+/// Split-sample standard errors under observation deletion: every record as a unit of its own
+/// in the shape of the mixed plan, the movers' records first. `records` counts the movers' and
+/// the stayers' records of a sample in which every mover match is one record, so that these
+/// are the units of match deletion.
+///
+/// The units follow the semantic observation classes, that is worker, firm, outcome and
+/// controls, and not the stored rows, so the pass does not depend on the order of the input.
+/// The match route lists the same records in this order when its match identifiers ascend in
+/// worker and firm and it stores each stayer's records ascending in outcome; the two routes
+/// then draw the same pseudo-noise.
+pub(super) fn record_plan(
+    problem: &CompressedProblem,
+    classes: &[ObservationClass],
+    records: (usize, usize),
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<Plan> {
+    let rows = problem.outcome.len();
+    let firms = crate::component_inference::worker_firm_counts(problem, interrupt)?;
+    let mut plan = MatchPlan {
+        rows: Vec::new(),
+        cell: Vec::new(),
+        physical_count: Vec::new(),
+        entity: Vec::new(),
+    };
+    reserve_exact(&mut plan.rows, rows, "record unit rows")?;
+    reserve_exact(&mut plan.cell, rows, "record unit cells")?;
+    reserve_exact(&mut plan.physical_count, rows, "record unit masses")?;
+    reserve_exact(&mut plan.entity, rows, "record unit entities")?;
+    let mut mover_units = 0;
+    for movers in [true, false] {
+        for (index, class) in classes.iter().enumerate() {
+            checkpoint_chunk(interrupt, index, "record_units")?;
+            for &row in &class.rows {
+                let cell = problem.row_cell[row];
+                if (firms[problem.cell_worker[cell as usize] as usize] > 1) != movers {
+                    continue;
+                }
+                let mut record = Vec::new();
+                reserve_exact(&mut record, 1, "record unit row")?;
+                record.push(row);
+                plan.rows.push(record);
+                plan.cell.push(cell);
+                plan.physical_count.push(1);
+                plan.entity.push(0); // Inference addresses are assigned from design classes.
+            }
+        }
+        if movers {
+            mover_units = plan.rows.len();
+        }
+    }
+    if plan.rows.len() != rows || (mover_units, rows - mover_units) != records {
+        return Err(BackendError::invariant(
+            "split_panel_plan",
+            "the record units of the split pass do not cover the stored rows",
+        ));
+    }
+    Ok(Plan {
+        plan,
+        mover_units,
+        observations: Vec::new(),
+    })
+}
+
+/// A vector by stored row, in the order of the record units of `plan`.
+pub(super) fn by_record(plan: &Plan, values: &[f64]) -> Vec<f64> {
+    plan.plan.rows.iter().map(|rows| values[rows[0]]).collect()
+}
+
+/// A vector in the order of the record units of `plan`, back by stored row.
+pub(super) fn by_stored_row(plan: &Plan, values: &[f64]) -> Vec<f64> {
+    let mut output = vec![0.0; values.len()];
+    for (rows, &value) in plan.plan.rows.iter().zip(values) {
+        output[rows[0]] = value;
+    }
+    output
+}
+
 pub(super) fn geometry(
     plan: &Plan,
     movers: &mut DeletedAdjustment,

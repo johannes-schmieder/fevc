@@ -755,18 +755,15 @@ impl PreparedProblemWithMask {
                 ));
             }
             if split_sample {
-                // KSS (2020) split-sample standard errors: match deletion
-                // only, no variance model; the core checks the draws and the
-                // weights. The q1 reference asks for the leading directions.
-                if inference_unit != ComponentInferenceUnit::Match {
-                    return Err(BackendError::new(
-                        ErrorCode::UnsupportedFeature,
-                        "session_component_inference_augmentation",
-                        "split-sample standard errors require match deletion",
-                    ));
-                }
-                vckss_core::component_inference::prepare_split_sample_with_interrupt(
+                // KSS (2020) split-sample standard errors: no variance model.
+                // The core checks the draws and the weights, and on
+                // observation units that every mover match of the retained
+                // sample is one observation; it refuses any other sample
+                // here, before a solve. The q1 reference asks for the
+                // leading directions.
+                vckss_core::component_inference::prepare_split_sample_for_unit_with_interrupt(
                     inference_problem,
+                    inference_unit,
                     options,
                     interrupt,
                 )?

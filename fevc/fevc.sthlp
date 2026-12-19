@@ -481,11 +481,22 @@ under {help fevc##availability:Where it is available}.
 {pstd}
 {it:Requests that split-sample standard errors do not carry.} They are
 available on the native backend with {cmd:algorithm(jla)} (the default;
-not {cmd:algorithm(auto)} or {cmd:algorithm(exact)}) and
-{cmd:deletion(match)}, with {cmd:stayers(both)} or {cmd:stayers(movers)},
-and without weights, {cmd:targetweight()}, {cmd:deletionid()} or
-{cmd:project()}; {cmd:rng(stata)} and {cmd:engine(compressed)} do not carry
-them either. The draws are used in pairs and the numerical error is
+not {cmd:algorithm(auto)} or {cmd:algorithm(exact)}), with
+{cmd:stayers(both)} or {cmd:stayers(movers)}, and without weights,
+{cmd:targetweight()}, {cmd:deletionid()} or {cmd:project()};
+{cmd:rng(stata)} and {cmd:engine(compressed)} do not carry them either.
+Under {cmd:deletion(match)}, the default, that is all. Under
+{cmd:deletion(observation)} every observation is a unit, and they also
+need {cmd:nuisance(joint)} and every mover match (a mover's observations
+at one firm) to have one observation, as on a two-year panel with one
+observation per worker and year. The command checks this on the
+estimation sample before the network is pruned, before the native
+calculation starts. On such data both deletion modes keep the same sample;
+their split-sample standard errors agree to rounding where both list the
+units alike (the stayers' identifiers above the movers', and no two equal
+observations of one stayer), and otherwise only up to the noise of the
+random projections, as with real two-year data in which a stayer's wage
+repeats and no control varies over time. The draws are used in pairs and the numerical error is
 measured across the pairs, so {cmd:inferencedraws()} must be even and at
 least 4. Without the native plugin, or with one built before them, there
 are none. For each of these requests the default reports

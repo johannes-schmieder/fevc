@@ -632,12 +632,13 @@ program define fevc_rust, rclass
             di as err "invalid leave-out residual standard-error request"
             exit 198
         }
-        // Split-sample standard errors: match deletion, an even number of
-        // draws (four probes per draw), and the normal reference unless the
-        // leading directions are requested.
+        // Split-sample standard errors: an even number of draws (four
+        // probes per draw), and the normal reference unless the leading
+        // directions are requested. Under observation deletion the plugin
+        // carries them when every mover match is one observation.
         if "`model'"=="split_sample" & (("`reference'"!="q0" &           ///
             "$VCKSS_SE_LEADING"=="") |                                   ///
-            "`deletion'"!="match" | `probes' < 8 | mod(`probes',8) != 0) {
+            `probes' < 8 | mod(`probes',8) != 0) {
             di as err "invalid split-sample standard-error request"
             exit 198
         }
@@ -1236,15 +1237,15 @@ program define fevc_rust, rclass
         local signature_hi = scalar(__vckss_rust_solve_signature_hi)
         local signature_lo = scalar(__vckss_rust_solve_signature_lo)
         if `capability_schema' == 3 {
-            // Under joint nuisance with controls the residual-pass standard
-            // errors on match units, and the repeat-measurement ones on
-            // observation units too, add an offset pass of two solves per
-            // point-estimate probe; they are part of the plan's right-hand
-            // sides (deletion 1 is match, nuisance 1 is joint).
+            // Under joint nuisance with controls both standard-error
+            // methods (repeat_measurement and split_sample, the two values
+            // of VCKSS_SE_MODEL), under either deletion mode, add an offset
+            // pass of two solves per point-estimate probe; they are part of
+            // the plan's right-hand sides (nuisance 1 is joint).
             local component_draw_solves = `componentprobes'
-            if `componentinference' & "$VCKSS_SE_MODEL"!="" & `generic_controls'>0 & ///
-                `native_nuisance'==1 &                                    ///
-                (`native_deletion'==1 | "$VCKSS_SE_MODEL"=="repeat_measurement") {
+            if `componentinference' &                                    ///
+                inlist("$VCKSS_SE_MODEL","repeat_measurement","split_sample") & ///
+                `generic_controls'>0 & `native_nuisance'==1 {
                 local componentprobes = `componentprobes'+2*`leverage_rhs'
             }
             // Leading directions are planned at the cap of their search:

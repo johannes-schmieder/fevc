@@ -24,7 +24,7 @@
       "mata": "deferred",
       "rust": "implemented",
       "alpha_required": false,
-      "evidence": "In this source and in no release. Native generic JLA with match deletion, without weights, targetweight(), deletionid() or project(); no Mata implementation, so inference(auto) reports repeat-measurement standard errors there and inference(split) point estimates with a reason. Dense references, simulations and the benchmark campaigns of December 2026 are recorded in SPLIT_INFERENCE.md. The five distributed plugins predate the capability (component_split_api); qualified native binaries with it have not been released."
+      "evidence": "In this source and in no release. Native generic JLA without weights, targetweight(), deletionid() or project(), under match deletion and, with joint nuisance, under observation deletion where every mover match has one observation; no Mata implementation, so inference(auto) reports repeat-measurement standard errors there and inference(split) point estimates with a reason. Dense references, simulations and the benchmark campaigns of December 2026 are recorded in SPLIT_INFERENCE.md. The five distributed plugins predate the capability (component_split_api); qualified native binaries with it have not been released."
     },
     {
       "id": "stata15-compatibility",

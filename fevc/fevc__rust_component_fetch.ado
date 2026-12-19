@@ -182,8 +182,8 @@ program define fevc__rust_component_fetch, rclass
         // Split-sample standard errors (six solves per draw: the firm variance
         // has pseudo-noise of its own): no variance model, so no floor and
         // no floored units; draws in pairs; the solves of the shared pass,
-        // the offset pass with controls and the leading directions; match
-        // deletion. The leading directions come exactly when requested.
+        // the offset pass with controls and the leading directions; either
+        // deletion mode. The leading directions come exactly when requested.
         else if `variance_fit'==5 local ok = `ok' & `split_present' &      ///
             `receipt'[1,26]==0 & `receipt'[1,27]==0 & `receipt'[1,32]==0 & ///
             `receipt'[1,33]==0 & `simulations'>=8 & mod(`simulations',8)==0 & ///
@@ -191,7 +191,7 @@ program define fevc__rust_component_fetch, rclass
             mod(`split_offset',2)==0 &                                     ///
             `receipt'[1,22]==1.5*`simulations'+3+`split_offset'+           ///
                 `leading_solves'+`split_exact' &                           ///
-            "`reference'"=="q0" & "`deletion'"=="match" &                  ///
+            "`reference'"=="q0" &                                          ///
             (`leading_solves'>0)==("$VCKSS_SE_LEADING"!="")
         else local ok = `ok' & `receipt'[1,26]==0 & `receipt'[1,27]==0 & ///
             `receipt'[1,32]==0 & `receipt'[1,33]==0

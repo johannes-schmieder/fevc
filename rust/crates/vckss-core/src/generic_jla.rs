@@ -1272,6 +1272,19 @@ fn run_generic_jla_with_execution_interrupt(
         ));
     }
     validate_problem(problem)?;
+    // Split-sample standard errors on observation units take every record as a unit of match
+    // deletion, which holds only where every mover match is one record. The attachment was
+    // prepared apart from this problem, so the sample is checked again before any solve. The
+    // counts are for the memory forecast and the unit plan, also without stayers; the result
+    // reports no mover and stayer units for observation units.
+    if let Some(view) = component_view.as_mut() {
+        if view.split_sample && view.inference_unit == ComponentInferenceUnit::Observation {
+            view.mixed_units = Some(crate::component_inference::single_record_mover_matches(
+                problem, interrupt,
+            )?);
+        }
+    }
+    let component_inference = component_view.as_ref();
     let target_probes = probe_plan.map_or(options.probes, |p| p.target_probes);
     let point_probe_rhs = (options.probes as usize)
         .checked_add(
@@ -2276,7 +2289,38 @@ fn run_generic_jla_with_execution_interrupt(
     } else {
         None
     };
+    // Split-sample standard errors under observation deletion: the split pass is written for the
+    // units of match deletion, so it gets every record as a match of one record, the movers'
+    // records first. No other route has a record plan.
+    let record_plan = match component_inference {
+        Some(prepared)
+            if prepared.split_sample
+                && prepared.inference_unit == ComponentInferenceUnit::Observation =>
+        {
+            let missing = |what| BackendError::invariant("split_panel_plan", what);
+            Some(pooled_component::record_plan(
+                problem,
+                prepared_observation_classes
+                    .as_deref()
+                    .ok_or_else(|| missing("the split pass is missing its observation classes"))?,
+                prepared
+                    .mixed_units
+                    .ok_or_else(|| missing("the split pass is missing its record counts"))?,
+                interrupt,
+            )?)
+        }
+        _ => None,
+    };
     let component_addresses = match component_inference {
+        // The record units draw their pseudo-noise at the addresses of match units, so the
+        // row addresses are not built.
+        Some(_) if record_plan.is_some() => record_plan
+            .as_ref()
+            .map(|record| {
+                grouped_component_addresses_and_folds(&record.plan, interrupt)
+                    .map(|(addresses, _)| addresses)
+            })
+            .transpose()?,
         Some(prepared) if prepared.inference_unit == ComponentInferenceUnit::Observation => {
             Some(observation_inference_addresses(
                 problem,
@@ -2314,6 +2358,13 @@ fn run_generic_jla_with_execution_interrupt(
         Some(_) => unreachable!("component inference unit is exhaustive"),
     };
     let component_counter_plan = match component_inference {
+        Some(prepared) if record_plan.is_some() => Some(plan_grouped_component_inference_counter(
+            prepared,
+            component_addresses
+                .as_ref()
+                .expect("record addresses prepared"),
+            None,
+        )?),
         Some(prepared) if prepared.inference_unit == ComponentInferenceUnit::Observation => {
             Some(plan_component_inference_counter(
                 prepared,
@@ -2395,6 +2446,7 @@ fn run_generic_jla_with_execution_interrupt(
             prepared,
             pooled_plan
                 .as_ref()
+                .or(record_plan.as_ref())
                 .map(|mixed| (&mixed.plan, mixed.mover_units))
                 .or_else(|| {
                     prepared_match_plan
@@ -2725,6 +2777,9 @@ fn run_generic_jla_with_execution_interrupt(
                     #[cfg(test)]
                     numerical_state.as_mut(),
                     center_pools.as_mut(),
+                    split_panel
+                        .as_mut()
+                        .zip(record_plan.as_ref().map(|record| &record.plan)),
                     interrupt,
                 )?;
                 let zero_control_leverage;
@@ -2846,8 +2901,10 @@ fn run_generic_jla_with_execution_interrupt(
         {
             Some(residual_noise_attachment::control_adjustment(
                 problem,
-                None,
-                rows,
+                record_plan.as_ref().map(|record| &record.plan),
+                record_plan
+                    .as_ref()
+                    .map_or(rows, |record| record.mover_units),
                 &canonical.columns,
                 &geometry,
                 &weights,
@@ -2889,14 +2946,15 @@ fn run_generic_jla_with_execution_interrupt(
         _ => None,
     };
     let mut split_left_out = if split_panel.is_some() && controls > 0 {
-        let movers = match_rows_for_target.as_ref().ok_or_else(|| {
-            BackendError::invariant("split_panel", "the split pass lost its match plan")
-        })?;
-        let (plan, mover_units) = pooled_plan
-            .as_ref()
-            .map_or((movers, movers.rows.len()), |mixed| {
-                (&mixed.plan, mixed.mover_units)
-            });
+        let (plan, mover_units) = match pooled_plan.as_ref().or(record_plan.as_ref()) {
+            Some(mixed) => (&mixed.plan, mixed.mover_units),
+            None => {
+                let movers = match_rows_for_target.as_ref().ok_or_else(|| {
+                    BackendError::invariant("split_panel", "the split pass lost its match plan")
+                })?;
+                (movers, movers.rows.len())
+            }
+        };
         Some(split_panel_attachment::left_out(
             problem,
             plan,
@@ -2948,6 +3006,7 @@ fn run_generic_jla_with_execution_interrupt(
         } else {
             split_panel.as_mut()
         },
+        record_plan.as_ref().map(|record| &record.plan),
         interrupt,
     )?;
     let mut offset_receipts = Vec::new();
@@ -2972,6 +3031,7 @@ fn run_generic_jla_with_execution_interrupt(
             &residual,
             None,
             split_panel.as_mut(),
+            record_plan.as_ref().map(|record| &record.plan),
             interrupt,
         )?),
         (None, None) => None,
@@ -3012,7 +3072,7 @@ fn run_generic_jla_with_execution_interrupt(
             Some((leverage, maker_inverse)),
             Some(counter_plan),
         ) => Some(match prepared.inference_unit {
-            ComponentInferenceUnit::Observation => {
+            ComponentInferenceUnit::Observation => 'rows: {
                 // With an offset pass every row quantity is the fixed-offset
                 // one and the controls leave the row geometry.
                 let offset_coefficients;
@@ -3063,6 +3123,63 @@ fn run_generic_jla_with_execution_interrupt(
                             target.mean_centered,
                         ),
                     };
+                if let Some(record) = record_plan.as_ref() {
+                    // The split pass on record units. Every stored row is one unit of mass
+                    // one, so the collapse only reorders the rows into unit order, and the
+                    // result is put back by stored row, as every observation-unit result is.
+                    if !row_controls.is_empty() {
+                        return Err(BackendError::invariant(
+                            "split_panel",
+                            "the split pass holds the fitted controls fixed",
+                        ));
+                    }
+                    let collapsed = collapse_match_component_data(
+                        problem,
+                        &record.plan,
+                        row_y,
+                        &residual,
+                        row_adjusted,
+                        diagonal,
+                        interrupt,
+                    )?;
+                    let mut result = run_component_inference_attachment(
+                        problem,
+                        prepared,
+                        row_solver,
+                        row_coefficients,
+                        ComponentInferenceRows::Match {
+                            plan: &record.plan,
+                            mover_units: Some(record.mover_units),
+                        },
+                        &collapsed.outcome,
+                        outcome_center,
+                        options.centering != crate::types::Centering::None,
+                        &collapsed.residual,
+                        &collapsed.deleted_adjusted,
+                        &pooled_component::by_record(record, leverage),
+                        &pooled_component::by_record(record, maker_inverse),
+                        &collapsed.target_diagonal,
+                        addresses,
+                        None,
+                        Some(&collapsed.mass),
+                        residual_control_adjustment.as_ref(),
+                        row_correction,
+                        memory.component_inference,
+                        counter_plan,
+                        split_panel
+                            .take()
+                            .map(|panel| (panel, split_left_out.take())),
+                        interrupt,
+                    )?;
+                    for values in [&mut result.leverage, &mut result.maker_inverse]
+                        .into_iter()
+                        .chain(&mut result.target_diagonal)
+                        .chain(&mut result.influence)
+                    {
+                        *values = pooled_component::by_stored_row(record, values.as_slice());
+                    }
+                    break 'rows result;
+                }
                 run_component_inference_attachment(
                     problem,
                     prepared,
@@ -5583,8 +5700,10 @@ fn observation_leverage_moments(
     rhs_receipts: &mut Vec<GenericJlaRhsReceipt>,
     #[cfg(test)] numerical_cache: Option<&mut numerical::State>,
     center_pools: Option<&mut centering::Pools>,
+    split: Option<(&mut SplitPanel, &MatchPlan)>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<(ObservationMoments, ObservationCorrelations, f64)> {
+    let (split, split_plan) = split.unzip();
     let (moments, correlations, match_moments, relres) = observation_and_match_leverage_moments(
         problem,
         classes,
@@ -5596,7 +5715,8 @@ fn observation_leverage_moments(
         #[cfg(test)]
         numerical_cache,
         center_pools,
-        None,
+        split,
+        split_plan,
         interrupt,
     )?;
     debug_assert!(match_moments.is_none());
@@ -5634,6 +5754,7 @@ fn hybrid_leverage_moments(
         numerical_cache,
         center_pools,
         split,
+        None,
         interrupt,
     )?;
     Ok((
@@ -5658,6 +5779,8 @@ fn observation_and_match_leverage_moments(
     #[cfg(test)] mut numerical_cache: Option<&mut numerical::State>,
     mut center_pools: Option<&mut centering::Pools>,
     mut split: Option<&mut SplitPanel>,
+    // Units of the split pass when they are not the matches of `match_plan`.
+    split_plan: Option<&MatchPlan>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<(
     ObservationMoments,
@@ -5931,7 +6054,7 @@ fn observation_and_match_leverage_moments(
             options.probes as usize,
             interrupt,
         )?;
-        if let (Some(plan), Some(split)) = (match_plan, split.as_deref_mut()) {
+        if let (Some(plan), Some(split)) = (split_plan.or(match_plan), split.as_deref_mut()) {
             split_panel_attachment::record_leverage(
                 split,
                 problem,
@@ -8110,7 +8233,11 @@ fn run_component_inference_attachment(
         ComponentInferenceRows::Observation { row_order, .. } => row_order.to_vec(),
         ComponentInferenceRows::Match { .. } => (0..rows).collect(),
     };
-    if (prepared.inference_unit == ComponentInferenceUnit::Match) != match_mass.is_some() {
+    // The split pass takes observation units as matches of one record.
+    let match_shaped = prepared.inference_unit == ComponentInferenceUnit::Match
+        || (prepared.split_sample
+            && matches!(inference_rows, ComponentInferenceRows::Match { .. }));
+    if match_shaped != match_mass.is_some() {
         return Err(BackendError::invariant(
             "generic_jla_component_inference",
             "component inference unit and collapsed-match mass state disagree",
@@ -8783,6 +8910,8 @@ fn target_correction(
     residual: &[f64],
     center_map: Option<&crate::centering::jla::Map>,
     mut split: Option<&mut SplitPanel>,
+    // Units of the split pass when they are not the matches of `match_plan_for_numerical`.
+    split_plan: Option<&MatchPlan>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<TargetCorrection> {
     let _profile = ProfileScope::new(ProfilePhase::Target);
@@ -9082,7 +9211,10 @@ fn target_correction(
                 )?;
             }
         }
-        if let (Some(split), Some(plan)) = (split.as_deref_mut(), match_plan_for_numerical) {
+        if let (Some(split), Some(plan)) = (
+            split.as_deref_mut(),
+            split_plan.or(match_plan_for_numerical),
+        ) {
             split_panel_attachment::record_target(
                 split,
                 problem,

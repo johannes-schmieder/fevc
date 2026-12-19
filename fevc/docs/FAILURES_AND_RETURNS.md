@@ -156,7 +156,12 @@ controls, whose estimation enters to first order, and one without controls.
 `inference(split)` posts the same matrices with the split-sample standard
 errors in `e(component_inference)` and in the column `highrank_se` of
 `e(inference_intervals)`, which keeps its name, and so does
-`inference(auto)` when it reports split-sample standard errors. Its `e(V)` is posted by the
+`inference(auto)` when it reports split-sample standard errors. Under
+`deletion(observation)` every observation is a unit;
+`e(inference_mover_units)` is then the movers' observations (column
+`mover_units` of `e(split_panel_design)`) and `e(inference_stayer_units)`
+the other units, the stayers' observations, while the column `stayers`
+counts stayers; the four match diagnostics are not posted. Its `e(V)` is posted by the
 same rule but built differently. The variance of each of the four targets,
 the total included, is estimated on its own and each is a bound of its own.
 These four estimates are the diagonal of `e(V)`; an off-diagonal element is
@@ -558,9 +563,13 @@ once more without them and the reason names the status of the stopped run.
 `e(inference_split_reason)` holds, in one line, why `inference(auto)` did
 not use split-sample standard errors: an option that they do not support
 (`split-sample standard errors do not support weights`, and likewise
-`need the native backend`, `need algorithm(jla)`, `need deletion(match)`,
+`need the native backend`, `need algorithm(jla)`,
+`under deletion(observation) need nuisance(joint)`,
 `do not support targetweight()`, `deletionid()`, `project()`, `rng(stata)`
-or `engine(compressed)`), `inferencemodel(repeat_measurement) was
+or `engine(compressed)`), `split-sample standard errors under
+deletion(observation) need every mover match to have one observation`
+(checked on the sample before pruning, or found by the plugin on the
+retained sample), `inferencemodel(repeat_measurement) was
 specified`, an `inferencedraws()` that is odd or below 4, a missing or
 older native plugin, or
 `the run with split-sample standard errors stopped (STATUS)` after an
@@ -681,6 +690,20 @@ estimand. The catalog includes:
   (`e(inference_split_reason)` names this status), without standard errors
   under `inference(split)` (`e(inference_auto_reason)` names it). It is the
   final status only if that second run fails too;
+- `INFERENCE_SPLIT_UNITS` (return code 498) for `inference(split)` with
+  `deletion(observation)` when a mover match of the complete-case sample has
+  two or more observations. Split-sample standard errors under observation
+  deletion take every observation as a unit of match deletion, so every
+  mover match must have one observation. The check runs on the sample before
+  the network is pruned, before any native call; pruning removes whole
+  workers, so a sample that passes it passes after pruning, and the plugin
+  checks the retained sample again. The attempt prints nothing, and the
+  command runs once more without standard errors, with
+  "split-sample standard errors under deletion(observation) need every mover
+  match to have one observation" in `e(inference_auto_reason)`; a refusal by
+  the plugin gives the same reason. `inference(auto)` does not stop: on such
+  a sample it reports repeat-measurement standard errors in the same attempt,
+  with the reason in `e(inference_split_reason)`;
 - `JLA_INFERENCE_UNSUPPORTED`, `RUST_INFERENCE_UNSUPPORTED`, and
   `COUNTER_INFERENCE_UNSUPPORTED` for a projection tuple outside the
   separately documented block capability;

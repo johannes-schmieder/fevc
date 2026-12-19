@@ -4293,14 +4293,17 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
         if (receipt5.variance_fit == 5u) {
             /* Split-sample standard errors (KSS 2020): no variance model, so
              * no Gram matrix, no working variance, no positivity floor and no
-             * floored units; match deletion only. The shared pass sends its
-             * draws and offset-pass solves; the q1 reference adds the leading
-             * directions, whose solves join the solver columns. */
+             * floored units. Either deletion mode: the core carries
+             * observation units only when every mover match is one
+             * observation, and the unit receipt checked above then holds
+             * records alone, with no mover or stayer units and no match
+             * diagnostics. The shared pass sends its draws and offset-pass
+             * solves; the q1 reference adds the leading directions, whose
+             * solves join the solver columns. */
             double scale = 1.0;
             if (q1_present || receipt5.gram_probes != 0u || receipt5.ordering != 0u ||
                 !isnan(receipt5.positivity_floor) ||
-                receipt5.floored_predictions != 0u || receipt5.nonpositive_predictions != 0u ||
-                units.deletion_mode != VCKSS_DELETION_MATCH) {
+                receipt5.floored_predictions != 0u || receipt5.nonpositive_predictions != 0u) {
                 free(storage); return vckss_usage("invalid split-sample diagnostics");
             }
             memset(&noise, 0, sizeof(noise));

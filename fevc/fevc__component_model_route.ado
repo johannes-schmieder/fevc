@@ -265,8 +265,11 @@ program define fevc__component_model_route, rclass
     if `residual' & !`residual_native' & !`residual_mata' {
         local residual_reason "this combination of options does not carry them (see help fevc, Standard errors)"
     }
-    // Split-sample standard errors exist on the native route for match
-    // deletion without weights, deletionid() or project() only. The reason
+    // Split-sample standard errors exist on the native route without
+    // weights, deletionid() or project() only; under deletion(observation)
+    // they also need nuisance(joint) and every mover match to have one
+    // observation, which _vckss_impl checks on the data before any native
+    // call (and the plugin again on the retained sample). The reason
     // names the option that rules them out. algorithm(auto) becomes exact or
     // jla only after the data are prepared, later than this decision, so it
     // is refused whatever it would become. The last reason is left for
@@ -281,7 +284,8 @@ program define fevc__component_model_route, rclass
         else if !inlist("`split_algorithm'","","jla") local split_reason "need algorithm(jla)"
         else if "`rng_requested'"=="stata" local split_reason "do not support rng(stata)"
         else if lower(strtrim("`engine'"))=="compressed" local split_reason "do not support engine(compressed)"
-        else if !inlist("`residual_deletion'","","match") local split_reason "need deletion(match)"
+        else if "`residual_deletion'"=="observation" &                    ///
+            !inlist(lower(strtrim("`nuisance'")),"","joint") local split_reason "under deletion(observation) need nuisance(joint)"
         else if strtrim(`"`weighted'"')!="" local split_reason "do not support weights"
         else if `targetweight_supplied' local split_reason "do not support targetweight()"
         else if `deletionid_supplied' local split_reason "do not support deletionid()"

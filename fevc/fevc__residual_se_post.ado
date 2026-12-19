@@ -21,7 +21,7 @@ program define fevc__residual_se_post, eclass
     // Split-sample standard errors from the native pass, under
     // inference(split) or inference(auto).
     if "`1'"=="split" {
-        _fevc_split_se_post `2'
+        _fevc_split_se_post `2' `3'
         exit
     }
     // draws: pseudo-noise draws. omitted: 1 when no control term was needed
@@ -434,15 +434,18 @@ program define _fevc_se_regime_post, eclass
     ereturn matrix inference_intervals = `table'
 end
 
-// Split-sample standard errors (KSS 2020) for match deletion, with no
-// variance model, and one interval per component chosen by the lead-share
-// rule that the repeat-measurement method uses. Replaces the structured
-// description posted by the native component helper and moves the report
-// that the fetch helper left in __fevc_split_panel and __fevc_split_design
-// into e(split_panel) and e(split_panel_design). draws: pseudo-noise draws.
+// Split-sample standard errors (KSS 2020), with no variance model, and one
+// interval per component chosen by the lead-share rule that the
+// repeat-measurement method uses. Replaces the structured description posted
+// by the native component helper and moves the report that the fetch helper
+// left in __fevc_split_panel and __fevc_split_design into e(split_panel) and
+// e(split_panel_design). draws: pseudo-noise draws; deletion: match or
+// observation.
 program define _fevc_split_se_post, eclass
     version 15.0
-    args draws
+    args draws deletion
+    local units_text "one unit per mover match and per stayer observation"
+    if "`deletion'"=="observation" local units_text "every observation is a unit; every mover match has one observation"
     ereturn local inference "split"
     ereturn scalar inference_draws = `draws'
     ereturn scalar inference_simulations = 4*`draws'
@@ -457,7 +460,7 @@ program define _fevc_split_se_post, eclass
     ereturn local inference_model_requested "split_sample"
     ereturn local inference_model_selected "split_sample"
     ereturn local inference_method                              ///
-        "split-sample standard errors (KSS 2020, Lemma 5) for match deletion: no variance model; the separable pair sum is estimated from pairs of pseudo-noise draws"
+        "split-sample standard errors (KSS 2020, Lemma 5) for `deletion' deletion: no variance model; the separable pair sum is estimated from pairs of pseudo-noise draws"
     ereturn local inference_rng "Counter-V1 random-sign pseudo-noise draws, used in pairs"
     ereturn local inference_reference "normal approximation"
     ereturn local inference_reference_requested "q0"
@@ -469,7 +472,7 @@ program define _fevc_split_se_post, eclass
     ereturn local inference_gram_method "not applicable"
     ereturn local inference_positivity                           ///
         "a variance estimate that is not positive is replaced by its first term or, if that is not positive either, by the larger bound 4 sum (load times leave-out residual)^2; see e(split_panel)"
-    ereturn local inference_kss_scope "the KSS (2020) split-sample variance estimator for match deletion"
+    ereturn local inference_kss_scope "the KSS (2020) split-sample variance estimator; `units_text'"
     ereturn local inference_spectral_rule                         ///
         "leading direction of every component found as for repeat-measurement standard errors; q = 1 interval by the same lead-share rule, and also where the variance estimate was replaced"
     ereturn local inference_support_status "no_variance_model_bound_for_unsplit_units"
@@ -485,9 +488,8 @@ program define _fevc_split_se_post, eclass
     ereturn local inference_covariance                            ///
         "each variance estimated on its own; correlations from the units' influences"
     ereturn local inference_capability                            ///
-        "split-sample standard errors; generic JLA; match deletion; no weights, targetweight(), deletionid() or project()"
-    ereturn local inference_deletion                              ///
-        "match deletion; one unit per mover match and per stayer observation"
+        "split-sample standard errors; generic JLA; `deletion' deletion; no weights, targetweight(), deletionid() or project()"
+    ereturn local inference_deletion "`deletion' deletion; `units_text'"
     ereturn local inference_independence "independence across deletion units"
     // The flag is 0 exactly when the pass carried a control term.
     ereturn local inference_offset_warning = cond(e(inference_nuisance_omitted)==0, ///
@@ -505,7 +507,17 @@ program define _fevc_split_se_post, eclass
         ereturn matrix split_panel = __fevc_split_panel
     }
     capture confirm matrix __fevc_split_design
-    if !_rc ereturn matrix split_panel_design = __fevc_split_design
+    if !_rc {
+        // The unit receipt of observation deletion counts records only. The
+        // report's mover units are the movers' records; the other units are
+        // the stayers' records (its stayer column counts stayers).
+        if "`deletion'"=="observation" {
+            ereturn scalar inference_mover_units = __fevc_split_design[1,6]
+            ereturn scalar inference_stayer_units = ///
+                e(inference_independent_units)-__fevc_split_design[1,6]
+        }
+        ereturn matrix split_panel_design = __fevc_split_design
+    }
     ereturn local status "FEVC_SPLIT_SAMPLE_SE"
     if e(inference_computed_targets)<4 ereturn local status "FEVC_SPLIT_SAMPLE_SE_PARTIAL"
     if e(inference_computed_targets)==0 ereturn local status "FEVC_STRUCTURED_INFERENCE_UNAVAILABLE"

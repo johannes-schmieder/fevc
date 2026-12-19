@@ -859,8 +859,13 @@ pub(super) fn run(
     result.counter_words = counter_plan.unique_words;
     result.inference_unit = prepared.inference_unit;
     result.nuisance_uncertainty_conditioned_away = control.is_none();
+    // Observation units report no mover and stayer units and no match diagnostics, as under
+    // the model-based pass: the unit receipt of observation deletion holds records only. The
+    // report counts the movers' records; the stayers' records are the remaining units.
+    let matches = prepared.inference_unit == ComponentInferenceUnit::Match;
     result.mixed_units = prepared
         .mixed_units
+        .filter(|_| matches)
         .map(|(movers, stayers)| (movers as u64, stayers as u64));
     let movers = match units {
         ComponentInferenceRows::Match { mover_units, .. } => mover_units.unwrap_or(rows),
@@ -868,7 +873,7 @@ pub(super) fn run(
     };
     residual_noise_attachment::match_diagnostics(
         &mut result,
-        mass,
+        mass.filter(|_| matches),
         movers,
         leverage,
         maker_inverse,

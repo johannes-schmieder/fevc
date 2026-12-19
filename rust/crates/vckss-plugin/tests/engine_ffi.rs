@@ -4836,12 +4836,20 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     augmentation.options.seed = 8_675_309;
     augmentation.options.probes = 32;
 
-    // Match deletion only: observation units are refused before any work.
+    // Observation units are carried only where every mover match is one
+    // observation; here a match has two, and the request is refused with
+    // its reason before any work.
     let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_OBSERVATION);
     assert_eq!(
         vckss_rust_engine_augment_component_inference_interrupt_v4(generation, &augmentation, 512),
         ErrorCode::UnsupportedFeature as i32
     );
+    assert!(unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }
+        .to_string_lossy()
+        .contains(
+            "split-sample standard errors under deletion(observation) need every mover match \
+             to have one observation"
+        ));
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);
     // The draws come in pairs, and one pair measures no numerical error: nine draws and two
     // draws are refused.
@@ -5198,6 +5206,375 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             vckss_rust_engine_split_panel_report_v1(generation, &mut report, 520),
             0
         );
+        assert_eq!(vckss_rust_engine_release_v1(generation), 0);
+    }
+    reset();
+}
+
+/// Split-sample standard errors on observation units, carried where every
+/// mover match of the retained sample is one observation. The result leaves
+/// through the exports of the match route with the unit receipt of
+/// observation deletion. The assertions restate what the Stata shim
+/// reconciles for fit 5 before it stores a result.
+#[test]
+fn split_sample_standard_errors_carry_observation_units() {
+    use vckss_plugin::ffi_engine::{
+        vckss_rust_engine_augment_component_inference_interrupt_v4,
+        vckss_rust_engine_component_inference_augmentation_receipt_v1,
+        vckss_rust_engine_component_inference_result_v5,
+        vckss_rust_engine_component_inference_unit_receipt_v2,
+        vckss_rust_engine_leaveout_residual_diagnostic_v1,
+        vckss_rust_engine_repeat_measurement_leading_v1, vckss_rust_engine_split_panel_report_v1,
+        VckssComponentInferenceAugmentationReceiptV1, VckssComponentInferenceResultReceiptV5,
+        VckssComponentInferenceUnitReceiptV2, VckssLeaveoutResidualDiagnosticV1,
+        VckssRepeatMeasurementLeadingV1, VckssSplitPanelReportV1, VCKSS_COMPONENT_REFERENCE_Q1,
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE,
+    };
+    const FIRMS: usize = 12;
+    const MOVERS: usize = 36;
+    const STAYERS: usize = 30;
+    const PROBES: u32 = 32;
+    const POINT_PROBES: u32 = 200;
+    let _guard = TEST_LOCK.lock().expect("test lock");
+    reset();
+    let last_error = || {
+        unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    // A two-year panel: one observation per worker and year. Two movers join
+    // every pair of neighbours on a ring of the firms and a third joins
+    // firms further apart, so no observation is a bridge; the stayers have
+    // two observations at one firm and identifiers above the movers'.
+    let mut records: Vec<(usize, usize)> = Vec::new();
+    for worker in 0..MOVERS {
+        let first = worker % FIRMS;
+        let step = if worker < 2 * FIRMS { 1 } else { 5 };
+        records.extend([(worker, first), (worker, (first + step) % FIRMS)]);
+    }
+    for stayer in 0..STAYERS {
+        records.extend([(MOVERS + stayer, (5 * stayer) % FIRMS); 2]);
+    }
+    let rows = records.len();
+    let panel = |records: &[(usize, usize)]| -> (OwnedColumns, Vec<f64>) {
+        let mut columns = OwnedColumns::structured_component_sized(1, 1);
+        for vector in [
+            &mut columns.worker,
+            &mut columns.firm,
+            &mut columns.deletion,
+            &mut columns.outcome,
+            &mut columns.frequency,
+            &mut columns.target_weight,
+        ] {
+            vector.clear();
+        }
+        let mut control = Vec::new();
+        // The stored rows are not grouped by worker: 37 has no factor in
+        // common with either number of rows.
+        assert!(records.len() % 37 != 0);
+        for row in 0..records.len() {
+            let (worker, firm) = records[(row * 37) % records.len()];
+            let shock = (((row * 37 + 11) % 101) as f64 / 50.0 - 1.0) * 0.3;
+            control.push(((row * 29 + 7) % 53) as f64 / 26.5 - 1.0);
+            columns.worker.push((worker + 1) as f64);
+            columns.firm.push((firm + 1) as f64);
+            columns.deletion.push((row + 1) as f64);
+            columns
+                .outcome
+                .push(0.05 * worker as f64 - 0.2 * firm as f64 + shock + 0.25 * control[row]);
+            columns.frequency.push(1.0);
+            columns.target_weight.push(1.0);
+        }
+        (columns, control)
+    };
+    let (columns, control) = panel(&records);
+
+    let mut augmentation = VckssComponentInferenceAugmentationRequestInterruptV1::default();
+    assert_eq!(
+        vckss_rust_engine_default_component_inference_augmentation_request_interrupt_v1(
+            &mut augmentation,
+            bytes::<VckssComponentInferenceAugmentationRequestInterruptV1>()
+        ),
+        0
+    );
+    augmentation.options.variance_source = VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE;
+    augmentation.options.seed = 8_675_309;
+    augmentation.options.probes = PROBES;
+
+    // A second observation in one mover match: the attachment is refused
+    // with its reason, and the generation is failed as after any refused
+    // attachment.
+    let mut longer = records.clone();
+    longer.push(records[0]);
+    let (refused, _) = panel(&longer);
+    let generation = prepare_with_controls(&refused, &[], VCKSS_DELETION_OBSERVATION);
+    assert_eq!(
+        vckss_rust_engine_augment_component_inference_interrupt_v4(generation, &augmentation, 512),
+        ErrorCode::UnsupportedFeature as i32
+    );
+    assert!(
+        last_error().contains(
+            "split-sample standard errors under deletion(observation) need every mover match \
+             to have one observation"
+        ),
+        "{}",
+        last_error()
+    );
+    assert_eq!(
+        vckss_rust_engine_augment_component_inference_interrupt_v4(generation, &augmentation, 512),
+        ErrorCode::ContextPoisoned as i32
+    );
+    assert_eq!(vckss_rust_engine_release_v1(generation), 0);
+
+    for (with_control, q1) in [(false, false), (true, false), (false, true)] {
+        let controls: &[Vec<f64>] = if with_control {
+            core::slice::from_ref(&control)
+        } else {
+            &[]
+        };
+        let mut request = augmentation;
+        if q1 {
+            request.options.reference_distribution = VCKSS_COMPONENT_REFERENCE_Q1;
+            request.options.spectrum_iterations = 40;
+            request.options.spectrum_tolerance = 1.0e-3;
+        }
+        let generation = prepare_with_controls(&columns, controls, VCKSS_DELETION_OBSERVATION);
+        assert_eq!(
+            vckss_rust_engine_augment_component_inference_interrupt_v4(generation, &request, 512),
+            0,
+            "{}",
+            last_error()
+        );
+        let mut attached = VckssComponentInferenceAugmentationReceiptV1::default();
+        assert_eq!(
+            vckss_rust_engine_component_inference_augmentation_receipt_v1(
+                generation,
+                &mut attached,
+                bytes::<VckssComponentInferenceAugmentationReceiptV1>()
+            ),
+            0
+        );
+        assert_eq!(
+            (attached.variance_source, attached.rows),
+            (VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE, rows as u64)
+        );
+        let capability = planned_capability_request(
+            VCKSS_ALGORITHM_JLA,
+            VCKSS_ENGINE_GENERIC,
+            VCKSS_ROUTE_DIAGONAL_PCG,
+            VCKSS_DELETION_OBSERVATION,
+            VCKSS_NUISANCE_JOINT,
+            u32::from(with_control),
+            VCKSS_BATCH_MODE_EXPLICIT,
+            VCKSS_BATCH_MODE_EXPLICIT,
+        );
+        let mut solve = planned_solve_request(capability, 16, 16);
+        solve.v3.v2.v1.seed = 8_675_309;
+        solve.v3.v2.v1.probes = POINT_PROBES;
+        assert_eq!(
+            vckss_rust_engine_solve_v4(generation, &solve),
+            0,
+            "{}",
+            last_error()
+        );
+        let mut primitive = [42.0; 9];
+        let mut covariance = [42.0; 16];
+        let mut mcse = [42.0; 9];
+        let mut spectrum = [42.0; 60];
+        let mut summaries = [42.0; 24];
+        let mut folds = [42.0; 150];
+        let mut cv = [42.0; 490];
+        let mut targets = [42.0; 8];
+        let mut receipt = VckssComponentInferenceResultReceiptV5::default();
+        assert_eq!(
+            vckss_rust_engine_component_inference_result_v5(
+                generation,
+                primitive.as_mut_ptr(),
+                9,
+                covariance.as_mut_ptr(),
+                16,
+                mcse.as_mut_ptr(),
+                9,
+                spectrum.as_mut_ptr(),
+                60,
+                ptr::null_mut(),
+                0,
+                summaries.as_mut_ptr(),
+                24,
+                folds.as_mut_ptr(),
+                150,
+                cv.as_mut_ptr(),
+                490,
+                targets.as_mut_ptr(),
+                8,
+                &mut receipt,
+                288,
+            ),
+            0,
+            "{}",
+            last_error()
+        );
+        // The unit receipt of observation deletion: units alone, with no
+        // mover or stayer units and no match diagnostics.
+        let mut units = VckssComponentInferenceUnitReceiptV2::default();
+        assert_eq!(
+            vckss_rust_engine_component_inference_unit_receipt_v2(generation, &mut units, 80),
+            0
+        );
+        assert_eq!(
+            units,
+            VckssComponentInferenceUnitReceiptV2 {
+                struct_size: 80,
+                schema_version: 2,
+                generation,
+                deletion_mode: VCKSS_DELETION_OBSERVATION,
+                nuisance_uncertainty_omitted: u32::from(!with_control),
+                independent_units: rows as u64,
+                ..Default::default()
+            }
+        );
+        // The result receipt: fit 5, the normal reference in the result
+        // transport, and none of the variance-model fields.
+        let base = &receipt.v4.v3.v2;
+        assert_eq!(base.variance_source, VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE);
+        assert_eq!(
+            (base.reference_distribution, base.probes, base.q1_present),
+            (0, PROBES, 0)
+        );
+        assert!(base.counter_atoms > 0 && base.counter_words > 0 && base.peak_forecast_bytes > 0);
+        assert!(base.maximum_complete_residual <= base.full_residual_tolerance);
+        assert_eq!(receipt.variance_fit, 5);
+        assert_eq!((receipt.gram_probes, receipt.ordering), (0, 0));
+        assert!(receipt.positivity_floor.is_nan());
+        assert_eq!(
+            (receipt.floored_predictions, receipt.nonpositive_predictions),
+            (0, 0)
+        );
+        assert!(summaries
+            .iter()
+            .chain(&folds)
+            .chain(&cv)
+            .all(|x| x.is_nan()));
+        // The leading directions, the shared diagnostic and the report.
+        let mut leading = VckssRepeatMeasurementLeadingV1::default();
+        assert_eq!(
+            vckss_rust_engine_repeat_measurement_leading_v1(generation, &mut leading, 872),
+            0
+        );
+        assert_eq!(leading.present, u32::from(q1));
+        let mut leading_solves = 0;
+        if q1 {
+            let steps: u32 = leading.target.iter().map(|target| target.steps).sum();
+            assert_eq!(leading.direction_solves, steps);
+            assert_eq!(
+                (leading.influence_solves, leading.kernel_solves),
+                (4, PROBES)
+            );
+            assert!(leading.critical_simulations >= 1000);
+            leading_solves =
+                leading.direction_solves + leading.influence_solves + leading.kernel_solves;
+            for target in &leading.target {
+                assert!(target.status <= 3 && target.converged <= 1 && target.steps >= 1);
+                assert!(target.leading_variance_fitted > 0.0);
+                assert_eq!(target.leading_variance, target.leading_variance_fitted);
+                if target.status == 0 {
+                    assert!(target.remainder_variance > 0.0);
+                    assert!(target.confidence_lower <= target.confidence_upper);
+                    assert_eq!(target.critical_draws, leading.critical_simulations);
+                }
+            }
+        }
+        let mut noise = VckssLeaveoutResidualDiagnosticV1::default();
+        assert_eq!(
+            vckss_rust_engine_leaveout_residual_diagnostic_v1(generation, &mut noise, 368),
+            0
+        );
+        let mut report = VckssSplitPanelReportV1::default();
+        assert_eq!(
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 520),
+            0,
+            "{}",
+            last_error()
+        );
+        assert_eq!(
+            (noise.struct_size, noise.schema_version, noise.generation),
+            (368, 1, generation)
+        );
+        assert_eq!(noise.draws * 4, PROBES);
+        // With a control the offset pass repeats the target probes with the
+        // worker-firm solver: two solves a probe.
+        assert_eq!(
+            noise.offset_pass_solves,
+            if with_control {
+                2 * u64::from(POINT_PROBES)
+            } else {
+                0
+            }
+        );
+        assert_eq!(
+            (noise.mover_terms, noise.stayer_terms, noise.working_floored),
+            (0, 0, 0)
+        );
+        assert_eq!((noise.working_floor, noise.signal_truncation), (0.0, 0.0));
+        assert_eq!(
+            (report.struct_size, report.schema_version, report.generation),
+            (520, 1, generation)
+        );
+        // The movers' observations and the stayers; the stayers'
+        // observations are the remaining units.
+        assert_eq!(
+            (report.counts[0], report.counts[3]),
+            (2 * MOVERS as u64, STAYERS as u64)
+        );
+        assert_eq!(
+            units.independent_units - report.counts[0],
+            2 * STAYERS as u64
+        );
+        assert!(report.counts[4] <= 4 * units.independent_units + 7);
+        // Two fits and four kernel images per draw, three influences, the
+        // solves for exact rows of the kernel, the offset pass and the
+        // leading directions.
+        assert_eq!(
+            u64::from(receipt.v4.solver_columns),
+            u64::from(PROBES)
+                + 2 * u64::from(noise.draws)
+                + 3
+                + report.counts[4]
+                + noise.offset_pass_solves
+                + u64::from(leading_solves)
+        );
+        let scale = (0..4).fold(1.0_f64, |scale, target| {
+            scale.max(report.covariance[5 * target].abs())
+        });
+        for index in 0..16 {
+            let (row, column) = (index / 4, index % 4);
+            assert!(report.covariance[index].is_finite());
+            assert!(
+                (report.covariance[index] - report.covariance[4 * column + row]).abs()
+                    <= 1e-12 * scale
+            );
+            if receipt.joint_status == 0 {
+                assert_eq!(report.covariance[index], covariance[index]);
+            }
+        }
+        assert!(report.seconds.iter().all(|x| x.is_finite() && *x >= 0.0));
+        for target in 0..4 {
+            let terms = &report.target[target];
+            assert!(terms.variance.is_finite() && terms.fallback.is_finite());
+            assert!(terms.numerical_error >= 0.0);
+            assert!(terms.replaced <= 2 && terms.reserved == 0);
+            assert_eq!(report.covariance[5 * target], targets[2 * target]);
+            // A computed target has a positive variance and a positive share
+            // of its largest unit in the influence.
+            assert_eq!(
+                targets[2 * target + 1],
+                f64::from(receipt.q0_status[target])
+            );
+            assert_eq!(receipt.q0_status[target], 0);
+            assert!(targets[2 * target] > 0.0);
+            let concentration = spectrum[15 * target + 14];
+            assert!(concentration > 0.0 && concentration <= 1.0);
+        }
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
     }
     reset();

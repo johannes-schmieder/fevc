@@ -33,6 +33,10 @@ pub(super) struct ComponentExecution<'a> {
     pub residual_moments: Option<crate::residual_moment_inference::Options>,
     /// Original mover blocks and physical stayer observations. Classification
     /// comes from the certified augmentation, never from synthetic IDs.
+    /// For split-sample standard errors on observation units these are the
+    /// movers' and the stayers' records of the scanned sample, classified by
+    /// the firms of each worker. They size the memory forecast and the record
+    /// plan only; the result reports none for these units.
     pub mixed_units: Option<(usize, usize)>,
 }
 

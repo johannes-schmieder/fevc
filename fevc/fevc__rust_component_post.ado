@@ -194,7 +194,7 @@ program define fevc__rust_component_post, eclass
         exit
     }
     if `variance_fit'==5 {
-        fevc__residual_se_post split `=`simulations'/4'
+        fevc__residual_se_post split `=`simulations'/4' "`deletion'"
         exit
     }
     ereturn local status = cond("`inference'"=="q1",             ///

@@ -744,3 +744,24 @@ it becomes the package's behaviour only if the owner merges the branch.
 
 The evidence of campaign 4 stays bound to its build (commit `9d46a065`)
 and is not restated for this one.
+
+## 2026-12-19: split-sample standard errors under observation deletion (branch `claude/fevc-split-inference`)
+
+This entry amends rule 2 of 2026-12-18, which named `deletion(match)`;
+like it, it applies only if the owner merges the branch.
+
+1. Split-sample standard errors are carried under `deletion(observation)`
+   when the model has `nuisance(joint)` and every mover match has one
+   observation; the other conditions of rule 2 are unchanged. Each record
+   is then a match of one record, and the pass runs on the units of match
+   deletion.
+2. The command checks the condition on the complete-case sample before any
+   native call. Under `inference(auto)` a sample that fails it gets
+   repeat-measurement standard errors in the same attempt; under
+   `inference(split)` it gets point estimates through the rerun without
+   standard errors, with no failure message. Both name the reason. The
+   plugin checks the retained sample again and refuses with the same
+   reason, which the reruns of the public entry point report.
+3. One plugin capability, `component_split_api` 3, stands for the solves of
+   2026-12-19 and for observation units; no plugin with an earlier value
+   carries either.

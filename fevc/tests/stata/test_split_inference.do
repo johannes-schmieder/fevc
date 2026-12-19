@@ -8,7 +8,7 @@
 * line that says what replaced a variance estimate that is not positive.
 * inference(auto), the default, reports the same numbers, element by element,
 * wherever they are carried. Every request inference(split) cannot carry
-* (weights, deletion(observation), backend(mata), targetweight(),
+* (weights, backend(mata), targetweight(),
 * deletionid(), algorithm(auto), algorithm(exact), rng(stata),
 * engine(compressed)) and a plugin that predates them give the point
 * estimates and a one-line reason that names the option, never another kind
@@ -18,7 +18,11 @@
 * them. An inferenceseed() outside its range stops every mode
 * with standard errors, also where the request falls back to point estimates
 * (project() under the default), and inference(split) needs an even
-* inferencedraws() of at least 4. estat split is a development tool: without
+* inferencedraws() of at least 4. Under deletion(observation) it reports
+* them on a two-year panel, where every mover match has one observation, in
+* agreement with deletion(match) on the same records, and on a sample with a
+* mover match of two observations it gives the point estimates and the
+* reason without a failure message. estat split is a development tool: without
 * fevc_split on the adopath it stops with a message of its own.
 * Arguments: the package folder, and optionally a folder that holds a
 * development plugin (fevc_rust_macos_arm64.plugin or its platform
@@ -243,6 +247,18 @@ program define _split_note_shown
     assert `found'
 end
 
+program define _split_note_absent
+    args notes text
+    tempname fh
+    file open `fh' using `"`notes'"', read text
+    file read `fh' line
+    while r(eof)==0 {
+        assert strpos(`"`macval(line)'"',`"`text'"')==0
+        file read `fh' line
+    }
+    file close `fh'
+end
+
 if `native' {
     foreach controls in "" "i.year" {
         quietly fevc log_wage `controls', `common' inference(none)
@@ -344,6 +360,101 @@ if `native' {
     _split_note_shown `"`notes'"' "  shown." whole
     set linesize `caller_linesize'
     restore
+
+    * deletion(observation) on a two-year panel with one observation per
+    * worker and year, so that every mover match has one observation.
+    * Workers 1 to 600 change firm, 601 to 1000 stay. With stayer ids above
+    * mover ids, each stayer's records in year order and continuous outcomes
+    * both deletion modes list the units alike, and their split-sample
+    * standard errors agree to rounding.
+    preserve
+    clear
+    set seed 20261218
+    set obs 2000
+    generate long worker_id = ceil(_n/2)
+    bysort worker_id: generate byte year = _n
+    generate byte mover = worker_id<=600
+    generate int firm_id = 1+mod(worker_id,40)
+    replace firm_id = 1+mod(worker_id+1+mod(floor(worker_id/40),7),40) if mover & year==2
+    bysort firm_id: generate double firm_fe = .4*rnormal() if _n==1
+    by firm_id: replace firm_fe = firm_fe[1]
+    bysort worker_id (year): generate double worker_fe = .6*rnormal() if _n==1
+    by worker_id: replace worker_fe = worker_fe[1]
+    generate double x = rnormal()
+    generate double log_wage = worker_fe+firm_fe+.3*x+.05*(year==2)+.5*rnormal()
+    sort worker_id year
+    foreach controls in "" "x" {
+        quietly fevc log_wage `controls', `common' deletion(observation) inference(none)
+        tempname point
+        matrix `point' = e(b)
+        quietly fevc log_wage `controls', `common' deletion(observation) inference(split)
+        assert inlist("`e(status)'","FEVC_SPLIT_SAMPLE_SE","FEVC_SPLIT_SAMPLE_Q1")
+        assert "`e(inference)'"=="split" & "`e(inference_variance_fit)'"=="split_sample"
+        assert "`e(deletion)'"=="observation" & "`e(backend_selected)'"=="rust"
+        assert "`e(inference_auto_reason)'"==""
+        tempname b design observation match
+        matrix `b' = e(b)
+        display "observation deletion, split versus none: " mreldif(`b',`point')
+        assert mreldif(`b',`point')<1e-10
+        _split_regime_check
+        * The movers' 1,200 records and the 400 stayers with their 800.
+        matrix `design' = e(split_panel_design)
+        assert `design'[1,6]==1200 & `design'[1,9]==400
+        assert e(inference_mover_units)==1200 & e(inference_stayer_units)==800
+        assert e(inference_independent_units)==2000
+        assert e(inference_offset_pass_solves)==cond("`controls'"=="",0,2*200)
+        assert strpos("`e(inference_deletion)'","observation deletion")==1
+        quietly fevc_rust snapshot
+        assert r(state)==0 & r(handle)==0
+        * inference(auto) carries them too: the same numbers.
+        _split_same_save
+        quietly fevc log_wage `controls', `common' deletion(observation) inference(auto)
+        assert "`e(inference_request)'"=="auto" & "`e(inference)'"=="split"
+        assert "`e(inference_split_reason)'"==""
+        _split_same_check
+        generate byte sample_observation = e(sample)
+        matrix `observation' = e(component_inference)
+        fevc__display
+        estat inference
+        * deletion(match) on the same records: here every match is one
+        * observation, so both modes keep the same sample and the same units.
+        quietly fevc log_wage `controls', `common' deletion(match) inference(split)
+        assert inlist("`e(status)'","FEVC_SPLIT_SAMPLE_SE","FEVC_SPLIT_SAMPLE_Q1")
+        assert "`e(deletion)'"=="match"
+        generate byte sample_match = e(sample)
+        assert sample_match==sample_observation
+        matrix `match' = e(component_inference)
+        forvalues t = 1/4 {
+            local gap = reldif(`observation'[`t',2],`match'[`t',2])
+            display "target `t': standard errors " %12.8g `observation'[`t',2] ///
+                " and " %12.8g `match'[`t',2] ", relative gap " %9.2e `gap'
+            assert `gap'<1e-10
+        }
+        drop sample_observation sample_match
+    }
+    restore
+
+    * A mover match of two observations (the panel above: three jobs of two
+    * years each). inference(split) gives the point estimates of
+    * inference(none) and the reason, found before any native call: no
+    * failure message and no rerun note. inference(auto) is inference(model).
+    local units "under deletion(observation) need every mover match to have one observation"
+    foreach controls in "" "i.year" {
+        quietly fevc log_wage `controls', `common' inference(none) deletion(observation)
+        tempname point b
+        matrix `point' = e(b)
+        tempfile refusal
+        quietly log using `"`refusal'"', text replace name(_split_refusal)
+        fevc log_wage `controls', `common' inference(split) deletion(observation)
+        quietly log close _split_refusal
+        _split_point_only "`units'"
+        assert `"`e(inference_auto_reason)'"'=="split-sample standard errors `units'"
+        matrix `b' = e(b)
+        assert mreldif(`b',`point')==0
+        _split_note_absent `"`refusal'"' "fevc could not compute"
+        _split_note_absent `"`refusal'"' "Note: the run with standard errors stopped"
+        _split_auto_is_model "`units'" log_wage `controls', `common' deletion(observation)
+    }
 }
 else {
     * A plugin that predates them, or none at all.
@@ -366,9 +477,10 @@ else {
 quietly fevc log_wage [fw=fw], `common' inference(split)
 _split_point_only "weights"
 _split_auto_is_model "do not support weights" log_wage [fw=fw], `common'
-quietly fevc log_wage, `common' inference(split) deletion(observation)
-_split_point_only "deletion(match)"
-_split_auto_is_model "need deletion(match)" log_wage, `common' deletion(observation)
+quietly fevc log_wage, `common' inference(split) deletion(observation) nuisance(fixedoffset)
+_split_point_only "under deletion(observation) need nuisance(joint)"
+quietly fevc log_wage, `common' inference(auto) deletion(observation) nuisance(fixedoffset)
+assert "`e(inference_split_reason)'"=="split-sample standard errors under deletion(observation) need nuisance(joint)"
 quietly fevc log_wage, `common' inference(split) backend(mata)
 _split_point_only "native backend"
 _split_auto_is_model "need the native backend" log_wage, `common' backend(mata)

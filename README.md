@@ -15,7 +15,8 @@ where the estimate is close to normal, and otherwise the `q = 1` interval of
 Kline, Saggio, and Sølvsten (2020, Section 7.1), with their covariance posted
 as `e(V)` when every component is normal. The standard errors come from one
 of two methods, and the output says which and why. Where the request carries
-them (the native plugin, match deletion, no weights) they are the
+them (the native plugin, no weights, and under observation deletion one
+observation in every mover match) they are the
 split-sample standard errors of Kline, Saggio, and Sølvsten (2020), which
 need no model of the error variances and are usually larger. Otherwise they
 are repeat-measurement standard errors, which fit such a model, give shorter

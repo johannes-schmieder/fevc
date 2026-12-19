@@ -842,7 +842,7 @@ program define _fevc_display_split_details
     di as txt "Time in the split-sample pass: " as result %9.2f `seconds' as txt " seconds"
     di as txt _newline "Method and assumptions"
     di as txt "{p 0 2 2}The variance of each component is estimated without a "  ///
-        "model of the error variances, as in KSS (2020) for match deletion; "     ///
+        "model of the error variances, as in KSS (2020); "                       ///
         "deletion units are assumed independent. Each component receives the "   ///
         "normal interval or the q = 1 interval by the lead-share rule; "          ///
         "a component whose variance estimate was replaced by its first term "     ///

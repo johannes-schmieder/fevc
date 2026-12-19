@@ -46,9 +46,12 @@ repeat-measurement method.
 - `inference(auto)`, the default, reports split-sample standard errors when
   all of these hold: no `inferencemodel()` was given; `inferencedraws()` is
   even and at least 4; the request is the native backend (`backend(auto)`
-  or `backend(rust)`) with `algorithm(jla)` named or omitted,
-  `deletion(match)`, no weights, no `targetweight()`, no `deletionid()`, no
-  `project()`, not `rng(stata)` and not `engine(compressed)`; and the
+  or `backend(rust)`) with `algorithm(jla)` named or omitted, no weights,
+  no `targetweight()`, no `deletionid()`, no `project()`, not `rng(stata)`
+  and not `engine(compressed)`; under `deletion(observation)` the model
+  has `nuisance(joint)` and every mover match of the estimation sample has
+  one observation (checked before the network is pruned; the plugin checks
+  the retained sample again); and the
   native plugin loads and carries them (`r(component_split_api) == 3` from
   `fevc_rust probe`, interface version 4). Otherwise it reports
   repeat-measurement standard errors on the native or the Mata route,

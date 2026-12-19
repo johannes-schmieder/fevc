@@ -55,6 +55,25 @@ size and offsets and `cshim_error_transport_test.c` the capability
 `component_split_api` 3. `fevc/tests/stata/test_split_inference.do` checks
 the 19 columns of `e(split_panel_design)`.
 
+Observation deletion. `tests/split_observation_units.rs`:
+`routes_agree_on_a_two_period_panel` and `routes_agree_on_a_longer_panel`
+run the observation route and the match route on panels whose units are
+listed alike (two periods under all three centerings; movers with two to
+four single-record matches and stayers with two to five records under `q =
+0` and `q = 1`), with and without a control, and compare point estimates,
+the unit state by stored row, the whole report, counts and receipts to
+1e-10; the two-period test also compares the reports from exact kernel
+entries. `stored_row_order_does_not_matter` shuffles the stored rows;
+`a_two_record_mover_match_is_refused` checks the refusal at preparation and
+in the engine before any solve; and
+`the_other_conditions_of_observation_units_hold` covers unit frequency
+weights, target weights and the joint model. `split_sample_standard_errors_carry_observation_units`
+in `engine_ffi.rs` crosses the C ABI with observation units.
+`fevc/tests/stata/test_split_inference.do` runs `deletion(observation)` on a
+two-year panel against `deletion(match)` (same `e(sample)`, standard errors
+equal to 1e-10) and the refusal on a panel with mover matches of two
+observations; `test_default_inference.do` covers `inference(auto)` on both.
+
 ## November 13 implementation checkpoint (historical)
 
 Focused gates: `cargo test -p vckss-core residual_noise` now also runs the

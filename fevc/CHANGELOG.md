@@ -10,7 +10,7 @@ repeat-measurement standard errors and says why.
 - The default, `inference(auto)`, reports split-sample standard errors
   (Kline, Saggio and Sølvsten 2020; no model of the error variances)
   whenever the request carries them: the native backend with
-  `algorithm(jla)` named or omitted and `deletion(match)`, no weights,
+  `algorithm(jla)` named or omitted, no weights,
   `targetweight()`, `deletionid()` or `project()`, an even
   `inferencedraws()` of at least 4, no `inferencemodel()`, and a plugin
   that carries them. For every other request it reports the
@@ -19,6 +19,24 @@ repeat-measurement standard errors and says why.
   example "Repeat-measurement standard errors: split-sample standard
   errors, the default, do not support weights." Where neither method can be
   carried it returns point estimates with a reason, as before.
+- Split-sample standard errors are carried under `deletion(observation)`
+  as well when the model has `nuisance(joint)` and every mover match has
+  one observation, as on a two-year panel with one observation per worker
+  and year. The command checks the estimation sample before any native
+  call. Where a mover match has two or more observations, `inference(auto)`
+  reports repeat-measurement standard errors and `inference(split)` point
+  estimates, both with the reason "split-sample standard errors under
+  deletion(observation) need every mover match to have one observation";
+  with `nuisance(fixedoffset)` the reason says that they need
+  `nuisance(joint)`. On the same two-year data the two deletion modes keep
+  the same sample, and their standard errors agree to rounding only where
+  both list the units alike; otherwise, as with real data in which a
+  stayer's wage repeats, up to the noise of the random projections.
+- The split-sample pass accepts each of its solves by the complete residual
+  of the model operator, and a solve for an exact row of the kernel that
+  fails costs that row only; `e(split_panel_design)` has four more columns
+  (`exact_units`, `deferred_solves`, `deferred_residual`,
+  `accurate_residual`).
 - If the run with split-sample standard errors stops, the command says so
   and runs once more with repeat-measurement standard errors; if that run
   stops too, it runs once more without standard errors, as the default did

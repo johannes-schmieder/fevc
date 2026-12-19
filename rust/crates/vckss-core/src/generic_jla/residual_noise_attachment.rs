@@ -310,7 +310,8 @@ pub(super) fn peak_bytes(
         prepared.options.batch_width.clamp(1, draws),
         "leave-out residual batch width",
     )?;
-    let grouped = prepared.inference_unit == ComponentInferenceUnit::Match;
+    // The split pass collapses observation units as well, each a match of one record.
+    let grouped = prepared.inference_unit == ComponentInferenceUnit::Match || prepared.split_sample;
 
     // Fit coefficients, two address words and two geometry values per unit,
     // and the three retained target diagonals on stored rows.

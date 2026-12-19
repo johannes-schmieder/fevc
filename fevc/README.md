@@ -186,9 +186,11 @@ component is normal. The default, `inference(auto)`, has two methods for
 the standard errors and says under the table which one a fit has, and why.
 
 - Split-sample standard errors (Kline, Saggio and Sølvsten 2020) wherever
-  the request carries them: the native backend with `algorithm(jla)` and
-  `deletion(match)`, no weights, `targetweight()`, `deletionid()` or
-  `project()`, and an even `inferencedraws()` of at least 4. They use no
+  the request carries them: the native backend with `algorithm(jla)`, no
+  weights, `targetweight()`, `deletionid()` or `project()`, an even
+  `inferencedraws()` of at least 4, and under `deletion(observation)`
+  `nuisance(joint)` and one observation in every mover match (a two-year
+  panel with one observation per worker and year). They use no
   model of the error variances. Units that the network does not let the
   method split enter through a bound, so they are usually larger; each
   component is bounded on its own, and `e(V)` does not satisfy the

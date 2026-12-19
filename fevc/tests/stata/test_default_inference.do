@@ -245,7 +245,20 @@ if `native' {
 _auto_equals_model "do not support weights" log_wage x1 [fw=fw], `request'
 _auto_equals_model "do not support targetweight()" log_wage x1, `request' targetweight(tw)
 _auto_equals_model "do not support deletionid()" log_wage x1, `request' deletionid(job_id)
-_auto_equals_model "need deletion(match)" log_wage x1, `request' deletion(observation)
+* Under deletion(observation) split-sample standard errors need every mover
+* match to have one observation; the workers here have jobs of two years.
+* With a plugin that carries them the check runs on the data, before any
+* native call, and inference(auto) is inference(model) in the same attempt.
+if `native_split' {
+    _auto_equals_model "under deletion(observation) need every mover match to have one observation" ///
+        log_wage x1, `request' deletion(observation)
+}
+else _auto_equals_model "split-sample standard errors need" log_wage x1, `request' deletion(observation)
+* nuisance(fixedoffset) under deletion(observation) carries no standard
+* errors of either method; the reason for the split-sample ones names it.
+quietly fevc log_wage x1, `request' deletion(observation) nuisance(fixedoffset)
+assert "`e(inference_request)'"=="auto" & "`e(status)'"=="KSS_POINT_ESTIMATES_ONLY"
+assert "`e(inference_split_reason)'"=="split-sample standard errors under deletion(observation) need nuisance(joint)"
 _auto_equals_model "need the native backend" log_wage x1, `request' backend(mata)
 _auto_equals_model "do not support rng(stata)" log_wage x1, `request' rng(stata)
 foreach draws in 2 9 {
@@ -449,4 +462,25 @@ assert _rc
 macro drop DI_SAME_STATUS DI_SAME_MODEL
 
 global FEVC_DEFAULT_INFERENCE "`caller_setting'"
+if `native_split' {
+    * A two-year panel with one observation per worker and year: every mover
+    * match has one observation, and inference(auto) reports split-sample
+    * standard errors under deletion(observation) as well.
+    preserve
+    clear
+    set seed 20261219
+    set obs 1200
+    generate long worker_id = ceil(_n/2)
+    bysort worker_id: generate byte year = _n
+    generate int firm_id = 1+mod(worker_id,30)
+    replace firm_id = 1+mod(worker_id+1+mod(floor(worker_id/30),5),30) ///
+        if worker_id<=400 & year==2
+    generate double log_wage = .3*firm_id/30+rnormal()
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay ///
+        deletion(observation)
+    _auto_split_check
+    assert "`e(deletion)'"=="observation"
+    _globals_clean
+    restore
+}
 display "PASS test_default_inference.do default=`plain' native=`native' split=`native_split'"

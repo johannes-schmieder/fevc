@@ -112,8 +112,33 @@ influence by more than 0.05 of the error variance takes the squared load-weighte
 residual. A variance estimate that is not positive is replaced by its first term, then by the bound
 with one squared residual per unit.
 
+**Observation deletion.** Under `deletion(observation)` every observation is a unit. Where every mover
+match has one observation the units are those of match deletion, each a match of one record, and the
+pass runs on them as on matches: the engine lists the movers' records first, in the order of their
+classes, collapses the per-record vectors onto that list, draws the pseudo-noise by the grouped
+addresses of match deletion, and returns leverage, maker inverse, target diagonals and influence by
+stored row. The rule is therefore `nuisance(joint)` and one observation in every mover match; a stayer may
+have any number. The command checks it on the complete-case sample before any native call
+(`_fevc_split_units_check` in `fevc.ado`). Pruning removes whole workers, so a sample that passes the
+check passes after pruning; on panels of three or more years the check can refuse a sample whose
+retained part would pass. The plugin checks the retained sample again before any solve and refuses with
+the same reason. Where the sample fails, `inference(auto)` reports repeat-measurement standard errors in
+the same attempt and `inference(split)` returns the point estimates, both with the reason "split-sample
+standard errors under deletion(observation) need every mover match to have one observation". On a
+two-year panel the two deletion modes keep the same sample. Their reports agree to rounding where both
+list the units alike: the stayers' identifiers above the movers', each stayer's records in one order,
+and no two equal rows of one stayer (on the Stata test's panel of 2,000 records, with and without a
+control, the standard errors are identical). Otherwise the target probes are addressed differently and
+the two agree only up to the noise of the random projections, as on real two-year data in which a
+stayer's wage repeats and no control varies over time. The unit receipt of observation deletion holds
+records only: `e(inference_mover_units)` is the movers' records (`mover_units` of
+`e(split_panel_design)`) and `e(inference_stayer_units)` the remaining units, while the column
+`stayers` counts stayers. `rust/crates/vckss-core/tests/split_observation_units.rs` compares the two
+routes on two-period and longer panels, with and without a control, and against exact kernel entries.
+
 **Not supported** (the command returns point estimates with a reason): weights, `targetweight()`,
-`deletionid()`, `project()`, observation deletion, `algorithm(exact)` and `algorithm(auto)`, `rng(stata)`,
+`deletionid()`, `project()`, observation deletion with `nuisance(fixedoffset)` or with a mover match of
+two or more observations, `algorithm(exact)` and `algorithm(auto)`, `rng(stata)`,
 `engine(compressed)`, the Mata backend, a plugin built before the method, and
 any run without the native plugin (the default method then runs on the Mata runtime; split has none).
 `inferencemodel()` in the same call, and an `inferencedraws()` that is odd or below 4, stop the command

@@ -570,13 +570,104 @@ pub fn prepare_split_sample_with_interrupt(
     options: ComponentInferenceOptions,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<PreparedComponentInference> {
-    let mut prepared = prepare_repeat_measurement_with_interrupt(
+    prepare_split_sample_for_unit_with_interrupt(
         problem,
         ComponentInferenceUnit::Match,
+        options,
+        interrupt,
+    )
+}
+
+/// The reason split-sample standard errors refuse a sample under observation deletion. The
+/// command reports it with the point estimates, so its wording is part of the interface.
+pub const SPLIT_SAMPLE_OBSERVATION_REFUSAL: &str =
+    "split-sample standard errors under deletion(observation) need every mover match to have one observation";
+
+/// Firms per worker: a coefficient cell is one worker-firm pair.
+pub(crate) fn worker_firm_counts(
+    problem: &CompressedProblem,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<Vec<u32>> {
+    let mut firms = vec![0_u32; problem.workers()];
+    for (cell, &worker) in problem.cell_worker.iter().enumerate() {
+        checkpoint_chunk(interrupt, cell, "component_inference_prepare")?;
+        let count = firms.get_mut(worker as usize).ok_or_else(|| {
+            BackendError::invariant(
+                "component_inference_prepare",
+                "a coefficient cell names a worker outside the problem",
+            )
+        })?;
+        *count = count.saturating_add(1);
+    }
+    Ok(firms)
+}
+
+/// Records of movers and of stayers under observation deletion, when every mover match (the
+/// records of a worker at one of its two or more firms) is a single record. Every record is
+/// then a unit that match deletion forms as well: a mover's match, or one record of a stayer.
+/// Any other sample is refused.
+pub fn single_record_mover_matches(
+    problem: &CompressedProblem,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<(usize, usize)> {
+    let rows = problem.outcome.len();
+    if problem.row_cell.len() != rows || problem.frequency.len() != rows {
+        return Err(BackendError::invariant(
+            "component_inference_prepare",
+            "compressed row arrays have inconsistent dimensions",
+        ));
+    }
+    let firms = worker_firm_counts(problem, interrupt)?;
+    let mut seen = vec![false; problem.cells()];
+    let (mut movers, mut stayers) = (0_usize, 0_usize);
+    for row in 0..rows {
+        checkpoint_chunk(interrupt, row, "component_inference_prepare")?;
+        let cell = problem.row_cell[row] as usize;
+        let worker = *problem.cell_worker.get(cell).ok_or_else(|| {
+            BackendError::invariant(
+                "component_inference_prepare",
+                "a stored row names a coefficient cell outside the problem",
+            )
+        })?;
+        let records = usize::try_from(problem.frequency[row])
+            .map_err(|_| resource("split-sample record count"))?;
+        if firms[worker as usize] > 1 {
+            if records != 1 || seen[cell] {
+                return Err(BackendError::new(
+                    ErrorCode::UnsupportedFeature,
+                    "component_inference_prepare",
+                    SPLIT_SAMPLE_OBSERVATION_REFUSAL,
+                ));
+            }
+            seen[cell] = true;
+            movers += 1;
+        } else {
+            stayers = stayers
+                .checked_add(records)
+                .ok_or_else(|| resource("split-sample record count overflow"))?;
+        }
+    }
+    Ok((movers, stayers))
+}
+
+/// Prepare split-sample standard errors for either deletion unit. Observation units are carried
+/// only where they are the units of match deletion: every mover match has one record.
+pub fn prepare_split_sample_for_unit_with_interrupt(
+    problem: &CompressedProblem,
+    unit: ComponentInferenceUnit,
+    options: ComponentInferenceOptions,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<PreparedComponentInference> {
+    let mut prepared = prepare_repeat_measurement_with_interrupt(
+        problem,
+        unit,
         options,
         StructuredVarianceOptions::default(),
         interrupt,
     )?;
+    if unit == ComponentInferenceUnit::Observation {
+        single_record_mover_matches(problem, interrupt)?;
+    }
     if problem
         .frequency
         .iter()

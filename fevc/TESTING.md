@@ -236,11 +236,14 @@ the lead-share rule name `inference(model)`.
   `inference(model)`, element by element, with the reason in
   `e(inference_split_reason)` for every kind of request that split-sample
   standard errors do not carry (weights, `targetweight()`, `deletionid()`,
-  `deletion(observation)`, `backend(mata)`, `rng(stata)`,
+  `deletion(observation)` with a mover match of two observations,
+  `backend(mata)`, `rng(stata)`,
   `inferencemodel(repeat_measurement)`, an odd or too small
   `inferencedraws()`, no plugin and a plugin without the capability, the
   last two by replacing the probe that the route sees);
   `inference(model)` by name; `FEVC_DEFAULT_INFERENCE` `none` and `model`;
+  split-sample standard errors under `deletion(observation)` on a two-year
+  panel and the reason under `nuisance(fixedoffset)`;
   and the reruns of the public entry point. For those a native failure of
   the split-sample attachment alone, and then of every attachment, is
   injected through `fevc__rust_public_call`, and one request is used that
