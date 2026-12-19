@@ -620,8 +620,8 @@ program define _fevc_display_inference_details
             "variance of the sum always keeps the normal interval.{p_end}"
         if `split' {
             di as txt "{p 0 2 2}With inference(split) a variance estimate that was "  ///
-                "replaced by a larger bound (replaced) also calls for the q = 1 "       ///
-                "interval.{p_end}"
+                "replaced by its first term or, if that is not positive, a larger "     ///
+                "bound (replaced) also calls for the q = 1 interval.{p_end}"
         }
     }
     di as txt "{p 0 2 2}Lead share: the leading direction's share of the "         ///
@@ -711,9 +711,6 @@ program define _fevc_detail_numbers
     _fevc_detail_row `"`label'"' "`cell1'" "`cell2'" "`cell3'" "`cell4'"
 end
 
-// What the standard errors assume and how they are formed: the method text
-// of estat inference (repeat-measurement) and of the removed leave-out
-// residual model.
 // inference(split): what the table shows, in a line or two.
 program define _fevc_display_split_notes
     version 15.0
@@ -736,8 +733,9 @@ program define _fevc_display_split_notes
                 else local row_label "Total worker-firm"
                 local q1 0
                 if `intervals' local q1 = (`table'[`row',7]==1)
-                if `q1' di as txt "`row_label': its variance estimate was not positive; the q = 1 interval is shown."
-                else di as txt "`row_label': its variance estimate was not positive; a larger bound is shown."
+                if `q1' di as txt "{p 0 2 2}`row_label': its variance estimate was not positive; the q = 1 interval is shown.{p_end}"
+                else if `panel'[`row',7]==1 di as txt "{p 0 2 2}`row_label': its variance estimate was not positive; its first term is shown.{p_end}"
+                else di as txt "{p 0 2 2}`row_label': its variance estimate was not positive; a larger bound is shown.{p_end}"
             }
         }
         // Numerical error of a standard error, half that of its square in
@@ -803,8 +801,8 @@ program define _fevc_display_split_details
     }
     di as txt "{hline 78}"
     di as txt "Reported: the variance of the estimate (squared normal-form standard error)."
-    di as txt "Num. err.: numerical error of the pair sum (its probes, the sampled pairs of"
-    di as txt "       units and their projected entries)."
+    di as txt "Num. err.: numerical error of the pair sum (its pseudo-noise draws, the"
+    di as txt "       sampled pairs of units and their projected entries)."
     di as txt "Repl.: 0 the estimate; 1 not positive, replaced by its first term;"
     di as txt "       2 replaced by the bound 4 sum (load times leave-out residual)^2."
     local units : display %15.0fc `design'[1,6]
@@ -821,9 +819,9 @@ program define _fevc_display_split_details
         "model of the error variances, as in KSS (2020) for match deletion; "     ///
         "deletion units are assumed independent. Each component receives the "   ///
         "normal interval or the q = 1 interval by the rule of inference(auto); "  ///
-        "a component whose variance estimate was replaced by a larger bound "     ///
-        "receives the q = 1 interval when it exists. This option is in "          ///
-        "development.{p_end}"
+        "a component whose variance estimate was replaced by its first term "     ///
+        "or, if that is not positive, a larger bound receives the q = 1 "         ///
+        "interval when it exists. This option is in development.{p_end}"
     capture confirm matrix e(inference_intervals)
     if _rc {
         if e(inference_joint_posted)==1 di as txt "e(V) is posted for the four components."
@@ -832,6 +830,9 @@ program define _fevc_display_split_details
     di as txt "Full report: e(split_panel) and e(split_panel_design)."
 end
 
+// What the standard errors assume and how they are formed: the method text
+// of estat inference (repeat-measurement) and of the removed leave-out
+// residual model.
 program define _fevc_display_residual_se
     version 15.0
     local repeat = ("`e(inference_variance_fit)'"=="repeat_measurement")

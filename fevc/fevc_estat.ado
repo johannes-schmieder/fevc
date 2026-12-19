@@ -13,7 +13,7 @@ program define fevc_estat, rclass
     local subcommand = lower(strtrim("`subcommand'"))
     if "`subcommand'" == "" {
         di as err "estat subcommand required"
-        di as err "available subcommands are decomposition, sample, computation, diagnostics, inference, and split"
+        di as err "available subcommands are decomposition, sample, computation, diagnostics, and inference"
         exit 198
     }
 
@@ -34,6 +34,13 @@ program define fevc_estat, rclass
         _fevc_estat_inference `0'
     }
     else if "`subcommand'" == "split" {
+        // fevc_split is a development tool that fevc.pkg does not ship.
+        capture which fevc_split
+        if _rc {
+            di as err "estat split is a development tool that is not part of the installed package;"
+            di as err "inference(split) reports split-sample standard errors"
+            exit 199
+        }
         _fevc_estat_split `0'
         return add
     }

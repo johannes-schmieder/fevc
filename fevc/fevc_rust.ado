@@ -45,6 +45,15 @@ program define fevc_rust, rclass
         exit 198
     }
 
+    // Missing transport metadata must not inherit readiness from an earlier
+    // call. This inventory is cleared when no plugin is loaded (no loader
+    // for the platform, no loader on the adopath, or a loader that fails),
+    // before a probe, and after partial writes or a malformed successful
+    // response fails during collection.
+    local probe_scalars abi_compiled abi_runtime core_flags support_flags ///
+        deterministic progress_api execution_api numerical_api centering_api ///
+        proj_center_api comp_center_api comp_mixed_api comp_residual_api comp_repeat_api comp_split_api exact_api exact_resolved_api exact_legacy_api
+    local loader_rc = 0
     local plugin
     if strpos("`c(machine_type)'", "Mac") == 1 {
         local plugin fevc__rust_macos
@@ -57,27 +66,32 @@ program define fevc_rust, rclass
     }
     else {
         di as err "unsupported operating system for the Rust backend: `c(os)'"
-        exit 198
+        local loader_rc = 198
     }
-    capture findfile `plugin'.ado
-    if _rc {
-        di as err "Rust native plugin loader was not found on the Stata adopath"
-        exit 601
+    if !`loader_rc' {
+        capture findfile `plugin'.ado
+        if _rc {
+            di as err "Rust native plugin loader was not found on the Stata adopath"
+            local loader_rc = 601
+        }
+        else {
+            local plugin_loader `"`r(fn)'"'
+            capture noisily quietly run `"`plugin_loader'"'
+            local loader_rc = _rc
+        }
     }
-    local plugin_loader `"`r(fn)'"'
-    quietly run `"`plugin_loader'"'
+    if `loader_rc' {
+        foreach name of local probe_scalars {
+            capture scalar drop __vckss_rust_`name'
+        }
+        exit `loader_rc'
+    }
 
     if "`subcommand'" == "probe" {
         if strtrim(`"`0'"') != "" {
             di as err "probe does not accept additional arguments"
             exit 198
         }
-        // Missing transport metadata must not inherit readiness from an earlier
-        // call. The same inventory is cleared after partial writes or a malformed
-        // successful response fails during collection.
-        local probe_scalars abi_compiled abi_runtime core_flags support_flags ///
-            deterministic progress_api execution_api numerical_api centering_api ///
-            proj_center_api comp_center_api comp_mixed_api comp_residual_api comp_repeat_api comp_split_api exact_api exact_resolved_api exact_legacy_api
         foreach name of local probe_scalars {
             capture scalar drop __vckss_rust_`name'
         }

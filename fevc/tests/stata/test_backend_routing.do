@@ -757,6 +757,49 @@ capture quietly fevc_rust probe
 assert _rc!=0
 capture confirm scalar __vckss_rust_core_flags
 assert _rc!=0
+// A platform loader that fails stops fevc_rust with the loader's return code
+// and leaves no scalar of an earlier probe, whatever the subcommand. A loader
+// that exits with 9999 stands in for a plugin that does not load. The stub
+// folder takes a temporary file's name, which no other Stata process uses.
+tempfile loader_stub
+mkdir `"`loader_stub'"'
+tempname loader_file
+foreach loader in fevc__rust_macos fevc__rust_windows fevc__rust_linux {
+    file open `loader_file' using `"`loader_stub'/`loader'.ado"', write text replace
+    file write `loader_file' "exit 9999" _n
+    file close `loader_file'
+}
+quietly adopath ++ `"`loader_stub'"'
+foreach subcommand in probe snapshot {
+    scalar __vckss_rust_core_flags=65535
+    scalar __vckss_rust_comp_split_api=2
+    capture quietly fevc_rust `subcommand'
+    assert _rc==9999
+    capture confirm scalar __vckss_rust_core_flags
+    assert _rc!=0
+    capture confirm scalar __vckss_rust_comp_split_api
+    assert _rc!=0
+}
+quietly adopath - `"`loader_stub'"'
+foreach loader in fevc__rust_macos fevc__rust_windows fevc__rust_linux {
+    erase `"`loader_stub'/`loader'.ado"'
+}
+rmdir `"`loader_stub'"'
+// No loader on the adopath is the same kind of failed load: rc 601 and no
+// scalar of an earlier probe. For this call the adopath is Stata's own
+// folder alone, so that no folder supplies a loader; fevc_rust is in memory.
+local caller_adopath `"$S_ADO"'
+global S_ADO "BASE"
+scalar __vckss_rust_core_flags=65535
+scalar __vckss_rust_comp_split_api=2
+capture quietly fevc_rust probe
+local missing_loader_rc = _rc
+global S_ADO `"`caller_adopath'"'
+assert `missing_loader_rc'==601
+capture confirm scalar __vckss_rust_core_flags
+assert _rc!=0
+capture confirm scalar __vckss_rust_comp_split_api
+assert _rc!=0
 global VCKSS_ROUTING_PROXY_MODE stale_projection_scalar
 scalar __vckss_rust_proj_center_api=1
 scalar __vckss_rust_comp_center_api=1

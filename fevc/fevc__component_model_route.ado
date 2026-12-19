@@ -75,13 +75,13 @@ program define fevc__component_model_route, rclass
     }
     // inference(split) (development): split-sample standard errors (KSS
     // 2020) without a variance model, on the native pass of the default
-    // method without its leading-direction search. The draws are used in
-    // pairs.
+    // method. The draws are used in pairs, and the numerical error of a
+    // variance estimate is measured across the pairs: one pair gives none.
     local se_split = ("`inference'"=="split")
-    if `se_split' & mod(`inferencedraws',2) {
+    if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {
         quietly _fevc_component_route_failure "INVALID_INFERENCE_TUNING"   ///
-            "inference(split) needs an even inferencedraws()."
-        di as error "inference(split) needs an even inferencedraws()"
+            "inference(split) needs an even inferencedraws() of at least 4."
+        di as error "inference(split) needs an even inferencedraws() of at least 4"
         exit 198
     }
     if `se_split' & strtrim(`"`inferencemodel'"')!="" {
@@ -156,7 +156,10 @@ program define fevc__component_model_route, rclass
         exit 198
     }
     local inference_requested = ("`inference'" != "none" | `project_supplied')
-    if "`inference'" != "none" & !`se_auto' &                       ///
+    // The command's syntax supplies a seed inside the range when the user
+    // gives none, so a seed outside it is the user's and stops every mode
+    // with standard errors, the default and inference(split) included.
+    if "`inference'" != "none" &                                    ///
         (`inferenceseed' < 1 | `inferenceseed' > 2147483629) {
         quietly _fevc_component_route_failure "INVALID_INFERENCE_TUNING"   ///
             "inferenceseed() must be an integer in [1,2147483629]."
@@ -233,12 +236,20 @@ program define fevc__component_model_route, rclass
         local residual_reason "this combination of options does not carry them (see help fevc, Standard errors)"
     }
     // Split-sample standard errors exist on the native route for match
-    // deletion without weights, deletionid() or project() only.
+    // deletion without weights, deletionid() or project() only. The reason
+    // names the option that rules them out. algorithm(auto) becomes exact or
+    // jla only after the data are prepared, later than this decision, so it
+    // is refused whatever it would become. The last reason is left for
+    // values of other options that the command rejects afterwards.
     if `se_split' {
         local residual_mata = 0
+        local split_algorithm = lower(strtrim("`algorithm'"))
         local split_reason ""
         if !inlist("`backend_requested'","auto","rust") local split_reason "need the native backend"
-        else if !inlist(lower(strtrim("`algorithm'")),"","jla") local split_reason "need algorithm(jla)"
+        else if "`split_algorithm'"=="auto" local split_reason "need algorithm(jla) named or algorithm() omitted; algorithm(auto) chooses the algorithm later, after the data are prepared"
+        else if !inlist("`split_algorithm'","","jla") local split_reason "need algorithm(jla)"
+        else if "`rng_requested'"=="stata" local split_reason "do not support rng(stata)"
+        else if lower(strtrim("`engine'"))=="compressed" local split_reason "do not support engine(compressed)"
         else if !inlist("`residual_deletion'","","match") local split_reason "need deletion(match)"
         else if strtrim(`"`weighted'"')!="" local split_reason "do not support weights"
         else if `targetweight_supplied' local split_reason "do not support targetweight()"

@@ -5,10 +5,17 @@
 * without i.year controls, point estimates equal to inference(none) and
 * inference(auto), the leading directions and the intervals, a panel of two
 * firm groups joined by few movers where a component gets the q = 1
-* interval, and estat inference. Every request it cannot carry
+* interval, estat inference, and the line that says what replaced a variance
+* estimate that is not positive. Every request it cannot carry
 * (weights, deletion(observation), backend(mata), targetweight(),
-* deletionid()) and a plugin that predates them give the point estimates and
-* a one-line reason, never another kind of standard error.
+* deletionid(), algorithm(auto), algorithm(exact), rng(stata),
+* engine(compressed)) and a plugin that predates them give the point
+* estimates and a one-line reason that names the option, never another kind
+* of standard error. An inferenceseed() outside its range stops every mode
+* with standard errors, also where the request falls back to point estimates
+* (project() under the default), and inference(split) needs an even
+* inferencedraws() of at least 4. estat split is a development tool: without
+* fevc_split on the adopath it stops with a message of its own.
 * Arguments: the package folder, and optionally a folder that holds a
 * development plugin (fevc_rust_macos_arm64.plugin or its platform
 * counterpart), which is then found before the package's own.
@@ -46,10 +53,12 @@ generate double tw = 1+mod(_n,3)/4
 local common worker(worker_id) firm(firm_id) inferenceseed(4711) nodisplay
 
 program define _split_point_only
-    args fragment
-    assert "`e(status)'"=="KSS_POINT_ESTIMATES_ONLY"
+    args fragment status
+    if "`status'"=="" local status KSS_POINT_ESTIMATES_ONLY
+    assert "`e(status)'"=="`status'"
     assert e(inference_auto)==1 & "`e(inference_request)'"=="split"
     assert strpos(`"`e(inference_auto_reason)'"',"`fragment'")>0
+    assert strpos(`"`e(inference_auto_reason)'"',"combination of options")==0
     capture confirm matrix e(V)
     assert _rc
     capture confirm matrix e(component_inference)
@@ -138,6 +147,37 @@ program define _split_check
     assert r(state)==0 & r(handle)==0
 end
 
+* The display of a fit whose sum carries a replacement code in column 7 of
+* e(split_panel) (1 its first term, 2 the larger bound), and whether a line
+* of the display shows a text or, with a third argument, is that text. The
+* sum always keeps the normal interval.
+program define _split_replaced_display, eclass
+    args code notes
+    tempname panel
+    matrix `panel' = e(split_panel)
+    matrix `panel'[4,7] = `code'
+    ereturn matrix split_panel = `panel'
+    quietly log using `"`notes'"', text replace name(_split_notes)
+    capture noisily fevc__display
+    local rc = _rc
+    quietly log close _split_notes
+    exit `rc'
+end
+program define _split_note_shown
+    args notes text whole
+    tempname fh
+    local found 0
+    file open `fh' using `"`notes'"', read text
+    file read `fh' line
+    while r(eof)==0 {
+        if "`whole'"=="" & strpos(`"`macval(line)'"',`"`text'"') local found 1
+        if "`whole'"!="" & `"`macval(line)'"'==`"`text'"' local found 1
+        file read `fh' line
+    }
+    file close `fh'
+    assert `found'
+end
+
 if `native' {
     foreach controls in "" "i.year" {
         quietly fevc log_wage `controls', `common' inference(none)
@@ -215,6 +255,21 @@ if `native' {
     assert e(inference_q1_components)>=1
     fevc__display
     estat inference
+    * A variance estimate that is not positive: the line under the table
+    * says what replaced it, its first term or the larger bound. It is
+    * longer than 80 columns and breaks there between words.
+    local caller_linesize = c(linesize)
+    set linesize 120
+    tempfile notes
+    _split_replaced_display 1 `"`notes'"'
+    _split_note_shown `"`notes'"' "Total worker-firm: its variance estimate was not positive; its first term is shown."
+    _split_replaced_display 2 `"`notes'"'
+    _split_note_shown `"`notes'"' "Total worker-firm: its variance estimate was not positive; a larger bound is shown."
+    set linesize 80
+    _split_replaced_display 1 `"`notes'"'
+    _split_note_shown `"`notes'"' "Total worker-firm: its variance estimate was not positive; its first term is" whole
+    _split_note_shown `"`notes'"' "  shown." whole
+    set linesize `caller_linesize'
     restore
 }
 else {
@@ -239,11 +294,107 @@ quietly fevc log_wage, `common' inference(split) deletionid(match_id)
 _split_point_only "deletionid()"
 fevc__display
 estat inference
-* The draws come in pairs; inferencemodel() names the default's model.
-capture fevc log_wage, `common' inference(split) inferencedraws(9)
-assert _rc==198
+* algorithm(auto) becomes exact or jla only after the data are prepared: the
+* reason says that algorithm(jla) must be named, here where it becomes exact
+* and wherever it would become jla.
+quietly fevc log_wage, `common' inference(split) algorithm(auto)
+_split_point_only "need algorithm(jla) named or algorithm() omitted"
+quietly fevc log_wage, `common' inference(split) algorithm(exact)
+_split_point_only "need algorithm(jla)"
+assert strpos(`"`e(inference_auto_reason)'"',"algorithm(auto)")==0
+quietly fevc log_wage, `common' inference(split) rng(stata)
+_split_point_only "do not support rng(stata)"
+fevc__display
+estat inference
+* The compressed engine takes movers only and posts its own point status.
+quietly fevc log_wage, `common' inference(split) engine(compressed) stayers(movers)
+_split_point_only "do not support engine(compressed)" KSS_SCALE_EXPERIMENTAL_POINT_ESTIMATES
+
+* The draws come in pairs, and one pair gives no estimate of the numerical
+* error of a variance estimate; inferencemodel() names the default's model.
+foreach draws in 2 9 {
+    capture fevc log_wage, `common' inference(split) inferencedraws(`draws')
+    assert _rc==198 & "`e(withholding_status)'"=="INVALID_INFERENCE_TUNING"
+    assert strpos(`"`e(withholding_detail)'"',"an even inferencedraws() of at least 4")>0
+}
+quietly fevc log_wage, `common' inference(split) inferencedraws(4)
+if `native' assert "`e(inference)'"=="split" & e(inference_draws)==4
+else assert "`e(status)'"=="KSS_POINT_ESTIMATES_ONLY"
 capture fevc log_wage, `common' inference(split) inferencemodel(repeat_measurement)
 assert _rc==198
+
+* An inferenceseed() outside its range stops every mode with standard errors
+* with the range error, the default included. In the modes that fall back to
+* point estimates the ends of the range run, and so does the default without
+* the option. A process started with FEVC_DEFAULT_INFERENCE=none in its
+* environment cannot see the default.
+local default_seen = lower(strtrim(`"`: environment FEVC_DEFAULT_INFERENCE'"'))!="none"
+local plain worker(worker_id) firm(firm_id) nodisplay
+foreach mode in default auto split highrank q1 {
+    if "`mode'"=="default" & !`default_seen' continue
+    local request = cond("`mode'"=="default","","inference(`mode')")
+    foreach seed in 0 -5 2147483630 {
+        capture fevc log_wage, `plain' `request' inferenceseed(`seed')
+        assert _rc==198 & "`e(withholding_status)'"=="INVALID_INFERENCE_TUNING"
+        assert strpos(`"`e(withholding_detail)'"',"inferenceseed() must be an integer in [1,2147483629]")>0
+    }
+    if inlist("`mode'","highrank","q1") continue
+    foreach seed in 1 2147483629 {
+        quietly fevc log_wage, `plain' `request' inferenceseed(`seed')
+        assert e(inference_auto)==1
+    }
+}
+if `default_seen' {
+    quietly fevc log_wage, `plain'
+    assert e(inference_auto)==1
+}
+* With project() the default returns the projection and point estimates of
+* the components. It still asks for standard errors, so the seed is checked
+* as in every request that falls back; inference(none) does not read it.
+generate double firm_x = mod(firm_id,5)
+local projection `plain' project(firm_x) projecteffect(firm)
+if `default_seen' {
+    capture fevc log_wage, `projection' inferenceseed(0)
+    assert _rc==198 & "`e(withholding_status)'"=="INVALID_INFERENCE_TUNING"
+    assert strpos(`"`e(withholding_detail)'"',"inferenceseed() must be an integer")>0
+    quietly fevc log_wage, `projection' inferenceseed(1)
+    assert "`e(status)'"=="KSS_PROJECTION_INFERENCE" & e(inference_auto)==1
+}
+quietly fevc log_wage, `projection' inference(none) inferenceseed(0)
+assert "`e(status)'"=="KSS_PROJECTION_INFERENCE"
+
+* estat split calls fevc_split, a development tool that fevc.pkg does not
+* ship. With the tool on the adopath the subcommand parses its own options.
+* Without it, as after an installation of the package, it stops with rc 199
+* and a message of its own before it parses any. rc 199 alone is also what
+* Stata gives for a command it does not find, so the message is read. For
+* this check the adopath is Stata's own folder alone: no other folder, the
+* working directory included, can then supply fevc_split.ado, and fevc_estat
+* is in memory.
+quietly fevc log_wage, `common' inference(split)
+capture which fevc_split
+if !_rc {
+    capture estat split, time(no_such_variable)
+    assert _rc==111
+}
+local caller_adopath `"$S_ADO"'
+local caller_linesize = c(linesize)
+global S_ADO "BASE"
+set linesize 120
+capture which fevc_split
+assert _rc
+tempfile refusal
+foreach request in "estat split" "estat split, time(no_such_variable)" {
+    quietly log using `"`refusal'"', text replace name(_split_refusal)
+    capture noisily `request'
+    local rc = _rc
+    quietly log close _split_refusal
+    assert `rc'==199
+    _split_note_shown `"`refusal'"' "estat split is a development tool that is not part of the installed package;"
+    _split_note_shown `"`refusal'"' "inference(split) reports split-sample standard errors"
+}
+set linesize `caller_linesize'
+global S_ADO `"`caller_adopath'"'
 
 global FEVC_DEFAULT_INFERENCE "`caller_setting'"
 display "PASS test_split_inference.do native=`native'"
