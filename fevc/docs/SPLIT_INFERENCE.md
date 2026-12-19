@@ -3,9 +3,11 @@
 Development record for branch `claude/fevc-split-inference`. The first section describes
 `inference(split)`, the development option of `fevc` for general panels. The sections after it
 record the two-period prototype of November 2026: the KSS (2020) split-sample standard error and
-the KSS Remark 6 test of many restrictions for the **two-period first-differenced design**, which
-are not reachable from `fevc` and not listed in `fevc.pkg`. The distributed plugins are not
-rebuilt; a merge, a package default or a release are owner decisions.
+the KSS Remark 6 test of many restrictions for the **two-period first-differenced design**. The
+prototype is not part of the package: `fevc_split.ado` and `fevc_match.ado` are not listed in
+`fevc.pkg`. From a `fevc` fit it is reached only through `estat split`, which calls `fevc_split`
+where that file is installed (as in the source tree) and otherwise stops with a message. The
+distributed plugins are not rebuilt; a merge, a package default or a release are owner decisions.
 
 ## `inference(split)`: the general-panel estimator in `fevc` (December 17, 2026)
 
@@ -67,8 +69,10 @@ entries, and names the components where it exceeds 5 per cent of the standard er
 | Parity with the dense reference | `rust/crates/vckss-core/tests/split_panel.rs`, fixtures from `fevc/tools/split_inference/make_panel_fixtures.py` |
 | Dense reference | `fevc/tools/split_inference/panel_split.py` |
 | Timing and coverage benchmark | `rust/crates/vckss-core/examples/split_panel_bench.rs` |
-| Command, transport, posting | `fevc__component_model_route.ado`, `fevc_rust.ado`, `fevc__rust_component_fetch.ado`, `fevc__residual_se_post.ado`, variance source 5 in the plugin |
-| Stata test | `fevc/tests/stata/test_split_inference.do` |
+| Command, transport, posting, display | `fevc.ado`, `fevc__component_model_route.ado`, `fevc__rust_component_attach.ado`, `fevc_rust.ado`, `fevc__rust_component_fetch.ado`, `fevc__rust_component_post.ado`, `fevc__residual_se_post.ado`, `fevc__display.ado`, `fevc_estat.ado` (`estat inference`) |
+| Plugin boundary (variance source 5) | `rust/crates/vckss-plugin/src/ffi_engine.rs`, `ffi_component_v5.rs` and `session_retained.rs` in the same folder, `rust/stata_backend/include/vckss_rust.h`, `rust/stata_backend/cshim/stata_entry.c` |
+| Stata test | `fevc/tests/stata/test_split_inference.do`, run by `fevc/tests/stata/run_all.do` |
+| Checks of the identifiers the layers share | `fevc/tests/python/test_split_inference_interface.py` |
 
 **Rules beyond the note's reference estimator.** Pairs of matches that use each other in their
 predictions get predictions made for the pair; stayers with four or more records get unbiased
@@ -84,8 +88,11 @@ residual. A variance estimate that is not positive is replaced by its first term
 with one squared residual per unit.
 
 **Not supported** (the command returns point estimates with a reason): weights, `targetweight()`,
-`deletionid()`, `project()`, observation deletion, `algorithm(exact)`, `rng(stata)`, the Mata backend, and
+`deletionid()`, `project()`, observation deletion, `algorithm(exact)` and `algorithm(auto)`, `rng(stata)`,
+`engine(compressed)`, the Mata backend, a plugin built before the method, and
 any run without the native plugin (the default method then runs on the Mata runtime; split has none).
+`inferencemodel()` in the same call, and an `inferencedraws()` that is odd or below 4, stop the command
+with return code 198.
 
 **Checks.** With exact entries the native terms equal the dense reference to 1e-8 on four panels
 (one with year dummies and tenure), and so does the covariance of the leading score with the

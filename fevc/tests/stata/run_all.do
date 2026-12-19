@@ -46,6 +46,9 @@ do `"`pkgroot'/tests/stata/test_pooled_component_inference.do"' `"`pkgroot'"' ma
 do `"`pkgroot'/tests/stata/test_pooled_component_inference.do"' `"`pkgroot'"' mata structured_common
 do `"`pkgroot'/tests/stata/test_repeat_measurement_se.do"' `"`pkgroot'"'
 do `"`pkgroot'/tests/stata/test_default_inference.do"' `"`pkgroot'"'
+* Outside the native block below: without a plugin that carries
+* inference(split) the file still checks every fallback and its reason.
+do `"`pkgroot'/tests/stata/test_split_inference.do"' `"`pkgroot'"'
 do `"`pkgroot'/tests/stata/test_projection_mean.do"' `"`pkgroot'"'
 do `"`pkgroot'/tests/stata/test_centering_exact.do"' `"`pkgroot'"' mata
 do `"`pkgroot'/tests/stata/test_centering_jla.do"' `"`pkgroot'"' mata

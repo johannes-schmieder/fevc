@@ -147,6 +147,41 @@ and the unit receipt `e(component_unit_receipt)` with
 standard errors `e(inference_nuisance_omitted)` is zero when the model has
 controls, whose estimation enters to first order, and one without controls.
 
+`inference(split)` posts the same matrices with the split-sample standard
+errors in `e(component_inference)` and in the column `highrank_se` of
+`e(inference_intervals)`, which keeps its name. Its `e(V)` is posted by the
+same rule but built differently. The variance of each of the four targets,
+the total included, is estimated on its own and each is a bound of its own.
+These four estimates are the diagonal of `e(V)`; an off-diagonal element is
+the product of the two standard errors and the correlation of the units'
+influences on the two targets. `e(V)` is positive semidefinite, but it does
+not satisfy `total=worker+firm+2*covariance`: the combination
+`worker+firm+2*covariance-total`, which the identity makes zero, has a
+positive variance in `e(V)`, and the standard error of
+`worker+firm+2*covariance` computed from `e(V)` differs from the one
+reported for the total (in either direction). The reported total is the one
+to use for the sum; the repeat-measurement standard errors post a matrix
+that satisfies the identity. `e(V_primitive)` is the block of `e(V)` for
+worker variance, firm variance and covariance. The report of the method is
+in `e(split_panel)`, one row per target with the columns `variance` (the
+estimate before any replacement, the first term less the pair sum),
+`first_split`, `first_single` and `first_contrast` (the three parts of the
+first term), `pair`, `fallback` (the bound on every unit), `replaced` (0 the
+estimate; 1 not positive, replaced by its first term; 2 replaced by the
+bound) and `numerical_error` (of the pair sum: its pseudo-noise draws, the
+sampled pairs of units and their projected kernel entries), and in
+`e(split_panel_design)`, one row with the columns `direct`, `shared`,
+`sampled_direct`, `sampled_shared`, `listed_pairs`, `mover_units`,
+`two_match_workers`, `one_prediction`, `stayers`, `plan_seconds`,
+`leverage_seconds`, `target_seconds`, `solve_seconds`, `evaluate_seconds`
+and `exact_solves`. `e(variance_floor)`, `e(variance_floor_share)`,
+`e(inference_repeat)`, `e(inference_repeat_sets)` and
+`e(inference_pair_term)` belong to the variance model and are not posted.
+`e(inference_effective_rank)`, `e(inference_min_effective_rank)`,
+`e(inference_max_influence_share)` and `e(inference_low_rank_warning)` are
+not posted either, and `e(component_inference_receipt)` keeps its 38 shared
+columns without the columns 39 to 78 of the repeat-measurement route.
+
 Fixed-effect projections post `e(projection_b)`, `e(projection_V)`,
 `e(projection_V_naive)`, and `e(projection_results)`. They do not populate the
 component `e(V)`; with `project()` the default reports point estimates for the
@@ -514,6 +549,35 @@ before release, posted `FEVC_LEAVEOUT_RESIDUAL_SE` or
 `e(inference_signal_truncation)` and `e(inference_controls)`; the
 repeat-measurement route posts none of them.
 
+`inference(split)`, the split-sample standard errors of KSS (2020) on the
+native backend, posts `FEVC_SPLIT_SAMPLE_SE`, or
+`FEVC_SPLIT_SAMPLE_SE_PARTIAL` when a component variance is withheld
+(`FEVC_STRUCTURED_INFERENCE_UNAVAILABLE` when none is available), and
+`FEVC_SPLIT_SAMPLE_Q1` when a component is reported with the `q = 1`
+interval. `e(inference)` is `split`; `e(inference_variance_fit)`,
+`e(inference_model)`, `e(inference_model_requested)` and
+`e(inference_model_selected)` are `split_sample`. The intervals follow the
+rule of `inference(auto)`: `e(inference_leading_request)` is `auto`, and
+`e(inference_intervals)`, `e(inference_leading)`,
+`e(inference_q1_components)` and the scalars of the search are posted as
+described above, with the split-sample standard errors in the column
+`highrank_se`. `e(inference_split_replaced)` counts the targets whose
+variance estimate was not positive and was replaced, by the first term or
+by the bound; such a target receives the `q = 1` interval when it exists.
+`e(split_panel)`, `e(split_panel_design)` and the construction of `e(V)`
+are described under [Inference matrices](#inference-matrices).
+`e(inference_draws)` holds the draws and `e(inference_simulations)` four
+times as many; the pass uses six solves per draw.
+`e(inference_request)` is `split` and `e(inference_auto)` is 1 after every
+`inference(split)` call that returns results. When the request or the
+installed plugin cannot carry the method, or the run that carried it
+stops, the command returns point estimates as `inference(auto)` does:
+`e(inference_auto_reason)` holds the reason, `e(status)` and `e(inference)`
+are what `inference(none)` gives for the same call (`e(inference)` is
+`not implemented`, or `none` with `project()`, where the status is
+`KSS_PROJECTION_INFERENCE`), and none of the split-sample returns is
+posted. It never posts another kind of standard error in their place.
+
 ## Withholding statuses
 
 Before exiting a recognized failure path, the command sets `e(status)` to
@@ -552,6 +616,15 @@ estimand. The catalog includes:
   `PROJECTION_OPTIONS_INCOMPLETE` for malformed inference requests;
   `inferencemodel()` accepts only `repeat_measurement`, and any other
   unknown token fails as `INVALID_INFERENCE_MODEL`;
+- `INFERENCE_MODEL_WITH_SPLIT` (return code 198) for `inference(split)`
+  with `inferencemodel(repeat_measurement)`: "inferencemodel() cannot be
+  combined with inference(split)." The split-sample standard errors have no
+  variance model. A removed or unknown model name stops earlier, as
+  `INFERENCE_MODEL_REMOVED` or `INVALID_INFERENCE_MODEL` above, also under
+  `inference(split)`. `inference(split)` with an `inferencedraws()` that is
+  odd or below 4 stops with `INVALID_INFERENCE_TUNING`; a request that it
+  cannot carry for another reason returns point estimates with the reason
+  in `e(inference_auto_reason)`;
 - `JLA_INFERENCE_UNSUPPORTED`, `RUST_INFERENCE_UNSUPPORTED`, and
   `COUNTER_INFERENCE_UNSUPPORTED` for a projection tuple outside the
   separately documented block capability;
@@ -671,8 +744,9 @@ match-deleted target is required.
 Rust tuple (integers from 512 to 2147483647, default 2048); outside that
 tuple it returned `INFERENCE_GRAM_TUPLE_REQUIRED`, which is no longer
 reachable. `INVALID_INFERENCE_TUNING` now covers `inferencedraws()` outside
-[2,4096] and `inferenceseed()` outside [1,2147483629]. Current Stata requires
-component interface 4; with an older plugin the default reports point
+[2,4096] and `inferenceseed()` outside [1,2147483629], and under
+`inference(split)` an `inferencedraws()` that is odd or below 4. Current
+Stata requires component interface 4; with an older plugin the default reports point
 estimates and a strict request stops with
 `REPEAT_MEASUREMENT_TUPLE_REQUIRED`. The result count must equal
 the requested/planned count; a corrupted receipt fails atomically.

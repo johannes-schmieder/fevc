@@ -496,17 +496,25 @@ without a model of the error variances. As under the default, the command
 finds the leading direction of every component and reports, component by
 component, the normal interval or the q = 1 interval by the same rule, with
 the same table, {cmd:e(inference_intervals)}, {cmd:e(inference_leading)}
-and the same rule for {cmd:e(V)}. A variance estimate that is not positive
-is replaced by a larger bound, and the line under the table names the
-component; such a component receives the q = 1 interval when it exists and
-otherwise keeps the normal interval with the larger bound. They are
-available on the native backend with {cmd:algorithm(jla)} and
+and the same rule for when {cmd:e(V)} is posted; what it then holds is
+described {help fevc##split_V:below}. A variance estimate that is not positive
+is replaced by its first term or, if that is not positive either, by a
+larger bound, and the line under the table names the component; such a
+component receives the q = 1 interval when it exists and otherwise keeps
+the normal interval with the replacement. They are
+available on the native backend with {cmd:algorithm(jla)} (the default;
+not {cmd:algorithm(auto)} or {cmd:algorithm(exact)}) and
 {cmd:deletion(match)}, with {cmd:stayers(both)} or {cmd:stayers(movers)},
 and without weights, {cmd:targetweight()}, {cmd:deletionid()} or
-{cmd:project()}. For any other request, and when the calculation stops, the
+{cmd:project()}; {cmd:rng(stata)} and {cmd:engine(compressed)} do not carry
+them either. For any other request, and when the calculation stops, the
 command returns the point estimates with a one-line reason, as the default
-does; it never reports another kind of standard error in their place. The
-draws are used in pairs, so {cmd:inferencedraws()} must be even.
+does; it never reports another kind of standard error in their place.
+{cmd:inferencemodel()} names the variance model of the default and cannot
+be combined with {cmd:inference(split)}: the command stops with return code
+198. The draws are used in pairs and the numerical error is measured across
+the pairs, so {cmd:inferencedraws()} must be even and at least 4; another
+value stops the command with return code 198.
 {cmd:e(split_panel)} holds, for each component, the estimate, the three
 parts of its first term, the pair sum, the bound, whether the estimate was
 replaced, and the numerical error of the pair sum, which covers its
@@ -524,17 +532,45 @@ memory. The command names the components whose standard error has a numerical
 error above 5 percent; larger {cmd:inferencedraws()} and {cmd:probes()}
 reduce it. This option is in development and its results may change.
 
+{marker split_V}{...}
+{pstd}
+{it:The covariance matrix under} {cmd:inference(split)}{it:.} The method
+estimates the variance of each of the four components on its own, the
+variance of the sum included, and each estimate is a bound of its own, for
+that component alone: the units that cannot be split enter each of them
+differently. The diagonal of
+{cmd:e(V)} holds these four estimates. The off-diagonal elements combine
+them with the correlations of the units' influences on the components.
+{cmd:e(V)} is positive semidefinite, but it does not satisfy the adding-up
+identity of the four components (total = worker + firm + 2 covariance). The
+combination
+{cmd:worker_variance + firm_variance + 2*worker_firm_covariance - total_variance},
+which the identity makes zero, gets a positive standard error from
+{cmd:lincom}, and the standard error of
+{cmd:worker_variance + firm_variance + 2*worker_firm_covariance} computed
+from {cmd:e(V)} differs from the one reported for the variance of the sum
+(it can be larger or smaller). For the sum, use the reported row,
+{cmd:total_variance}. The model-based standard errors ({cmd:inference(auto)},
+{cmd:inference(highrank)}) give a covariance matrix that satisfies the
+identity.
+
 {pstd}
 {it:Cost.} On the native backend the standard errors add about 90 linear
-solves to the roughly 600 to 800 of the point estimates, in every mode:
+solves to the roughly 600 to 800 of the point estimates, in each of the
+modes {cmd:auto}, {cmd:highrank} and {cmd:q1}:
 three plus four per draw for the standard errors (35 with the default
 {cmd:inferencedraws(8)}) and about 55 for the directions and the q = 1
 pieces (the search, at most 40 solves per component, then four plus four
 per draw). {cmd:inference(highrank)} runs the search as well, so that it
-can report the lead shares. With controls under the
-default {cmd:nuisance(joint)} it adds one further pass of two solves per
-probe (400 by default), because the standard errors use a fixed-offset
-version of the units; {cmd:nuisance(fixedoffset)} avoids that pass. On the
+can report the lead shares. {cmd:inference(split)} uses six solves per draw
+where these modes use four (three plus six per draw, 51 with the default),
+four more for each unit whose part it computes exactly, and up to seven
+for the centering of the outcome in these parts (none under
+{cmd:centering(none)}). With controls under the default
+{cmd:nuisance(joint)} the standard errors of every mode add one further
+pass of two solves per probe (400 by default), because they use a
+fixed-offset version of the units; {cmd:nuisance(fixedoffset)} avoids that
+pass. On the
 Mata backend with {cmd:algorithm(jla)} they are computed in a separate
 stage that costs about as much as the point estimates.
 
@@ -594,7 +630,8 @@ for a component with the q = 1 interval, when a search for a direction did
 not settle, when a component calls for an interval that could not be
 formed, and when a component with a normal interval has an effective rank
 below 10; the main display repeats the first and the third warning in one
-line each.
+line each. {cmd:inference(split)} posts no effective ranks, and the warning
+about them does not arise under it.
 
 {pstd}
 {it:Where it is available.} Both deletion modes, {cmd:deletionid()},
@@ -627,7 +664,8 @@ without them; option, variable and sample errors are reported once.
 
 {pstd}
 {it:Settings.} {cmd:inferencedraws()} sets the number of pseudo-noise draws
-(default 8); each draw costs four linear solves, and four more for the
+(default 8); each draw costs four linear solves (six under
+{cmd:inference(split)}), and four more for the
 leading directions. {cmd:inferenceseed()} sets their seed. Both
 are separate from the point-estimation probes set by {cmd:probes()}, and the
 numerical MCSE does not cover them. The
@@ -1108,7 +1146,8 @@ reported), {cmd:e(V)} and
 {cmd:e(inference_draws)} the draws, {cmd:e(inference_nuisance_omitted)} 0
 when the estimation of the controls enters and 1 without controls, and
 {cmd:e(inference_variance_warning)} the variance assumption. After
-{cmd:inference(auto)}, {cmd:e(inference_auto)} is 1 and
+{cmd:inference(auto)} and after {cmd:inference(split)},
+{cmd:e(inference_auto)} is 1 and
 {cmd:e(inference_auto_reason)} is empty when standard errors were computed
 and otherwise says why they were not. On the native backend
 {cmd:e(inference_offset_pass_solves)} counts the solves of the additional
@@ -1123,6 +1162,46 @@ could not be measured are missing. Use
 {cmd:ereturn list} and the
 {browse "https://github.com/johannes-schmieder/fevc/blob/main/fevc/docs/FAILURES_AND_RETURNS.md":returned-results reference}
 for the complete record.
+
+{pstd}
+{bf:Results of inference(split).} With
+{help fevc##split:split-sample standard errors} {cmd:e(inference)} is
+{cmd:split}, {cmd:e(inference_variance_fit)} and {cmd:e(inference_model)}
+are {cmd:split_sample}, and {cmd:e(status)} is {cmd:FEVC_SPLIT_SAMPLE_SE}
+({cmd:FEVC_SPLIT_SAMPLE_SE_PARTIAL} when a component variance is withheld),
+or {cmd:FEVC_SPLIT_SAMPLE_Q1} when a component has the q = 1 interval.
+{cmd:e(component_inference)} and the column {cmd:highrank_se} of
+{cmd:e(inference_intervals)} then hold the split-sample standard errors;
+the column keeps its name. {cmd:e(inference_leading_request)} is
+{cmd:auto}. {cmd:e(inference_repeat)}, {cmd:e(inference_repeat_sets)}
+and {cmd:e(inference_pair_term)} are not posted, nor are
+{cmd:e(inference_effective_rank)}, {cmd:e(inference_min_effective_rank)},
+{cmd:e(inference_max_influence_share)} and
+{cmd:e(inference_low_rank_warning)};
+{cmd:e(component_inference_receipt)} has 38 columns.
+{cmd:e(V)}, when it is posted, is the matrix described
+{help fevc##split_V:above}, and {cmd:e(V_primitive)} is its block for the
+worker variance, the firm variance and the covariance.
+{cmd:e(inference_split_replaced)} counts the components whose variance
+estimate was not positive and was replaced. {cmd:e(split_panel)} has one
+row per component and the columns {cmd:variance} (the estimate before any
+replacement: the first term less the pair sum), {cmd:first_split},
+{cmd:first_single} and {cmd:first_contrast} (the three parts of the first
+term), {cmd:pair} (the pair sum), {cmd:fallback} (the bound),
+{cmd:replaced} (0 not replaced; 1 by the first term; 2 by the bound) and
+{cmd:numerical_error}. {cmd:e(split_panel_design)} has one row: the numbers
+of pairs of units of the two kinds whose products are not independent
+({cmd:direct}, {cmd:shared}) and how many of each were sampled, the listed
+pairs, the mover units, the two-match workers, the units or two-match
+contrasts with one prediction, the stayers, the seconds of five phases and
+the solves for exact rows of the kernel ({cmd:exact_solves}).
+{cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1
+after every successful
+{cmd:inference(split)} call, also when it returned point estimates only;
+{cmd:e(inference_auto_reason)} then holds the reason, {cmd:e(status)} and
+{cmd:e(inference)} are what {cmd:inference(none)} gives for the same call
+({cmd:e(inference)} is {cmd:not implemented}, or {cmd:none} with
+{cmd:project()}), and the other results of this paragraph are not posted.
 
 {marker troubleshooting}
 {title:If estimation fails}

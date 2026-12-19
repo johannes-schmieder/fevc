@@ -23,7 +23,7 @@
 
 \title{Split-sample standard errors for the full variance decomposition\\ on a general panel}
 \author{Development note for the \fevc{} package}
-\date{Draft of December 12, 2026 (controls added; revised after three reviews)}
+\date{Draft of December 17, 2026 (controls and the native rules added; revised after four reviews)}
 
 \begin{document}
 \maketitle
@@ -80,14 +80,17 @@ holds in general: the fit absorbs part of the errors, by an amount that the leve
 controls on the predictions governs. In ten panels with year dummies this lowers the first term
 by 1.4 per cent of the variance at most, and coverage is 0.94 to 1.00.
 \end{enumerate}
-The note was reviewed three times by outside models (GPT Pro, then Astra twice) and checked
+The note was reviewed four times by outside models (GPT Pro, then Astra three times) and checked
 numerically by an independent agent. The first review found the main proposition wrong; this
 version has the corrections, and the second review found the corrected proposition and proof
 correct. The third review found Proposition~\ref{prop:shift} correct and showed that its
 conclusion does not extend to fitted controls in general (Sections~\ref{sec:controls}
-and~\ref{sec:scope}). Limits are collected in
-Section~\ref{sec:scope}. The method exists only as a dense reference for small panels
-(\texttt{fevc/tools/split\_inference/panel\_split.py}).
+and~\ref{sec:scope}). The fourth review found the products of Section~\ref{sec:tight} correct,
+rejected one of its rules and corrected two; two paragraphs of that section were added after it.
+Limits are collected in
+Section~\ref{sec:scope}. The method is implemented natively in \fevc{} as the option
+\texttt{inference(split)}, with the rules of Section~\ref{sec:tight};
+\texttt{fevc/tools/split\_inference/panel\_split.py} is a dense reference for small panels.
 
 \section{Setting}\label{sec:setting}
 

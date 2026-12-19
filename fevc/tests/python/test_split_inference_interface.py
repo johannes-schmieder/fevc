@@ -94,18 +94,30 @@ def test_stata_front_end_routes_and_posts_split():
     assert 'local se_split = ("`inference\'"=="split")' in route
     assert "local se_auto = (\"`inference'\"==\"auto\" | `se_split')" in route
     assert "if `se_split' local inferencemodel split_sample" in route
-    assert "inference(split) needs an even inferencedraws()" in route
+    # One pair of draws gives no estimate of the numerical error.
+    assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
+    assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
     assert "(`se_split' & r(component_split_api)!=2)" in route
+    # Every reason names the option; algorithm(auto) is resolved after the route.
     for reason in (
-        "need the native backend",
-        "need algorithm(jla)",
-        "need deletion(match)",
-        "do not support weights",
-        "do not support targetweight()",
-        "do not support deletionid()",
-        "do not support project()",
+        '"need the native backend"',
+        '"need algorithm(jla) named or algorithm() omitted; algorithm(auto) chooses the algorithm later, after the data are prepared"',
+        '"need algorithm(jla)"',
+        '"do not support rng(stata)"',
+        '"do not support engine(compressed)"',
+        '"need deletion(match)"',
+        '"do not support weights"',
+        '"do not support targetweight()"',
+        '"do not support deletionid()"',
+        '"do not support project()"',
     ):
-        assert reason in route
+        assert f"local split_reason {reason}" in route
+    # The range of inferenceseed() binds in every mode with standard errors.
+    seed_check = route[: route.index('"inferenceseed() must be an integer in [1,2147483629]."')]
+    seed_check = seed_check[seed_check.rindex("\n    if ") :]
+    assert seed_check.startswith('\n    if "`inference\'" != "none" &')
+    assert "se_auto" not in seed_check and "se_split" not in seed_check
+    assert "without its leading-direction search" not in route
     attach = read("fevc/fevc__rust_component_attach.ado")
     assert 'cond("`model\'"=="split_sample",5,2)' in attach
     fetch = read("fevc/fevc__rust_component_fetch.ado")
@@ -120,15 +132,52 @@ def test_stata_front_end_routes_and_posts_split():
     display = read("fevc/fevc__display.ado")
     assert "program define _fevc_display_split_notes" in display
     assert "Split-sample standard errors (KSS 2020) without a variance model." in display
-    assert "a larger bound is shown" in display
+    # A variance estimate that is not positive: the line names what replaced it.
+    assert "its variance estimate was not positive; its first term is shown." in display
+    assert "its variance estimate was not positive; a larger bound is shown." in display
+    # The three lines are longer than 80 columns: paragraphs, so that they
+    # break between words.
+    assert display.count("di as txt \"{p 0 2 2}`row_label': its variance estimate was not positive; ") == 3
+    assert "replaced by a larger bound" not in display
+    assert "(its pseudo-noise draws, the" in display and "its probes" not in display
     estat = read("fevc/fevc_estat.ado")
     assert 'inlist("`e(inference_variance_fit)\'","repeat_measurement","split_sample")' in estat
+    # estat split calls a development tool that fevc.pkg does not ship.
+    assert "diagnostics, and inference\"" in estat and "and split" not in estat
+    dispatch = estat[estat.index('else if "`subcommand\'" == "split" {') :]
+    dispatch = dispatch[: dispatch.index("_fevc_estat_split `0'")]
+    assert "capture which fevc_split" in dispatch and "exit 199" in dispatch
+    assert "estat split is a development tool that is not part of the installed package" in dispatch
+    assert "fevc_split" not in read("fevc/fevc.pkg")
     command = read("fevc/fevc.ado")
     assert 'if "$VCKSS_SE_SPLIT"=="1" ereturn local inference_request "split"' in command
     help_text = read("fevc/fevc.sthlp")
     assert "{cmd:inference(split)}{col 40}split-sample standard errors (development)" in help_text
     assert "{it:Split-sample standard errors (development).}" in help_text
     assert (ROOT / "fevc/tests/stata/test_split_inference.do").is_file()
+
+
+def test_a_failed_plugin_load_leaves_no_probe_scalars():
+    # The capability flags of a probe, comp_split_api among them, travel as
+    # Stata scalars. A platform loader that fails must not leave those of an
+    # earlier call behind; fevc_rust then exits with the loader's return code.
+    # A platform without a loader and a loader that is not on the adopath
+    # leave by the same exit.
+    rust_api = read("fevc/fevc_rust.ado")
+    load = rust_api[rust_api.index("local probe_scalars ") :]
+    load = load[: load.index('if "`subcommand\'" == "probe" {')]
+    assert "comp_split_api" in load
+    assert "capture noisily quietly run `\"`plugin_loader'\"'" in load
+    assert (
+        load.index("local loader_rc = _rc")
+        < load.index("capture scalar drop __vckss_rust_`name'")
+        < load.index("exit `loader_rc'")
+    )
+    assert "local loader_rc = 198" in load and "local loader_rc = 601" in load
+    assert load.count("exit ") == 1
+    routing = read("fevc/tests/stata/test_backend_routing.do")
+    assert 'file write `loader_file\' "exit 9999" _n' in routing
+    assert "assert `missing_loader_rc'==601" in routing
 
 
 def test_split_carries_the_leading_directions_and_the_rule_of_auto():
@@ -167,3 +216,260 @@ def test_split_carries_the_leading_directions_and_the_rule_of_auto():
     test = read("fevc/tests/stata/test_split_inference.do")
     assert "program define _split_regime_check" in test
     assert "assert e(inference_q1_components)>=1" in test
+
+
+# Documentation of inference(split): the help file, the returned-results
+# reference, the docs index, the branch record and the method note. Names
+# are read from the code where that is possible, so a status, a matrix
+# column or a withholding code that the code gains without its
+# documentation fails here.
+def _words(path: str) -> str:
+    return " ".join(read(path).split())
+
+
+def _split_post() -> str:
+    post = read("fevc/fevc__residual_se_post.ado")
+    post = post[post.index("program define _fevc_split_se_post, eclass") :]
+    return post[: post.index("\nend\n")]
+
+
+def _column_names(matrix: str) -> list[str]:
+    source = read("fevc/fevc_rust.ado")
+    names = source[source.index(f"matrix colnames `{matrix}' = ") :]
+    names = names[names.index("=") + 1 :]
+    lines = []
+    for line in names.split("\n"):
+        lines.append(line.replace("///", " "))
+        if "///" not in line:
+            break
+    return " ".join(lines).split()
+
+
+def test_every_status_of_the_split_post_is_documented():
+    pieces = _split_post().split('ereturn local status "')[1:]
+    statuses = {piece[: piece.index('"')] for piece in pieces}
+    own = {"FEVC_SPLIT_SAMPLE_SE", "FEVC_SPLIT_SAMPLE_SE_PARTIAL", "FEVC_SPLIT_SAMPLE_Q1"}
+    # The fourth is the shared name for a run in which no variance is computed.
+    assert statuses == own | {"FEVC_STRUCTURED_INFERENCE_UNAVAILABLE"}
+    help_text = read("fevc/fevc.sthlp")
+    returns = read("fevc/docs/FAILURES_AND_RETURNS.md")
+    for status in own:
+        assert f"{{cmd:{status}}}" in help_text
+    split_returns = returns[returns.index("`inference(split)`, the split-sample standard errors") :]
+    split_returns = split_returns[: split_returns.index("## Withholding statuses")]
+    for status in statuses:
+        assert f"`{status}`" in split_returns
+
+
+def test_returns_of_the_split_post_are_documented():
+    post = _split_post()
+    assert 'ereturn local inference "split"' in post
+    assert 'ereturn local inference_variance_fit "split_sample"' in post
+    assert 'ereturn local inference_model "split_sample"' in post
+    assert "ereturn scalar inference_split_replaced = " in post
+    command = read("fevc/fevc.ado")
+    auto = command[command.index('if !`command_rc\' & "$VCKSS_SE_AUTO"=="1" {') :]
+    auto = auto[: auto.index("\n    }\n")]
+    assert "ereturn scalar inference_auto = 1" in auto
+    assert 'if "$VCKSS_SE_SPLIT"=="1" ereturn local inference_request "split"' in auto
+    # inference(split) shares the flag that makes e(inference_auto) 1.
+    route = read("fevc/fevc__component_model_route.ado")
+    assert "local se_auto = (\"`inference'\"==\"auto\" | `se_split')" in route
+
+    help_words = _words("fevc/fevc.sthlp")
+    for sentence in (
+        "{cmd:e(inference)} is {cmd:split}, {cmd:e(inference_variance_fit)} and "
+        "{cmd:e(inference_model)} are {cmd:split_sample}",
+        "{cmd:e(component_inference)} and the column {cmd:highrank_se} of "
+        "{cmd:e(inference_intervals)} then hold the split-sample standard errors",
+        "{cmd:e(inference_split_replaced)} counts the components",
+        "{cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1",
+        "After {cmd:inference(auto)} and after {cmd:inference(split)}, "
+        "{cmd:e(inference_auto)} is 1",
+    ):
+        assert sentence in help_words
+    returns_words = _words("fevc/docs/FAILURES_AND_RETURNS.md")
+    for sentence in (
+        "`e(inference)` is `split`",
+        "`e(inference_model_selected)` are `split_sample`",
+        "`e(inference_split_replaced)` counts the targets",
+        "`e(inference_request)` is `split` and `e(inference_auto)` is 1",
+        "errors in `e(component_inference)` and in the column `highrank_se` of "
+        "`e(inference_intervals)`",
+    ):
+        assert sentence in returns_words
+    # The intervals table names its standard-error column for the default.
+    assert "matrix colnames `table' = estimate highrank_se " in read(
+        "fevc/fevc__residual_se_post.ado"
+    )
+
+
+def test_columns_of_the_split_report_are_documented():
+    panel = _column_names("split_panel")
+    design = _column_names("split_design")
+    assert len(panel) == 8 and len(design) == 15
+    help_text = read("fevc/fevc.sthlp")
+    returns = read("fevc/docs/FAILURES_AND_RETURNS.md")
+    for name in panel:
+        assert f"{{cmd:{name}}}" in help_text
+    for name in panel + design:
+        assert f"`{name}`" in returns
+    for matrix in ("e(split_panel)", "e(split_panel_design)"):
+        assert f"{{cmd:{matrix}}}" in help_text and f"`{matrix}`" in returns
+
+
+def test_refusals_of_split_are_documented():
+    route = read("fevc/fevc__component_model_route.ado")
+    assert '_fevc_component_route_failure "INFERENCE_MODEL_WITH_SPLIT"' in route
+    assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
+    returns_words = _words("fevc/docs/FAILURES_AND_RETURNS.md")
+    assert "`INFERENCE_MODEL_WITH_SPLIT` (return code 198)" in returns_words
+    assert "an `inferencedraws()` that is odd or below 4" in returns_words
+    help_words = _words("fevc/fevc.sthlp")
+    assert "cannot be combined with {cmd:inference(split)}" in help_words
+    assert "{cmd:inferencedraws()} must be even and at least 4" in help_words
+    assert "{cmd:rng(stata)} and {cmd:engine(compressed)} do not carry them either" in help_words
+    record = _words("fevc/docs/SPLIT_INFERENCE.md")
+    unsupported = record[record.index("**Not supported**") :]
+    unsupported = unsupported[: unsupported.index("**Checks.**")]
+    for item in ("`rng(stata)`", "`engine(compressed)`", "`algorithm(auto)`", "`inferencemodel()`"):
+        assert item in unsupported
+
+
+def test_help_says_what_e_V_is_under_split():
+    # Each variance on the diagonal, correlations from the units' influences.
+    estimator = read("rust/crates/vckss-core/src/split_panel/estimator.rs")
+    assert "influence[k] / scale * (variance[t] * variance[s]).max(0.0).sqrt()" in estimator
+    # The fetch helper exempts this source from the adding-up identity.
+    fetch = read("fevc/fevc__rust_component_fetch.ado")
+    assert fetch.count("if `variance_fit'!=5 & ///") == 2
+    for text in (_words("fevc/fevc.sthlp"), _words("fevc/docs/FAILURES_AND_RETURNS.md")):
+        assert "positive semidefinite" in text
+    help_words = _words("fevc/fevc.sthlp")
+    assert "{marker split_V}" in help_words and "{help fevc##split_V:" in help_words
+    for sentence in (
+        "it does not satisfy the adding-up identity of the four components",
+        "{cmd:worker_variance + firm_variance + 2*worker_firm_covariance - total_variance}, "
+        "which the identity makes zero, gets a positive standard error",
+        "For the sum, use the reported row, {cmd:total_variance}.",
+        "give a covariance matrix that satisfies the identity",
+    ):
+        assert sentence in help_words
+    returns_words = _words("fevc/docs/FAILURES_AND_RETURNS.md")
+    assert "does not satisfy `total=worker+firm+2*covariance`" in returns_words
+
+
+def test_help_counts_six_solves_per_draw_under_split():
+    # 4*draws simulations in the shared receipt; six solves per draw.
+    fetch = read("fevc/fevc__rust_component_fetch.ado")
+    assert "`receipt'[1,22]==1.5*`simulations'+3+`split_offset'+" in fetch
+    help_words = _words("fevc/fevc.sthlp")
+    assert "each draw costs four linear solves (six under {cmd:inference(split)})" in help_words
+    assert "in every mode:" not in help_words
+    assert "{cmd:inference(split)} uses six solves per draw" in help_words
+    # First term, then a larger bound, as the estimator replaces a variance.
+    assert "is replaced by its first term or, if that is not positive either, by a larger bound" in help_words
+    assert "replaced by a larger bound, and the line" not in help_words
+
+
+def test_index_record_and_note_describe_the_native_option():
+    index = _words("fevc/docs/README.md")
+    assert "branch record of `inference(split)`" in index
+    for link in ("split_panel/panel_split_note.pdf", "split_panel/panel_split_note.tex"):
+        assert f"]({link})" in index
+        assert (ROOT / "fevc/docs" / link).is_file()
+
+    record = read("fevc/docs/SPLIT_INFERENCE.md")
+    assert "not reachable from `fevc`" not in " ".join(record.split())
+    assert "`estat split`" in record
+    assert "fevc_split" in read("fevc/fevc_estat.ado")
+    for manifest in ("fevc/fevc.pkg", "fevc.pkg"):
+        assert "fevc_split" not in read(manifest) and "fevc_match" not in read(manifest)
+    table = record[record.index("| Piece | Path |") :]
+    table = table[: table.index("\n\n")]
+    for path in (
+        "fevc.ado",
+        "fevc__component_model_route.ado",
+        "fevc__rust_component_attach.ado",
+        "fevc_rust.ado",
+        "fevc__rust_component_fetch.ado",
+        "fevc__rust_component_post.ado",
+        "fevc__residual_se_post.ado",
+        "fevc__display.ado",
+        "fevc_estat.ado",
+    ):
+        assert f"`{path}`" in table
+        assert "split" in read(f"fevc/{path}").lower()
+    for path in (
+        "rust/crates/vckss-plugin/src/ffi_engine.rs",
+        "rust/crates/vckss-plugin/src/ffi_component_v5.rs",
+        "rust/crates/vckss-plugin/src/session_retained.rs",
+        "rust/stata_backend/include/vckss_rust.h",
+        "rust/stata_backend/cshim/stata_entry.c",
+    ):
+        assert f"`{Path(path).name}`" in table or f"`{path}`" in table
+        assert "split" in read(path).lower()
+    # The two-period prototype has its own ABI file, not a piece of the option.
+    assert "split_api.rs" not in table
+
+    note = _words("fevc/docs/split_panel/panel_split_note.tex")
+    assert "reviewed four times by outside models" in note
+    assert "revised after four reviews" in note
+    assert "A fourth review" in note
+    assert "implemented natively in \\fevc{} as the option \\texttt{inference(split)}" in note
+    assert "exists only as a dense reference" not in note
+    assert "three reviews" not in note and "reviewed three times" not in note
+
+
+def test_stata_suite_runs_the_split_test_with_or_without_a_plugin():
+    suite = read("fevc/tests/stata/run_all.do")
+    call = 'do `"`pkgroot\'/tests/stata/test_split_inference.do"\' `"`pkgroot\'"\''
+    assert suite.count(call) == 1
+    # Before the block that runs only with a loadable plugin.
+    assert suite.index(call) < suite.index("capture quietly fevc_rust probe")
+
+
+def test_split_documentation_matches_fallbacks_missing_returns_and_solves():
+    help_words = _words("fevc/fevc.sthlp")
+    returns_words = _words("fevc/docs/FAILURES_AND_RETURNS.md")
+    # A fallback posts what inference(none) posts: with project() that is
+    # "none" and the projection status, not "not implemented".
+    command = read("fevc/fevc.ado")
+    assert 'ereturn local inference = cond(`projection_requested\',"none","not implemented")' in command
+    assert (
+        "{cmd:e(status)} and {cmd:e(inference)} are what {cmd:inference(none)} gives "
+        "for the same call ({cmd:e(inference)} is {cmd:not implemented}, or {cmd:none} "
+        "with {cmd:project()})"
+    ) in help_words
+    assert "or `none` with `project()`, where the status is `KSS_PROJECTION_INFERENCE`" in returns_words
+    # The effective ranks belong to the post of the repeat-measurement route.
+    post = read("fevc/fevc__residual_se_post.ado")
+    names = (
+        "inference_effective_rank",
+        "inference_min_effective_rank",
+        "inference_max_influence_share",
+        "inference_low_rank_warning",
+    )
+    split_help = help_words[help_words.index("{bf:Results of inference(split).}") :]
+    split_help = split_help[: split_help.index("{marker troubleshooting}")]
+    split_returns = returns_words[returns_words.index("`inference(split)` posts the same matrices") :]
+    split_returns = split_returns[: split_returns.index("Fixed-effect projections post")]
+    for name in names:
+        assert f"ereturn scalar {name} = " in post or f"ereturn matrix {name} = " in post
+        assert f"ereturn scalar {name}" not in _split_post()
+        assert f"ereturn matrix {name}" not in _split_post()
+        assert f"{{cmd:e({name})}}" in split_help
+        assert f"`e({name})`" in split_returns
+    assert "{cmd:inference(split)} posts no effective ranks" in help_words
+    # Removed and unknown model names stop in the action that runs first, so
+    # only repeat_measurement reaches the refusal of inference(split).
+    route = read("fevc/fevc__component_model_route.ado")
+    assert route.index('"INVALID_INFERENCE_MODEL"') < route.index('"INFERENCE_MODEL_WITH_SPLIT"')
+    assert 'if !inlist(`"`model\'"\',"","repeat_measurement") {' in route
+    assert (
+        "`INFERENCE_MODEL_WITH_SPLIT` (return code 198) for `inference(split)` with "
+        "`inferencemodel(repeat_measurement)`"
+    ) in returns_words
+    # Four solves per exact row of the kernel, and the solves of the centering.
+    assert "four more for each unit whose part it computes exactly, and up to seven" in help_words
+    assert "the standard errors of every mode add one further pass" in help_words

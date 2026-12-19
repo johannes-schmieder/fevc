@@ -167,6 +167,9 @@ for required_command in arch awk clang codesign curl file git grep install \
   command -v "${required_command}" >/dev/null 2>&1 || \
     fail "required command is unavailable: ${required_command}"
 done
+# Apple's strip by its full path: another strip may come first on PATH.
+apple_strip=/usr/bin/strip
+[[ -x "${apple_strip}" ]] || fail "Apple strip not found: ${apple_strip}"
 
 apple_toolchain_identity
 
@@ -502,12 +505,20 @@ cargo_test_status=PASS
 rustup target add --toolchain "${rust_toolchain}" \
   aarch64-apple-darwin x86_64-apple-darwin
 
+# The release profile's strip = "symbols" writes a Mach-O file whose symbol
+# string table (LC_SYMTAB stroff, in __LINKEDIT) starts at a file offset that
+# is not a multiple of 8. The loader of macOS 27 refuses such a file
+# ("mis-aligned LINKEDIT string pool"), so the plugin does not load in Stata.
+# The macOS build therefore leaves Cargo's strip off; Apple's strip removes
+# the local symbols from the copied candidates below and keeps the offset
+# aligned, and verify_slice checks the offset of every slice.
 build_target() {
   local target=$1
   local minimum_version=$2
   env \
     VCKSS_STATA_SPI_DIR="${spi_dir}" \
     CARGO_TARGET_DIR="${cargo_target_dir}" \
+    CARGO_PROFILE_RELEASE_STRIP=none \
     MACOSX_DEPLOYMENT_TARGET="${minimum_version}" \
     PATH="${rust_toolchain_bin}:${host_path}" \
     RUSTC="${rust_rustc}" \
@@ -540,6 +551,9 @@ cp "${cargo_target_dir}/aarch64-apple-darwin/release/libvckss_stata.dylib" \
   "${arm64_candidate}"
 cp "${cargo_target_dir}/x86_64-apple-darwin/release/libvckss_stata.dylib" \
   "${x86_64_candidate}"
+# Strip before signing: the signature covers the stripped file.
+"${apple_strip}" -x "${arm64_candidate}"
+"${apple_strip}" -x "${x86_64_candidate}"
 codesign --force --sign - --timestamp=none "${arm64_candidate}"
 codesign --force --sign - --timestamp=none "${x86_64_candidate}"
 lipo -create "${arm64_candidate}" "${x86_64_candidate}" \
@@ -635,11 +649,36 @@ verify_exports() {
   done
 }
 
+string_table_offset() {
+  local artifact=$1
+  local architecture=$2
+  otool -arch "${architecture}" -l "${artifact}" | awk '
+    $1 == "cmd" {symtab = ($2 == "LC_SYMTAB")}
+    symtab && $1 == "stroff" && value == "" {value = $2}
+    END {if (value != "") print value}
+  '
+}
+
+# The offset counts from the start of the slice, and a universal file starts
+# every slice on a page boundary, so the same test serves thin and universal
+# files.
+verify_string_table_alignment() {
+  local artifact=$1
+  local architecture=$2
+  local offset
+  offset=$(string_table_offset "${artifact}" "${architecture}")
+  [[ "${offset}" =~ ^[0-9]+$ ]] || \
+    fail "no LC_SYMTAB string-table offset for ${architecture} in ${artifact}"
+  (( offset % 8 == 0 )) || \
+    fail "${architecture} string table in ${artifact} starts at offset ${offset}, not a multiple of 8; the macOS 27 loader refuses the file"
+}
+
 verify_slice() {
   local artifact=$1
   local architecture=$2
   local expected_floor=$3
   require_architecture "${artifact}" "${architecture}"
+  verify_string_table_alignment "${artifact}" "${architecture}"
   [[ $(deployment_floor "${artifact}" "${architecture}") == "${expected_floor}" ]] || \
     fail "unexpected ${architecture} deployment floor in ${artifact}"
   [[ $(install_id "${artifact}" "${architecture}") == "${expected_install_id}" ]] || \
@@ -1372,6 +1411,11 @@ receipt_temporary=$(mktemp "${receipt_parent}/.$(basename -- "${receipt_path}").
   printf 'stata_tested_artifact=%s\n' "${tested_artifact_scope_text}"
   printf 'package_policy=tracked manifest ships portable dispatcher and loader helpers but no plugin binaries or tests; qualifier generates a temporary local macOS artifact manifest containing the tested thin binaries\n'
   printf 'codesign=adhoc-verified\n'
+  printf 'symtab_string_table_offset_arm64=%s\n' \
+    "$(string_table_offset "${staged_arm64}" arm64)"
+  printf 'symtab_string_table_offset_x86_64=%s\n' \
+    "$(string_table_offset "${staged_x86_64}" x86_64)"
+  printf 'symtab_string_table_alignment=multiple-of-8-verified thin,universal\n'
   printf 'arm64_lifecycle=FEVC RUST PLUGIN PASS\n'
   printf 'arm64_public_timers=PASS test_timer_ownership.do\n'
   printf 'arm64_diagnostic=FEVC RUST MATA DIAGNOSTIC PASS\n'
@@ -1455,8 +1499,9 @@ receipt_temporary=$(mktemp "${receipt_parent}/.$(basename -- "${receipt_path}").
   printf 'command.toolchain=rustup which --toolchain 1.85.1 cargo; rustup which --toolchain 1.85.1 rustc\n'
   printf 'command.toolchain_preflight=PATH=<rust-1.85.1-bin>:$PATH RUSTC=<rust-1.85.1-rustc> RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= CARGO_TARGET_DIR=<temporary>/rust-toolchain-preflight/target <rust-1.85.1-cargo> check --offline --quiet --target %s\n' "${rust_host_target}"
   printf 'command.targets=rustup target add --toolchain 1.85.1 aarch64-apple-darwin x86_64-apple-darwin\n'
-  printf 'command.build_arm64=VCKSS_STATA_SPI_DIR=<temporary>/stata-spi CARGO_TARGET_DIR=<temporary>/cargo-target MACOSX_DEPLOYMENT_TARGET=%s PATH=<rust-1.85.1-bin>:$PATH RUSTC=<rust-1.85.1-rustc> RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= <rust-1.85.1-cargo> build --manifest-path rust/stata_backend/Cargo.toml --locked --release --target aarch64-apple-darwin\n' "${arm64_floor}"
-  printf 'command.build_x86_64=VCKSS_STATA_SPI_DIR=<temporary>/stata-spi CARGO_TARGET_DIR=<temporary>/cargo-target MACOSX_DEPLOYMENT_TARGET=%s PATH=<rust-1.85.1-bin>:$PATH RUSTC=<rust-1.85.1-rustc> RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= <rust-1.85.1-cargo> build --manifest-path rust/stata_backend/Cargo.toml --locked --release --target x86_64-apple-darwin\n' "${x86_64_floor}"
+  printf 'command.build_arm64=VCKSS_STATA_SPI_DIR=<temporary>/stata-spi CARGO_TARGET_DIR=<temporary>/cargo-target CARGO_PROFILE_RELEASE_STRIP=none MACOSX_DEPLOYMENT_TARGET=%s PATH=<rust-1.85.1-bin>:$PATH RUSTC=<rust-1.85.1-rustc> RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= <rust-1.85.1-cargo> build --manifest-path rust/stata_backend/Cargo.toml --locked --release --target aarch64-apple-darwin\n' "${arm64_floor}"
+  printf 'command.build_x86_64=VCKSS_STATA_SPI_DIR=<temporary>/stata-spi CARGO_TARGET_DIR=<temporary>/cargo-target CARGO_PROFILE_RELEASE_STRIP=none MACOSX_DEPLOYMENT_TARGET=%s PATH=<rust-1.85.1-bin>:$PATH RUSTC=<rust-1.85.1-rustc> RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= <rust-1.85.1-cargo> build --manifest-path rust/stata_backend/Cargo.toml --locked --release --target x86_64-apple-darwin\n' "${x86_64_floor}"
+  printf 'command.strip_thin=/usr/bin/strip -x <thin-artifact>\n'
   printf 'command.sign_thin=codesign --force --sign - --timestamp=none <thin-artifact>\n'
   printf 'command.universal=lipo -create <arm64> <x86_64> -output <universal>; codesign --force --sign - --timestamp=none <universal>\n'
   printf 'command.test_arm64_lifecycle=arch -arm64 <stata-binary> -b do fevc/tests/stata/test_rust_plugin.do <temporary-package>\n'

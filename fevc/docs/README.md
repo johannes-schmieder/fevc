@@ -38,8 +38,13 @@ and the installed `help fevc`.
   [individual inference interface](INDIVIDUAL_INFERENCE_INTERFACE.md): design
   records of the structured models removed in 0.6.0.
 - [Backend capabilities](RUST_MATA_PARITY.md).
-- [Split-sample inference](SPLIT_INFERENCE.md): branch record of the KSS
-  split-sample SE and many-restriction test for two-period differenced designs.
+- [Split-sample inference](SPLIT_INFERENCE.md): branch record of
+  `inference(split)`, the KSS split-sample standard errors of the four
+  components on general panels, and of the two-period prototype that came
+  before it (the split-sample SE and the many-restriction test for
+  differenced designs). The method of `inference(split)` is in the
+  [method note](split_panel/panel_split_note.pdf)
+  ([LaTeX source](split_panel/panel_split_note.tex)).
 - [Design decisions](DECISIONS.md).
 
 The dated validation, installation and qualification reports below retain
