@@ -2407,6 +2407,36 @@ fn run_generic_jla_with_execution_interrupt(
         )?),
         _ => None,
     };
+    if let (Some(panel), Some(prepared)) = (split_panel.as_ref(), component_inference) {
+        // The plan was admitted with an allowance, because its sizes follow from the fit. Its
+        // bytes take the place of the allowance in every figure that holds the forecast of the
+        // attachment, and the budget is checked again before the first probe is drawn.
+        let allowance = residual_noise_attachment::split_plan_allowance(problem, prepared)?;
+        let plan = panel
+            .bytes()
+            .peak(options.leverage_batch_width, options.target_batch_width);
+        let exchange = |bytes: u64| {
+            bytes
+                .checked_sub(allowance)
+                .and_then(|rest| rest.checked_add(plan))
+                .ok_or_else(|| resource("split-sample plan forecast overflow"))
+        };
+        memory.component_inference = exchange(memory.component_inference)?;
+        memory.peak = exchange(memory.peak)?;
+        execution.memory.component_inference_peak_bytes = memory.component_inference;
+        execution.memory.peak_bytes = memory.peak;
+        if let Some(queue) = diagonal_plan.as_mut() {
+            diagonal::reprice(&mut execution.batch, queue, exchange)?;
+        } else if active_direct_attachments {
+            direct::attachments::reprice(&mut execution.batch, exchange)?;
+        }
+        full_solver.reconcile_full_cmg_memory(memory.peak)?;
+        options.memory_budget.admit(
+            memory.peak,
+            options.memory_limit_bytes,
+            "generic_jla_memory",
+        )?;
+    }
     let rng = CounterRng::new(options.seed);
     // Match row order remains live through the target contractions. Observation
     // contractions use the global canonical row order directly.
@@ -5512,7 +5542,7 @@ fn match_leverage_moments(
                 plan,
                 &solved.solution,
                 (first, options.probes as usize),
-            );
+            )?;
         }
         statistical_batches::match_moments(
             fe_solver,
@@ -5908,7 +5938,7 @@ fn observation_and_match_leverage_moments(
                 plan,
                 &solved.solution,
                 (first_probe, options.probes as usize),
-            );
+            )?;
         }
         if let (Some(plan), Some(moments)) = (match_plan, match_moments.as_mut()) {
             statistical_batches::match_moments(
@@ -9059,7 +9089,7 @@ fn target_correction(
                 plan,
                 &solved.solution,
                 (first, probes),
-            );
+            )?;
         }
         if let Some(diagonal) = diagonal_sum.as_mut() {
             statistical_batches::target_diagonal(solver, &solved.solution, diagonal, interrupt)?;

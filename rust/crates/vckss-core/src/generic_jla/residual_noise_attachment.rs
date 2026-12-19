@@ -495,25 +495,10 @@ pub(super) fn peak_bytes(
         ],
         "leave-out residual solve receipts",
     )?;
-    // Split-sample pass: the prediction sets of the movers' units with their entries, and the
-    // sampled pairs of units, at most four million. Set to the measured peaks of 200,000 and
-    // 800,000 units (0.9 and 1.9 gigabytes over the model-based pass).
+    // Split-sample pass: its plan, and the unit state of its draws and evaluations.
     let split = if prepared.split_sample {
-        let movers = count(
-            prepared
-                .mixed_units
-                .map_or_else(|| prepared.unit_count(problem), |(movers, _)| movers),
-            "split-sample mover units",
-        )?;
         checked_sum(&[
-            checked_product(&[movers, 2_000], "split-sample prediction sets")?,
-            checked_product(
-                &[
-                    checked_product(&[movers, 40], "split-sample pairs")?.min(8_000_000),
-                    64,
-                ],
-                "split-sample pairs",
-            )?,
+            split_plan_allowance(problem, prepared)?,
             checked_product(&[units, 24, 8], "split-sample unit state")?,
         ])?
     } else {
@@ -535,6 +520,36 @@ pub(super) fn peak_bytes(
             0
         },
         2_048,
+    ])
+}
+
+/// What the plan of the split-sample pass is admitted with before it exists.
+///
+/// The prediction sets and the listed pairs of units follow from the network and from the
+/// fitted outcome, so the plan is built after the batch widths and the solver's pools are
+/// admitted. The widths are chosen with this allowance: the prediction sets of the movers'
+/// units with their entries, and the sampled pairs of units, at most four million, set to the
+/// measured peaks of 200,000 and 800,000 units. The bytes of the plan take its place in the
+/// forecast as soon as the plan is built, before the first probe.
+pub(super) fn split_plan_allowance(
+    problem: &CompressedProblem,
+    prepared: &ComponentExecution<'_>,
+) -> Result<u64> {
+    let movers = u64::try_from(
+        prepared
+            .mixed_units
+            .map_or_else(|| prepared.unit_count(problem), |(movers, _)| movers),
+    )
+    .map_err(|_| resource("split-sample mover units are not representable"))?;
+    checked_sum(&[
+        checked_product(&[movers, 2_000], "split-sample prediction sets")?,
+        checked_product(
+            &[
+                checked_product(&[movers, 40], "split-sample pairs")?.min(8_000_000),
+                64,
+            ],
+            "split-sample pairs",
+        )?,
     ])
 }
 

@@ -610,3 +610,144 @@ fn separable_pair_sum_matches_the_dense_kernels() {
     eprintln!("{:.1}s", started.elapsed().as_secs_f64());
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// One two-match worker for every pair of fifteen firms, or seven for every pair of neighbours
+/// on a ring of them: the same numbers of workers, firms, matches and records on two networks.
+fn network(ring: bool) -> Panel {
+    const FIRMS: usize = 15;
+    let mut rng = Rng(20_261_218);
+    let mut outcomes =
+        |records: usize| -> Vec<f64> { (0..records).map(|_| rng.normal()).collect() };
+    let pairs: Vec<(usize, usize)> = if ring {
+        (0..FIRMS * 7)
+            .map(|w| (w / 7, (w / 7 + 1) % FIRMS))
+            .collect()
+    } else {
+        (0..FIRMS)
+            .flat_map(|a| (a + 1..FIRMS).map(move |b| (a, b)))
+            .collect()
+    };
+    let mut out = Panel {
+        movers: Vec::new(),
+        stayers: Vec::new(),
+    };
+    for (worker, &(a, b)) in pairs.iter().enumerate() {
+        for firm in [a, b] {
+            out.movers.push(Match {
+                worker,
+                firm,
+                outcomes: outcomes(2),
+            });
+        }
+    }
+    for worker in 0..2 * FIRMS {
+        out.stayers.push(Match {
+            worker,
+            firm: worker % FIRMS,
+            outcomes: outcomes(3),
+        });
+    }
+    out
+}
+
+#[test]
+fn the_memory_forecast_holds_the_plan_of_the_pass() {
+    use vckss_core::error::ErrorCode;
+    use vckss_core::memory::{MemoryBudget, MemoryCheck};
+    let run = |hybrid: &PreparedExactStayerHybrid, budget: MemoryBudget| {
+        let execution = GenericJlaExecutionOptions {
+            estimator: GenericJlaOptions {
+                centering: Centering::Mean,
+                deletion: DeletionMode::Match,
+                nuisance: NuisanceMode::Joint,
+                probes: 64,
+                seed: 8_675_309,
+                memory_budget: budget,
+                ..GenericJlaOptions::default()
+            },
+            leverage_batch: BatchRequest::Auto,
+            target_batch: BatchRequest::Auto,
+            ..GenericJlaExecutionOptions::default()
+        };
+        let mut cmg = FullCmgPlanOptions::production(THREADS, 1.0e-12, None);
+        cmg.memory_budget = budget;
+        let options = ComponentInferenceOptions {
+            probes: 4 * 8,
+            ..ComponentInferenceOptions::default()
+        };
+        let never = &mut NeverInterrupt;
+        let component =
+            prepare_split_sample_with_interrupt(&hybrid.problem, options, never).unwrap();
+        run_generic_jla_with_resolved_execution_interrupt(
+            &hybrid.problem,
+            execution,
+            None,
+            Some(&component),
+            Some(&hybrid.plan),
+            THREADS,
+            cmg,
+            never,
+        )
+    };
+    let hard = |bytes: u64| MemoryBudget::Explicit {
+        bytes,
+        check: MemoryCheck::Error,
+    };
+    let [ring, complete] = [true, false].map(|ring| prepare(&network(ring)));
+    let found = [&ring, &complete].map(|hybrid| {
+        let result = run(hybrid, MemoryBudget::Unspecified).unwrap();
+        let memory = result.receipt.execution.memory.clone();
+        let batch = result.receipt.execution.batch;
+        let inference = result.component_inference.unwrap();
+        let report = inference.split_panel.unwrap();
+        eprintln!(
+            "listed {} frame {:?} peak {} component {} widths {} {}",
+            report.listed_pairs,
+            report.frame,
+            memory.peak_bytes,
+            memory.component_inference_peak_bytes,
+            batch.leverage_active_width,
+            batch.target_active_width
+        );
+        assert_eq!(batch.plan.selected_command_peak_bytes, memory.peak_bytes);
+        assert_eq!(
+            inference.peak_forecast_bytes,
+            memory.component_inference_peak_bytes
+        );
+        (
+            report.listed_pairs,
+            memory.peak_bytes,
+            memory.component_inference_peak_bytes,
+            (batch.leverage_active_width, batch.target_active_width),
+            inference.covariance.map(f64::to_bits),
+        )
+    });
+    // The two panels differ in nothing that is known before the plan of the pass: the forecasts
+    // of the point estimate agree, and those of the pass differ with the listed pairs alone.
+    let [(pairs_a, peak_a, pass_a, ..), (pairs_b, peak_b, pass_b, ..)] = found;
+    assert_eq!(peak_a - pass_a, peak_b - pass_b);
+    assert_ne!(pairs_a, pairs_b);
+    assert_eq!(pairs_a > pairs_b, pass_a > pass_b);
+    // The entries of every listed pair, 32 bytes, are in the forecast.
+    assert!(pass_a > 32 * pairs_a && pass_b > 32 * pairs_b);
+    let (small, large, hybrid) = if peak_a < peak_b {
+        (found[0], found[1], &complete)
+    } else {
+        (found[1], found[0], &ring)
+    };
+    // A budget of the forecast admits the run as it is; one byte less does not, and neither
+    // does the budget that is enough for the panel with fewer pairs.
+    let admitted = run(hybrid, hard(large.1)).unwrap();
+    let batch = admitted.receipt.execution.batch;
+    assert_eq!(admitted.receipt.execution.memory.peak_bytes, large.1);
+    assert_eq!(
+        (batch.leverage_active_width, batch.target_active_width),
+        large.3
+    );
+    let inference = admitted.component_inference.unwrap();
+    assert_eq!(inference.covariance.map(f64::to_bits), large.4);
+    for bytes in [large.1 - 1, small.1] {
+        let error = run(hybrid, hard(bytes)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ResourceLimit, "{error}");
+    }
+}

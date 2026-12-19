@@ -12,8 +12,8 @@ mod pairs;
 pub mod predictions;
 
 pub use estimator::{
-    ControlOutcome, Leading, LeadingCovariance, PanelOptions, PanelOutcome, PanelReport, Seconds,
-    SplitPanel, TargetVariance, FIRM, TARGETS,
+    ControlOutcome, Leading, LeadingCovariance, PanelBytes, PanelOptions, PanelOutcome,
+    PanelReport, Seconds, SplitPanel, TargetVariance, FIRM, TARGETS,
 };
 pub use network::{Network, PanelUnits, NONE};
 pub use pairs::FrameSize;

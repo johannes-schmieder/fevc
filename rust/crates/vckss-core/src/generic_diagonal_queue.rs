@@ -60,6 +60,27 @@ pub(super) fn add_increment(memory: &mut MemoryForecast, bytes: u64) -> Result<(
     Ok(())
 }
 
+/// Applies `exchange` to every figure of the batch receipt and of the queue plan that holds the
+/// forecast of the component attachment. The phases without batches are priced without it.
+pub(super) fn reprice(
+    batch: &mut GenericJlaBatchExecutionReceipt,
+    queue: &mut DiagonalQueuePlan,
+    exchange: impl Fn(u64) -> Result<u64>,
+) -> Result<()> {
+    let plan = &mut batch.plan;
+    for bytes in [
+        &mut queue.command_peak_bytes,
+        &mut plan.selected_command_peak_bytes,
+        &mut plan.leverage.width_one_forecast_bytes,
+        &mut plan.leverage.selected_forecast_bytes,
+        &mut plan.target.width_one_forecast_bytes,
+        &mut plan.target.selected_forecast_bytes,
+    ] {
+        *bytes = exchange(*bytes)?;
+    }
+    Ok(())
+}
+
 pub(super) fn plan(
     problem: &CompressedProblem,
     options: GenericJlaOptions,

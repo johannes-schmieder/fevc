@@ -266,16 +266,20 @@ fn projected_entries_approach_the_exact_terms() {
     for first in (0..probes).step_by(width) {
         let z: Vec<f64> = (0..n * width).map(|_| sign()).collect();
         let a = product(&p, &z);
-        panel.record_leverage((first, width, probes), |c, u| a[u * width + c]);
+        panel
+            .record_leverage((first, width, probes), |c, u| a[u * width + c])
+            .unwrap();
         let z: Vec<f64> = (0..n * width).map(|_| sign()).collect();
         let b = product(&w, &z);
         let z: Vec<f64> = (0..n * width).map(|_| sign()).collect();
         let c = product(&f, &z);
-        panel.record_target(
-            (first, width, probes),
-            |k, u| b[u * width + k],
-            |k, u| c[u * width + k],
-        );
+        panel
+            .record_target(
+                (first, width, probes),
+                |k, u| b[u * width + k],
+                |k, u| c[u * width + k],
+            )
+            .unwrap();
     }
     let draw = &x.draws[0];
     let out = panel
@@ -331,12 +335,16 @@ fn projected(x: &Fixture, factors: &[Vec<Vec<f64>>; 3], probes: usize, seed: u64
             .map(|(u, c)| (0..=u).map(|r| l[u][r] * z[c * n + r]).sum())
             .collect()
     });
-    panel.record_leverage((0, probes, probes), |k, u| a[u * probes + k]);
-    panel.record_target(
-        (0, probes, probes),
-        |k, u| b[u * probes + k],
-        |k, u| c[u * probes + k],
-    );
+    panel
+        .record_leverage((0, probes, probes), |k, u| a[u * probes + k])
+        .unwrap();
+    panel
+        .record_target(
+            (0, probes, probes),
+            |k, u| b[u * probes + k],
+            |k, u| c[u * probes + k],
+        )
+        .unwrap();
     panel
 }
 

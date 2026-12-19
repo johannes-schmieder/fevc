@@ -113,11 +113,11 @@ pub(super) fn record_leverage(
     plan: &MatchPlan,
     solution: &[ModelSolve],
     (first, probes): (usize, usize),
-) {
+) -> Result<()> {
     panel.record_leverage(
         (first, solution.len(), probes),
         unit_value(problem, plan, |column| &solution[column].coefficients),
-    );
+    )
 }
 
 pub(super) fn record_target(
@@ -126,14 +126,14 @@ pub(super) fn record_target(
     plan: &MatchPlan,
     solution: &[ModelSolve],
     (first, probes): (usize, usize),
-) {
+) -> Result<()> {
     panel.record_target(
         (first, solution.len() / 2, probes),
         unit_value(problem, plan, |column| &solution[2 * column].coefficients),
         unit_value(problem, plan, |column| {
             &solution[2 * column + 1].coefficients
         }),
-    );
+    )
 }
 
 /// Leave-out residuals of the fit with controls, by unit: their sum over the root of the mass,

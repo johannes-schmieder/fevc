@@ -18,11 +18,11 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use super::entries::{add_leverage, add_target, Leverage, Target};
+use super::entries::{leverage_batch, target_batch, zeroed, Leverage, Target};
 use super::network::{Network, PanelUnits, NONE};
 use super::pairs::{exceptional_pairs, inverted, EdgePair, FrameSize, Sizes, Supports};
 use super::predictions::{predictions, PredictionOptions, Scratch};
-use crate::error::{BackendError, Result};
+use crate::error::{BackendError, ErrorCode, Result};
 use crate::split_inference::SplitPaths;
 
 /// Worker variance, firm variance, covariance, variance of the sum.
@@ -72,6 +72,192 @@ enum Values {
     Exact(Vec<[f64; 4]>),
 }
 
+/// Where the entries of the listed pairs are.
+///
+/// The list holds, in this order: every mover unit with itself; the two matches of every
+/// two-match worker; for every edge, and for its first and then its second support, the units of
+/// the edge with those of every edge of the support; and for every exceptional pair that no
+/// first support lists, the units of its first edge with those of its second. The block of two
+/// edges runs over the units of the first edge and, within them, over those of the second.
+#[derive(Debug)]
+struct Layout {
+    /// Number of listed pairs.
+    listed: usize,
+    /// First slot of the block of an edge with every edge of its supports.
+    support_slot: [Vec<u32>; 2],
+    /// First slot of the block of every exceptional pair.
+    frame_slot: Vec<u32>,
+    /// Stretches of the list that one thread takes at a time.
+    runs: Vec<Run>,
+}
+
+/// The first pair of a stretch of the list: its slot and its item, which is a mover unit, a
+/// two-match worker, an edge with its supports or an exceptional pair.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    slot: usize,
+    part: Part,
+    item: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    Diagonal,
+    Within,
+    Support,
+    Frame,
+}
+
+/// A stretch ends at the first item that starts this many pairs after its first, or more.
+const RUN: usize = 2_048;
+
+/// A listed pair: the position of its entries and its two units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Listed {
+    slot: usize,
+    u: u32,
+    v: u32,
+}
+
+/// The listed pairs without their entries.
+#[derive(Clone, Copy, Debug)]
+struct Listing<'a> {
+    network: &'a Network,
+    paths: &'a SplitPaths,
+    frame: &'a [EdgePair],
+    layout: &'a Layout,
+}
+
+impl<'a> Listing<'a> {
+    fn units(self, e: usize) -> &'a [u32] {
+        let x = &self.network.edge_units[e];
+        &x[..if x[1] == NONE { 1 } else { 2 }]
+    }
+
+    /// A mover unit with itself.
+    fn diagonal(u: usize) -> Listed {
+        Listed {
+            slot: u,
+            u: u as u32,
+            v: u as u32,
+        }
+    }
+
+    /// The two matches of two-match worker `e`.
+    fn within(self, e: usize) -> Listed {
+        let [u, v] = self.network.edge_units[e];
+        Listed {
+            slot: self.network.unit_edge.len() + e,
+            u,
+            v,
+        }
+    }
+
+    /// Unit `a` of edge `e` with unit `b` of edge `l`, in the block of the two edges that starts
+    /// at `first`.
+    fn block(self, first: u32, (e, a): (usize, usize), (l, b): (usize, usize)) -> Listed {
+        let (us, vs) = (self.units(e), self.units(l));
+        Listed {
+            slot: first as usize + a * vs.len() + b,
+            u: us[a],
+            v: vs[b],
+        }
+    }
+
+    /// The block of edges `e` and `l`.
+    fn pairs(self, e: usize, l: usize, visit: &mut impl FnMut(u32, u32)) {
+        for &u in self.units(e) {
+            for &v in self.units(l) {
+                visit(u, v);
+            }
+        }
+    }
+
+    /// Calls `visit` with the two units of every pair of stretch `run`, in the order of the list.
+    fn walk(self, run: usize, mut visit: impl FnMut(u32, u32)) {
+        let (network, runs) = (self.network, &self.layout.runs);
+        let Run { slot, part, item } = runs[run];
+        let next = runs.get(run + 1).filter(|next| next.part == part);
+        let items = |all: usize| item as usize..next.map_or(all, |next| next.item as usize);
+        match part {
+            Part::Diagonal => {
+                for u in items(network.unit_edge.len()) {
+                    visit(u as u32, u as u32);
+                }
+            }
+            Part::Within => {
+                for [u, v] in &network.edge_units[items(network.contrasts)] {
+                    visit(*u, *v);
+                }
+            }
+            Part::Support => {
+                for e in items(network.edges()) {
+                    for s in 0..2 {
+                        let (first, end) = (self.paths.offsets[s][e], self.paths.offsets[s][e + 1]);
+                        for &l in &self.paths.edges[s][first..end] {
+                            self.pairs(e, l as usize, &mut visit);
+                        }
+                    }
+                }
+            }
+            Part::Frame => {
+                for k in items(self.frame.len()) {
+                    // A pair that a first support lists has its entries there, before `slot`.
+                    if self.layout.frame_slot[k] as usize >= slot {
+                        let pair = self.frame[k];
+                        self.pairs(pair.i as usize, pair.l as usize, &mut visit);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The entries of the listed pairs, cut at the stretches of the list.
+    fn pieces<T>(self, mut entries: &mut [T]) -> Vec<&mut [T]> {
+        let runs = &self.layout.runs;
+        (0..runs.len())
+            .map(|run| {
+                let end = runs
+                    .get(run + 1)
+                    .map_or(self.layout.listed, |next| next.slot);
+                let (piece, rest) = std::mem::take(&mut entries).split_at_mut(end - runs[run].slot);
+                entries = rest;
+                piece
+            })
+            .collect()
+    }
+
+    /// Calls `f` with the entry and the two units of every listed pair.
+    fn for_each<T: Send>(self, entries: &mut [T], f: impl Fn(&mut T, u32, u32) + Sync) {
+        // The units of a stretch are looked up before its entries are touched: the loop over
+        // the entries, which reads rows far apart, then has none of the branches of the walk.
+        self.pieces(entries)
+            .into_par_iter()
+            .enumerate()
+            .for_each_init(Vec::new, |pairs, (run, piece)| {
+                pairs.clear();
+                self.walk(run, |u, v| pairs.push((u, v)));
+                debug_assert_eq!(pairs.len(), piece.len());
+                for (entry, &(u, v)) in piece.iter_mut().zip(pairs.iter()) {
+                    f(entry, u, v);
+                }
+            });
+    }
+}
+
+/// As many default entries as there are listed pairs. Slots are kept in 32 bits, so more pairs
+/// are refused before any memory is asked for.
+fn entries<T: Clone + Default + Send>(listed: usize) -> Result<Vec<T>> {
+    if listed >= u32::MAX as usize {
+        return Err(BackendError::new(
+            ErrorCode::ResourceLimit,
+            "split_panel",
+            "too many listed pairs",
+        ));
+    }
+    zeroed(listed, "kernel entries of the listed pairs")
+}
+
 /// Everything that depends on the network only, and the kernel entries collected for it.
 #[derive(Debug)]
 pub struct SplitPanel {
@@ -85,11 +271,8 @@ pub struct SplitPanel {
     /// Units of every stayer, as (first, end) in `stayer_units`.
     stayers: Vec<(u32, u32)>,
     stayer_units: Vec<u32>,
-    /// Listed pairs of units: every mover unit with itself, the two matches of every two-match
-    /// worker, the units of every edge with those of its supports, and the exceptional pairs.
-    slots: Vec<(u32, u32)>,
-    support_slot: [Vec<u32>; 2],
-    frame_slot: Vec<u32>,
+    /// The listed pairs of units, for which kernel entries are collected.
+    layout: Layout,
     /// Three-plus-match units with two predictions that use an edge: (edge, side and position).
     /// Made by the first evaluation.
     users: OnceLock<(Vec<usize>, Vec<(u32, u32)>)>,
@@ -144,6 +327,33 @@ impl Searches {
             shard.insert((e, l), found);
         }
         Ok(found)
+    }
+}
+
+/// Bytes on the heap that a panel holds, by the time for which it holds them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PanelBytes {
+    /// From the plan to the report: the network, the predictions, the exceptional pairs, the
+    /// positions of the listed pairs and their entries of P.
+    pub plan: u64,
+    /// From the first target probes to the report: the entries of B.
+    pub targets: u64,
+    /// For every probe of a batch while it is recorded: its values on the mover units. A batch
+    /// of target probes holds two such sets.
+    pub column: u64,
+    /// At most, during an evaluation: the users of every edge, the noise and the path searches
+    /// of the exceptional pairs, and the search state of every thread.
+    pub evaluation: u64,
+}
+
+impl PanelBytes {
+    /// The most that is held at one time when the probes come in batches of these widths.
+    pub fn peak(self, leverage: usize, target: usize) -> u64 {
+        let rows = |width: usize| self.column * width as u64;
+        self.plan
+            + rows(leverage)
+                .max(self.targets + 2 * rows(target))
+                .max(self.targets + self.evaluation)
     }
 }
 
@@ -482,41 +692,61 @@ impl SplitPanel {
                 .filter(|pair| listed(pair).is_none())
                 .map(|pair| width(pair.i as usize) * width(pair.l as usize))
                 .sum::<usize>();
-        let mut slots: Vec<(u32, u32)> = Vec::with_capacity(count);
-        slots.extend((0..units.movers as u32).map(|u| (u, u)));
-        slots.extend(
-            network.edge_units[..network.contrasts]
-                .iter()
-                .map(|x| (x[0], x[1])),
-        );
-        let push = |slots: &mut Vec<(u32, u32)>, e: usize, l: usize| {
-            let at = slots.len() as u32;
-            for x in &network.edge_units[e][..own(e).2] {
-                for v in &network.edge_units[l][..own(l).2] {
-                    slots.push((*x, *v));
-                }
+        let leverage = entries::<Leverage>(count)?;
+        let mut runs: Vec<Run> = (0..units.movers)
+            .step_by(RUN)
+            .map(|u| (u, Part::Diagonal, u))
+            .chain(
+                (0..network.contrasts)
+                    .step_by(RUN)
+                    .map(|e| (units.movers + e, Part::Within, e)),
+            )
+            .map(|(slot, part, item)| Run {
+                slot,
+                part,
+                item: item as u32,
+            })
+            .collect();
+        let mut open = |part: Part, item: usize, slot: usize| {
+            if runs
+                .last()
+                .is_none_or(|run| run.part != part || slot - run.slot >= RUN)
+            {
+                runs.push(Run {
+                    slot,
+                    part,
+                    item: item as u32,
+                });
             }
-            at
         };
+        let mut at = units.movers + network.contrasts;
         let mut support_slot = [0, 1].map(|s| Vec::with_capacity(paths.edges[s].len()));
         for e in 0..edges {
+            open(Part::Support, e, at);
             for (s, list) in support_slot.iter_mut().enumerate() {
                 for &l in sup(&paths).get(s, e) {
-                    list.push(push(&mut slots, e, l as usize));
+                    list.push(at as u32);
+                    at += width(e) * width(l as usize);
                 }
             }
         }
         let frame_slot = frame
             .iter()
-            .map(|pair| match listed(pair) {
-                Some(k) => support_slot[0][k],
-                None => push(&mut slots, pair.i as usize, pair.l as usize),
+            .enumerate()
+            .map(|(k, pair)| match listed(pair) {
+                Some(position) => support_slot[0][position],
+                None => {
+                    open(Part::Frame, k, at);
+                    let slot = at as u32;
+                    at += width(pair.i as usize) * width(pair.l as usize);
+                    slot
+                }
             })
             .collect();
-        if slots.len() >= u32::MAX as usize {
-            return Err(BackendError::invalid(
+        if at != count {
+            return Err(BackendError::invariant(
                 "split_panel",
-                "too many listed pairs",
+                "the listed pairs do not add up",
             ));
         }
         let mut by_worker: Vec<(u32, u32)> = (units.movers..units.worker.len())
@@ -536,7 +766,7 @@ impl SplitPanel {
                 "a stayer has one record",
             ));
         }
-        let values = Values::Projected(vec![Leverage::default(); slots.len()], Vec::new());
+        let values = Values::Projected(leverage, Vec::new());
         Ok(Self {
             movers: units.movers,
             options,
@@ -547,9 +777,12 @@ impl SplitPanel {
             frame_size,
             stayers,
             stayer_units: by_worker.into_iter().map(|x| x.1).collect(),
-            slots,
-            support_slot,
-            frame_slot,
+            layout: Layout {
+                listed: count,
+                support_slot,
+                frame_slot,
+                runs,
+            },
             users: OnceLock::new(),
             values,
             exact: Vec::new(),
@@ -596,6 +829,15 @@ impl SplitPanel {
         }
         users.shrink_to_fit();
         (users_start, users)
+    }
+
+    fn listing(&self) -> Listing<'_> {
+        Listing {
+            network: &self.network,
+            paths: &self.paths,
+            frame: &self.frame,
+            layout: &self.layout,
+        }
     }
 
     fn supports(&self) -> Supports<'_> {
@@ -667,7 +909,64 @@ impl SplitPanel {
     }
 
     pub fn listed_pairs(&self) -> usize {
-        self.slots.len()
+        self.layout.listed
+    }
+
+    /// What the panel holds on the heap, counted from the sizes of its plan.
+    pub fn bytes(&self) -> PanelBytes {
+        fn of<T>(x: &[T]) -> u64 {
+            size_of_val(x) as u64
+        }
+        let (network, paths, layout) = (&self.network, &self.paths, &self.layout);
+        let (edges, nodes) = (
+            network.graph.n_edges() as u64,
+            network.graph.n_firms() as u64,
+        );
+        let listed = layout.listed as u64;
+        // Tail and head of every edge and its incidence at both ends, and offsets by node.
+        let graph = 24 * edges + 8 * (nodes + 1);
+        let predictions: u64 = (0..2)
+            .map(|s| {
+                of(&paths.offsets[s])
+                    + of(&paths.edges[s])
+                    + of(&paths.signs[s])
+                    + of(&paths.weights[s])
+                    + of(&layout.support_slot[s])
+            })
+            .sum();
+        let threads = match &self.pool {
+            Some(pool) => pool.current_num_threads(),
+            None => rayon::current_num_threads(),
+        } as u64;
+        // The threads of the pass keep some bookkeeping of their own.
+        let plan = 65_536 * threads
+            + of(&self.mass)
+            + graph
+            + of(&network.edge_units)
+            + of(&network.unit_edge)
+            + predictions
+            + of(&paths.status)
+            + (self.frame.capacity() * size_of::<EdgePair>()) as u64
+            + of(&layout.frame_slot)
+            + of(&layout.runs)
+            + of(&self.stayers)
+            + of(&self.stayer_units)
+            + listed * size_of::<Leverage>() as u64;
+        let positions = (paths.edges[0].len() + paths.edges[1].len()) as u64;
+        let noisy = (self.frame.len() + network.contrasts) as u64;
+        PanelBytes {
+            plan,
+            targets: listed * size_of::<Target>() as u64,
+            column: 4 * self.movers as u64,
+            // The users of an edge are positions of the supports. A pair or a two-match worker
+            // keeps at most its predicted noise, 40 bytes, and one search result with the
+            // overhead of its table; a search holds 4 bytes for every edge of the graph and 28
+            // for every node.
+            evaluation: 8 * (edges + 1)
+                + 8 * positions
+                + (40 + 48) * noisy
+                + threads * (4 * edges + 28 * nodes),
+        }
     }
 
     pub fn network(&self) -> &Network {
@@ -683,17 +982,26 @@ impl SplitPanel {
         &mut self,
         (first, width, probes): (usize, usize, usize),
         value: impl Fn(usize, usize) -> f64 + Sync,
-    ) {
+    ) -> Result<()> {
         let start = Instant::now();
-        let (slots, movers) = (&self.slots, self.movers);
+        // Field by field: the entries of the pairs change while their list is read.
+        let listing = Listing {
+            network: &self.network,
+            paths: &self.paths,
+            frame: &self.frame,
+            layout: &self.layout,
+        };
+        let movers = self.movers;
         if let Values::Projected(entries, _) = &mut self.values {
             self.scale[0] = inverse_halves(probes);
-            let value = &value;
-            within(&self.pool, || {
-                add_leverage(entries, |k| slots[k], movers, (first, width, probes), value);
-            });
+            within(&self.pool, || -> Result<()> {
+                let add = leverage_batch(movers, (first, width, probes), &value)?;
+                listing.for_each(entries, add);
+                Ok(())
+            })?;
         }
         self.seconds.leverage += start.elapsed().as_secs_f64();
+        Ok(())
     }
 
     /// Adds a batch of target probes with their worker-side and firm-side predictions.
@@ -702,37 +1010,38 @@ impl SplitPanel {
         (first, width, probes): (usize, usize, usize),
         worker: impl Fn(usize, usize) -> f64 + Sync,
         firm: impl Fn(usize, usize) -> f64 + Sync,
-    ) {
+    ) -> Result<()> {
         let start = Instant::now();
-        let (slots, movers) = (&self.slots, self.movers);
-        if let Values::Projected(_, entries) = &mut self.values {
-            if entries.is_empty() {
-                *entries = vec![Target::default(); slots.len()];
-            }
+        let listing = Listing {
+            network: &self.network,
+            paths: &self.paths,
+            frame: &self.frame,
+            layout: &self.layout,
+        };
+        let movers = self.movers;
+        if let Values::Projected(_, target) = &mut self.values {
             self.scale[1] = inverse_halves(probes);
-            let (worker, firm) = (&worker, &firm);
-            within(&self.pool, || {
-                add_target(
-                    entries,
-                    |k| slots[k],
-                    movers,
-                    (first, width, probes),
-                    worker,
-                    firm,
-                );
-            });
+            within(&self.pool, || -> Result<()> {
+                if target.is_empty() {
+                    *target = entries(listing.layout.listed)?;
+                }
+                let add = target_batch(movers, (first, width, probes), &worker, &firm)?;
+                listing.for_each(target, add);
+                Ok(())
+            })?;
         }
         self.seconds.target += start.elapsed().as_secs_f64();
+        Ok(())
     }
 
     /// Uses exact entries: `value(u, v)` is (P, B worker, B firm, B covariance).
     pub fn set_exact(&mut self, value: impl Fn(usize, usize) -> [f64; 4]) {
-        self.values = Values::Exact(
-            self.slots
-                .iter()
-                .map(|&(u, v)| value(u as usize, v as usize))
-                .collect(),
-        );
+        let listing = self.listing();
+        let mut exact = Vec::with_capacity(listing.layout.listed);
+        for run in 0..listing.layout.runs.len() {
+            listing.walk(run, |u, v| exact.push(value(u as usize, v as usize)));
+        }
+        self.values = Values::Exact(exact);
     }
 
     /// Mover units for which exact kernel entries are worth their solves.
@@ -829,24 +1138,39 @@ impl SplitPanel {
     ) {
         let scale = self.scale;
         let find = |u: u32| units.iter().position(|&x| x == u);
-        let slots = &self.slots;
+        let listing = Listing {
+            network: &self.network,
+            paths: &self.paths,
+            frame: &self.frame,
+            layout: &self.layout,
+        };
         if let Values::Projected(p, b) = &mut self.values {
-            within(&self.pool, || {
-                p.par_iter_mut()
-                    .zip(b.par_iter_mut())
-                    .zip(slots)
-                    .for_each(|((p, b), &(u, v))| {
-                        let found = find(u).map(|k| (k, v)).or_else(|| find(v).map(|k| (k, u)));
-                        let Some((k, other)) = found else { return };
-                        let x = value(k, other as usize);
-                        for h in 0..2 {
-                            p[h] = (x[0] / scale[0][h]) as f32;
-                            for (b, x) in b.iter_mut().zip(&x[1..]) {
-                                b[h] = (x / scale[1][h]) as f32;
-                            }
-                        }
-                    });
-            });
+            // Without target probes there are no entries of B, and nothing to replace.
+            if b.len() == p.len() {
+                within(&self.pool, || {
+                    listing
+                        .pieces(p)
+                        .into_par_iter()
+                        .zip(listing.pieces(b))
+                        .enumerate()
+                        .for_each(|(run, (p, b))| {
+                            let mut entries = p.iter_mut().zip(b.iter_mut());
+                            listing.walk(run, |u, v| {
+                                let (p, b) = entries.next().expect("a listed pair has entries");
+                                let found =
+                                    find(u).map(|k| (k, v)).or_else(|| find(v).map(|k| (k, u)));
+                                let Some((k, other)) = found else { return };
+                                let x = value(k, other as usize);
+                                for h in 0..2 {
+                                    p[h] = (x[0] / scale[0][h]) as f32;
+                                    for (b, x) in b.iter_mut().zip(&x[1..]) {
+                                        b[h] = (x / scale[1][h]) as f32;
+                                    }
+                                }
+                            });
+                        });
+                });
+            }
         }
         self.exact.extend_from_slice(units);
         self.exact.sort_unstable();
@@ -1029,9 +1353,11 @@ impl SplitPanel {
     ) -> Result<PanelReport> {
         let start = Instant::now();
         let (terms, (influence, concentration)) = within(&self.pool, || -> Result<_> {
+            self.check_lengths(&input)?;
+            let products = self.products(&input);
             Ok((
-                self.evaluate(input, separable)?,
-                self.influence_products(input),
+                self.evaluate_with(input, &products, separable)?,
+                self.influence_products(input, &products),
             ))
         })?;
         let mut variance = [0.0; TARGETS];
@@ -1074,7 +1400,7 @@ impl SplitPanel {
                     .hypot(terms[t].entry_error)
             }),
             frame: self.frame_size,
-            listed_pairs: self.slots.len() as u64,
+            listed_pairs: self.layout.listed as u64,
             counts: [
                 self.movers as u64,
                 self.network.contrasts as u64,
@@ -1094,8 +1420,9 @@ impl SplitPanel {
         separable: [f64; TARGETS],
     ) -> Result<[LeadingCovariance; TARGETS]> {
         within(&self.pool, || {
-            let terms = self.evaluate(input, separable)?;
+            self.check_lengths(&input)?;
             let products = self.products(&input);
+            let terms = self.evaluate_with(input, &products, separable)?;
             let sums = LeadingSums {
                 panel: self,
                 input,
@@ -1121,8 +1448,11 @@ impl SplitPanel {
 
     /// Cross products over units of load times leave-out residual, for the correlations, and the
     /// largest share of one unit in the sum of squares of each target.
-    fn influence_products(&self, input: PanelOutcome<'_>) -> ([f64; TARGETS * TARGETS], Each) {
-        let products = self.products(&input);
+    fn influence_products(
+        &self,
+        input: PanelOutcome<'_>,
+        products: &Products,
+    ) -> ([f64; TARGETS * TARGETS], Each) {
         let mut out = [0.0; TARGETS * TARGETS];
         let mut largest = [0.0_f64; TARGETS];
         for u in 0..self.mass.len() {
@@ -1159,6 +1489,11 @@ impl SplitPanel {
         input: PanelOutcome<'_>,
         separable: [f64; TARGETS],
     ) -> Result<[TargetVariance; TARGETS]> {
+        self.check_lengths(&input)?;
+        self.evaluate_with(input, &self.products(&input), separable)
+    }
+
+    fn check_lengths(&self, input: &PanelOutcome<'_>) -> Result<()> {
         let n = self.mass.len();
         if input.outcome.len() != n
             || input.load.iter().chain(&input.ratio).any(|x| x.len() != n)
@@ -1173,8 +1508,18 @@ impl SplitPanel {
                 "evaluation lengths disagree",
             ));
         }
-        let products = self.products(&input);
-        let out = self.evaluation(input, &products).run(separable)?;
+        Ok(())
+    }
+
+    /// The variance estimates with the products of the outcome, which the callers that need
+    /// them for more make once.
+    fn evaluate_with(
+        &self,
+        input: PanelOutcome<'_>,
+        products: &Products,
+        separable: [f64; TARGETS],
+    ) -> Result<[TargetVariance; TARGETS]> {
+        let out = self.evaluation(input, products).run(separable)?;
         if out
             .iter()
             .any(|x| !x.variance.is_finite() || !x.fallback.is_finite())
@@ -1348,8 +1693,7 @@ struct Evaluation<'a> {
 
 impl Evaluation<'_> {
     /// C_uv of a listed pair.
-    fn kernel(&self, slot: usize) -> Entries {
-        let (u, v) = self.panel.slots[slot];
+    fn kernel(&self, Listed { slot, u, v }: Listed) -> Entries {
         let (p, b) = self.panel.raw(slot);
         let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
         core::array::from_fn(|t| {
@@ -1368,13 +1712,13 @@ impl Evaluation<'_> {
     /// Estimates the square of the entry (u, v) that the estimated ratios leave where the kernel
     /// is zero: on the diagonal, and between the two matches of a worker for the targets without
     /// the worker effect. It is the error of B_uv and of the leverages behind the ratios.
-    fn leftover(&self, slot: usize) -> Each {
-        let (u, v) = self.panel.slots[slot];
+    fn leftover(&self, pair: Listed) -> Each {
+        let Listed { slot, u, v } = pair;
         let (p, b) = self.panel.raw(slot);
         let exact = |u: u32| self.panel.exact.binary_search(&u).is_ok();
         let probes = match self.panel.leverage_probes() {
             Some(probes) if !exact(u) && !exact(v) => probes,
-            _ => return self.kernel(slot).map(|c| c[0] * c[1]),
+            _ => return self.kernel(pair).map(|c| c[0] * c[1]),
         };
         let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
         // At u = v the normalized leverage estimate has variance 4 P^2 M^2 / probes. Within a
@@ -1601,7 +1945,7 @@ impl Evaluation<'_> {
         let panel = self.panel;
         let single: [&[f64]; TARGETS] = core::array::from_fn(|t| self.products.first(t));
         let [diagonal] = sum_each(0..panel.movers, |u| {
-            let c = self.leftover(u);
+            let c = self.leftover(Listing::diagonal(u));
             [core::array::from_fn(|t| c[t] * single[t][u] * single[t][u])]
         });
 
@@ -1686,11 +2030,11 @@ impl Evaluation<'_> {
     fn own(&self, e: usize, tie: Option<f64>) -> [Each; 2] {
         let panel = self.panel;
         let [a, b] = panel.network.edge_units[e];
-        let slot = panel.movers + e;
+        let pair = panel.listing().within(e);
         let (entry, zero, noise) = (
-            self.kernel(slot),
-            self.leftover(slot),
-            self.noise(slot, tie),
+            self.kernel(pair),
+            self.leftover(pair),
+            self.noise(pair, tie),
         );
         let mut out = [[0.0; TARGETS]; 2];
         for t in 0..TARGETS {
@@ -1712,9 +2056,9 @@ impl Evaluation<'_> {
     /// With `tie` the entries of the pair itself are replaced by this share of their bounds from
     /// the diagonals. The choice of exact entries needs a prediction that does not depend on the
     /// noise it is to remove.
-    fn noise(&self, slot: usize, tie: Option<f64>) -> Each {
+    fn noise(&self, pair: Listed, tie: Option<f64>) -> Each {
         let panel = self.panel;
-        let (u, v) = panel.slots[slot];
+        let Listed { slot, u, v } = pair;
         let exact = |u: u32| panel.exact.binary_search(&u).is_ok();
         if matches!(panel.values, Values::Exact(_)) || exact(u) || exact(v) {
             return [0.0; TARGETS];
@@ -1725,7 +2069,7 @@ impl Evaluation<'_> {
         });
         let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
         let [leverage, target] = panel.scale.map(mean);
-        let c = self.kernel(slot);
+        let c = self.kernel(pair);
         core::array::from_fn(|t| {
             let ratio = 0.5 * (ru[t] + rv[t]);
             // Variance of the product of the two sides of one target probe, and of one leverage
@@ -1791,10 +2135,11 @@ impl Evaluation<'_> {
     fn dependence(&self, e: usize) -> Each {
         let side = [0, 1].map(|s| {
             let mut sum = [[0.0; 2]; TARGETS];
-            self.support(e, s, |slot, v, weight, _, _| {
-                let c = self.kernel(slot);
+            self.support(e, s, |first, unit, weight| {
+                let pair = self.panel.listing().block(first, (e, 0), unit);
+                let c = self.kernel(pair);
                 for (t, sum) in sum.iter_mut().enumerate() {
-                    let scale = weight * self.products.first(t)[v as usize];
+                    let scale = weight * self.products.first(t)[pair.v as usize];
                     for h in 0..2 {
                         sum[h] += c[t][h] * scale;
                     }
@@ -1825,22 +2170,19 @@ impl Evaluation<'_> {
         }
     }
 
-    /// Visits the units of support `s` of edge `e`, for its own unit 0: slot, unit, weight of
-    /// the unit's scaled outcome in the prediction of the edge value, number of units of the
-    /// support edge (the slots of the second own unit follow at that distance), and the edge.
-    fn support(&self, e: usize, s: usize, mut visit: impl FnMut(usize, u32, f64, usize, usize)) {
+    /// Visits the units of support `s` of edge `e`: the first slot of the block of `e` and the
+    /// support edge, that edge with the position of the unit in it, and the weight of the
+    /// unit's scaled outcome in the prediction of the edge value.
+    fn support(&self, e: usize, s: usize, mut visit: impl FnMut(u32, (usize, usize), f64)) {
         let panel = self.panel;
         for k in panel.paths.offsets[s][e]..panel.paths.offsets[s][e + 1] {
             let l = panel.paths.edges[s][k] as usize;
-            let units = self.units(l);
-            for (j, &v) in units.iter().enumerate() {
+            for (j, &v) in self.units(l).iter().enumerate() {
                 let sign = if j == 1 { -1.0 } else { 1.0 };
                 visit(
-                    panel.support_slot[s][k] as usize + j,
-                    v,
+                    panel.layout.support_slot[s][k],
+                    (l, j),
                     sign * panel.paths.weights[s][k] / panel.mass[v as usize].sqrt(),
-                    units.len(),
-                    l,
                 );
             }
         }
@@ -1855,7 +2197,7 @@ impl Evaluation<'_> {
         let own = panel.network.edge_units[e].map(|u| u as usize);
         let mass = own.map(|u| panel.mass[u]);
         let (r1, r2) = (self.products.residual[0][e], self.products.residual[1][e]);
-        let within = self.kernel(panel.movers + e);
+        let within = self.kernel(panel.listing().within(e));
         let load = own.map(|u| self.load(u));
         let alone = self.products.alone[e];
         let bound = |x: usize, t: usize| 4.0 * mass[x] * load[x][t] * load[x][t] * alone * alone;
@@ -1892,8 +2234,9 @@ impl Evaluation<'_> {
         }
         let side: [Vec<SupportUnit>; 2] = [0, 1].map(|s| {
             let mut list = Vec::with_capacity(32);
-            self.support(e, s, |slot, v, weight, size, l| {
-                list.push((l, v, weight, [self.kernel(slot), self.kernel(slot + size)]));
+            self.support(e, s, |first, unit, weight| {
+                let [x, y] = [0, 1].map(|a| panel.listing().block(first, (e, a), unit));
+                list.push((unit.0, x.v, weight, [self.kernel(x), self.kernel(y)]));
             });
             list
         });
@@ -2134,9 +2477,12 @@ impl Evaluation<'_> {
         let (e, l) = (pair.i as usize, pair.l as usize);
         let tie = predicted.then(|| self.tie(e, l));
         let mut noise = [0.0; TARGETS];
-        for k in 0..self.units(e).len() * self.units(l).len() {
-            let slot = self.panel.frame_slot[index] as usize + k;
-            noise = add(noise, self.noise(slot, tie));
+        let first = self.panel.layout.frame_slot[index];
+        for a in 0..self.units(e).len() {
+            for b in 0..self.units(l).len() {
+                let pair = self.panel.listing().block(first, (e, a), (l, b));
+                noise = add(noise, self.noise(pair, tie));
+            }
         }
         let (value, size) = self.correction(index, scratch)?;
         // The correction is in proportion to its coefficients, whose size it returns.
@@ -2166,7 +2512,8 @@ impl Evaluation<'_> {
         let mut sign = coefficient;
         for a in 0..us.len() {
             for b in 0..vs.len() {
-                let x = self.kernel(panel.frame_slot[index] as usize + a * vs.len() + b);
+                let first = panel.layout.frame_slot[index];
+                let x = self.kernel(panel.listing().block(first, (e, a), (l, b)));
                 coefficient[a][b] = x.map(|x| x[0] * x[1]);
                 sign[a][b] = x.map(|x| mean(x) * mean(x));
             }
@@ -2190,18 +2537,20 @@ impl Evaluation<'_> {
                         } else {
                             0..TARGETS
                         };
-                        let term = |code: u32, j: usize, unit: u32| -> Entries {
+                        // The entry of the first unit of m with a unit of the edge that m uses.
+                        let term = |code: u32, unit: (usize, usize)| -> Entries {
                             let (s, k) = ((code & 1) as usize, (code >> 1) as usize);
-                            let sign = if j == 1 { -1.0 } else { 1.0 };
-                            let weight =
-                                sign * panel.paths.weights[s][k] / panel.mass[unit as usize].sqrt();
-                            self.kernel(panel.support_slot[s][k] as usize + j)
-                                .map(|c| c.map(|c| c * weight))
+                            let first = panel.layout.support_slot[s][k];
+                            let pair = panel.listing().block(first, (m, 0), unit);
+                            let sign = if unit.1 == 1 { -1.0 } else { 1.0 };
+                            let weight = sign * panel.paths.weights[s][k]
+                                / panel.mass[pair.v as usize].sqrt();
+                            self.kernel(pair).map(|c| c.map(|c| c * weight))
                         };
-                        for (a, &u) in us.iter().enumerate() {
-                            let left = term(p, a, u);
-                            for (b, &v) in vs.iter().enumerate() {
-                                let right = term(q, b, v);
+                        for a in 0..us.len() {
+                            let left = term(p, (e, a));
+                            for b in 0..vs.len() {
+                                let right = term(q, (l, b));
                                 for t in targets.clone() {
                                     coefficient[a][b][t] += 2.0 * f * cross(left[t], right[t]);
                                     sign[a][b][t] += 2.0 * f * mean(left[t]) * mean(right[t]);
@@ -2718,6 +3067,186 @@ mod tests {
             }
         }
         (worker, firm, mass)
+    }
+
+    /// Workers with two to four matches at `firms` firms.
+    fn wide(workers: u32, firms: u32) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
+        let mut rng = Rng(23);
+        let (mut worker, mut firm, mut mass) = (Vec::new(), Vec::new(), Vec::new());
+        for w in 0..workers {
+            let mut own: Vec<u32> = Vec::new();
+            while own.len() < 2 + (w % 5 / 2) as usize {
+                let f = (rng.uniform() * f64::from(firms)) as u32;
+                if !own.contains(&f) {
+                    own.push(f);
+                }
+            }
+            for (k, f) in own.into_iter().enumerate() {
+                worker.push(w);
+                firm.push(f);
+                mass.push(1.0 + f64::from((w + k as u32) % 3));
+            }
+        }
+        (worker, firm, mass)
+    }
+
+    /// The pairs as one flat list of units, as the panel kept them before the positions came
+    /// from the blocks, with the first slot of every support block and of every exceptional
+    /// pair. Written from the network, the predictions and the frame alone.
+    fn flat(panel: &SplitPanel) -> (Vec<(u32, u32)>, [Vec<usize>; 2], Vec<usize>) {
+        let (network, paths) = (&panel.network, &panel.paths);
+        let units = |e: usize| network.edge_units[e].into_iter().filter(|&u| u != NONE);
+        let mut list: Vec<(u32, u32)> = (0..panel.movers as u32).map(|u| (u, u)).collect();
+        list.extend(
+            network.edge_units[..network.contrasts]
+                .iter()
+                .map(|x| (x[0], x[1])),
+        );
+        let push = |list: &mut Vec<(u32, u32)>, e: usize, l: usize| {
+            let at = list.len();
+            for u in units(e) {
+                for v in units(l) {
+                    list.push((u, v));
+                }
+            }
+            at
+        };
+        let mut support = [Vec::new(), Vec::new()];
+        for e in 0..network.edges() {
+            for s in 0..2 {
+                for k in paths.offsets[s][e]..paths.offsets[s][e + 1] {
+                    support[s].push(push(&mut list, e, paths.edges[s][k] as usize));
+                }
+            }
+        }
+        let frame = panel
+            .frame
+            .iter()
+            .map(|pair| {
+                let (i, l) = (pair.i as usize, pair.l as usize);
+                let first = paths.offsets[0][i]..paths.offsets[0][i + 1];
+                match first.clone().find(|&k| paths.edges[0][k] == pair.l) {
+                    Some(k) => support[0][k],
+                    None => push(&mut list, i, l),
+                }
+            })
+            .collect();
+        (list, support, frame)
+    }
+
+    #[test]
+    fn the_listed_pairs_are_those_of_the_flat_list() {
+        // Few pairs in one stretch, and several stretches of every part with all or with a
+        // sample of the exceptional pairs.
+        const ALL: usize = 2_000_000;
+        let cases = [(panel(), 36, 8), (wide(6_000, 300), 6_000, 300)];
+        let mut exceptional = Vec::new();
+        for (budget, (worker, firm, mass), workers, firms) in cases
+            .iter()
+            .flat_map(|(x, workers, firms)| [ALL, 500].map(|pairs| (pairs, x, *workers, *firms)))
+        {
+            let units = PanelUnits {
+                outcome: &[],
+                worker,
+                firm,
+                mass,
+                movers: worker.len(),
+                workers,
+                firms,
+            };
+            let options = PanelOptions {
+                pairs: budget,
+                ..PanelOptions::default()
+            };
+            let panel = SplitPanel::plan(units, options).unwrap();
+            let (list, support, frame) = flat(&panel);
+            let (listing, layout) = (panel.listing(), &panel.layout);
+            assert_eq!(panel.listed_pairs(), list.len());
+
+            let mut walked = Vec::new();
+            for (run, first) in layout.runs.iter().enumerate() {
+                assert_eq!(first.slot, walked.len());
+                listing.walk(run, |u, v| walked.push((u, v)));
+            }
+            assert_eq!(walked, list);
+            let mut entries = vec![(NONE, NONE); list.len()];
+            listing.for_each(&mut entries, |entry, u, v| *entry = (u, v));
+            assert_eq!(entries, list);
+            let pieces = listing.pieces(&mut entries);
+            assert_eq!(pieces.len(), layout.runs.len());
+            assert_eq!(pieces.iter().map(|x| x.len()).sum::<usize>(), list.len());
+
+            // The positions that the evaluation asks for.
+            let at = |pair: Listed| {
+                assert_eq!(list[pair.slot], (pair.u, pair.v));
+                pair.slot
+            };
+            for u in 0..panel.movers {
+                assert_eq!(at(Listing::diagonal(u)), u);
+            }
+            for e in 0..panel.network.contrasts {
+                assert_eq!(at(listing.within(e)), panel.movers + e);
+            }
+            let block = |first: u32, e: usize, l: usize| {
+                let mut slot = first as usize;
+                for a in 0..listing.units(e).len() {
+                    for b in 0..listing.units(l).len() {
+                        let pair = listing.block(first, (e, a), (l, b));
+                        assert_eq!((pair.u, pair.v), (listing.units(e)[a], listing.units(l)[b]));
+                        assert_eq!(at(pair), slot);
+                        slot += 1;
+                    }
+                }
+            };
+            for e in 0..panel.network.edges() {
+                for s in 0..2 {
+                    for k in panel.paths.offsets[s][e]..panel.paths.offsets[s][e + 1] {
+                        assert_eq!(layout.support_slot[s][k] as usize, support[s][k]);
+                        block(
+                            layout.support_slot[s][k],
+                            e,
+                            panel.paths.edges[s][k] as usize,
+                        );
+                    }
+                }
+            }
+            let own = layout.runs.iter().find(|run| run.part == Part::Frame);
+            let mut unlisted = 0;
+            for (k, pair) in panel.frame.iter().enumerate() {
+                assert_eq!(layout.frame_slot[k] as usize, frame[k]);
+                block(layout.frame_slot[k], pair.i as usize, pair.l as usize);
+                unlisted += usize::from(own.is_some_and(|run| frame[k] >= run.slot));
+            }
+            // Exceptional pairs with entries of their own and with those of a support.
+            assert!(unlisted > 0 && unlisted < panel.frame.len());
+            exceptional.push(panel.frame.len());
+            if worker.len() > 4 * RUN && budget == ALL {
+                for part in [Part::Diagonal, Part::Within, Part::Support, Part::Frame] {
+                    let stretches = layout.runs.iter().filter(|run| run.part == part).count();
+                    assert!(stretches > 1, "{part:?}");
+                }
+            }
+        }
+        // The small budget leaves a sample of the exceptional pairs.
+        assert!(exceptional[1] < exceptional[0] && exceptional[3] < exceptional[2] / 10);
+    }
+
+    #[test]
+    fn entries_that_cannot_be_allocated_are_an_error() {
+        // Too many pairs for 32-bit slots: refused without a request for memory.
+        let error = entries::<Target>(u32::MAX as usize).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ResourceLimit);
+        // More memory than an address space holds.
+        #[derive(Clone, Debug)]
+        struct Large(#[allow(dead_code)] [u64; 1 << 17]);
+        impl Default for Large {
+            fn default() -> Self {
+                Self([0; 1 << 17])
+            }
+        }
+        let error = entries::<Large>(u32::MAX as usize - 1).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AllocationFailed);
+        assert_eq!(entries::<Leverage>(3).unwrap(), vec![[0.0_f32; 2]; 3]);
     }
 
     #[test]

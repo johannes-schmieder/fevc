@@ -1629,3 +1629,262 @@ fn leaveout_residual_forecast_covers_heap() {
         4 * 64 + 3 + diagnostic.offset_pass_solves
     );
 }
+
+/// Movers with two to four matches at `firms` firms, one or two records to a match, and
+/// stayers with three records: worker, firm and records of every match, the movers first.
+fn split_matches(workers: u32, firms: u32) -> (Vec<(u32, u32, u32)>, usize) {
+    let mut state = 20_261_218_u64;
+    let mut below = |n: u32| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % u64::from(n)) as u32
+    };
+    let mut matches = Vec::new();
+    for w in 0..workers {
+        let mut own: Vec<u32> = Vec::new();
+        while own.len() < 2 + (w % 5 / 2) as usize {
+            let f = below(firms);
+            if !own.contains(&f) {
+                own.push(f);
+            }
+        }
+        matches.extend(own.into_iter().map(|f| (w, f, 1 + (w + f) % 2)));
+    }
+    let movers = matches.len();
+    matches.extend((0..workers / 2).map(|k| (workers + k, k % firms, 3)));
+    (matches, movers)
+}
+
+// The bytes that a panel of the split-sample pass counts from its plan cover what it holds on
+// the heap in each of its lifetimes, and the admitted command peak covers the run.
+#[test]
+fn split_sample_forecast_covers_heap() {
+    use vckss_core::component_inference::{
+        prepare_split_sample_with_interrupt, ComponentInferenceOptions,
+    };
+    use vckss_core::generic_jla::run_generic_jla_with_resolved_execution_interrupt;
+    use vckss_core::interrupt::NeverInterrupt;
+    use vckss_core::split_panel::{PanelOptions, PanelOutcome, PanelUnits, SplitPanel};
+    use vckss_core::stayer_hybrid::{prepare_exact_stayer_hybrid, StayerAugmentationInput};
+    const THREADS: usize = 4;
+    let _serial = TEST_LOCK.lock().unwrap();
+    let Ok(selected) = std::env::var("FEVC_SPLIT_MEMORY_CASE") else {
+        // One allocator window per process, as for the other pool lifetimes.
+        for case in ["panel", "queue", "cmg"] {
+            assert!(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "split_sample_forecast_covers_heap",
+                        "--nocapture"
+                    ])
+                    .env("FEVC_SPLIT_MEMORY_CASE", case)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "{case}"
+            );
+        }
+        return;
+    };
+    let value = |k: usize| ((k * 37 + 11) % 101) as f64 / 50.0 - 1.0;
+    if selected == "panel" {
+        let (matches, movers) = split_matches(3_000, 200);
+        let worker: Vec<u32> = matches.iter().map(|x| x.0).collect();
+        let firm: Vec<u32> = matches.iter().map(|x| x.1).collect();
+        // Every record of a stayer is a unit.
+        let unit = |x: &[(u32, u32, u32)], f: fn(&(u32, u32, u32)) -> f64| -> Vec<f64> {
+            let stayers = x[movers..].iter().flat_map(|m| (0..m.2).map(move |_| m));
+            x[..movers].iter().chain(stayers).map(f).collect()
+        };
+        let mass = unit(&matches, |m| if m.2 == 3 { 1.0 } else { f64::from(m.2) });
+        let workers: Vec<u32> = unit(&matches, |m| f64::from(m.0))
+            .into_iter()
+            .map(|x| x as u32)
+            .collect();
+        let firms: Vec<u32> = unit(&matches, |m| f64::from(m.1))
+            .into_iter()
+            .map(|x| x as u32)
+            .collect();
+        drop((worker, firm));
+        let n = mass.len();
+        let outcome: Vec<f64> = (0..n).map(value).collect();
+        let units = PanelUnits {
+            worker: &workers,
+            firm: &firms,
+            mass: &mass,
+            outcome: &outcome[..movers],
+            movers,
+            workers: 4_500,
+            firms: 200,
+        };
+        let options = PanelOptions {
+            threads: THREADS,
+            ..PanelOptions::default()
+        };
+        let (panel, _, live) = measured_live(|| SplitPanel::plan(units, options).unwrap());
+        let mut panel: SplitPanel = panel;
+        let bytes = panel.bytes();
+        // Vectors that the threads hand out while a batch is recorded, of a few listed pairs.
+        let slack = THREADS as u64 * 65_536;
+        eprintln!("split_heap panel plan live={live} counted={bytes:?}");
+        assert!(live as u64 <= bytes.plan && bytes.plan <= live as u64 * 51 / 50 + slack);
+        let (width, probes) = (32, 64);
+        let (_, leverage) = measured(|| {
+            for first in (0..probes).step_by(width) {
+                panel
+                    .record_leverage((first, width, probes), |column, unit| {
+                        value(unit + 7 * (first + column))
+                    })
+                    .unwrap();
+            }
+        });
+        let rows = bytes.column * width as u64;
+        assert!(leverage as u64 >= rows && leverage as u64 <= rows + slack);
+        let (_, target) = measured(|| {
+            for first in (0..probes).step_by(width) {
+                panel
+                    .record_target(
+                        (first, width, probes),
+                        |column, unit| value(unit + 5 * (first + column)),
+                        |column, unit| value(2 * unit + 3 * (first + column)),
+                    )
+                    .unwrap();
+            }
+        });
+        let held = bytes.targets + 2 * rows;
+        assert!(target as u64 >= held && target as u64 <= held + slack);
+        let load: Vec<f64> = (0..n).map(|u| 0.01 * value(3 * u + 1)).collect();
+        let ratio: Vec<f64> = (0..n).map(|u| 0.001 * value(5 * u + 2)).collect();
+        let maker = vec![1.25; n];
+        let input = PanelOutcome {
+            outcome: &outcome,
+            load: [&load; 4],
+            ratio: [&ratio; 4],
+            left_out: &load,
+            maker_inverse: &maker,
+            records: mass.iter().sum(),
+            controls: None,
+            leading: None,
+        };
+        let (found, evaluation) = measured(|| {
+            let heavy = panel.heavy_units(input).unwrap();
+            (heavy.len(), panel.evaluate(input, [0.0; 4]).is_ok())
+        });
+        eprintln!(
+            "split_heap panel leverage={leverage} target={target} evaluation={evaluation} \
+             heavy={found:?}"
+        );
+        // The attachment counts 24 numbers for every unit besides.
+        assert!(found.1 && evaluation as u64 <= bytes.evaluation + 24 * 8 * n as u64);
+        assert_eq!(
+            bytes.peak(width, width),
+            bytes.plan + (bytes.targets + 2 * rows).max(bytes.targets + bytes.evaluation)
+        );
+        return;
+    }
+    let firms = if selected == "cmg" { 300 } else { 40 };
+    let (matches, movers) = split_matches(15 * firms, firms);
+    let mut mover = InputColumns {
+        worker: Vec::new(),
+        firm: Vec::new(),
+        deletion: Vec::new(),
+        outcome: Vec::new(),
+        frequency: Vec::new(),
+        target_weight: Vec::new(),
+        controls: vec![Vec::new()],
+    };
+    let mut stayers = StayerAugmentationInput {
+        firm: Vec::new(),
+        worker: Vec::new(),
+        outcome: Vec::new(),
+        frequency: Vec::new(),
+        target_weight: Vec::new(),
+        controls: vec![Vec::new()],
+    };
+    for (k, &(worker, firm, records)) in matches.iter().enumerate() {
+        for record in 0..records as usize {
+            let row = 4 * k + record;
+            let y = 0.3 * f64::from(worker % 7) - 0.2 * f64::from(firm % 5) + value(row);
+            if k < movers {
+                mover.worker.push(u64::from(worker) + 1);
+                mover.firm.push(u64::from(firm) + 1);
+                mover.deletion.push(k as u64 + 1);
+                mover.outcome.push(y);
+                mover.controls[0].push(value(3 * row + 1));
+            } else {
+                stayers.worker.push((k - movers) as u64 + 1);
+                stayers.firm.push(u64::from(firm) + 1);
+                stayers.outcome.push(y);
+                stayers.controls[0].push(value(3 * row + 1));
+            }
+        }
+    }
+    let rows = mover.worker.len();
+    mover.frequency = vec![1; rows];
+    mover.target_weight = vec![1.0; rows];
+    stayers.frequency = vec![1; stayers.worker.len()];
+    stayers.target_weight = vec![1.0; stayers.worker.len()];
+    let problem = CanonicalInput::from_validated(mover.validate().unwrap())
+        .unwrap()
+        .compress(&vec![true; rows])
+        .unwrap();
+    let hybrid = prepare_exact_stayer_hybrid(&problem, stayers).unwrap();
+    let prepared = prepare_split_sample_with_interrupt(
+        &hybrid.problem,
+        ComponentInferenceOptions {
+            probes: 4 * 8,
+            ..ComponentInferenceOptions::default()
+        },
+        &mut NeverInterrupt,
+    )
+    .unwrap();
+    let mut estimator = options(DeletionMode::Match, NuisanceMode::Joint);
+    estimator.probes = 64;
+    estimator.memory_budget = MemoryBudget::Unspecified;
+    estimator.centering = vckss_core::types::Centering::Mean;
+    let request = GenericJlaExecutionOptions {
+        estimator,
+        leverage_batch: BatchRequest::Auto,
+        target_batch: BatchRequest::Auto,
+        ..GenericJlaExecutionOptions::default()
+    };
+    let mut direct = FullCmgPlanOptions::production(THREADS, 1e-10, None);
+    direct.memory_budget = MemoryBudget::Unspecified;
+    let (result, observed) = measured(|| {
+        run_generic_jla_with_resolved_execution_interrupt(
+            &hybrid.problem,
+            request,
+            None,
+            Some(&prepared),
+            Some(&hybrid.plan),
+            THREADS,
+            direct,
+            &mut NeverInterrupt,
+        )
+    });
+    let result = result.unwrap();
+    let execution = &result.receipt.execution;
+    assert_eq!(
+        execution.full_cmg.is_some(),
+        selected == "cmg",
+        "{selected}"
+    );
+    let stack = execution
+        .diagonal_queue
+        .map_or(0, |queue| queue.plan.stack_reservation_bytes);
+    let bound = execution.memory.peak_bytes - stack;
+    let attachment = execution.memory.component_inference_peak_bytes;
+    let report = result.component_inference.unwrap().split_panel.unwrap();
+    eprintln!(
+        "split_heap {selected} observed={observed} heap_bound={bound} \
+         attachment_forecast={attachment} listed={}",
+        report.listed_pairs
+    );
+    assert!(observed as u64 <= bound, "{selected}");
+    assert!(
+        attachment > 32 * report.listed_pairs && attachment < bound,
+        "{selected}"
+    );
+}

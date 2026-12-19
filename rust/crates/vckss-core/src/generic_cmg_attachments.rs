@@ -44,6 +44,26 @@ pub(crate) fn forecast(
     Ok(memory)
 }
 
+/// Applies `exchange` to every figure of the batch receipt that holds the forecast of the
+/// component attachment. `prepare` prices the attachment into all of them.
+pub(crate) fn reprice(
+    batch: &mut GenericJlaBatchExecutionReceipt,
+    exchange: impl Fn(u64) -> Result<u64>,
+) -> Result<()> {
+    let plan = &mut batch.plan;
+    for bytes in [
+        &mut plan.non_batched_peak_bytes,
+        &mut plan.selected_command_peak_bytes,
+        &mut plan.leverage.width_one_forecast_bytes,
+        &mut plan.leverage.selected_forecast_bytes,
+        &mut plan.target.width_one_forecast_bytes,
+        &mut plan.target.selected_forecast_bytes,
+    ] {
+        *bytes = exchange(*bytes)?;
+    }
+    Ok(())
+}
+
 fn capacity(leverage: usize, target: usize) -> Result<usize> {
     Ok(leverage.max(
         target
