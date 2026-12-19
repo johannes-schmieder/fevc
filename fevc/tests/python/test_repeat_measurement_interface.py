@@ -120,8 +120,9 @@ def test_stata_front_end_admits_the_model_explicitly_for_both_deletion_modes():
     assert """("`residual_deletion'"=="observation" &                       ///""" in route
     assert "(`repeat' & r(component_repeat_api)!=1)" in route
     assert 'global VCKSS_SE_MODEL = cond(`residual\',"`inferencemodel\'","")' in route
-    # Since fevc 0.6.0 it is the only model: inference(auto), the default,
-    # inference(highrank) and inference(q1) all select it, and
+    # Since fevc 0.6.0 it is the only variance model: inference(model),
+    # inference(highrank) and inference(q1) select it, inference(auto) where
+    # split-sample standard errors are not carried, and
     # inferencemodel(repeat_measurement) is a name for it. The removed models
     # stop before every other check.
     removed = route[route.index("""if `"`1'"'=="removed" {""") :]
@@ -133,6 +134,9 @@ def test_stata_front_end_admits_the_model_explicitly_for_both_deletion_modes():
         in route
     )
     assert 'local repeat = "`inference\'"!="none"' in route
+    # inference(model) takes the rule of inference(auto), as inference(split) does.
+    assert 'if `se_split\' | "`inference\'"=="model" {' in route
+    assert 'local se_auto = inlist("`inference\'","auto","split","model")' in route
     command = read("fevc/fevc.ado")
     assert command.index("fevc__component_model_route removed") < command.index(
         "_vckss_centering request"

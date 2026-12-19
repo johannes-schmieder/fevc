@@ -8,7 +8,10 @@
 * Every row records the standard-error model the fit used and the threshold of its interval rule, so that a run with
 * the wrong options or another rule cannot pass, and the reason when the default returned point estimates only.
 * <native threads> = 0: the options name the route themselves (for the Mata routes); otherwise the native backend
-* runs with that many threads. The options word "none" stands for no option at all: the plain default command.
+* runs with that many threads. The options word "none" stands for no option, and a task whose options name no
+* inference() runs inference(model): repeat-measurement standard errors with the lead-share rule. That was the
+* command's default when the harness and its confirmations were registered, and it is the method the harness
+* tests; the command's default may now report split-sample standard errors instead.
 * Random numbers: Stata's stream generator (mt64s). Replication r draws from stream r + 1 of the cell's seed, so
 * its outcomes depend on the cell and on r alone, not on how replications are split into tasks or on their order.
 * A design with the columns x and xb has a control: x enters the model and xb (its contribution) the outcome.
@@ -26,6 +29,9 @@ if "`options'"=="" | "`13'"!="" {
 }
 local options : subinstr local options "+" " ", all
 if "`options'"=="none" local options ""
+* The command accepts inference() abbreviated down to infer(). inferencemodel(), inferencedraws() and
+* inferenceseed() are other options and do not name the method.
+if !regexm(lower("`options'"),"(^| )infer(e|en|enc|ence)?\(") local options "`options' inference(model)"
 local route "backend(rust) nativethreads(`threads')"
 if `threads'==0 local route ""
 adopath ++ "`pkgroot'"
@@ -98,7 +104,7 @@ forvalues r = `first'/`last' {
         continue
     }
     local status "`e(status)'"
-    * Why the default returned no standard errors, when it did not (empty otherwise).
+    * Why the request returned no standard errors, when it did not (empty otherwise).
     local reason = substr(`"`e(inference_auto_reason)'"',1,120)
     local reason : subinstr local reason `"""' "", all
     local line `"`line' ("`status'") ("`e(inference_model)'") ("`reason'") (`=e(N_retained)') (`seconds')"'

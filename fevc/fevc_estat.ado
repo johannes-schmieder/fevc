@@ -307,13 +307,18 @@ program define _fevc_estat_inference
     }
     di as txt _newline "Standard errors of the components: not computed for this fit."
     if e(inference_auto)==1 & `"`e(inference_auto_reason)'"'!="" & ///
-        "`e(inference_request)'"=="split" {
-        di as txt "{p 0 2 2}inference(split) returned point estimates only: " ///
+        inlist("`e(inference_request)'","split","model") {
+        di as txt "{p 0 2 2}inference(`e(inference_request)') returned point estimates only: " ///
             `"`e(inference_auto_reason)'"' ".{p_end}"
     }
     else if e(inference_auto)==1 & `"`e(inference_auto_reason)'"'!="" {
-        di as txt "{p 0 2 2}The default returned point estimates only: " ///
-            `"`e(inference_auto_reason)'"' ".{p_end}"
+        // inference(auto) tried split-sample standard errors first; both
+        // reasons are shown, in that order.
+        local reason `"`e(inference_auto_reason)'"'
+        if `"`e(inference_split_reason)'"'!="" {
+            local reason `"`e(inference_split_reason)'; repeat-measurement standard errors: `reason'"'
+        }
+        di as txt `"{p 0 2 2}The default returned point estimates only: `reason'.{p_end}"'
     }
     else if "`e(projection_effect)'"!="" {
         di as txt "{p 0 2 2}With project() the components have point estimates " ///

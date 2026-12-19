@@ -15,14 +15,14 @@ program define fevc__component_model_route, rclass
         local model = lower(strtrim(`"`inferencemodel'"'))
         if inlist(`"`model'"',"leaveout_residual","target_lowess",       ///
             "structured_common","structured_leverage") {
-            local text "inferencemodel(`model') was removed in fevc 0.6.0; fevc reports repeat-measurement standard errors by default (help fevc, Standard errors)"
+            local text "inferencemodel(`model') was removed in fevc 0.6.0; inference(model) reports repeat-measurement standard errors (help fevc, Standard errors)"
             quietly _fevc_component_route_failure "INFERENCE_MODEL_REMOVED" "`text'"
             di as error "`text'"
             exit 198
         }
         if !inlist(`"`model'"',"","repeat_measurement") {
             quietly _fevc_component_route_failure "INVALID_INFERENCE_MODEL" ///
-                "inferencemodel() accepts only repeat_measurement, the model fevc uses by default."
+                "inferencemodel() accepts only repeat_measurement, the variance model of inference(model)."
             di as error "inferencemodel() accepts only repeat_measurement"
             exit 198
         }
@@ -54,17 +54,21 @@ program define fevc__component_model_route, rclass
     local inference_supplied = (strtrim(`"`inference'"') != "")
     if !`inference_supplied' {
         local inference auto
-        // Suites written for the earlier point-only default keep it by
-        // setting FEVC_DEFAULT_INFERENCE=none in the environment or as a
-        // global macro. Nothing else reads this setting.
-        if lower(strtrim(`"`: environment FEVC_DEFAULT_INFERENCE'"'))=="none" | ///
-            lower(strtrim("$FEVC_DEFAULT_INFERENCE"))=="none" local inference none
+        // FEVC_DEFAULT_INFERENCE, in the environment or as a global macro,
+        // changes what an omitted inference() means. Suites written for an
+        // earlier default keep it: none for the point-only default, model
+        // for the repeat-measurement default that preceded split-sample
+        // standard errors. none wins over model. Nothing else reads it.
+        local default_environment = lower(strtrim(`"`: environment FEVC_DEFAULT_INFERENCE'"'))
+        local default_global = lower(strtrim("$FEVC_DEFAULT_INFERENCE"))
+        if "`default_environment'"=="model" | "`default_global'"=="model" local inference model
+        if "`default_environment'"=="none" | "`default_global'"=="none" local inference none
     }
     local inference = lower(strtrim(`"`inference'"'))
-    if !inlist("`inference'", "none", "auto", "highrank", "q1", "split") {
+    if !inlist("`inference'", "none", "auto", "split", "model", "highrank", "q1") {
         quietly _fevc_component_route_failure "INVALID_INFERENCE"          ///
-            "inference() must be none, auto, highrank, q1, or split."
-        di as error "inference() must be none, auto, highrank, q1, or split"
+            "inference() must be none, auto, split, model, highrank, or q1."
+        di as error "inference() must be none, auto, split, model, highrank, or q1"
         exit 198
     }
     if !inrange(`inferencedraws',2,4096) {
@@ -73,10 +77,15 @@ program define fevc__component_model_route, rclass
         di as error "inferencedraws() must be an integer in [2,4096]"
         exit 198
     }
-    // inference(split) (development): split-sample standard errors (KSS
-    // 2020) without a variance model, on the native pass of the default
-    // method. The draws are used in pairs, and the numerical error of a
-    // variance estimate is measured across the pairs: one pair gives none.
+    // auto, split or model: the three requests that return point estimates
+    // with a reason where standard errors cannot be carried. Recorded in
+    // e(inference_request).
+    local se_request ""
+    if inlist("`inference'","auto","split","model") local se_request `inference'
+    // inference(split): split-sample standard errors (KSS 2020) without a
+    // variance model, on the native pass of the repeat-measurement method.
+    // The draws are used in pairs, and the numerical error of a variance
+    // estimate is measured across the pairs: one pair gives none.
     local se_split = ("`inference'"=="split")
     if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {
         quietly _fevc_component_route_failure "INVALID_INFERENCE_TUNING"   ///
@@ -90,19 +99,40 @@ program define fevc__component_model_route, rclass
         di as error "inferencemodel() cannot be combined with inference(split)"
         exit 198
     }
-    // inference(auto), the default, asks for repeat-measurement standard
-    // errors with one interval per component (normal or q = 1, chosen from the
-    // leading direction) whenever this request can carry them and otherwise
-    // for point estimates only; inference(highrank) and inference(q1) ask
-    // for them strictly. None of them changes the backend, algorithm, or
-    // solver route the user selected. On the native backend the attachment does
-    // select the resolved automatic executor in place of the point-only
-    // full-CMG one, and the generic engine for a mover-only request without
-    // controls; both compute the same estimates.
-    // inference(split) shares the fallback of inference(auto): a request it
-    // cannot carry, or a pass that stops, returns the point estimates with
-    // a one-line reason and never another kind of standard error.
-    local se_auto = ("`inference'"=="auto" | `se_split')
+    // inference(auto), the default, asks for split-sample standard errors
+    // where this request carries them and for repeat-measurement ones where
+    // it does not; split_skip then holds the reason in one line. The first
+    // three reasons are known here. The public entry point sets
+    // VCKSS_SE_SPLIT_SUPPRESS for the rerun that follows an attempt with
+    // split-sample standard errors that stopped.
+    local split_auto = ("`inference'"=="auto")
+    local split_skip ""
+    if `split_auto' {
+        if strtrim(`"`inferencemodel'"')!="" {
+            local split_skip "inferencemodel(repeat_measurement) was specified"
+        }
+        else if mod(`inferencedraws',2) | `inferencedraws'<4 {
+            local split_skip "split-sample standard errors need an even inferencedraws() of at least 4"
+        }
+        else if "$VCKSS_SE_SPLIT_SUPPRESS"=="1" {
+            local split_skip "$VCKSS_SE_SPLIT_SUPPRESS_REASON"
+        }
+    }
+    // inference(model) asks for repeat-measurement standard errors, which
+    // inference(auto) reported before split-sample ones became the default.
+    // Either method comes with one interval per component (normal or q = 1,
+    // chosen from the leading direction). The three requests return point
+    // estimates with a one-line reason where no method they may use can be
+    // carried, or where the pass stops: inference(auto) after both methods,
+    // inference(split) and inference(model) after their own, never with
+    // another kind of standard error. inference(highrank) and inference(q1)
+    // ask for repeat-measurement standard errors strictly. None of the modes
+    // changes the backend, algorithm, or solver route the user selected. On
+    // the native backend the attachment does select the resolved automatic
+    // executor in place of the point-only full-CMG one, and the generic
+    // engine for a mover-only request without controls; both compute the
+    // same estimates.
+    local se_auto = inlist("`inference'","auto","split","model")
     local se_auto_reason ""
     local se_suppressed = (`se_auto' & "$VCKSS_SE_SUPPRESS"=="1")
     local supplied = (strtrim(`"`inferencemodel'"') != "")
@@ -123,9 +153,9 @@ program define fevc__component_model_route, rclass
         if !`se_search_suppressed' local se_leading `inference'
         local inference highrank
     }
-    // The split-sample pass finds the leading directions as inference(auto)
-    // does and applies the same rule; a stopped run falls back like it.
-    if `se_split' {
+    // inference(split) and inference(model) find the leading directions and
+    // apply the rule of inference(auto).
+    if `se_split' | "`inference'"=="model" {
         local se_leading auto
         local inference highrank
     }
@@ -192,7 +222,7 @@ program define fevc__component_model_route, rclass
 
     if `supplied' & "`inference'"=="none" {
         quietly _fevc_component_route_failure "INFERENCE_MODEL_WITHOUT_INFERENCE" ///
-            "inferencemodel() requires inference(auto), inference(highrank) or inference(q1)."
+            "inferencemodel() requires inference(auto), inference(model), inference(highrank) or inference(q1)."
         exit 198
     }
     // A request without component standard errors keeps the internal
@@ -241,8 +271,9 @@ program define fevc__component_model_route, rclass
     // jla only after the data are prepared, later than this decision, so it
     // is refused whatever it would become. The last reason is left for
     // values of other options that the command rejects afterwards.
-    if `se_split' {
-        local residual_mata = 0
+    // inference(split) then has no standard errors; inference(auto) keeps
+    // the repeat-measurement ones on whichever route carries them.
+    if `se_split' | (`split_auto' & "`split_skip'"=="") {
         local split_algorithm = lower(strtrim("`algorithm'"))
         local split_reason ""
         if !inlist("`backend_requested'","auto","rust") local split_reason "need the native backend"
@@ -256,15 +287,14 @@ program define fevc__component_model_route, rclass
         else if `deletionid_supplied' local split_reason "do not support deletionid()"
         else if `project_supplied' local split_reason "do not support project()"
         else if !`residual_native' local split_reason "are not carried by this combination of options (see help fevc, Standard errors)"
-        if "`split_reason'"!="" {
-            local residual_native = 0
-            local residual_reason "split-sample standard errors `split_reason'"
+        if `se_split' {
+            local residual_mata = 0
+            if "`split_reason'"!="" {
+                local residual_native = 0
+                local residual_reason "split-sample standard errors `split_reason'"
+            }
         }
-    }
-    if `se_suppressed' {
-        local residual_native = 0
-        local residual_mata = 0
-        local residual_reason "$VCKSS_SE_SUPPRESS_REASON"
+        else if "`split_reason'"!="" local split_skip "split-sample standard errors `split_reason'"
     }
     if `residual_native' {
         // A plugin that loads but predates the capability cannot carry them.
@@ -272,6 +302,8 @@ program define fevc__component_model_route, rclass
         capture quietly fevc__rust_public_call probe
         local residual_rc = _rc
         if !`residual_rc' {
+            // Read now: the version call below replaces r().
+            local split_api = (r(component_split_api)==2)
             if r(component_residual_api)!=1 | r(component_mixed_api)!=1 | ///
                 (`repeat' & r(component_repeat_api)!=1) |                ///
                 (`se_split' & r(component_split_api)!=2) {
@@ -285,13 +317,38 @@ program define fevc__component_model_route, rclass
                     local residual_reason "the installed native plugin predates them; reinstall the matching plugin"
                 }
             }
+            // inference(auto): a plugin without them may still carry the
+            // repeat-measurement method.
+            if `split_auto' & "`split_skip'"=="" & (!`residual_native' | !`split_api') {
+                local split_skip "split-sample standard errors need a newer native plugin; the installed one predates them"
+            }
         }
-        else if "`backend_requested'"=="rust" | `se_split' {
-            // Without a plugin backend(auto) would carry the default method
-            // on the Mata runtime; split-sample standard errors have none.
-            local residual_native = 0
-            local residual_reason "the native plugin is not available"
+        else {
+            // Without a plugin backend(auto) carries the repeat-measurement
+            // method on the Mata runtime; split-sample standard errors have
+            // none.
+            if `split_auto' & "`split_skip'"=="" {
+                local split_skip "split-sample standard errors need the native plugin, which is not available"
+            }
+            if "`backend_requested'"=="rust" | `se_split' {
+                local residual_native = 0
+                local residual_reason "the native plugin is not available"
+            }
         }
+    }
+    // inference(auto) is resolved: split-sample standard errors when nothing
+    // above ruled them out. From here on se_split says that this attempt
+    // carries them, whichever request asked.
+    if `split_auto' & "`split_skip'"=="" & `residual_native' {
+        local se_split = 1
+        local inferencemodel split_sample
+    }
+    // The rerun after a failed attempt with standard errors carries none.
+    // It comes last, so that the reasons above are recorded in it as well.
+    if `se_suppressed' {
+        local residual_native = 0
+        local residual_mata = 0
+        local residual_reason "$VCKSS_SE_SUPPRESS_REASON"
     }
     if `residual' & !`residual_native' & !`residual_mata' {
         if `se_auto' {
@@ -324,11 +381,20 @@ program define fevc__component_model_route, rclass
     // The display and e() report whether default standard errors were
     // attached and, if not, why. They must never cost the point estimate: the
     // public entry point reruns the command without them if this attempt
-    // fails, which it recognizes by VCKSS_SE_ATTACHED.
+    // fails, which it recognizes by VCKSS_SE_ATTACHED. Before that, an
+    // attempt in which inference(auto) carried split-sample standard errors
+    // (VCKSS_SE_SPLIT_ATTACHED) is rerun with the repeat-measurement method.
+    // VCKSS_SE_SPLIT says that the method of this attempt is the
+    // split-sample one; the request travels in VCKSS_SE_REQUEST, and the
+    // reason inference(auto) did not use split-sample standard errors in
+    // VCKSS_SE_SPLIT_REASON.
     global VCKSS_SE_AUTO `se_auto'
-    global VCKSS_SE_SPLIT `se_split'
+    global VCKSS_SE_REQUEST "`se_request'"
+    global VCKSS_SE_SPLIT = (`se_split' & `residual')
+    global VCKSS_SE_SPLIT_REASON "`split_skip'"
     global VCKSS_SE_AUTO_REASON "`se_auto_reason'"
     global VCKSS_SE_ATTACHED = (`se_auto' & `residual')
+    global VCKSS_SE_SPLIT_ATTACHED = (`split_auto' & `se_split' & `residual')
     // Read by the Mata runtimes and the posting helper; empty unless this
     // request carries repeat-measurement standard errors.
     global VCKSS_SE_MODEL = cond(`residual',"`inferencemodel'","")

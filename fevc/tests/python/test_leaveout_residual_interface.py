@@ -87,9 +87,16 @@ def test_helpers_map_the_model_to_source_three_and_fit_three():
 def test_standard_errors_are_the_default_and_never_reroute_or_cost_the_estimate():
     route = read("fevc/fevc__component_model_route.ado")
     assert "local inference auto" in route
-    assert """inlist("`inference'", "none", "auto", "highrank", "q1", "split")""" in route
-    # Suites written for the point-only default keep it without editing.
+    assert (
+        """inlist("`inference'", "none", "auto", "split", "model", "highrank", "q1")""" in route
+    )
+    # Suites written for an earlier default keep it without editing: none
+    # for point estimates, model for repeat-measurement standard errors.
     assert "FEVC_DEFAULT_INFERENCE" in route
+    assert """"`default_global'"=="model" local inference model""" in route
+    assert route.index("local inference model") < route.index(
+        """"`default_global'"=="none" local inference none"""
+    )
     assert 'environment.setdefault("FEVC_DEFAULT_INFERENCE", "none")' in read(
         "fevc/tools/run_checks.py"
     )
@@ -107,10 +114,22 @@ def test_standard_errors_are_the_default_and_never_reroute_or_cost_the_estimate(
     entry = command[command.index("program define fevc, eclass") :]
     entry = entry[: entry.index("\nend\n")]
     # A highrank attempt whose leading-direction search stopped reruns
-    # without the search; its intervals and e(V) do not depend on it.
-    assert entry.count("capture noisily _fevc_command `0'") == 3
+    # without the search; its intervals and e(V) do not depend on it. An
+    # attempt in which inference(auto) carried split-sample standard errors
+    # reruns with the repeat-measurement method before that: four calls.
+    assert entry.count("capture noisily _fevc_command `0'") == 4
     assert '"$VCKSS_SE_ATTACHED"=="1"' in entry and "`command_rc'!=1" in entry
     assert "global VCKSS_SE_SUPPRESS 1" in entry
+    split_rerun = entry[entry.index('"$VCKSS_SE_SPLIT_ATTACHED"=="1"') :]
+    split_rerun = split_rerun[: split_rerun.index('"$VCKSS_SE_ATTACHED"=="1"')]
+    assert "global VCKSS_SE_SPLIT_SUPPRESS 1" in split_rerun
+    assert "capture macro drop VCKSS_SE_PHASE" in split_rerun
+    assert "Estimating once more with repeat-measurement standard errors." in split_rerun
+    assert split_rerun.count("capture noisily _fevc_command `0'") == 1
+    # Every global of the reruns is dropped before the first attempt and
+    # after the last.
+    assert entry.count("SPLIT_SUPPRESS SPLIT_SUPPRESS_REASON {") == 2
+    assert entry.count("SEARCH_REASON SEARCH_ATTACHED SEARCH_FAILED SPLIT_ATTACHED") == 2
     assert '"$VCKSS_SE_SEARCH_ATTACHED"=="1"' in entry
     assert "global VCKSS_SE_SEARCH_SUPPRESS 1" in entry
     assert '!="INFERENCE_VARIANCE_INVALID"' in entry
@@ -121,6 +140,10 @@ def test_standard_errors_are_the_default_and_never_reroute_or_cost_the_estimate(
     assert "(`scalable_component_requested' & !`residual_se_requested')" in command
     assert "global VCKSS_SE_ATTACHED = (`se_auto' & `residual')" in route
     assert '"$VCKSS_SE_SUPPRESS"=="1"' in route
+    assert (
+        "global VCKSS_SE_SPLIT_ATTACHED = (`split_auto' & `se_split' & `residual')" in route
+    )
+    assert '"$VCKSS_SE_SPLIT_SUPPRESS"=="1"' in route
 
 
 def test_native_engine_selection_and_offset_pass_are_bound_to_the_flag():
@@ -193,7 +216,8 @@ def test_package_ships_the_new_files_and_help_documents_the_method():
     assert "f fevc__residual_se_post.ado" in manifest
     help_text = read("fevc/fevc.sthlp")
     assert "{marker se}" in help_text
-    assert "{cmd:inference(auto|none|highrank|q1)}" in help_text
+    for request in ("auto|none", "split", "model", "highrank|q1"):
+        assert f"{{cmd:inference({request})}}{{col 40}}" in help_text
     assert "{cmd:inferencedraws(}{it:#}{cmd:)}" in help_text
     assert "heteroskedasticity.}" in help_text
     assert "{cmd:inference(none)} gives point estimates only." in help_text

@@ -18,7 +18,8 @@ program define fevc__residual_se_post, eclass
         capture macro drop VCKSS_SE_ANY_Q1
         exit
     }
-    // inference(split): split-sample standard errors from the native pass.
+    // Split-sample standard errors from the native pass, under
+    // inference(split) or inference(auto).
     if "`1'"=="split" {
         _fevc_split_se_post `2'
         exit
@@ -255,7 +256,7 @@ end
 // inference(highrank), which keeps the normal interval of every component
 // and, through the unchanged joint status, e(V). The variance of the sum has
 // no dominant direction (its nonzero eigenvalues are all equal) and keeps
-// the normal interval under inference(auto).
+// the normal interval under the rule.
 //
 // V: 4 x 4 high-rank covariance. b: 1 x 4 estimates. level: confidence level
 // in per cent. Reads __fevc_se_leading (4 x 28, the layout of the native
@@ -433,9 +434,9 @@ program define _fevc_se_regime_post, eclass
     ereturn matrix inference_intervals = `table'
 end
 
-// inference(split) (development): split-sample standard errors (KSS 2020)
-// for match deletion, with no variance model, and one interval per
-// component chosen by the rule of inference(auto). Replaces the structured
+// Split-sample standard errors (KSS 2020) for match deletion, with no
+// variance model, and one interval per component chosen by the lead-share
+// rule that the repeat-measurement method uses. Replaces the structured
 // description posted by the native component helper and moves the report
 // that the fetch helper left in __fevc_split_panel and __fevc_split_design
 // into e(split_panel) and e(split_panel_design). draws: pseudo-noise draws.
@@ -470,10 +471,10 @@ program define _fevc_split_se_post, eclass
         "a variance estimate that is not positive is replaced by its first term or, if that is not positive either, by the larger bound 4 sum (load times leave-out residual)^2; see e(split_panel)"
     ereturn local inference_kss_scope "the KSS (2020) split-sample variance estimator for match deletion"
     ereturn local inference_spectral_rule                         ///
-        "leading direction of every component found as under inference(auto); q = 1 interval by the rule of inference(auto), and also where the variance estimate was replaced"
-    ereturn local inference_support_status "development"
+        "leading direction of every component found as for repeat-measurement standard errors; q = 1 interval by the same lead-share rule, and also where the variance estimate was replaced"
+    ereturn local inference_support_status "no_variance_model_bound_for_unsplit_units"
     ereturn local inference_qualification                         ///
-        "development: Rust dense references and simulations; not a qualified release claim"
+        "evidence from Rust dense references, simulations and the benchmark campaigns of December 2026 recorded in docs/SPLIT_INFERENCE.md; qualified native binaries with it have not been released"
     ereturn local inference_variance_warning                      ///
         "assumes independent deletion units; the variance of each unit is left unrestricted"
     ereturn local inference_reference_guarantee                   ///
@@ -509,7 +510,7 @@ program define _fevc_split_se_post, eclass
     if e(inference_computed_targets)<4 ereturn local status "FEVC_SPLIT_SAMPLE_SE_PARTIAL"
     if e(inference_computed_targets)==0 ereturn local status "FEVC_STRUCTURED_INFERENCE_UNAVAILABLE"
     // Leading directions and the interval reported for every component, as
-    // after inference(auto).
+    // for repeat-measurement standard errors.
     _fevc_se_regime_post
     capture confirm scalar e(inference_leading_steps)
     if !_rc {

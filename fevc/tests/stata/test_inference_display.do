@@ -5,7 +5,11 @@
 * modes do and keeps the normal interval of every component; the one-line
 * numerical MCSE and its warning; estat inference; and the default output
 * without live progress. Every displayed line fits in 80 columns. Runs on
-* Mata and, when the loaded plugin carries the method, natively.
+* Mata and, when the loaded plugin carries the method, natively. The tables
+* compared here are those of the repeat-measurement method, requested as
+* inference(model); inference(auto) is checked for what it adds: the line
+* that says why a fit has these standard errors and not the split-sample
+* ones of the default, or the split-sample table.
 version 15.0
 clear all
 set more off
@@ -20,6 +24,12 @@ local native 0
 capture quietly fevc_rust probe
 if !_rc {
     if r(component_repeat_api)==1 & r(component_mixed_api)==1 local native 1
+}
+* Whether inference(auto) reports split-sample standard errors natively.
+local native_split 0
+if `native' {
+    quietly fevc_rust probe
+    if r(component_split_api)==2 local native_split 1
 }
 global DISP_FILE `"`c(tmpdir)'/fevc_inference_display_test.log"'
 
@@ -175,9 +185,12 @@ local routes `""backend(mata)" "backend(mata) algorithm(exact)""'
 if `native' local routes `"`routes' "backend(rust)""'
 foreach route of local routes {
     local common worker(worker_id) firm(firm_id) `route'
-    * --- the default rule --------------------------------------------------
-    _disp_log fevc log_wage, `common' inference(auto)
+    * --- the lead-share rule ------------------------------------------------
+    _disp_log fevc log_wage, `common' inference(model)
     assert "`e(inference_leading_request)'"=="auto"
+    assert "`e(inference_request)'"=="model" & "`e(inference_split_reason)'"==""
+    * The method was asked for: no line about the default's other method.
+    _disp_has 0 "Repeat-measurement standard errors:"
     matrix auto_table = e(inference_intervals)
     matrix auto_lead = e(inference_leading)
     matrix auto_ci = e(component_inference)
@@ -228,7 +241,7 @@ foreach route of local routes {
     _disp_old_texts_absent
     _disp_has 1 "Component inference (* normal interval requested by inference(highrank))"
     _disp_rows highrank
-    _disp_has 1 "Under the default rule (lead share above 10%), 2 components would get q = 1."
+    _disp_has 1 "Under the lead-share rule (above 10%), 2 components would get q = 1."
     _disp_has 1 "e(V) is posted: every component has a normal interval."
     _disp_has 0 "q = 1: Andrews-Mikusheva"
     _disp_mcse 1
@@ -268,14 +281,58 @@ foreach route of local routes {
     _disp_has 1 "Request: inference(q1): the q = 1 interval wherever it exists"
     _disp_has 1 "requested"
 
-    * --- auto again, with its reasons, and another level --------------------
-    _disp_log fevc log_wage, `common' inference(auto) level(90)
+    * --- the rule again, with its reasons, and another level ----------------
+    _disp_log fevc log_wage, `common' inference(model) level(90)
     _disp_has 1 "[90% conf. interval]"
     _disp_log estat inference
     _disp_width
+    _disp_has 1 "Request: inference(model): q = 1 interval when the lead share exceeds 10%"
+    _disp_has 0 "Repeat-measurement standard errors:"
     _disp_has 1 "share > 10%"
     _disp_has 1 "share <= 10%"
     _disp_has 1 "sum: normal"
+
+    * --- inference(auto): which method, and why ------------------------------
+    * Where split-sample standard errors are carried the table is theirs.
+    * Elsewhere it is the table of inference(model), and one line under it,
+    * repeated by estat inference, gives the reason.
+    _disp_log fevc log_wage, `common' inference(auto)
+    _disp_width
+    assert "`e(inference_request)'"=="auto"
+    _disp_has 1 "Component inference (q = 1 interval when the lead share exceeds 10%)"
+    if "`route'"=="backend(rust)" & `native_split' {
+        assert "`e(inference_variance_fit)'"=="split_sample"
+        assert "`e(inference_split_reason)'"==""
+        _disp_has 1 "Split-sample standard errors (KSS 2020) without a variance model."
+        _disp_has 0 "Repeat-measurement standard errors:"
+        _disp_log estat inference
+        _disp_width
+        _disp_has 1 "Method: split-sample;"
+        _disp_has 1 "Request: inference(auto): q = 1 interval when the lead share exceeds 10%"
+        _disp_has 0 "Repeat-measurement standard errors:"
+    }
+    else {
+        assert "`e(inference_variance_fit)'"=="repeat_measurement"
+        tempname again
+        matrix `again' = e(inference_intervals)
+        forvalues t = 1/4 {
+            forvalues j = 1/16 {
+                assert `again'[`t',`j']==auto_table[`t',`j'] | ///
+                    (missing(`again'[`t',`j']) & missing(auto_table[`t',`j']))
+            }
+        }
+        local fragment = cond("`route'"=="backend(rust)","need a newer native plugin", ///
+            "need the native backend.")
+        assert strpos("`e(inference_split_reason)'","split-sample standard errors need")==1
+        _disp_has 1 "Repeat-measurement standard errors: split-sample standard errors, the default,"
+        _disp_has 1 "`fragment'"
+        _disp_has 0 "Split-sample standard errors (KSS 2020)"
+        _disp_log estat inference
+        _disp_width
+        _disp_has 1 "Method: repeat-measurement;"
+        _disp_has 1 "Request: inference(auto): q = 1 interval when the lead share exceeds 10%"
+        _disp_has 1 "Repeat-measurement standard errors: split-sample standard errors, the default,"
+    }
 
     * --- point estimates only: the MCSE line without the ratio -------------
     _disp_log fevc log_wage, `common' inference(none)
@@ -286,13 +343,24 @@ foreach route of local routes {
     _disp_has 1 "Standard errors of the components: not computed for this fit."
 }
 
-* A request the default cannot carry: estat inference says why.
+* A request the default cannot carry: estat inference says why, for both
+* methods of the default. A suite may have set the default to one method or
+* to none.
 _disp_log fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
     algorithm(exact) project(log_firm_size) projecteffect(firm)
 _disp_log estat inference
 _disp_width
-if e(inference_auto)==1 _disp_has 1 "The default returned point estimates only"
+if "`e(inference_request)'"=="model" _disp_has 1 "inference(model) returned point estimates only"
+else if e(inference_auto)==1 {
+    _disp_has 1 "The default returned point estimates only: split-sample standard errors need"
+    _disp_has 1 "repeat-measurement standard errors: this combination"
+}
 else _disp_has 1 "With project() the components have point estimates only"
+_disp_log fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
+    algorithm(exact) project(log_firm_size) projecteffect(firm) inference(model)
+_disp_log estat inference
+_disp_width
+_disp_has 1 "inference(model) returned point estimates only: this combination of options"
 
 * Few probes: the numerical MCSE exceeds 10% of a standard error, and the
 * line says so and suggests more projections.
@@ -386,7 +454,7 @@ if `native' {
     * The log also holds the failure report of the first run.
     _disp_has 1 "Note: the leading-direction search stopped (STALE_CONTEXT)."
     _disp_has 1 "Lead share .: no converged leading direction (see estat inference)."
-    _disp_has 0 "Under the default rule"
+    _disp_has 0 "Under the lead-share rule"
     _disp_rows highrank
     _disp_log estat inference
     _disp_width
@@ -415,8 +483,9 @@ _disp_log fevc__display
 _disp_width
 _disp_rows highrank
 _disp_has 1 "Lead share .: no converged leading direction (see estat inference)."
-* The default keeps using the share of an unresolved direction, as before.
-quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) inference(auto)
+* The lead-share rule keeps using the share of an unresolved direction, as
+* before.
+quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) inference(model)
 _disp_unresolve
 _disp_log fevc__display
 _disp_rows auto

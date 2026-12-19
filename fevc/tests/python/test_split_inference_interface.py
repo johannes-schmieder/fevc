@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Static interface checks for inference(split), the split-sample standard
-errors of KSS (2020) without a variance model.
+"""Static interface checks for the split-sample standard errors of KSS (2020)
+without a variance model: inference(split), and inference(auto) where the
+request carries them.
 
 The method has its own variance-source code (5) and fit code (5) at every
 layer: the plugin, the C header and shim, and the Stata front end. It shares
@@ -90,10 +91,29 @@ def test_shim_gives_fit_5_its_own_validation():
 
 def test_stata_front_end_routes_and_posts_split():
     route = read("fevc/fevc__component_model_route.ado")
-    assert '"none", "auto", "highrank", "q1", "split"' in route
+    assert '"none", "auto", "split", "model", "highrank", "q1"' in route
     assert 'local se_split = ("`inference\'"=="split")' in route
-    assert "local se_auto = (\"`inference'\"==\"auto\" | `se_split')" in route
+    assert 'local se_auto = inlist("`inference\'","auto","split","model")' in route
     assert "if `se_split' local inferencemodel split_sample" in route
+    # inference(auto) takes the same reasons and, where none applies and the
+    # plugin carries them, the same model name; the request travels apart
+    # from the method.
+    assert 'local split_auto = ("`inference\'"=="auto")' in route
+    assert "if `se_split' | (`split_auto' & \"`split_skip'\"==\"\") {" in route
+    resolved = route[route.index("if `split_auto' & \"`split_skip'\"==\"\" & `residual_native' {") :]
+    resolved = resolved[: resolved.index("}")]
+    assert "local se_split = 1" in resolved and "local inferencemodel split_sample" in resolved
+    assert 'global VCKSS_SE_REQUEST "`se_request\'"' in route
+    assert "global VCKSS_SE_SPLIT = (`se_split' & `residual')" in route
+    assert 'global VCKSS_SE_SPLIT_REASON "`split_skip\'"' in route
+    for reason in (
+        '"inferencemodel(repeat_measurement) was specified"',
+        '"split-sample standard errors need an even inferencedraws() of at least 4"',
+        '"split-sample standard errors need a newer native plugin; the installed one predates them"',
+        '"split-sample standard errors need the native plugin, which is not available"',
+        '"$VCKSS_SE_SPLIT_SUPPRESS_REASON"',
+    ):
+        assert f"local split_skip {reason}" in route
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
@@ -132,6 +152,15 @@ def test_stata_front_end_routes_and_posts_split():
     display = read("fevc/fevc__display.ado")
     assert "program define _fevc_display_split_notes" in display
     assert "Split-sample standard errors (KSS 2020) without a variance model." in display
+    # The line that says why inference(auto) has the other method.
+    assert "program define _fevc_display_split_reason" in display
+    assert display.count("_fevc_display_split_reason") == 3
+    assert '"split-sample standard errors, the default, "' in display
+    assert "Repeat-measurement standard errors: `reason'.{p_end}" in display
+    # Not a development option: no such label in the code that users see.
+    for source in ("fevc__display.ado", "fevc__residual_se_post.ado", "fevc__component_model_route.ado"):
+        text = read(f"fevc/{source}")
+        assert "(development)" not in text and "in development" not in text
     # A variance estimate that is not positive: the line names what replaced it.
     assert "its variance estimate was not positive; its first term is shown." in display
     assert "its variance estimate was not positive; a larger bound is shown." in display
@@ -150,10 +179,25 @@ def test_stata_front_end_routes_and_posts_split():
     assert "estat split is a development tool that is not part of the installed package" in dispatch
     assert "fevc_split" not in read("fevc/fevc.pkg")
     command = read("fevc/fevc.ado")
-    assert 'if "$VCKSS_SE_SPLIT"=="1" ereturn local inference_request "split"' in command
+    assert 'ereturn local inference_request "$VCKSS_SE_REQUEST"' in command
+    assert 'ereturn local inference_split_reason "$VCKSS_SE_SPLIT_REASON"' in command
+    # The Mata backend has no split-sample pass: a request that the native
+    # preflight moved there stops before the Mata preparation.
+    guard = command[command.index("program define _fevc_split_backend_guard, eclass") :]
+    guard = guard[: guard.index("\nend\n")]
+    assert 'if "$VCKSS_SE_MODEL"!="split_sample" exit' in guard
+    assert '"INFERENCE_SPLIT_BACKEND_UNAVAILABLE"' in guard and "exit 498" in guard
+    impl = command[command.index("program define _vckss_impl, eclass") :]
+    impl = impl[: impl.index("\nend\n")]
+    assert impl.count("    _fevc_split_backend_guard\n") == 1
+    assert impl.index("    _fevc_split_backend_guard\n") < impl.index(
+        'local expected_mata_build "'
+    )
     help_text = read("fevc/fevc.sthlp")
-    assert "{cmd:inference(split)}{col 40}split-sample standard errors (development)" in help_text
-    assert "{it:Split-sample standard errors (development).}" in help_text
+    assert "{cmd:inference(split)}{col 40}split-sample standard errors\n" in help_text
+    assert "{cmd:inference(model)}{col 40}repeat-measurement standard errors\n" in help_text
+    assert "{it:Split-sample standard errors in detail.}" in help_text
+    assert "(development)" not in help_text and "in development" not in help_text
     assert (ROOT / "fevc/tests/stata/test_split_inference.do").is_file()
 
 
@@ -271,10 +315,20 @@ def test_returns_of_the_split_post_are_documented():
     auto = command[command.index('if !`command_rc\' & "$VCKSS_SE_AUTO"=="1" {') :]
     auto = auto[: auto.index("\n    }\n")]
     assert "ereturn scalar inference_auto = 1" in auto
-    assert 'if "$VCKSS_SE_SPLIT"=="1" ereturn local inference_request "split"' in auto
-    # inference(split) shares the flag that makes e(inference_auto) 1.
+    assert 'ereturn local inference_request "$VCKSS_SE_REQUEST"' in auto
+    assert 'ereturn local inference_split_reason "$VCKSS_SE_SPLIT_REASON"' in auto
+    # inference(split) and inference(model) share the flag that makes
+    # e(inference_auto) 1, and all three requests are recorded.
     route = read("fevc/fevc__component_model_route.ado")
-    assert "local se_auto = (\"`inference'\"==\"auto\" | `se_split')" in route
+    assert 'local se_auto = inlist("`inference\'","auto","split","model")' in route
+    assert 'if inlist("`inference\'","auto","split","model") local se_request `inference\'' in route
+    # What the method rests on is stated as facts.
+    assert 'ereturn local inference_support_status "no_variance_model_bound_for_unsplit_units"' in post
+    qualification = post[post.index("ereturn local inference_qualification") :]
+    qualification = qualification[: qualification.index("\n    ereturn local inference_variance_warning")]
+    assert "docs/SPLIT_INFERENCE.md" in qualification
+    assert "qualified native binaries with it have not been released" in qualification
+    assert "development" not in qualification
 
     help_words = _words("fevc/fevc.sthlp")
     for sentence in (
@@ -284,8 +338,13 @@ def test_returns_of_the_split_post_are_documented():
         "{cmd:e(inference_intervals)} then hold the split-sample standard errors",
         "{cmd:e(inference_split_replaced)} counts the components",
         "{cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1",
-        "After {cmd:inference(auto)} and after {cmd:inference(split)}, "
+        "After {cmd:inference(auto)}, {cmd:inference(split)} and {cmd:inference(model)}, "
+        "{cmd:e(inference_request)} holds {cmd:auto}, {cmd:split} or {cmd:model} and "
         "{cmd:e(inference_auto)} is 1",
+        "{cmd:e(inference_split_reason)} says in one line why {cmd:inference(auto)} did not "
+        "use split-sample standard errors",
+        "{cmd:e(inference_support_status)} and {cmd:e(inference_qualification)} state what "
+        "the method rests on",
     ):
         assert sentence in help_words
     returns_words = _words("fevc/docs/FAILURES_AND_RETURNS.md")
@@ -364,9 +423,9 @@ def test_help_counts_six_solves_per_draw_under_split():
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "`receipt'[1,22]==1.5*`simulations'+3+`split_offset'+" in fetch
     help_words = _words("fevc/fevc.sthlp")
-    assert "each draw costs four linear solves (six under {cmd:inference(split)})" in help_words
+    assert "each draw costs four linear solves (six with split-sample standard errors)" in help_words
     assert "in every mode:" not in help_words
-    assert "{cmd:inference(split)} uses six solves per draw" in help_words
+    assert "The split-sample pass uses six solves per draw" in help_words
     # First term, then a larger bound, as the estimator replaces a variance.
     assert "is replaced by its first term or, if that is not positive either, by a larger bound" in help_words
     assert "replaced by a larger bound, and the line" not in help_words
@@ -450,7 +509,7 @@ def test_split_documentation_matches_fallbacks_missing_returns_and_solves():
         "inference_max_influence_share",
         "inference_low_rank_warning",
     )
-    split_help = help_words[help_words.index("{bf:Results of inference(split).}") :]
+    split_help = help_words[help_words.index("{bf:Results with split-sample standard errors.}") :]
     split_help = split_help[: split_help.index("{marker troubleshooting}")]
     split_returns = returns_words[returns_words.index("`inference(split)` posts the same matrices") :]
     split_returns = split_returns[: split_returns.index("Fixed-effect projections post")]
@@ -460,7 +519,7 @@ def test_split_documentation_matches_fallbacks_missing_returns_and_solves():
         assert f"ereturn matrix {name}" not in _split_post()
         assert f"{{cmd:e({name})}}" in split_help
         assert f"`e({name})`" in split_returns
-    assert "{cmd:inference(split)} posts no effective ranks" in help_words
+    assert "Split-sample standard errors come with no effective ranks" in help_words
     # Removed and unknown model names stop in the action that runs first, so
     # only repeat_measurement reaches the refusal of inference(split).
     route = read("fevc/fevc__component_model_route.ado")

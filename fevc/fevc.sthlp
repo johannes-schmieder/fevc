@@ -249,9 +249,13 @@ bias-corrected decomposition of the controls or the full model's R-squared.
 By default the command also reports a
 {help fevc##se:confidence interval for each of the four components}, with a
 standard error where the estimate is close to normal, and posts their
-covariance as {cmd:e(V)} when all four are. They rest on assumptions that
-the point estimates do not need; read {help fevc##se:what they assume}
-before reporting them. {cmd:inference(none)} gives point estimates only.
+covariance as {cmd:e(V)} when all four are. The standard errors are
+split-sample ones where the request carries them and repeat-measurement
+ones otherwise; a line under the table says which. They rest on assumptions
+that the point estimates do not need; read
+{help fevc##se:what the two methods are} and
+{help fevc##assumptions:what they assume} before reporting them.
+{cmd:inference(none)} gives point estimates only.
 
 {pstd}
 The table of the components has the same columns whatever
@@ -359,7 +363,11 @@ the lead share, the two largest eigenvalues of the target, KSS's Lindeberg
 statistic (the largest squared weight of one deletion unit in the leading
 direction), the effective rank and whether the search for the direction
 converged; then the method and its assumptions, and the warnings that
-apply. After a fit without standard errors it says why there are none.
+apply. It names the method and the request, and after
+{cmd:inference(auto)} with repeat-measurement standard errors it repeats
+why the split-sample ones were not used. After split-sample standard errors
+it also shows the parts of every variance estimate. After a fit without
+standard errors it says why there are none.
 {help fevc##postestimation_example:Example 8} shows the three detailed
 displays.
 
@@ -402,9 +410,11 @@ controls are not silently dropped. See the
 
   {it:Option}{col 40}Description
   {hline 76}
-    {cmd:inference(auto|none|highrank|q1)}{col 40}standard errors and intervals; default auto
-    {cmd:inference(split)}{col 40}split-sample standard errors (development)
-    {cmd:inferencemodel(repeat_measurement)}{col 40}the only variance model; may be omitted
+    {cmd:inference(auto|none)}{col 40}standard errors; default auto
+    {cmd:inference(split)}{col 40}split-sample standard errors
+    {cmd:inference(model)}{col 40}repeat-measurement standard errors
+    {cmd:inference(highrank|q1)}{col 40}repeat-measurement, interval fixed
+    {cmd:inferencemodel(repeat_measurement)}{col 40}names the variance model; see below
     {cmd:inferencedraws(}{it:#}{cmd:)}{col 40}pseudo-noise draws; default 8
     {cmd:level(}{it:#}{cmd:)}{col 40}confidence level; default 95
     {cmd:inferenceseed(}{it:#}{cmd:)}{col 40}inference seed; default 8675309
@@ -415,23 +425,106 @@ controls are not silently dropped. See the
 {bf:Standard errors and intervals (the default).} {cmd:fevc} reports a
 confidence interval for each of the four components and, where an estimate
 is close to normal, its standard error. The default, {cmd:inference(auto)},
-computes repeat-measurement standard errors and decides, component by
-component, between the normal interval and the q = 1 interval described
-below. When every component receives a normal interval, the covariance of
-the components is posted as {cmd:e(V)}, so {cmd:lincom} and {cmd:test}
-work. The default does this whenever the request can carry it and otherwise
-returns point estimates with a one-line reason; it never changes the
-backend, algorithm or solver route you selected, and if the calculation that
-carries the standard errors stops, the command runs once more without them
-so that the point estimates are always returned. {cmd:inference(none)}
-turns them off. {cmd:inference(highrank)} and {cmd:inference(q1)} use the
-same method but fix the interval instead of choosing it component by
-component (see below), and they are strict: the command stops if the
-standard errors cannot be computed. {cmd:inferencemodel(repeat_measurement)}
-names the method and may be omitted.
+computes the standard errors by one of two methods: it reports
+{help fevc##split:split-sample standard errors} whenever the request
+carries them, and {help fevc##model:repeat-measurement standard errors}
+otherwise. The output says which, and why. With split-sample standard
+errors the first line under the table of the components names them. When
+the default reports repeat-measurement standard errors, that line says so
+and gives the reason, for example
+
+{p 8 10 2}{txt}Repeat-measurement standard errors: split-sample standard
+errors, the default, do not support weights.{p_end}
 
 {pstd}
-{it:The variances.} Deletion units that share a worker and a firm are
+{cmd:estat inference} names the method and the request,
+{cmd:e(inference_model)} is {cmd:split_sample} or {cmd:repeat_measurement},
+and {cmd:e(inference_split_reason)} holds the reason. With either method
+the command decides, component by component, between the normal interval
+and the q = 1 interval described below. When every component receives a
+normal interval, the covariance of the components is posted as
+{cmd:e(V)}, so {cmd:lincom} and {cmd:test} work. Where the request carries
+neither method, the default returns point estimates with a one-line reason.
+It never changes the backend, algorithm or solver route you selected. If
+the calculation that carries split-sample standard errors stops, the
+command says so and runs once more with repeat-measurement standard errors;
+if that calculation stops as well, it runs once more without standard
+errors, so that the point estimates are always returned.
+{cmd:inference(none)} turns the standard errors off.
+
+{pstd}
+{it:The two methods.} Split-sample standard errors are those of Kline,
+Saggio and S{c o/}lvsten (2020): the variance of each component is
+estimated without a model of the error variances. The expectation of each
+variance estimate is at least the sampling variance of its component under
+the conditions of the
+{browse "https://github.com/johannes-schmieder/fevc/blob/main/fevc/docs/split_panel/panel_split_note.pdf":method note}:
+for the firm variance and the covariance with independent errors of any
+distribution, for the worker variance and the sum when the errors also
+have zero third moments and tails at least as heavy as the normal
+distribution's. That is a statement about the expectation
+of the variance estimate, not a coverage guarantee. Units that the network
+does not let the method split enter through a bound, so these standard
+errors are usually larger than the repeat-measurement ones, most so on
+sparse networks and for the worker variance and the covariance. Each of
+the four variances is bounded on its own, and {cmd:e(V)} is the matrix
+described {help fevc##split_V:below}. On large data the command takes 5
+to 15 per cent longer with them than with repeat-measurement standard
+errors, and it can need up to about one and a half times the memory on
+networks where every record is a mover's.
+Repeat-measurement standard errors fit a model of the error variances for
+the units that have no repeat measurement. Their intervals are shorter and
+as good as that model, their covariance matrix satisfies the adding-up
+identity of the components, and they are available on every route listed
+under {help fevc##availability:Where it is available}.
+
+{pstd}
+{it:Requests that split-sample standard errors do not carry.} They are
+available on the native backend with {cmd:algorithm(jla)} (the default;
+not {cmd:algorithm(auto)} or {cmd:algorithm(exact)}) and
+{cmd:deletion(match)}, with {cmd:stayers(both)} or {cmd:stayers(movers)},
+and without weights, {cmd:targetweight()}, {cmd:deletionid()} or
+{cmd:project()}; {cmd:rng(stata)} and {cmd:engine(compressed)} do not carry
+them either. The draws are used in pairs and the numerical error is
+measured across the pairs, so {cmd:inferencedraws()} must be even and at
+least 4. Without the native plugin, or with one built before them, there
+are none. For each of these requests the default reports
+repeat-measurement standard errors where
+{help fevc##availability:they are available}, and point estimates with a
+reason where they are not. Two further cases are found only when the
+calculation starts, so the command first prints the error of the attempt
+that stopped and then runs once more with repeat-measurement standard
+errors. One is a request that the native backend hands to the Mata
+backend: {cmd:probeorder()} or {cmd:wallseconds()} with
+{cmd:stayers(both)} and {cmd:preconditioner(diagonal)},
+{cmd:preconditioner(cmg)} or a {cmd:batch()} width. The other is a
+{cmd:memory_gib()} budget: the split-sample calculation needs more memory
+than the repeat-measurement one and can stop under a budget that the
+other runs under.
+
+{pstd}
+{it:Asking for a method by name.} {cmd:inference(split)} reports
+split-sample standard errors. For a request that does not carry them, and
+when their calculation stops, it returns the point estimates with a
+one-line reason; it never reports another kind of standard error in their
+place. An {cmd:inferencedraws()} that is odd or below 4 stops it with
+return code 198. {cmd:inference(model)} reports repeat-measurement
+standard errors in the same way: these, or point estimates with a reason.
+It is the method that {cmd:inference(auto)} always used in the released
+versions 0.6.0 and 0.6.1. {cmd:inferencemodel(repeat_measurement)} names
+the variance model of that method: with {cmd:inference(auto)} it selects
+the method, with {cmd:inference(model)}, {cmd:inference(highrank)} and
+{cmd:inference(q1)} it may be omitted, and it cannot be combined with
+{cmd:inference(split)}: the command stops with return code 198.
+{cmd:inference(highrank)} and {cmd:inference(q1)} use the
+repeat-measurement method but fix the interval instead of choosing it
+component by component (see below), and they are strict: the command stops
+if the standard errors cannot be computed.
+
+{marker model}{...}
+{pstd}
+{it:Repeat-measurement standard errors: the variances.} Deletion units
+that share a worker and a firm are
 independent repeat measurements of one mean, so their error variance is
 estimated by their own
 sample variance, with no model linking them to other workers. Under
@@ -448,9 +541,11 @@ calculation applied to the data. A closed-form term is added for the pairs
 of units of one repeat-measurement set. The covariance is reported as
 computed, without truncation.
 
+{marker rule}{...}
 {pstd}
-{it:One interval per component.} For every component the command also
-finds the direction of the worker-firm network along which the estimate is
+{it:One interval per component.} With either method the command also
+finds, for every component, the direction of the worker-firm network along
+which the estimate is
 most sensitive (the eigenvector of largest absolute eigenvalue), and what
 the estimate looks like along it. When no direction matters much, the
 estimate is close to normal and its interval is the estimate plus or minus
@@ -459,14 +554,18 @@ carries much of the sampling variance, as with a bottleneck between two
 parts of the network, the estimate is not close to normal; the interval is
 then the q = 1 interval of Kline, Saggio and S{c o/}lvsten (2020, Section
 7.1), which need not be symmetric, and the component has no standard error.
-Under the default a component receives the q = 1 interval when its leading
+Under {cmd:inference(auto)}, {cmd:inference(split)} and
+{cmd:inference(model)} a component receives the q = 1 interval when its
+leading
 direction carries more than 10% of the estimated sampling variance or when
 the variance estimate is not positive, and the normal interval otherwise;
 the variance of the sum always keeps the normal interval. {cmd:e(V)} is
 posted only when every component has a normal interval; the display shows
 which interval each component received and its lead share,
 {cmd:estat inference} says why, and {cmd:e(inference_intervals)} holds both
-intervals of every component.
+intervals of every component. The lead share is computed with the standard
+errors of the method in use, so the two methods can give a component
+different intervals on the same data.
 
 {pstd}
 The two overrides fix the interval for every component.
@@ -477,7 +576,7 @@ other, so it posts {cmd:e(V)} only if no component has a q = 1 interval.
 every component and posts {cmd:e(V)} whenever the estimated covariance
 allows it, so {cmd:test} and {cmd:lincom} work whatever the leading
 directions. It still finds the leading directions, so that its display
-shows the lead shares and how many components the default rule would
+shows the lead shares and how many components the lead-share rule would
 report with the q = 1 interval; where one direction dominates, the normal
 intervals can under-cover. Its intervals and {cmd:e(V)} do not depend on
 the search: if the search stops, the command says so and runs once more
@@ -489,52 +588,34 @@ overrides and how to read their results.
 
 {marker split}{...}
 {pstd}
-{it:Split-sample standard errors (development).} {cmd:inference(split)}
-reports the split-sample standard errors of Kline, Saggio and
-S{c o/}lvsten (2020) instead: the variance of each component is estimated
-without a model of the error variances. As under the default, the command
-finds the leading direction of every component and reports, component by
-component, the normal interval or the q = 1 interval by the same rule, with
-the same table, {cmd:e(inference_intervals)}, {cmd:e(inference_leading)}
-and the same rule for when {cmd:e(V)} is posted; what it then holds is
+{it:Split-sample standard errors in detail.} The variance of each
+component is estimated without a model of the error variances, as in
+Kline, Saggio and S{c o/}lvsten (2020). The table,
+{cmd:e(inference_intervals)}, {cmd:e(inference_leading)}, the interval rule
+and the rule for when {cmd:e(V)} is posted are those of the
+repeat-measurement method; what {cmd:e(V)} then holds is
 described {help fevc##split_V:below}. A variance estimate that is not positive
 is replaced by its first term or, if that is not positive either, by a
 larger bound, and the line under the table names the component; such a
 component receives the q = 1 interval when it exists and otherwise keeps
-the normal interval with the replacement. They are
-available on the native backend with {cmd:algorithm(jla)} (the default;
-not {cmd:algorithm(auto)} or {cmd:algorithm(exact)}) and
-{cmd:deletion(match)}, with {cmd:stayers(both)} or {cmd:stayers(movers)},
-and without weights, {cmd:targetweight()}, {cmd:deletionid()} or
-{cmd:project()}; {cmd:rng(stata)} and {cmd:engine(compressed)} do not carry
-them either. For any other request, and when the calculation stops, the
-command returns the point estimates with a one-line reason, as the default
-does; it never reports another kind of standard error in their place.
-{cmd:inferencemodel()} names the variance model of the default and cannot
-be combined with {cmd:inference(split)}: the command stops with return code
-198. The draws are used in pairs and the numerical error is measured across
-the pairs, so {cmd:inferencedraws()} must be even and at least 4; another
-value stops the command with return code 198.
+the normal interval with the replacement.
 {cmd:e(split_panel)} holds, for each component, the estimate, the three
 parts of its first term, the pair sum, the bound, whether the estimate was
 replaced, and the numerical error of the pair sum, which covers its
 pseudo-noise draws, the pairs of units it samples and the projected kernel
 entries of these pairs;
 {cmd:e(split_panel_design)} describes the pairs of units and the time spent.
-{cmd:estat inference} shows both. Units that the network does not let it
-split enter through a bound, so these standard errors are usually larger
-than the default's, most so on sparse networks and for the worker variance
-and the covariance. They use six solves per draw where the default uses
+{cmd:estat inference} shows both. The pass uses six solves per draw where
+the repeat-measurement one uses
 four, and four for each of 8 to 40 units whose part is computed exactly
-because their noise would dominate. They take 5 to 15 percent longer
-than the default on large data and can need about one and a half times its
-memory. The command names the components whose standard error has a numerical
+because their noise would dominate. The command names the components whose
+standard error has a numerical
 error above 5 percent; larger {cmd:inferencedraws()} and {cmd:probes()}
-reduce it. This option is in development and its results may change.
+reduce it.
 
 {marker split_V}{...}
 {pstd}
-{it:The covariance matrix under} {cmd:inference(split)}{it:.} The method
+{it:The covariance matrix with split-sample standard errors.} The method
 estimates the variance of each of the four components on its own, the
 variance of the sum included, and each estimate is a bound of its own, for
 that component alone: the units that cannot be split enter each of them
@@ -550,19 +631,20 @@ which the identity makes zero, gets a positive standard error from
 {cmd:worker_variance + firm_variance + 2*worker_firm_covariance} computed
 from {cmd:e(V)} differs from the one reported for the variance of the sum
 (it can be larger or smaller). For the sum, use the reported row,
-{cmd:total_variance}. The model-based standard errors ({cmd:inference(auto)},
-{cmd:inference(highrank)}) give a covariance matrix that satisfies the
-identity.
+{cmd:total_variance}. The repeat-measurement standard errors
+({cmd:inference(model)}, {cmd:inference(highrank)}) give a covariance
+matrix that satisfies the identity.
 
 {pstd}
-{it:Cost.} On the native backend the standard errors add about 90 linear
+{it:Cost.} On the native backend the repeat-measurement standard errors
+add about 90 linear
 solves to the roughly 600 to 800 of the point estimates, in each of the
-modes {cmd:auto}, {cmd:highrank} and {cmd:q1}:
+modes {cmd:model}, {cmd:highrank} and {cmd:q1}:
 three plus four per draw for the standard errors (35 with the default
 {cmd:inferencedraws(8)}) and about 55 for the directions and the q = 1
 pieces (the search, at most 40 solves per component, then four plus four
 per draw). {cmd:inference(highrank)} runs the search as well, so that it
-can report the lead shares. {cmd:inference(split)} uses six solves per draw
+can report the lead shares. The split-sample pass uses six solves per draw
 where these modes use four (three plus six per draw, 51 with the default),
 four more for each unit whose part it computes exactly, and up to seven
 for the centering of the outcome in these parts (none under
@@ -571,16 +653,25 @@ for the centering of the outcome in these parts (none under
 pass of two solves per probe (400 by default), because they use a
 fixed-offset version of the units; {cmd:nuisance(fixedoffset)} avoids that
 pass. On the
-Mata backend with {cmd:algorithm(jla)} they are computed in a separate
+Mata backend with {cmd:algorithm(jla)} the repeat-measurement standard
+errors are computed in a separate
 stage that costs about as much as the point estimates.
 
+{marker assumptions}{...}
 {pstd}
-{it:What it assumes.} The intervals need more than the point estimates do:
+{it:What they assume.} The intervals need more than the point estimates do.
+Conditions 1 and 3 apply to both methods. Conditions 2 and 5 concern the
+fitted model of the repeat-measurement method. Condition 4 is written for
+that method; with controls the split-sample pass also works with the
+estimate formed after subtracting the fitted control index:
 
 {phang2}1. Deletion units are independent. Under match deletion each stayer
 observation is its own unit, as in the point correction for stayers. The
-sample variance of a repeat-measurement set needs nothing else.{p_end}
-{phang2}2. For units without repeat measurements (a mover's collapsed
+sample variance of a repeat-measurement set needs nothing else, and the
+split-sample variance estimates leave the variance of each unit
+unrestricted.{p_end}
+{phang2}2. With repeat-measurement standard errors, for units without
+repeat measurements (a mover's collapsed
 match; under observation deletion a mover's match of one observation) the
 error variance follows the fitted model. {bf:The intervals are as good as}
 {bf:that model and, for those units, not robust to arbitrary}
@@ -588,7 +679,8 @@ error variance follows the fitted model. {bf:The intervals are as good as}
 {phang2}3. At most one direction of the network dominates a component, and
 no single deletion unit dominates that direction. Two or more dominant
 directions are not covered by either interval.{p_end}
-{phang2}4. With controls, the standard errors are those of the estimate
+{phang2}4. With controls, the repeat-measurement standard errors are those
+of the estimate
 formed after subtracting the fitted control index, and the estimation of
 the control coefficients enters to first order. This needs coefficients
 that the data identify well and error variances that do not move with a
@@ -600,18 +692,24 @@ effect that differs strongly between parts of the network; there
 {cmd:nuisance(fixedoffset)} is the request whose standard error is the one
 computed (the inference guide gives the formulas and the simulations).{p_end}
 {phang2}5. The errors are not negligible next to the outcome's explained
-variation. Where they are, the fitted model can lack a positive scale; the
-default then returns point estimates and says so.{p_end}
+variation. Where they are, the fitted model can lack a positive scale;
+{cmd:inference(model)} then returns point estimates and says so.{p_end}
 
 {pstd}
 The choice between the two intervals is made from the data.
-The rule and its threshold were fixed after development simulations and
-then confirmed in registered simulations through the command itself:
+The rule and its threshold were fixed after development simulations with
+repeat-measurement standard errors and
+then confirmed, for that method, in registered simulations through the
+command itself:
 without controls at the second attempt (the first failed on the
 bookkeeping of one fit that returned point estimates), and with controls in
 every design at the first (the inference guide gives designs, tolerances
 and results). That is simulation evidence for designs with at most one
-bottleneck; it is not a coverage guarantee.
+bottleneck; it is not a coverage guarantee. The evidence for the intervals
+with split-sample standard errors is the benchmark campaigns of December
+2026: dense references, simulations with known truth and draws on real
+networks, recorded in
+{browse "https://github.com/johannes-schmieder/fevc/blob/main/fevc/docs/SPLIT_INFERENCE.md":docs/SPLIT_INFERENCE.md}.
 There is no theoretical result for a data-dependent choice between the two
 intervals. Under {cmd:centering(corrected)} the intervals describe the
 mean-centred estimate and treat the small corrected-centering increment as
@@ -630,16 +728,20 @@ for a component with the q = 1 interval, when a search for a direction did
 not settle, when a component calls for an interval that could not be
 formed, and when a component with a normal interval has an effective rank
 below 10; the main display repeats the first and the third warning in one
-line each. {cmd:inference(split)} posts no effective ranks, and the warning
-about them does not arise under it.
+line each. Split-sample standard errors come with no effective ranks, and
+the warning about them does not arise with them.
 
+{marker availability}{...}
 {pstd}
-{it:Where it is available.} Both deletion modes, {cmd:deletionid()},
+{it:Where it is available.} Split-sample standard errors are available for
+the requests named {help fevc##se:above}. Repeat-measurement standard errors
+are available for both deletion modes, {cmd:deletionid()},
 {cmd:stayers(both)} and {cmd:stayers(movers)}, controls under either nuisance
 mode, {cmd:targetweight()}, every {cmd:centering()} mode, and the native and
 Mata backends with {cmd:algorithm(jla)}, as well as {cmd:algorithm(exact)}
-with {cmd:backend(mata)}. Exceptions, for which the default returns point
-estimates and says why:
+with {cmd:backend(mata)}. Exceptions, which carry neither method and for
+which the default and {cmd:inference(model)} return point
+estimates and say why:
 
 {phang2}{cmd:project()} in the same call;{p_end}
 {phang2}{cmd:deletion(observation)} with {cmd:nuisance(fixedoffset)}, or
@@ -659,14 +761,25 @@ the automatic executor for attachments in place of the point-only one, and a
 request without controls and without stayers runs on the generic engine
 rather than the compressed one. These compute the same estimates; the generic
 engine is the one every request with stayers or controls already uses. A
-failure that can come from the standard errors is followed by one more run
-without them; option, variable and sample errors are reported once.
+failure that can come from the standard errors is followed by one more run:
+under {cmd:inference(auto)} with repeat-measurement standard errors if the
+run that stopped carried split-sample ones, and otherwise without standard
+errors. The command prints a note before each such run, and
+{cmd:e(inference_split_reason)} and {cmd:e(inference_auto_reason)} record
+why. Option, variable and sample errors that the command finds before the
+calculation starts are reported once. An error raised inside the
+calculation counts as one that can come from the standard errors, whatever
+its cause (a sample without movers, or {cmd:maxiter()} reached), so each of
+these runs prints it: up to three times under the default and once under
+{cmd:inference(none)}.
 
 {pstd}
 {it:Settings.} {cmd:inferencedraws()} sets the number of pseudo-noise draws
-(default 8); each draw costs four linear solves (six under
-{cmd:inference(split)}), and four more for the
-leading directions. {cmd:inferenceseed()} sets their seed. Both
+(default 8); each draw costs four linear solves (six with split-sample
+standard errors), and four more for the
+leading directions. Split-sample standard errors need an even number of at
+least 4; with another number the default reports repeat-measurement ones.
+{cmd:inferenceseed()} sets the seed of the draws. Both
 are separate from the point-estimation probes set by {cmd:probes()}, and the
 numerical MCSE does not cover them. The
 {browse "https://github.com/johannes-schmieder/fevc/blob/main/fevc/docs/INFERENCE.md":inference guide}
@@ -681,7 +794,7 @@ read the results.
 
 {pstd}
 {bf:Removed in 0.6.0.} The standard errors of the components come from the
-one method above. Version 0.6.0 removed the experimental variance
+two methods above. Version 0.6.0 removed the experimental variance
 models of version 0.5.2, {cmd:inferencemodel(target_lowess)},
 {cmd:inferencemodel(structured_common)} and
 {cmd:inferencemodel(structured_leverage)}, and the options that served only
@@ -905,8 +1018,8 @@ default mean centering.
 
 {pstd}
 A small fixed dataset illustrates syntax; it is not evidence of interval
-coverage. Both commands compute repeat-measurement standard errors, as the
-default does. {cmd:inference(q1)} reports the q = 1 interval for every
+coverage. Both commands compute repeat-measurement standard errors, as
+{cmd:inference(model)} does. {cmd:inference(q1)} reports the q = 1 interval for every
 component that has one; {cmd:inference(highrank)} reports normal intervals
 only and posts the joint component covariance {cmd:e(V)}, which {cmd:lincom}
 requires. Examples 6 and 7 show how to read the results of each.
@@ -935,7 +1048,7 @@ normal interval of every component and posts their covariance as
 requested. The positive-sorting design of Example 2 has no bottleneck: the
 lead shares show that no direction carries more than a few per cent of a
 component's estimated sampling variance, and the display says that the
-default rule gives the same intervals. {cmd:e(component_inference)} holds
+lead-share rule gives the same intervals, those of {cmd:inference(model)}. {cmd:e(component_inference)} holds
 the estimate, standard error and interval limits of each component, and
 {cmd:test} and {cmd:lincom} use {cmd:e(V)}. {cmd:estat inference} reports
 the effective rank of every component and warns when a component with a
@@ -946,7 +1059,7 @@ under-cover.
         preserve
 {* example_start - highrank_inference}{...}
         fevc, simulate_data(ex2) clear
-        * Default: normal unless one direction carries >10%; none does here
+        * The rule: normal unless one direction carries >10%; none does here
         fevc log_wage productivity i.period, ///
             worker(worker_id) firm(firm_id) inference(highrank)
         matrix list e(component_inference)
@@ -979,7 +1092,7 @@ comparison only.
         preserve
 {* example_start - q1_inference}{...}
         fevc, simulate_data(ex4) clear
-        * Default: q = 1 only where one direction carries >10% of the variance
+        * The rule: q = 1 only where one direction carries >10% of the variance
         fevc log_wage, worker(worker_id) firm(firm_id) inference(q1)
         matrix intervals = e(inference_intervals)
         matlist intervals[., "q1_lb".."ub"]
@@ -990,7 +1103,8 @@ comparison only.
 {pstd}{stata fevc_run q1_inference using fevc.sthlp:Click to run}{p_end}
 
 {pstd}
-Without {cmd:inference(q1)}, the default reports the q = 1 interval on
+With the same standard errors and the lead-share rule,
+{cmd:inference(model)} reports the q = 1 interval on
 these data only for the firm variance and the covariance, and the normal
 interval with its standard error for the worker variance and the variance
 of the sum; because two components are q = 1, it does not post {cmd:e(V)}
@@ -1000,8 +1114,9 @@ either. Example 8 shows why.
 {dlgtab:Example 8: The details behind the display}
 
 {pstd}
-The default on the data of Example 4, followed by the three detailed
-displays. {cmd:estat decomposition, full} gives the raw covariance beside
+Repeat-measurement standard errors with the lead-share rule
+({cmd:inference(model)}) on the data of Example 4, followed by the three
+detailed displays. {cmd:estat decomposition, full} gives the raw covariance beside
 the sorting term, the shares of the outcome variance and of the
 worker-firm total, and the descriptive fit of the full model.
 {cmd:estat diagnostics} gives the leverages, solver residuals, timings and
@@ -1013,13 +1128,17 @@ leading direction carries most of the estimated sampling variance of the
 firm variance and of the covariance (the share, a ratio of two estimates,
 exceeds 100% here), which receive the q = 1 interval. It also shows the
 leading eigenvalues, KSS's Lindeberg statistic, the effective ranks and the
-method with its assumptions.
+method with its assumptions. The plain command, without
+{cmd:inference(model)}, reports split-sample standard errors on these data
+where the native plugin is installed; they are larger, and their lead
+shares and intervals differ. {cmd:estat inference} then also lists the
+parts of every variance estimate.
 
 {cmd}{...}
         preserve
 {* example_start - postestimation}{...}
         fevc, simulate_data(ex4) clear
-        fevc log_wage, worker(worker_id) firm(firm_id)
+        fevc log_wage, worker(worker_id) firm(firm_id) inference(model)
         estat decomposition, full
         estat diagnostics
         estat inference
@@ -1126,13 +1245,25 @@ Sample counts include {cmd:e(N)}, {cmd:e(worker_levels)}, and
 mode, {cmd:e(inference_intervals)} holds the interval reported for each
 component and its lead share, {cmd:e(inference_q1_components)} counts the
 q = 1 ones (always 0 after {cmd:inference(highrank)}), and
-{cmd:e(inference_leading_request)} records {cmd:auto}, {cmd:highrank} or
-{cmd:q1}. {cmd:e(status)} is {cmd:FEVC_REPEAT_MEASUREMENT_SE}
+{cmd:e(inference_leading_request)} records the interval rule: {cmd:auto}
+(the lead-share rule of {cmd:inference(auto)}, {cmd:inference(split)} and
+{cmd:inference(model)}), {cmd:highrank} or {cmd:q1}.
+{cmd:e(inference_model)} and {cmd:e(inference_variance_fit)} name the
+method of the standard errors, {cmd:split_sample} or
+{cmd:repeat_measurement}. After {cmd:inference(auto)},
+{cmd:inference(split)} and {cmd:inference(model)},
+{cmd:e(inference_request)} holds {cmd:auto}, {cmd:split} or {cmd:model}
+and {cmd:e(inference_auto)} is 1;
+{cmd:e(inference_auto_reason)} is empty when standard errors were computed
+and otherwise says why they were not. {cmd:e(inference_split_reason)} says
+in one line why {cmd:inference(auto)} did not use split-sample standard
+errors; it is empty when it used them and after every other request.
+The next paragraph describes the results with split-sample standard
+errors. With repeat-measurement standard errors
+{cmd:e(status)} is {cmd:FEVC_REPEAT_MEASUREMENT_SE}
 ({cmd:FEVC_REPEAT_MEASUREMENT_SE_PARTIAL} when a component variance is
 withheld), or {cmd:FEVC_REPEAT_MEASUREMENT_Q1} when a component has the
-q = 1 interval.
-For the {help fevc##se:standard errors} {cmd:e(inference_variance_fit)} is
-{cmd:repeat_measurement}; {cmd:e(inference_repeat)} holds the numbers of
+q = 1 interval, and {cmd:e(inference_repeat)} holds the numbers of
 scale and profile terms, the scale floor and how often it bound, the numbers
 of repeat-measurement sets and of their units (the eligible stayers and
 their observations under match deletion; under observation deletion also
@@ -1145,11 +1276,8 @@ reported), {cmd:e(V)} and
 {cmd:e(V_primitive)} the covariance when it is posted,
 {cmd:e(inference_draws)} the draws, {cmd:e(inference_nuisance_omitted)} 0
 when the estimation of the controls enters and 1 without controls, and
-{cmd:e(inference_variance_warning)} the variance assumption. After
-{cmd:inference(auto)} and after {cmd:inference(split)},
-{cmd:e(inference_auto)} is 1 and
-{cmd:e(inference_auto_reason)} is empty when standard errors were computed
-and otherwise says why they were not. On the native backend
+{cmd:e(inference_variance_warning)} the variance assumption. On the native
+backend
 {cmd:e(inference_offset_pass_solves)} counts the solves of the additional
 pass under joint nuisance with controls, and columns 39 to 78 of
 {cmd:e(component_inference_receipt)} carry the diagnostics of the
@@ -1164,8 +1292,9 @@ could not be measured are missing. Use
 for the complete record.
 
 {pstd}
-{bf:Results of inference(split).} With
-{help fevc##split:split-sample standard errors} {cmd:e(inference)} is
+{bf:Results with split-sample standard errors.} With
+{help fevc##split:split-sample standard errors}, after
+{cmd:inference(auto)} or {cmd:inference(split)}, {cmd:e(inference)} is
 {cmd:split}, {cmd:e(inference_variance_fit)} and {cmd:e(inference_model)}
 are {cmd:split_sample}, and {cmd:e(status)} is {cmd:FEVC_SPLIT_SAMPLE_SE}
 ({cmd:FEVC_SPLIT_SAMPLE_SE_PARTIAL} when a component variance is withheld),
@@ -1195,6 +1324,8 @@ of pairs of units of the two kinds whose products are not independent
 pairs, the mover units, the two-match workers, the units or two-match
 contrasts with one prediction, the stayers, the seconds of five phases and
 the solves for exact rows of the kernel ({cmd:exact_solves}).
+{cmd:e(inference_support_status)} and {cmd:e(inference_qualification)}
+state what the method rests on.
 {cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1
 after every successful
 {cmd:inference(split)} call, also when it returned point estimates only;
@@ -1202,6 +1333,8 @@ after every successful
 {cmd:e(inference)} are what {cmd:inference(none)} gives for the same call
 ({cmd:e(inference)} is {cmd:not implemented}, or {cmd:none} with
 {cmd:project()}), and the other results of this paragraph are not posted.
+The same holds after {cmd:inference(auto)} and {cmd:inference(model)} when
+they return point estimates only.
 
 {marker troubleshooting}
 {title:If estimation fails}

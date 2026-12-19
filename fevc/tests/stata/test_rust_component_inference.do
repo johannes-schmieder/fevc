@@ -279,7 +279,7 @@ foreach model in leaveout_residual target_lowess structured_common Structured_Le
         assert `"`e(withholding_status)'"' == "INFERENCE_MODEL_REMOVED"
         local name = lower("`model'")
         assert `"`e(withholding_detail)'"' == ///
-            "inferencemodel(`name') was removed in fevc 0.6.0; fevc reports repeat-measurement standard errors by default (help fevc, Standard errors)"
+            "inferencemodel(`name') was removed in fevc 0.6.0; inference(model) reports repeat-measurement standard errors (help fevc, Standard errors)"
     }
 }
 

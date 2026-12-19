@@ -583,3 +583,130 @@ and actual HTTP installation checks. The
 qualified bytes and platform scope. Earlier dated statements about pending
 rebuilds describe their original checkpoints; final publication is recorded
 separately.
+
+## 2026-12-18: split-sample standard errors where the default can carry them (branch `claude/fevc-split-inference`)
+
+The owner's stated goal for the package is that the default,
+`inference(auto)`, reports split-sample standard errors whenever the request
+can carry them, with the repeat-measurement method otherwise and under its
+own name. The routing below implements that goal on the branch
+`claude/fevc-split-inference`, in one commit that can be dropped. It becomes
+the package's behaviour only if the owner merges the branch; a merge,
+rebuilt plugins, a tag and a release remain his decisions. In versions 0.6.0
+and 0.6.1 `inference(auto)` always uses the repeat-measurement method
+(decision of 2026-11-13).
+
+The rule:
+
+1. `inference()` accepts `none`, `auto`, `split`, `model`, `highrank` and
+   `q1`. An omitted `inference()` means `auto`, unless
+   `FEVC_DEFAULT_INFERENCE`, in the environment or as a global macro, is
+   `none` (point estimates, as before) or `model` (`inference(model)`).
+2. `inference(auto)` reports split-sample standard errors when all of these
+   hold: no `inferencemodel()` was given; `inferencedraws()` is even and at
+   least 4; the request is one the method carries (the native backend
+   through `backend(auto)` or `backend(rust)`, `algorithm(jla)` named or
+   omitted, `deletion(match)`, no weights, `targetweight()`, `deletionid()`
+   or `project()`, not `rng(stata)` or `engine(compressed)`, and the other
+   conditions of the native route); the native plugin loads and reports
+   `component_split_api` 2 and interface version 4; and no earlier attempt
+   of the same command with them stopped. Otherwise it resolves as it did
+   before: repeat-measurement standard errors on the native or the Mata
+   route with one interval per component by the lead-share rule, and point
+   estimates with a reason where those cannot be carried either. The
+   command records in one line why split-sample standard errors were not
+   used (`e(inference_split_reason)`).
+3. `inference(model)` is the repeat-measurement method with the lead-share
+   rule and the same return of point estimates with a reason: what
+   `inference(auto)` was before. `inference(highrank)` and `inference(q1)`
+   stay model-based and strict. `inferencemodel(repeat_measurement)` stays
+   accepted with `auto`, `model`, `highrank` and `q1`; with `auto` it
+   selects the model, and with `split` it stays an error.
+4. `inference(split)` is unchanged and strict: split-sample standard errors
+   or point estimates with a reason, never another kind.
+5. `e(inference_request)` holds `auto`, `split` or `model` after those three
+   requests, `e(inference_model)` the method of the fit, and
+   `e(inference_split_reason)` the reason of rule 2. When `inference(auto)`
+   reports repeat-measurement standard errors, one line under the table
+   says so and gives the reason; `estat inference` states the request and
+   the method.
+6. If an attempt in which `inference(auto)` carried split-sample standard
+   errors fails in the way that triggered the rerun without standard
+   errors, the command runs once more with the split-sample method
+   suppressed, so that `inference(auto)` resolves to the model, and records
+   the reason. If that attempt fails in the same way, the rerun without
+   standard errors follows. `inference(split)` and `inference(model)` keep
+   the single rerun without standard errors.
+
+The evidence it rests on is in [SPLIT_INFERENCE.md](SPLIT_INFERENCE.md):
+dense references, simulations, and campaign 4 of December 18, 2026, whose
+limits were written before the version of commit `9d46a065` ran on any of
+its draws. The campaign met three of its four criteria and missed the
+fourth. Met: the reported interval covered at least 0.943 for every
+component on four designs with known truth (2,000 draws), the numerical
+noise of the standard errors stayed below 3 per cent over ten seeds on two
+samples, and the command took 1.09 to 1.14 times as long as with the
+repeat-measurement method on twelve inputs. Missed: memory. The limit was
+1.5 times the peak memory of the repeat-measurement method on the same
+twelve inputs; split-sample standard errors needed 1.51, 1.57 and 1.58
+times as much on three of the ten synthetic graphs, where every record is
+a mover's, and 1.12 and 1.15 times on the two Veneto inputs. The same
+record states the price and the limits: split-sample intervals were 1.20
+to 1.62 times as long as the repeat-measurement ones on two of the
+networks, no design of the campaign shows the extra length buying
+coverage, every design imposes independence across matches and across a
+stayer's years, and all four networks are Veneto networks.
+
+Recorded for the owner's review, not decided by him:
+
+- The same command now reports standard errors of a different kind with
+  and without the native plugin, and with and without weights,
+  `targetweight()`, `deletionid()`, observation deletion or
+  `backend(mata)`. The output and `e()` say which and why.
+- The five distributed plugins predate the method. With them the default
+  keeps reporting repeat-measurement standard errors, with the reason
+  "split-sample standard errors need a newer native plugin; the installed
+  one predates them", until qualified binaries are built and adopted.
+- The lead share is computed from the standard errors in use, so the two
+  methods can give a component different intervals on the same data (on the
+  help's `ex4` example the worker variance is `q = 1` under split-sample
+  and normal under repeat-measurement standard errors).
+- The help's Example 8 and the checks of the repeat-measurement method name
+  `inference(model)`; the Monte Carlo harness `tools/default_interval/`
+  runs `inference(model)`, the method its confirmations were registered
+  for.
+- The Mata backend has no split-sample pass. A request that the route
+  resolved to split-sample standard errors and that the native preflight
+  then moved to Mata (for example `probeorder()` with stayers and an
+  explicit diagonal preconditioner) used to run the Mata standard-error
+  stage with another variance and report it under `inference(split)`. It
+  now stops before the Mata preparation with
+  `INFERENCE_SPLIT_BACKEND_UNAVAILABLE` and is rerun by rule 6. Under the
+  default such a request prints that error block on every call before it
+  reports repeat-measurement standard errors from Mata.
+- A `memory_gib()` budget can stop the attempt with split-sample standard
+  errors where the repeat-measurement pass runs. On the help's `ex1` data
+  the forecast of the command is 0.52 GiB with split-sample and 0.26 GiB
+  with repeat-measurement standard errors. With the development plugin of
+  December 16 and `memory_gib(0.5)` under `memorycheck(warn)`, which
+  elsewhere warns and continues, the plain command printed the error block
+  of `INTERNAL_INVARIANT_FAILED` ("statistical queue exceeds solver
+  admission") and then reported repeat-measurement standard errors by
+  rule 6; `inference(model)` ran under the same budget without an error,
+  as the default did before this change. The stop is in the native code
+  and was not retested against changes made to it after that plugin.
+- The test of rule 6 is the existing one, and it cannot tell a failure of
+  the standard errors from any other failure inside the native
+  calculation. A sample without movers (`GRAPH_EMPTY`) is therefore
+  attempted and printed three times under the default, where it was
+  printed twice before this change. `maxiter()` reached, and
+  `wallseconds()` or `probeorder()` with stayers and no named
+  preconditioner or batch width (which the native attempt refuses with
+  `INVALID_TUNING`), are printed twice, where they were printed once,
+  before the point estimates are returned.
+- Not changed here: an explicit `algorithm(jla) engine(auto)
+  preconditioner(diagonal) batch(#) rng(counter_v1) stayers(movers)`
+  request without controls runs on the legacy native executor, which
+  carries no standard errors. `inference(auto)` then returns point
+  estimates with `e(inference_auto_reason)` and
+  `e(inference_split_reason)` empty, as it did before this change.

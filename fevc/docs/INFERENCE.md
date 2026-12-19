@@ -1,18 +1,26 @@
 # Inference
 
-`fevc` 0.6.0 reports standard errors for the four components (worker
-variance, firm variance, worker–firm covariance and variance of the sum) by
-one method, the repeat-measurement model below. It is the default,
-`inference(auto)`: every component is reported with a normal interval or
+`fevc` reports standard errors for the four components (worker variance,
+firm variance, worker–firm covariance and variance of the sum) by two
+methods. The default, `inference(auto)`, reports the split-sample standard
+errors of KSS (2020), which need no model of the error variances, for every
+request that carries them, and the repeat-measurement standard errors
+described below for every other request; see
+[Which standard errors the command reports](#which-standard-errors-the-command-reports).
+With either method every component is reported with a normal interval or
 the `q = 1` interval of KSS, chosen from the data, and `e(V)` is posted when
-every component is normal. `inference(highrank)` asks for normal intervals
-only and `inference(q1)` for the `q = 1` interval wherever it exists; both
-are strict and stop when the standard errors cannot be computed, where the
-default returns point estimates with a reason. In the unreleased 0.6.1
-source all three modes find the leading directions and report their shares
+every component is normal. `inference(split)` and `inference(model)` ask
+for one method by name. `inference(highrank)` asks for normal intervals
+only and `inference(q1)` for the `q = 1` interval wherever it exists, both
+with repeat-measurement standard errors; both
+are strict and stop when the standard errors cannot be computed, where
+`inference(auto)`, `inference(split)` and `inference(model)` return point
+estimates with a reason. In the unreleased 0.6.1
+source every mode finds the leading directions and reports their shares
 in one table (see [Display](#display)). `inference(none)` gives point
-estimates only. `inferencemodel(repeat_measurement)` names the method and
-may be omitted; `inferencedraws()` and `inferenceseed()` set its
+estimates only. `inferencemodel(repeat_measurement)` names the variance
+model of the repeat-measurement method; `inferencedraws()` and
+`inferenceseed()` set the
 pseudo-noise draws and their seed. Block projections of the fixed effects
 (`project()`) have their own leave-out covariance; with `project()` the
 default reports point estimates for the components, and explicit
@@ -23,11 +31,77 @@ default reports point estimates for the components, and explicit
 estimates is a separate diagnostic, with the conventions in
 [CENTERING.md](CENTERING.md).
 
+This guide describes the repeat-measurement method and the interval rule
+that both methods share. The split-sample method, its implementation and
+its evidence are in [SPLIT_INFERENCE.md](SPLIT_INFERENCE.md) and in the
+method note [split_panel/panel_split_note.pdf](split_panel/panel_split_note.pdf).
+
+## Which standard errors the command reports
+
+The routing below is that of this source and of no release (decision
+record of December 18, 2026 in [DECISIONS.md](DECISIONS.md)); in the
+released versions 0.6.0 and 0.6.1 `inference(auto)` always used the
+repeat-measurement method.
+
+- `inference(auto)`, the default, reports split-sample standard errors when
+  all of these hold: no `inferencemodel()` was given; `inferencedraws()` is
+  even and at least 4; the request is the native backend (`backend(auto)`
+  or `backend(rust)`) with `algorithm(jla)` named or omitted,
+  `deletion(match)`, no weights, no `targetweight()`, no `deletionid()`, no
+  `project()`, not `rng(stata)` and not `engine(compressed)`; and the
+  native plugin loads and carries them (`r(component_split_api) == 2` from
+  `fevc_rust probe`, interface version 4). Otherwise it reports
+  repeat-measurement standard errors on the native or the Mata route,
+  exactly as `inference(model)` does, and where that method cannot be
+  carried either, point estimates with a reason.
+- When `inference(auto)` does not use split-sample standard errors,
+  `e(inference_split_reason)` holds the reason in one line, for example
+  `split-sample standard errors do not support weights`,
+  `split-sample standard errors need the native backend`,
+  `split-sample standard errors need an even inferencedraws() of at least 4`
+  or `inferencemodel(repeat_measurement) was specified`. When the fit then
+  has repeat-measurement standard errors, the display prints the line under
+  the table of the components ("Repeat-measurement standard errors:
+  split-sample standard errors, the default, do not support weights."), and
+  `estat inference` repeats it under its request line.
+- `inference(model)` asks for repeat-measurement standard errors with the
+  lead-share rule, and returns point estimates with a reason where they
+  cannot be carried. It is what `inference(auto)` was in the released 0.6.0
+  and 0.6.1, number for number.
+- `inference(split)` asks for split-sample standard errors and returns
+  point estimates with a reason where they cannot be carried; it never
+  reports another kind of standard error. With `inferencemodel()`, or with
+  an `inferencedraws()` that is odd or below 4, it stops with return code
+  198.
+- `inference(highrank)` and `inference(q1)` use the repeat-measurement
+  method and are strict.
+- `e(inference_request)` holds `auto`, `split` or `model` after those three
+  requests; `e(inference_model)` and `e(inference_variance_fit)` hold the
+  method of the fit, `split_sample` or `repeat_measurement`.
+- An omitted `inference()` means `inference(auto)`, unless
+  `FEVC_DEFAULT_INFERENCE`, in the environment or as a global macro, is
+  `none` (point estimates) or `model` (`inference(model)`); `none` wins.
+  The setting exists for test suites written for an earlier default.
+- If an attempt in which `inference(auto)` carried split-sample standard
+  errors stops in a way that can come from the standard errors, the command
+  prints a note and runs once more with the repeat-measurement method;
+  `e(inference_split_reason)` is then
+  `the run with split-sample standard errors stopped (STATUS)`. If that
+  attempt stops in the same way, the command runs once more without
+  standard errors, as it did before for the default.
+  `inference(split)` and `inference(model)` have that last rerun only.
+- The Mata backend has no split-sample pass. A request that the route
+  resolved to split-sample standard errors and that the native preflight
+  then moved to Mata stops before the Mata preparation with
+  `INFERENCE_SPLIT_BACKEND_UNAVAILABLE` and is rerun by the same rule.
+
 ## Repeat-measurement standard errors
 
-This model, with one interval per component, is the default and the only
-variance model of the command: `inference(auto)`, `inference(highrank)` and
-`inference(q1)` use it, and `inferencemodel(repeat_measurement)` names it.
+This model, with one interval per component, is the only variance model
+of the command. `inference(model)`, `inference(highrank)` and
+`inference(q1)` use it, `inference(auto)` uses it for the requests that
+split-sample standard errors do not carry, and
+`inferencemodel(repeat_measurement)` names it.
 It runs one pass on the deletion units (under match deletion the
 collapsed mover matches and one unit per physical stayer observation; under
 observation deletion every physical observation), with three influence
@@ -154,7 +228,7 @@ recorded with status 7 (no direction) in `e(inference_leading)` and
 `e(inference_intervals)`, `e(inference_leading_failure)` names the status
 of the stopped run, and the display shows no lead share. A direction the
 search did not resolve within its cap is recorded as unconverged, as under
-`inference(auto)`; `inference(highrank)` then shows no share for it.
+`inference(model)`; `inference(highrank)` then shows no share for it.
 `inference(highrank)` stops, as in 0.6.0, only when a normal interval
 itself is unavailable: on the Mata routes when a component variance
 estimate is not positive (`INFERENCE_VARIANCE_INVALID`); natively such a
@@ -200,13 +274,17 @@ the 35 it took in 0.6.0 (the native plan reserves the search at its cap of
 40 solves per target).
 
 The reported interval is chosen component by component, by one rule on every
-route (`fevc__residual_se_post.ado`). With `inference(auto)` a component
+route (`fevc__residual_se_post.ado`). With `inference(auto)`,
+`inference(split)` and `inference(model)` a component
 receives the `q = 1` interval when its leading direction carries more than
 ten per cent of the estimated sampling variance,
 `(4 lambda^2 max(b^2 - V[b], 0) V[b] + 2 lambda^2 V[b]^2) / V-hat`, or when
 the high-rank variance estimate is not positive, and the normal interval
 otherwise; the variance of the sum, whose nonzero eigenvalues are all equal,
-keeps the normal interval. With `inference(q1)` every target receives the
+keeps the normal interval. With split-sample standard errors `V-hat` is
+the split-sample variance estimate, and a component whose estimate was
+replaced because it was not positive also receives the `q = 1` interval
+when that exists. With `inference(q1)` every target receives the
 `q = 1` interval when it exists. With `inference(highrank)` every target
 with a positive variance estimate receives the normal interval, whatever
 its share, and `e(V)` is posted whenever the joint covariance is
@@ -229,9 +307,12 @@ the rule does not apply, and under `inference(highrank)` for a direction
 the search did not find or resolve, with the line "Lead share .: no
 converged leading direction (see estat inference)"). The heading states the rule ("q = 1 interval when
 the lead share exceeds 10%") or the request. Under it at most a few lines
-say what the lead share and the `q = 1` interval are, whether `e(V)` is
+say which method the standard errors are (after split-sample standard
+errors, and after `inference(auto)` with repeat-measurement ones, then with
+the reason), what the lead share and the `q = 1` interval are, whether
+`e(V)` is
 posted and why not, and, after `inference(highrank)`, how many components
-the default rule would report with the `q = 1` interval. The display shows
+the lead-share rule would report with the `q = 1` interval. The display shows
 no p-values; `test` and `lincom` give them from `e(V)` when it is posted.
 
 `estat inference` shows the rest, component by component: the
@@ -263,6 +344,13 @@ status, availability, conditional values and exclusions. The MCSE is
 computational precision, not a standard error.
 
 #### Development of the rule
+
+The simulations in this subsection and in the three after it were run when
+`inference(auto)` always used repeat-measurement standard errors. "The
+default" and "the plain default command" in these records mean that method,
+which `inference(model)` requests today; the records are left as written.
+The evidence for the split-sample method is in
+[SPLIT_INFERENCE.md](SPLIT_INFERENCE.md).
 
 The statistic and the threshold were chosen on simulations through the
 command itself (Stata with a plugin built from the source, package
@@ -497,7 +585,10 @@ which the pass introduced, bit 19 (`r(component_repeat_api) == 1`),
 diagnostic exports `vckss_rust_engine_leaveout_residual_diagnostic_v1` (of
 the shared pass) and `vckss_rust_engine_repeat_measurement_diagnostic_v1`
 are additive. The plugins distributed with 0.5.2 predate bits 18 and 19, so
-with them the default returns point estimates and says why. The Mata routes
+with them `inference(auto)` and `inference(model)` return point estimates
+and say why. Split-sample standard errors need bit 20 as well
+(`r(component_split_api) == 2`); a plugin without it carries the
+repeat-measurement method under `inference(auto)`. The Mata routes
 (`backend(mata)`, or `rng(stata)` under `backend(auto)`, with
 `algorithm(jla)` or `algorithm(exact)`) carry the model without a plugin;
 under `algorithm(jla)` the standard errors are a separate stage that draws
@@ -809,18 +900,26 @@ deterministic.
 A strict request (`inference(highrank)`, `inference(q1)` or `project()`)
 is atomic with the point estimate: if the variance fit, covariance, leading
 direction, projection, or runtime validation fails, no partial estimation
-result is posted. Under the default a failure that can come from the
-standard errors is followed by one more run without them, and
-`e(inference_auto_reason)` names the status of the stopped run. Typed
+result is posted. Under `inference(auto)` a failure that can come from
+split-sample standard errors is followed by one more run with the
+repeat-measurement method, and `e(inference_split_reason)` names the status
+of the stopped run. Under `inference(auto)`, `inference(split)` and
+`inference(model)` a failure that can come from the standard errors of the
+last method the request may use is followed by one more run without them,
+and `e(inference_auto_reason)` names the status of the stopped run. Typed
 failure statuses and the stored-return
 contract are listed in [`FAILURES_AND_RETURNS.md`](FAILURES_AND_RETURNS.md).
 
 ## Interpretation boundary
 
-The standard errors of the components estimate sampling uncertainty under
+The repeat-measurement standard errors of the components estimate
+sampling uncertainty under
 the repeat-measurement variance model: sample variances where deletion
 units repeat a worker–firm cell and a fitted model elsewhere. They are not
-the unrestricted leave-two-out construction of KSS. Projection inference
+the unrestricted leave-two-out construction of KSS. The split-sample
+standard errors use no variance model; what their variance estimates
+bound, and under which conditions, is stated in the method note and in
+[SPLIT_INFERENCE.md](SPLIT_INFERENCE.md). Projection inference
 supports independent match blocks with unrestricted within-match covariance,
 including the default mixed mover-match/stayer-observation population. On the
 scalable projection route, JLA approximates the leverage and block-deleted
@@ -858,8 +957,9 @@ diagnostic; numerical covariance is never substituted for `e(V)`.
 ## Removed in 0.6.0
 
 On the owner's decision of 2026-11-14 ("Only the default";
-[DECISIONS.md](DECISIONS.md)) the command offers one way to get standard
-errors of the components. Removed from the command:
+[DECISIONS.md](DECISIONS.md)) the command offered one way to get standard
+errors of the components, the repeat-measurement method; the split-sample
+method was added beside it in December 2026. Removed from the command:
 
 - `inferencemodel(target_lowess)`, the exact Mata observation-deletion
   model that `inference(highrank|q1)` selected without `inferencemodel()`

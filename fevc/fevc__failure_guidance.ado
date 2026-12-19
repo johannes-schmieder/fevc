@@ -29,7 +29,11 @@ program define fevc__failure_guidance, rclass
     }
     else if "`failure_status'" == "INFERENCE_MODEL_REMOVED" {
         local reason "The requested variance model was removed in fevc 0.6.0; standard errors of the components come from the repeat-measurement model."
-        local suggestion "Omit inferencemodel(); the default inference(auto) reports repeat-measurement standard errors, and inference(highrank) or inference(q1) chooses the interval. See help fevc, Standard errors."
+        local suggestion "Omit inferencemodel(); inference(model) reports repeat-measurement standard errors, and inference(highrank) or inference(q1) chooses the interval. See help fevc, Standard errors."
+    }
+    else if "`failure_status'" == "INFERENCE_SPLIT_BACKEND_UNAVAILABLE" {
+        local reason "Split-sample standard errors exist on the native backend only, and backend(auto) selected Mata for this request."
+        local suggestion "No action is needed: the command runs once more by itself, with repeat-measurement standard errors under inference(auto) and without standard errors under inference(split). inference(model) asks for the repeat-measurement ones directly."
     }
     else if "`failure_status'" == "INFERENCE_OPTION_REMOVED" {
         local reason "The option tuned only the variance models removed in fevc 0.6.0."

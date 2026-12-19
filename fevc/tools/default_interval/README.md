@@ -44,8 +44,8 @@ running it again.
 The spec is JSON with `run`, `run_seed` (1 to 20000), `pkgroot` (the package directory with the ado files
 and `fevc_rust_macos_arm64.plugin`), `source_commit`, `cells`, `deletions` (`match`, `observation`),
 `reps_per_task`, `tasks_per_cell`, `threads` (native threads; 0 lets the options name the route),
-`options` (`"none"` for the plain default command) and `expect_model` (the standard-error model every fit
-must report). Optional: `purpose`, `expect_threshold` (the rule threshold every fit must report) and, for
+`options` (`"none"` for no option; options that name no `inference()` run `inference(model)`, see below)
+and `expect_model` (the standard-error model every fit must report). Optional: `purpose`, `expect_threshold` (the rule threshold every fit must report) and, for
 a confirmation, `tolerances` with exactly `min_success_rate`, `min_coverage`, `min_mean_coverage`,
 `max_length_ratio_none` and `min_posted_none` (see `confirm.py`). A cell has `name`, `group` (`none`
 marks designs without a bottleneck), `nJ`, `nW`, `n_bridge`, `design_seed`, `gap`, `variance`, `errors`
@@ -72,7 +72,7 @@ manifest.
 
 A task is (cell, deletion mode, task index) and writes `out/<cell>__<deletion>__<task>.csv`, one row per
 replication: keys (cell, deletion, task, rep, seed, stream), return code, status, model, the reason when
-the default returned point estimates only, retained sample, seconds, the rule's summary (q = 1
+the request returned point estimates only, retained sample, seconds, the rule's summary (q = 1
 components, steps, unresolved directions, whether e(V) was posted, threshold) and, for each component
 1-4, the truth, estimate, standard error, normal and q = 1 bounds, reported bounds and regime, and the
 pieces of the rule. Stata's log for each task is under `logs/`.
@@ -89,9 +89,9 @@ pieces of the rule. Stata's log for each task is under `logs/`.
   otherwise and then marks it incomplete; `confirm.py` fails it.
 - Every attempted replication is in every denominator. A failed fit, a fit that returned point estimates
   only, or a fit without an interval for a component counts as not covered.
-- Fallbacks: a fit with status `KSS_POINT_ESTIMATES_ONLY`, no model name and no interval is the default's
-  documented fallback when its standard-error pass stops. It is an attempted replication without an
-  interval, listed with its reason, and counts against the success rate. Any other model, or a row that
+- Fallbacks: a fit with status `KSS_POINT_ESTIMATES_ONLY`, no model name and no interval is the
+  documented fallback of `inference(model)` when its standard-error pass stops. It is an attempted
+  replication without an interval, listed with its reason, and counts against the success rate. Any other model, or a row that
   claims to be a fallback but carries an interval, is an inventory problem.
 - The package's rule is recomputed from the recorded pieces with the threshold each fit reports and must
   agree with the recorded choice in every replication.
@@ -109,7 +109,11 @@ pieces of the rule. Stata's log for each task is under `logs/`.
   `e(inference_leading)` with `confirm matrix`.
 - Each task sets `set processors 1`: many tasks run side by side, and idle Stata/MP threads would compete
   with them. Native threads are set by `threads` in the spec.
-- The environment variable `FEVC_DEFAULT_INFERENCE` is removed for every task, so that `options: "none"`
-  runs the command's own default.
+- The harness tests repeat-measurement standard errors with the lead-share rule. They were the command's
+  own default when its confirmations were registered, and `options: "none"` then ran the plain command.
+  The default may now report split-sample standard errors, so the task file adds `inference(model)` to
+  every task whose options name no `inference()`, `options: "none"` included: the same method, number for
+  number. Options that name `inference()` are passed as they are. The environment variable
+  `FEVC_DEFAULT_INFERENCE` is removed for every task.
 - The plugin name `fevc_rust_macos_arm64.plugin` is the one the runs used; another platform needs that name
   changed in `pkgmc.py`.

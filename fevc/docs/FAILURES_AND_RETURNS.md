@@ -123,12 +123,18 @@ recorded `fixed observed mean` and `1` under Mean.
 ## Inference matrices
 
 The standard errors of the components (the default since 0.6.0; off with
-`inference(none)`) post `e(component_inference)`
+`inference(none)`) come from two methods: the default, `inference(auto)`,
+reports split-sample standard errors where the request carries them and
+repeat-measurement standard errors otherwise, and `inference(split)` and
+`inference(model)` name one method ([`INFERENCE.md`](INFERENCE.md) has the
+routing rule). Both post `e(component_inference)`
 (estimate, high-rank standard error and normal endpoints for each target)
 and, when the joint covariance is admissible and every component has a
 normal interval, `e(V_primitive)` for worker variance, firm variance, and
 worker--firm covariance and `e(V)`, which adds the total target through the
-exact linear identity `total=worker+firm+2*covariance`. Their own returns,
+exact linear identity `total=worker+firm+2*covariance` (with
+repeat-measurement standard errors; the split-sample matrix is described
+below). Their own returns,
 `e(inference_intervals)`, `e(inference_leading)`, `e(inference_repeat)` and
 the scalars that go with them, are listed under
 [Successful status](#successful-status). The native route also posts the
@@ -149,7 +155,8 @@ controls, whose estimation enters to first order, and one without controls.
 
 `inference(split)` posts the same matrices with the split-sample standard
 errors in `e(component_inference)` and in the column `highrank_se` of
-`e(inference_intervals)`, which keeps its name. Its `e(V)` is posted by the
+`e(inference_intervals)`, which keeps its name, and so does
+`inference(auto)` when it reports split-sample standard errors. Its `e(V)` is posted by the
 same rule but built differently. The variance of each of the four targets,
 the total included, is estimated on its own and each is a bound of its own.
 These four estimates are the diagonal of `e(V)`; an off-diagonal element is
@@ -466,9 +473,11 @@ application. The statuses `KSS_HIGHRANK_INFERENCE`, `KSS_Q1_INFERENCE`,
 `FEVC_STRUCTURED_Q0_INFERENCE`, `FEVC_STRUCTURED_Q1_INFERENCE` and their
 `_PARTIAL` forms belonged to the models removed in 0.6.0 and are no longer
 reachable from the command.
-The standard errors of the components (the default, `inference(auto)`;
-`inference(highrank)` or `inference(q1)`; `inferencemodel(repeat_measurement)`
-by name) post
+The repeat-measurement standard errors of the components
+(`inference(model)`; `inference(highrank)` or `inference(q1)`;
+`inference(auto)`, the default, where split-sample standard errors are not
+carried; `inferencemodel(repeat_measurement)` names their variance model)
+post
 `FEVC_REPEAT_MEASUREMENT_SE`, or `FEVC_REPEAT_MEASUREMENT_SE_PARTIAL` when a
 component variance is withheld (`FEVC_STRUCTURED_INFERENCE_UNAVAILABLE`, a
 name kept from the structured models, when none is available), with
@@ -488,7 +497,8 @@ profile coefficients), with `e(inference_repeat_sets)` and
 more deletion units: an eligible stayer under match deletion, and under
 observation deletion also every match of a mover with two or more
 observations.
-In every mode (`inference(auto)`, the default, `inference(highrank)` and
+In every mode (`inference(auto)`, the default, `inference(model)`,
+`inference(highrank)` and
 `inference(q1)`; before 0.6.1 not under `inference(highrank)`) the model
 also posts
 `e(inference_intervals)` (one row per target: estimate, high-rank standard
@@ -514,7 +524,7 @@ ones, `e(inference_q1_components)` is 0 and the status is never
 and `e(component_inference)` and `e(V)` equal those of the same request in
 0.6.0. `e(inference_intervals)`, `e(inference_leading)`,
 `e(inference_leading_steps)` and `e(inference_solver_columns)` equal those
-of `inference(auto)` on the same data, except the regime and the reported
+of `inference(model)` on the same data, except the regime and the reported
 bounds; `e(inference_regime_rule)` and `e(inference_reference)` say that
 the normal interval was requested for every component. The search does not
 stop `inference(highrank)`: if the run that carries it stops, the command
@@ -528,12 +538,28 @@ otherwise). As in 0.6.0 a strict `inference(highrank)` stops only when a
 normal interval is unavailable: on the Mata routes with
 `INFERENCE_VARIANCE_INVALID` when a component variance estimate is not
 positive; natively that component is withheld under the partial status. Under
-`inference(auto)`, `e(inference_auto)` is 1 and
+`inference(auto)`, `inference(split)` and `inference(model)`,
+`e(inference_auto)` is 1, `e(inference_request)` holds `auto`, `split` or
+`model`, and
 `e(inference_auto_reason)` is empty when the standard errors were computed
 and otherwise states why the request returned
 point estimates only; that outcome is not a failure and keeps the
 point-estimate status. If the run that carried them stops, the command runs
 once more without them and the reason names the status of the stopped run.
+`e(inference_split_reason)` holds, in one line, why `inference(auto)` did
+not use split-sample standard errors: an option that they do not support
+(`split-sample standard errors do not support weights`, and likewise
+`need the native backend`, `need algorithm(jla)`, `need deletion(match)`,
+`do not support targetweight()`, `deletionid()`, `project()`, `rng(stata)`
+or `engine(compressed)`), `inferencemodel(repeat_measurement) was
+specified`, an `inferencedraws()` that is odd or below 4, a missing or
+older native plugin, or
+`the run with split-sample standard errors stopped (STATUS)` after an
+attempt with them that stopped and was repeated with the
+repeat-measurement method. It is empty when `inference(auto)` reported
+split-sample standard errors and after every other request. The method of
+the fit is in `e(inference_model)` and `e(inference_variance_fit)`,
+`split_sample` or `repeat_measurement`.
 `e(inference_offset_pass_solves)` counts the additional target-pass solves
 under joint nuisance with controls on the native backend. The native route
 widens `e(component_inference_receipt)` to 78 columns: 39 to 64 carry the
@@ -550,14 +576,16 @@ before release, posted `FEVC_LEAVEOUT_RESIDUAL_SE` or
 repeat-measurement route posts none of them.
 
 `inference(split)`, the split-sample standard errors of KSS (2020) on the
-native backend, posts `FEVC_SPLIT_SAMPLE_SE`, or
+native backend, and `inference(auto)` where it reports them, post
+`FEVC_SPLIT_SAMPLE_SE`, or
 `FEVC_SPLIT_SAMPLE_SE_PARTIAL` when a component variance is withheld
 (`FEVC_STRUCTURED_INFERENCE_UNAVAILABLE` when none is available), and
 `FEVC_SPLIT_SAMPLE_Q1` when a component is reported with the `q = 1`
 interval. `e(inference)` is `split`; `e(inference_variance_fit)`,
 `e(inference_model)`, `e(inference_model_requested)` and
 `e(inference_model_selected)` are `split_sample`. The intervals follow the
-rule of `inference(auto)`: `e(inference_leading_request)` is `auto`, and
+lead-share rule of `inference(model)`: `e(inference_leading_request)` is
+`auto`, and
 `e(inference_intervals)`, `e(inference_leading)`,
 `e(inference_q1_components)` and the scalars of the search are posted as
 described above, with the split-sample standard errors in the column
@@ -568,15 +596,24 @@ by the bound; such a target receives the `q = 1` interval when it exists.
 are described under [Inference matrices](#inference-matrices).
 `e(inference_draws)` holds the draws and `e(inference_simulations)` four
 times as many; the pass uses six solves per draw.
+`e(inference_support_status)` is
+`no_variance_model_bound_for_unsplit_units`, and
+`e(inference_qualification)` names the evidence (dense references,
+simulations and the benchmark campaigns of December 2026 in
+[`SPLIT_INFERENCE.md`](SPLIT_INFERENCE.md)) and says that native binaries
+with the method have not been released.
 `e(inference_request)` is `split` and `e(inference_auto)` is 1 after every
 `inference(split)` call that returns results. When the request or the
 installed plugin cannot carry the method, or the run that carried it
-stops, the command returns point estimates as `inference(auto)` does:
+stops, `inference(split)` returns point estimates:
 `e(inference_auto_reason)` holds the reason, `e(status)` and `e(inference)`
 are what `inference(none)` gives for the same call (`e(inference)` is
 `not implemented`, or `none` with `project()`, where the status is
 `KSS_PROJECTION_INFERENCE`), and none of the split-sample returns is
 posted. It never posts another kind of standard error in their place.
+`inference(auto)` reports repeat-measurement standard errors in these
+cases, where they can be carried, with the reason in
+`e(inference_split_reason)`.
 
 ## Withholding statuses
 
@@ -605,7 +642,7 @@ estimand. The catalog includes:
 - `INFERENCE_MODEL_REMOVED` (return code 198) for
   `inferencemodel(target_lowess|structured_common|structured_leverage|leaveout_residual)`,
   before every other check: "inferencemodel(...) was removed in fevc 0.6.0;
-  fevc reports repeat-measurement standard errors by default (help fevc,
+  inference(model) reports repeat-measurement standard errors (help fevc,
   Standard errors)";
 - `INFERENCE_OPTION_REMOVED` (return code 198) for `inferencesimulations()`,
   `inferencebins()` or `inferencegramprobes()`: "...() applied only to the
@@ -624,7 +661,17 @@ estimand. The catalog includes:
   `inference(split)`. `inference(split)` with an `inferencedraws()` that is
   odd or below 4 stops with `INVALID_INFERENCE_TUNING`; a request that it
   cannot carry for another reason returns point estimates with the reason
-  in `e(inference_auto_reason)`;
+  in `e(inference_auto_reason)`. `inference(auto)` stops for neither: it
+  reports repeat-measurement standard errors;
+- `INFERENCE_SPLIT_BACKEND_UNAVAILABLE` (return code 498) for an attempt
+  that the route resolved to split-sample standard errors while
+  `backend(auto)` pointed at the plugin and that the native preflight then
+  moved to Mata, which has no split-sample pass. The attempt stops before
+  the Mata preparation, and the command runs once more: with
+  repeat-measurement standard errors under `inference(auto)`
+  (`e(inference_split_reason)` names this status), without standard errors
+  under `inference(split)` (`e(inference_auto_reason)` names it). It is the
+  final status only if that second run fails too;
 - `JLA_INFERENCE_UNSUPPORTED`, `RUST_INFERENCE_UNSUPPORTED`, and
   `COUNTER_INFERENCE_UNSUPPORTED` for a projection tuple outside the
   separately documented block capability;
@@ -639,7 +686,8 @@ estimand. The catalog includes:
   `nuisance(fixedoffset)` or, natively, frequency weights; `algorithm(auto)`;
   `algorithm(exact)` or an explicit `engine(compressed)` without
   `backend(mata)` (or `rng(stata)`); a plugin without the capability.
-  `inference(auto)` returns point estimates with the reason instead;
+  `inference(auto)` and `inference(model)` return point estimates with the
+  reason instead;
 - statuses that only the models removed in 0.6.0 produced and that are no
   longer reachable from the command: `INFERENCE_DELETION_UNSUPPORTED`,
   `INFERENCE_STAYER_UNSUPPORTED`, `INFERENCE_FREQUENCY_UNSUPPORTED` and the
@@ -746,7 +794,8 @@ tuple it returned `INFERENCE_GRAM_TUPLE_REQUIRED`, which is no longer
 reachable. `INVALID_INFERENCE_TUNING` now covers `inferencedraws()` outside
 [2,4096] and `inferenceseed()` outside [1,2147483629], and under
 `inference(split)` an `inferencedraws()` that is odd or below 4. Current
-Stata requires component interface 4; with an older plugin the default reports point
+Stata requires component interface 4; with an older plugin `inference(auto)`
+and `inference(model)` report point
 estimates and a strict request stops with
 `REPEAT_MEASUREMENT_TUPLE_REQUIRED`. The result count must equal
 the requested/planned count; a corrupted receipt fails atomically.

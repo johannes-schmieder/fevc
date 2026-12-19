@@ -12,11 +12,19 @@
   "rows": [
     {
       "id": "repeat-measurement-se",
-      "surface": "Default repeat-measurement component standard errors and normal/q=1 intervals",
+      "surface": "Repeat-measurement component standard errors and normal/q=1 intervals (inference(model); the default where split-sample standard errors are not carried)",
       "mata": "qualified",
       "rust": "qualified",
       "alpha_required": false,
       "evidence": "Independent dense/literal-expansion, leading-direction, control, weighting, caller-state and native receipt checks pass on supported routes. Stata 15.1 full and installed-native checks pass; exact five-platform artifact evidence is in native/repeat-measurement-20261115/manifest.json. INFERENCE.md describes route exclusions and inferential limits. Historical simulation evidence is reused only within the recorded source compatibility scope; it is not a new general coverage claim."
+    },
+    {
+      "id": "split-sample-se",
+      "surface": "Split-sample component standard errors and normal/q=1 intervals (inference(split); the default where the request carries them)",
+      "mata": "deferred",
+      "rust": "implemented",
+      "alpha_required": false,
+      "evidence": "In this source and in no release. Native generic JLA with match deletion, without weights, targetweight(), deletionid() or project(); no Mata implementation, so inference(auto) reports repeat-measurement standard errors there and inference(split) point estimates with a reason. Dense references, simulations and the benchmark campaigns of December 2026 are recorded in SPLIT_INFERENCE.md. The five distributed plugins predate the capability (component_split_api); qualified native binaries with it have not been released."
     },
     {
       "id": "stata15-compatibility",

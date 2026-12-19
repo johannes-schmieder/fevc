@@ -88,6 +88,7 @@ program define fevc__display
 
     local se_details 0
     if "`e(inference_variance_fit)'"=="repeat_measurement" {
+        _fevc_display_split_reason
         _fevc_display_interval_notes
         local se_details 1
     }
@@ -395,6 +396,26 @@ program define _fevc_display_intervals
     di as txt "{hline 78}"
 end
 
+// inference(auto) reports split-sample standard errors where the request
+// carries them. One line says why a fit has repeat-measurement ones in their
+// place; a fit that was asked for them, or that has none, shows nothing.
+// While the command runs the reason is in the route's global, afterwards in
+// e(inference_split_reason).
+program define _fevc_display_split_reason
+    version 15.0
+    if "`e(inference_variance_fit)'"!="repeat_measurement" exit
+    local reason `"$VCKSS_SE_SPLIT_REASON"'
+    if `"`reason'"'=="" local reason `"`e(inference_split_reason)'"'
+    if `"`reason'"'=="" exit
+    // A reason that starts with the method says once that it is the default.
+    local subject "split-sample standard errors "
+    if strpos(`"`reason'"',"`subject'")==1 {
+        local reason = "split-sample standard errors, the default, " + ///
+            substr(`"`reason'"',strlen("`subject'")+1,.)
+    }
+    di as txt `"{p 0 2 2}Repeat-measurement standard errors: `reason'.{p_end}"'
+end
+
 // At most a few lines under the table: what the share and the q = 1
 // interval are, whether e(V) is posted and why not. The method, the
 // assumptions and every diagnostic are in estat inference.
@@ -440,7 +461,7 @@ program define _fevc_display_interval_notes
         if `regime'==1 & `table'[`row',14]>.1 & !missing(`table'[`row',14]) local weighty 1
         if "`request'"=="auto" & `row'<4 & `regime'==0 & `status'!=0 & ///
             !missing(`share') & `share'>`threshold' local unavailable 1
-        // What the default rule would have reported under inference(highrank).
+        // What the lead-share rule would have reported under inference(highrank).
         if "`request'"=="highrank" & `row'<4 & `status'==0 & `lead_ok' & ///
             (missing(`table'[`row',2]) | (!missing(`share') & `share'>`threshold')) {
             local ++would
@@ -458,11 +479,11 @@ program define _fevc_display_interval_notes
     }
     if "`request'"=="highrank" & `shares' {
         if `would'==0 {
-            di as txt "The default rule (lead share above `threshold_text'%) gives the same intervals."
+            di as txt "The lead-share rule (above `threshold_text'%) gives the same intervals."
         }
         else {
             local components = cond(`would'==1,"1 component would get","`would' components would get")
-            di as txt "Under the default rule (lead share above `threshold_text'%), `components' q = 1."
+            di as txt "Under the lead-share rule (above `threshold_text'%), `components' q = 1."
         }
     }
     if `unrequested' {
@@ -530,9 +551,12 @@ program define _fevc_display_inference_details
             ": the q = 1 interval wherever it exists"
     }
     else {
-        local option = cond(`split',"inference(split)","inference(auto)")
-        di as txt "Request: " as result "`option'" as txt ///
+        // auto, split or model.
+        local option "`e(inference_request)'"
+        if "`option'"=="" local option = cond(`split',"split","auto")
+        di as txt "Request: " as result "inference(`option')" as txt ///
             ": q = 1 interval when the lead share exceeds `threshold_text'%"
+        _fevc_display_split_reason
     }
     di as txt "{hline 78}"
     di as txt %-26s "" %13s "Worker" %13s "Firm" %13s "Worker-firm" %13s "Total"
@@ -605,23 +629,25 @@ program define _fevc_display_inference_details
     di as txt "{hline 78}"
     // Each paragraph is one display: SMCL wraps it at the line size.
     if "`request'"=="highrank" {
-        di as txt "{p 0 2 2}* Requested. The default reports the q = 1 interval "   ///
-            "when the lead share exceeds `threshold_text'% or the normal-form "   ///
-            "variance is not positive, and the normal interval otherwise.{p_end}"
+        di as txt "{p 0 2 2}* Requested. The lead-share rule gives the q = 1 "      ///
+            "interval when the lead share exceeds `threshold_text'% or the "      ///
+            "normal-form variance is not positive, and the normal interval "      ///
+            "otherwise.{p_end}"
     }
     else if "`request'"=="q1" {
         di as txt "{p 0 2 2}* Requested. A component without a q = 1 interval "     ///
             "keeps the normal interval if it has one.{p_end}"
     }
     else {
-        di as txt "{p 0 2 2}Reason: the default reports the q = 1 interval when "   ///
+        di as txt "{p 0 2 2}Reason: a component gets the q = 1 interval when "      ///
             "the lead share exceeds `threshold_text'% or the normal-form variance " ///
             "is not positive (var. <= 0), and the normal interval otherwise; the " ///
             "variance of the sum always keeps the normal interval.{p_end}"
         if `split' {
-            di as txt "{p 0 2 2}With inference(split) a variance estimate that was "  ///
-                "replaced by its first term or, if that is not positive, a larger "     ///
-                "bound (replaced) also calls for the q = 1 interval.{p_end}"
+            di as txt "{p 0 2 2}With split-sample standard errors a variance "         ///
+                "estimate that was replaced by its first term or, if that is not "     ///
+                "positive, a larger bound (replaced) also calls for the q = 1 "        ///
+                "interval.{p_end}"
         }
     }
     di as txt "{p 0 2 2}Lead share: the leading direction's share of the "         ///
@@ -711,7 +737,7 @@ program define _fevc_detail_numbers
     _fevc_detail_row `"`label'"' "`cell1'" "`cell2'" "`cell3'" "`cell4'"
 end
 
-// inference(split): what the table shows, in a line or two.
+// Split-sample standard errors: what the table shows, in a line or two.
 program define _fevc_display_split_notes
     version 15.0
     di as txt "Split-sample standard errors (KSS 2020) without a variance model."
@@ -762,8 +788,8 @@ program define _fevc_display_split_notes
     else di as txt "e(V) is not posted: a variance estimate is not positive."
 end
 
-// estat inference after inference(split): the parts of every variance
-// estimate, the pair frame, and the method.
+// estat inference after split-sample standard errors: the parts of every
+// variance estimate, the pair frame, and the method.
 program define _fevc_display_split_details
     version 15.0
     capture confirm matrix e(split_panel)
@@ -771,8 +797,8 @@ program define _fevc_display_split_details
         di as txt _newline "Split-sample standard errors: no report was posted."
         exit
     }
-    // The intervals, the leading directions and the rule, as after
-    // inference(auto).
+    // The intervals, the leading directions and the rule, as for
+    // repeat-measurement standard errors.
     capture confirm matrix e(inference_intervals)
     if !_rc _fevc_display_inference_details
     tempname panel design
@@ -818,10 +844,10 @@ program define _fevc_display_split_details
     di as txt "{p 0 2 2}The variance of each component is estimated without a "  ///
         "model of the error variances, as in KSS (2020) for match deletion; "     ///
         "deletion units are assumed independent. Each component receives the "   ///
-        "normal interval or the q = 1 interval by the rule of inference(auto); "  ///
+        "normal interval or the q = 1 interval by the lead-share rule; "          ///
         "a component whose variance estimate was replaced by its first term "     ///
         "or, if that is not positive, a larger bound receives the q = 1 "         ///
-        "interval when it exists. This option is in development.{p_end}"
+        "interval when it exists.{p_end}"
     capture confirm matrix e(inference_intervals)
     if _rc {
         if e(inference_joint_posted)==1 di as txt "e(V) is posted for the four components."

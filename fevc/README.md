@@ -176,19 +176,45 @@ diagnostics and the standard errors of the components in detail. Estimates
 and supporting results are also stored in `e()`; see `help fevc` for their
 names.
 
-By default the command reports repeat-measurement standard errors for the
-four components: a confidence interval for each, normal where the estimate
+By default the command reports standard errors for the four components: a
+confidence interval for each, normal where the estimate
 is close to normal and otherwise the `q = 1` interval of Kline, Saggio and
 Sølvsten (2020, Section 7.1), chosen component by component from the share
 of the estimated sampling variance carried by the leading direction
 (threshold ten per cent), and their covariance as `e(V)` when every
-component is normal. Deletion units that repeat a worker–firm cell receive
-their own sample variance and the others a fitted model, so the intervals
-are as good as that model for those units and not robust to arbitrary
-heteroskedasticity; with controls, their estimation enters to first order.
-`inference(highrank)` gives normal intervals only, `inference(q1)` the
-`q = 1` interval wherever it exists, and `inference(none)` point estimates
-only. The display shows one table with the same columns in every mode:
+component is normal. The default, `inference(auto)`, has two methods for
+the standard errors and says under the table which one a fit has, and why.
+
+- Split-sample standard errors (Kline, Saggio and Sølvsten 2020) wherever
+  the request carries them: the native backend with `algorithm(jla)` and
+  `deletion(match)`, no weights, `targetweight()`, `deletionid()` or
+  `project()`, and an even `inferencedraws()` of at least 4. They use no
+  model of the error variances. Units that the network does not let the
+  method split enter through a bound, so they are usually larger; each
+  component is bounded on its own, and `e(V)` does not satisfy the
+  adding-up identity of the components (`help fevc##split_V`). The command
+  takes 5 to 15 per cent longer with them on large data and can need up to
+  about one and a half times the memory on networks where every record is
+  a mover's.
+- Repeat-measurement standard errors for every other request. Deletion
+  units that repeat a worker–firm cell receive
+  their own sample variance and the others a fitted model, so the intervals
+  are as good as that model for those units and not robust to arbitrary
+  heteroskedasticity; with controls, their estimation enters to first order.
+  The line under the table then gives the reason, for example
+  "Repeat-measurement standard errors: split-sample standard errors, the
+  default, do not support weights."
+
+`inference(split)` and `inference(model)` ask for one method by name and
+never report the other. `inference(highrank)` gives normal intervals only
+and `inference(q1)` the `q = 1` interval wherever it exists, both with
+repeat-measurement standard errors, and `inference(none)` point estimates
+only. `e(inference_model)` records the method, `e(inference_request)` the
+request and `e(inference_split_reason)` why `inference(auto)` did not use
+split-sample standard errors. This is the default of this source and of
+no release: the released versions 0.6.0 and 0.6.1 report
+repeat-measurement standard errors by default.
+The display shows one table with the same columns in every mode:
 estimate, standard error, interval, which interval it is, and the leading
 direction's share of the estimated sampling variance (also under
 `inference(highrank)`, which finds the directions for that purpose); it
@@ -199,11 +225,13 @@ the one reported, the leading direction and the method. See
 which gives the simulations behind the rule and their limits; they are not
 a coverage guarantee. The note
 [Feasible Standard Errors for Leave-Out Variance Components](../docs/feasible-standard-errors.pdf)
-derives the method, reports the coverage of the reported intervals in
+derives the repeat-measurement method, reports the coverage of its reported
+intervals in
 simulations of the command (96% on average, 92.3% to 99.6% over 320 cases)
-and compares the standard errors with those of KSS: within about 7% of the
+and compares its standard errors with those of KSS: within about 7% of the
 KSS Matlab package on five of six samples, at a fraction of the computing
-time. Its last section states what
+time. The split-sample method, its benchmark campaigns and its limits are
+in [docs/SPLIT_INFERENCE.md](docs/SPLIT_INFERENCE.md). Its last section states what
 is proved, what rests on simulation and where the standard errors were
 measurably off. The proofs, supporting material and earlier editions are in
 [docs/repeat_measurement/](docs/repeat_measurement/README.md).

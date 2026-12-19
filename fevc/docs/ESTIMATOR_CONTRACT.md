@@ -280,13 +280,21 @@ selection is explicit in `e(stayers)` and `e(stayer_option_schema)`.
 
 These formulas define the ordinary point estimates; the Mean default modifies
 the correction as specified above. The standard errors of the components,
-reported by default, come from one method, the repeat-measurement model of
-[`INFERENCE.md`](INFERENCE.md): on the same deletion units and population as
-the point estimate, sample variances for units that repeat a worker--firm
+reported by default, come from two methods on the same deletion units and
+population as the point estimate. Where the request carries them (the
+native backend, match deletion, no weights, `targetweight()`,
+`deletionid()` or `project()`) the default reports the split-sample
+standard errors of KSS (2020), which use no variance model
+([`SPLIT_INFERENCE.md`](SPLIT_INFERENCE.md)). Otherwise it reports those of
+the repeat-measurement model of
+[`INFERENCE.md`](INFERENCE.md): sample variances for units that repeat a
+worker--firm
 cell and a fitted model for the others, with the estimation of the controls
-entering to first order. With controls they are the standard errors of the
+entering to first order. With controls both are the standard errors of the
 fixed-offset estimate; INFERENCE.md states what this leaves out under joint
-nuisance. They never change the point estimator, its
+nuisance. `inference(split)` and `inference(model)` name one method, and
+the routing rule is in INFERENCE.md. The standard errors never change the
+point estimator, its
 backend, algorithm or solver route. The exact and structured variance
 models of 0.5.2 were removed from the command in 0.6.0.
 Fixed-effect `project()` instead inherits the point estimator's effective

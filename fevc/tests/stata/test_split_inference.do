@@ -1,17 +1,21 @@
-* inference(split) (development): split-sample standard errors (KSS 2020)
-* without a variance model on the native pass, with one interval per
-* component by the rule of inference(auto). With a plugin that carries
-* them: standard errors on a two-way panel of movers and stayers, with and
-* without i.year controls, point estimates equal to inference(none) and
-* inference(auto), the leading directions and the intervals, a panel of two
-* firm groups joined by few movers where a component gets the q = 1
-* interval, estat inference, and the line that says what replaced a variance
-* estimate that is not positive. Every request it cannot carry
+* inference(split): split-sample standard errors (KSS 2020) without a
+* variance model on the native pass, with one interval per component by the
+* lead-share rule. With a plugin that carries them: standard errors on a
+* two-way panel of movers and stayers, with and without i.year controls,
+* point estimates equal to inference(none) and inference(model), the leading
+* directions and the intervals, a panel of two firm groups joined by few
+* movers where a component gets the q = 1 interval, estat inference, and the
+* line that says what replaced a variance estimate that is not positive.
+* inference(auto), the default, reports the same numbers, element by element,
+* wherever they are carried. Every request inference(split) cannot carry
 * (weights, deletion(observation), backend(mata), targetweight(),
 * deletionid(), algorithm(auto), algorithm(exact), rng(stata),
 * engine(compressed)) and a plugin that predates them give the point
 * estimates and a one-line reason that names the option, never another kind
-* of standard error. An inferenceseed() outside its range stops every mode
+* of standard error; for these requests inference(auto) is inference(model),
+* element by element, with the reason in e(inference_split_reason). So does
+* a request that the native preflight moves to Mata after the route chose
+* them. An inferenceseed() outside its range stops every mode
 * with standard errors, also where the request falls back to point estimates
 * (project() under the default), and inference(split) needs an even
 * inferencedraws() of at least 4. estat split is a development tool: without
@@ -57,6 +61,7 @@ program define _split_point_only
     if "`status'"=="" local status KSS_POINT_ESTIMATES_ONLY
     assert "`e(status)'"=="`status'"
     assert e(inference_auto)==1 & "`e(inference_request)'"=="split"
+    assert "`e(inference_split_reason)'"==""
     assert strpos(`"`e(inference_auto_reason)'"',"`fragment'")>0
     assert strpos(`"`e(inference_auto_reason)'"',"combination of options")==0
     capture confirm matrix e(V)
@@ -68,7 +73,56 @@ program define _split_point_only
     assert "`e(inference_variance_fit)'"==""
 end
 
-* The leading directions and the intervals, posted as after inference(auto).
+* The numbers of a fit, kept for an element-by-element comparison with
+* another request. Columns 10 to 14 of e(split_panel_design) are seconds.
+program define _split_same_save
+    foreach name in b V kss results component_inference inference_intervals ///
+        inference_leading inference_repeat split_panel split_panel_design {
+        capture matrix drop same_`name'
+        capture confirm matrix e(`name')
+        if !_rc matrix same_`name' = e(`name')
+    }
+    global SPLIT_SAME_STATUS "`e(status)'"
+    global SPLIT_SAME_MODEL "`e(inference_model)'"
+end
+program define _split_same_check
+    assert "`e(status)'"=="$SPLIT_SAME_STATUS" & "`e(inference_model)'"=="$SPLIT_SAME_MODEL"
+    tempname A
+    foreach name in b V kss results component_inference inference_intervals ///
+        inference_leading inference_repeat split_panel split_panel_design {
+        capture confirm matrix same_`name'
+        local saved = (_rc==0)
+        capture confirm matrix e(`name')
+        assert `saved'==(_rc==0)
+        if !`saved' continue
+        matrix `A' = e(`name')
+        assert rowsof(`A')==rowsof(same_`name') & colsof(`A')==colsof(same_`name')
+        forvalues i = 1/`=rowsof(`A')' {
+            forvalues j = 1/`=colsof(`A')' {
+                if "`name'"=="split_panel_design" & inrange(`j',10,14) continue
+                assert `A'[`i',`j']==same_`name'[`i',`j']
+            }
+        }
+    }
+end
+* A request that split-sample standard errors do not carry: inference(auto)
+* is inference(model), element by element, and e(inference_split_reason)
+* holds the reason that inference(split) gives for its point estimates.
+* Arguments: a part of the reason, then the command up to its last option.
+program define _split_auto_is_model
+    gettoken fragment 0 : 0
+    quietly fevc `0' inference(model)
+    assert "`e(inference_request)'"=="model" & "`e(inference_split_reason)'"==""
+    assert "`e(inference_model)'"=="repeat_measurement"
+    _split_same_save
+    quietly fevc `0' inference(auto)
+    assert "`e(inference_request)'"=="auto" & "`e(inference_auto_reason)'"==""
+    assert strpos(`"`e(inference_split_reason)'"',`"split-sample standard errors `fragment'"')==1
+    assert "`e(inference_variance_fit)'"=="repeat_measurement"
+    _split_same_check
+end
+
+* The leading directions and the intervals, by the lead-share rule.
 program define _split_regime_check
     tempname table lead ci
     matrix `table' = e(inference_intervals)
@@ -108,6 +162,11 @@ program define _split_check
     assert "`e(inference)'"=="split" & "`e(inference_variance_fit)'"=="split_sample"
     assert "`e(inference_model)'"=="split_sample" & "`e(backend_selected)'"=="rust"
     assert "`e(deletion)'"=="match"
+    * What the method rests on, as facts.
+    assert "`e(inference_support_status)'"=="no_variance_model_bound_for_unsplit_units"
+    assert strpos("`e(inference_qualification)'","docs/SPLIT_INFERENCE.md")>0
+    assert strpos("`e(inference_qualification)'","have not been released")>0
+    assert strpos(lower("`e(inference_support_status)'`e(inference_qualification)'"),"development")==0
     tempname b ci V panel design
     matrix `b' = e(b)
     display "split versus none: " mreldif(`b',`point')
@@ -183,18 +242,26 @@ if `native' {
         quietly fevc log_wage `controls', `common' inference(none)
         tempname point
         matrix `point' = e(b)
-        quietly fevc log_wage `controls', `common' inference(auto)
-        tempname b auto
+        quietly fevc log_wage `controls', `common' inference(model)
+        tempname b model
         matrix `b' = e(b)
-        display "auto versus none: " mreldif(`b',`point')
+        display "model versus none: " mreldif(`b',`point')
         assert mreldif(`b',`point')<1e-10
-        matrix `auto' = e(b)
+        matrix `model' = e(b)
         quietly fevc log_wage `controls', `common' inference(split)
         _split_check `point'
-        * inference(auto) and inference(split) run the same point route.
+        assert "`e(inference_request)'"=="split"
+        * inference(model) and inference(split) run the same point route.
         matrix `b' = e(b)
-        assert mreldif(`b',`auto')==0
+        assert mreldif(`b',`model')==0
         if "`controls'"!="" assert e(controls_count)>0
+        * inference(auto) carries these standard errors: the same numbers.
+        _split_same_save
+        quietly fevc log_wage `controls', `common' inference(auto)
+        assert "`e(inference_request)'"=="auto" & "`e(inference)'"=="split"
+        assert "`e(inference_split_reason)'"=="" & "`e(inference_auto_reason)'"==""
+        _split_same_check
+        quietly fevc log_wage `controls', `common' inference(split)
         * The table, the line under it, and estat inference.
         fevc__display
         estat inference
@@ -279,19 +346,33 @@ else {
     assert e(inference_auto)==1 & "`e(inference_request)'"=="split"
     assert strpos(`"`e(inference_auto_reason)'"',"predates")>0 | ///
         strpos(`"`e(inference_auto_reason)'"',"not available")>0
+    * inference(auto) then reports the other method, for the same reason.
+    quietly fevc log_wage, `common' inference(auto)
+    assert "`e(inference_variance_fit)'"=="repeat_measurement"
+    assert "`e(inference_request)'"=="auto" & "`e(inference_auto_reason)'"==""
+    assert strpos(`"`e(inference_split_reason)'"',"predates")>0 | ///
+        strpos(`"`e(inference_split_reason)'"',"not available")>0
 }
 
-* Requests it cannot carry: point estimates and the reason.
+* Requests it cannot carry: point estimates and the reason. inference(auto)
+* reports the repeat-measurement standard errors of inference(model) for
+* the same reason.
 quietly fevc log_wage [fw=fw], `common' inference(split)
 _split_point_only "weights"
+_split_auto_is_model "do not support weights" log_wage [fw=fw], `common'
 quietly fevc log_wage, `common' inference(split) deletion(observation)
 _split_point_only "deletion(match)"
+_split_auto_is_model "need deletion(match)" log_wage, `common' deletion(observation)
 quietly fevc log_wage, `common' inference(split) backend(mata)
 _split_point_only "native backend"
+_split_auto_is_model "need the native backend" log_wage, `common' backend(mata)
 quietly fevc log_wage, `common' inference(split) targetweight(tw)
 _split_point_only "targetweight()"
+_split_auto_is_model "do not support targetweight()" log_wage, `common' targetweight(tw)
 quietly fevc log_wage, `common' inference(split) deletionid(match_id)
 _split_point_only "deletionid()"
+_split_auto_is_model "do not support deletionid()" log_wage, `common' deletionid(match_id)
+quietly fevc log_wage, `common' inference(split) deletionid(match_id)
 fevc__display
 estat inference
 * algorithm(auto) becomes exact or jla only after the data are prepared: the
@@ -306,6 +387,35 @@ quietly fevc log_wage, `common' inference(split) rng(stata)
 _split_point_only "do not support rng(stata)"
 fevc__display
 estat inference
+_split_auto_is_model "do not support rng(stata)" log_wage, `common' rng(stata)
+* The fit of inference(auto) says why it has the other method: one line under
+* the table, repeated by estat inference.
+local caller_linesize = c(linesize)
+set linesize 120
+tempfile reason
+quietly log using `"`reason'"', text replace name(_split_reason)
+fevc__display
+estat inference
+quietly log close _split_reason
+_split_note_shown `"`reason'"' "Repeat-measurement standard errors: split-sample standard errors, the default, do not support rng(stata)." whole
+_split_note_shown `"`reason'"' "Request: inference(auto): q = 1 interval when the lead share exceeds 10%" whole
+set linesize `caller_linesize'
+if `native' {
+    * The native preflight declines this request (probeorder() with stayers
+    * and an explicit diagonal preconditioner) and selects Mata after the
+    * route chose split-sample standard errors. The Mata backend has no
+    * split-sample pass, and its standard-error stage would compute another
+    * variance: the attempt stops, and inference(split) returns the point
+    * estimates.
+    generate double order = mod(_n*7919,1201)
+    quietly fevc log_wage, `common' inference(none) probeorder(order) preconditioner(diagonal)
+    assert e(backend_fallback)==1 & "`e(backend_selected)'"=="mata"
+    local declined_status "`e(status)'"
+    capture noisily fevc log_wage, `common' inference(split) probeorder(order) preconditioner(diagonal)
+    assert _rc==0
+    _split_point_only "INFERENCE_SPLIT_BACKEND_UNAVAILABLE" `declined_status'
+    assert "`e(backend_selected)'"=="mata"
+}
 * The compressed engine takes movers only and posts its own point status.
 quietly fevc log_wage, `common' inference(split) engine(compressed) stayers(movers)
 _split_point_only "do not support engine(compressed)" KSS_SCALE_EXPERIMENTAL_POINT_ESTIMATES
@@ -330,7 +440,7 @@ assert _rc==198
 * environment cannot see the default.
 local default_seen = lower(strtrim(`"`: environment FEVC_DEFAULT_INFERENCE'"'))!="none"
 local plain worker(worker_id) firm(firm_id) nodisplay
-foreach mode in default auto split highrank q1 {
+foreach mode in default auto split model highrank q1 {
     if "`mode'"=="default" & !`default_seen' continue
     local request = cond("`mode'"=="default","","inference(`mode')")
     foreach seed in 0 -5 2147483630 {
@@ -396,5 +506,6 @@ foreach request in "estat split" "estat split, time(no_such_variable)" {
 set linesize `caller_linesize'
 global S_ADO `"`caller_adopath'"'
 
+macro drop SPLIT_SAME_STATUS SPLIT_SAME_MODEL
 global FEVC_DEFAULT_INFERENCE "`caller_setting'"
 display "PASS test_split_inference.do native=`native'"

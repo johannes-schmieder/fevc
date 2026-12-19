@@ -3,9 +3,10 @@
 *! Implements the Kline-Saggio-Solvsten estimator with a source-only Mata
 *! backend and an optional Rust backend. This file validates requests,
 *! prepares the sample, dispatches computation, and posts checked results.
-*! Repeat-measurement standard errors and one interval per component (normal
-*! or q = 1) accompany the point estimates by default (inference(auto));
-*! inference(none) gives point estimates only.
+*! Standard errors and one interval per component (normal or q = 1)
+*! accompany the point estimates by default (inference(auto)): split-sample
+*! standard errors where the request carries them, repeat-measurement ones
+*! otherwise. inference(none) gives point estimates only.
 *! Block projections require an explicit request.
 
 program define fevc, eclass
@@ -39,7 +40,8 @@ program define fevc, eclass
         quietly mata: vckss_timer__on(1)
     }
     foreach key in SUPPRESS SUPPRESS_REASON ATTACHED PHASE SEARCH_SUPPRESS ///
-        SEARCH_REASON SEARCH_ATTACHED SEARCH_FAILED {
+        SEARCH_REASON SEARCH_ATTACHED SEARCH_FAILED SPLIT_ATTACHED       ///
+        SPLIT_SUPPRESS SPLIT_SUPPRESS_REASON {
         capture macro drop VCKSS_SE_`key'
     }
     capture noisily _fevc_command `0'
@@ -60,6 +62,30 @@ program define fevc, eclass
         di as txt "      Estimating once more without it; no lead shares are reported."
         capture noisily _fevc_command `0'
         local command_rc = _rc
+    }
+    if `command_rc' & `command_rc'!=1 & "$VCKSS_SE_SPLIT_ATTACHED"=="1" {
+        // inference(auto) carried split-sample standard errors and the
+        // attempt failed. inference(auto) reports repeat-measurement standard
+        // errors wherever the split-sample ones cannot be carried, so run
+        // once more with those when the failure can come from the standard
+        // errors, by the test of the block below. The route records the
+        // reason. The phase flag is dropped so that the block below judges
+        // the second attempt by its own failure.
+        local se_failure `"`e(withholding_status)'"'
+        local se_induced = ("$VCKSS_SE_PHASE"=="1")
+        foreach word in INFERENCE COMPONENT STRUCTURED {
+            if strpos(`"`se_failure'"',"`word'") local se_induced = 1
+        }
+        if `"`se_failure'"'=="" local se_failure "return code `command_rc'"
+        if `se_induced' {
+            global VCKSS_SE_SPLIT_SUPPRESS 1
+            global VCKSS_SE_SPLIT_SUPPRESS_REASON "the run with split-sample standard errors stopped (`se_failure')"
+            capture macro drop VCKSS_SE_PHASE
+            di as txt _newline "Note: the run with split-sample standard errors stopped (`se_failure')."
+            di as txt "      Estimating once more with repeat-measurement standard errors."
+            capture noisily _fevc_command `0'
+            local command_rc = _rc
+        }
     }
     if `command_rc' & `command_rc'!=1 & "$VCKSS_SE_ATTACHED"=="1" {
         // The attempt carried default standard errors and failed. The point
@@ -84,7 +110,8 @@ program define fevc, eclass
         }
     }
     foreach key in SUPPRESS SUPPRESS_REASON ATTACHED PHASE SEARCH_SUPPRESS ///
-        SEARCH_REASON SEARCH_ATTACHED SEARCH_FAILED {
+        SEARCH_REASON SEARCH_ATTACHED SEARCH_FAILED SPLIT_ATTACHED       ///
+        SPLIT_SUPPRESS SPLIT_SUPPRESS_REASON {
         capture macro drop VCKSS_SE_`key'
     }
     if "`report_timer'" != "" {
@@ -187,6 +214,7 @@ program define _fevc_command, eclass
         `nmc_se' `nmc_meta' `nmc_rhs'
     capture macro drop VCKSS_INFERENCE_ERROR VCKSS_INFERENCE_DETAIL
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
+    capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON
     capture macro drop VCKSS_DISPLAY_DEFERRED
     capture noisily _vckss_impl `0'
     local command_rc = _rc
@@ -197,10 +225,13 @@ program define _fevc_command, eclass
     if !`command_rc' & "$VCKSS_SE_AUTO"=="1" {
         ereturn scalar inference_auto = 1
         ereturn local inference_auto_reason "$VCKSS_SE_AUTO_REASON"
-        // inference(split) shares the fallback of inference(auto).
-        if "$VCKSS_SE_SPLIT"=="1" ereturn local inference_request "split"
+        // The request (auto, split or model) and, when inference(auto) did
+        // not use split-sample standard errors, the reason.
+        ereturn local inference_request "$VCKSS_SE_REQUEST"
+        ereturn local inference_split_reason "$VCKSS_SE_SPLIT_REASON"
     }
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
+    capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON
     if !`command_rc' {
         capture noisily fevc__numerical post
         local command_rc = _rc
@@ -5505,6 +5536,9 @@ program define _vckss_impl, eclass sortpreserve
         exit 0
     }
 
+    // The Mata backend has no split-sample pass; see the helper.
+    _fevc_split_backend_guard
+
     quietly mata: vckss_timer__off($VCKSS_STAGE_SELECTION_TIMER)
     quietly fevc__timer read $VCKSS_STAGE_SELECTION_TIMER
     local prep_initial_group_seconds =                      ///
@@ -9510,6 +9544,24 @@ end
 program define _vckss_post_failure, eclass
     version 15.0
     fevc__post_failure `0'
+end
+
+// Split-sample standard errors exist on the native backend only. The route
+// chose them while backend(auto) pointed at the plugin, and the native
+// preflight has since moved this request to Mata, whose standard-error stage
+// would compute another variance. Called where the Mata route begins, this
+// stops the attempt before the Mata preparation and estimator RNG, with a
+// status that names inference: the public entry point then runs once more,
+// with repeat-measurement standard errors under inference(auto) and without
+// standard errors under inference(split). Kept out of the estimator program
+// to respect Stata's compiled-program size limit.
+program define _fevc_split_backend_guard, eclass
+    version 15.0
+    if "$VCKSS_SE_MODEL"!="split_sample" exit
+    quietly _vckss_post_failure "INFERENCE_SPLIT_BACKEND_UNAVAILABLE" ///
+        "Split-sample standard errors need the native backend, and backend(auto) selected Mata for this request."
+    di as error "split-sample standard errors need the native backend; backend(auto) selected Mata"
+    exit 498
 end
 
 // Loads the exact-Mata inference runtime, or stops with the same typed

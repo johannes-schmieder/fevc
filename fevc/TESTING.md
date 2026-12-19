@@ -212,11 +212,17 @@ focused source and documentation checks under the evidence rules above.
 
 ## Standard errors of the components
 
-Since 0.6.0 the command reports repeat-measurement standard errors by
-default ([INFERENCE.md](docs/INFERENCE.md)). The registered Stata suites
+Since 0.6.0 the command reports standard errors by default
+([INFERENCE.md](docs/INFERENCE.md)): in the released 0.6.0 and 0.6.1
+always repeat-measurement ones, and in this source split-sample ones where
+the request carries them and repeat-measurement ones otherwise. The
+registered Stata suites
 were written for the earlier point-only default and keep it through
-`FEVC_DEFAULT_INFERENCE=none`; the files below name `inference()` or check
-the default explicitly.
+`FEVC_DEFAULT_INFERENCE=none`; `FEVC_DEFAULT_INFERENCE=model` makes an
+omitted `inference()` mean `inference(model)`, the repeat-measurement
+default of 0.6.0. The files below name `inference()` or check
+the default explicitly; those that test the repeat-measurement method with
+the lead-share rule name `inference(model)`.
 
 - `test_repeat_measurement_se.do` compares the Mata routes, and the native
   route when the loaded plugin carries the method, with an independent
@@ -224,23 +230,52 @@ the default explicitly.
   mover-only population and every centering mode; it also checks the
   leading directions and the interval of every component, a variance
   estimate that is not positive, and the messages for the removed models.
-- `test_default_inference.do` checks the command's own default, natively
-  and in Mata, and restores the suite setting.
+- `test_default_inference.do` checks the command's own default,
+  `inference(auto)`, and restores the suite setting: split-sample standard
+  errors on a native match-deletion request; the numbers of
+  `inference(model)`, element by element, with the reason in
+  `e(inference_split_reason)` for every kind of request that split-sample
+  standard errors do not carry (weights, `targetweight()`, `deletionid()`,
+  `deletion(observation)`, `backend(mata)`, `rng(stata)`,
+  `inferencemodel(repeat_measurement)`, an odd or too small
+  `inferencedraws()`, no plugin and a plugin without the capability, the
+  last two by replacing the probe that the route sees);
+  `inference(model)` by name; `FEVC_DEFAULT_INFERENCE` `none` and `model`;
+  and the reruns of the public entry point. For those a native failure of
+  the split-sample attachment alone, and then of every attachment, is
+  injected through `fevc__rust_public_call`, and one request is used that
+  the native preflight moves to Mata after the route chose split-sample
+  standard errors. It names `inference(auto)`, so the checks run under the
+  suite's switch; the plain command is compared with `inference(auto)`
+  where the environment does not hide the default.
+- `test_split_inference.do` checks `inference(split)`: the standard errors,
+  the leading directions and the intervals natively; the same numbers,
+  element by element, from `inference(auto)`; point estimates with a reason
+  for every request it does not carry, where `inference(auto)` equals
+  `inference(model)` element by element; and a request that the native
+  preflight moves to Mata, which returns point estimates and never the
+  variance of another method.
 - `test_help_examples.do` runs the help's examples through `fevc_run`,
   including Examples 6 (`inference(highrank)`: normal intervals, `e(V)` and
   the leading directions' shares) and 7 (`inference(q1)` on the bottleneck
-  of `ex4`: `q = 1` intervals and no `e(V)`), and 8 (the default with
+  of `ex4`: `q = 1` intervals and no `e(V)`), and 8 (`inference(model)`
+  with
   `estat decomposition, full`, `estat diagnostics` and `estat inference`),
-  and checks what the help says the default reports on the same data.
+  and checks what the help says `inference(model)` reports on the same
+  data and, with a plugin that carries them, that the default reports
+  larger split-sample standard errors there.
 - `test_inference_display.do` checks the display on `ex4` on Mata JLA,
   Mata exact and, with a capable plugin, natively: the same table in the
   three modes (columns, no p-values, the interval of every row and its lead
   share against `e(inference_intervals)`, the heading's rule or request,
   the lines under the table), every line within 80 columns, the stored
   results of `inference(highrank)` (normal intervals, the search, and every
-  result but the regime equal to that of `inference(auto)`), the numerical
+  result but the regime equal to that of `inference(model)`), the numerical
   MCSE line with its ratio to the standard errors and its warning (forced
-  with `probes(8)`), `estat inference` and `estat diagnostics`, and that
+  with `probes(8)`), `estat inference` and `estat diagnostics`, the table and the lines of
+  `inference(auto)` (split-sample standard errors where they are carried;
+  otherwise the table of `inference(model)` and the line that gives the
+  reason, also in `estat inference`), and that
   the default output shows no live progress while `verbose` does. It also
   forces the search to stop under `inference(highrank)` (a native failure
   of the attachment that carries it, injected through
@@ -248,12 +283,14 @@ the default explicitly.
   replaced in memory) and checks that the rerun without the search keeps
   the standard errors, `e(V)`, estimates and status, records status 7 and
   shows no shares; that an unresolved direction shows no share under
-  `inference(highrank)` but keeps its share under the default; that
+  `inference(highrank)` but keeps its share under `inference(model)`; that
   `inference(q1)` stays strict; and that a variance estimate that is not
   positive still stops `inference(highrank)` on Mata.
 
 The Monte Carlo harness of the interval rule is `tools/default_interval/`;
-its run records are in `docs/default_interval/`. Run a focused file with the
+its run records are in `docs/default_interval/`. It was registered for the
+repeat-measurement method and runs `inference(model)` wherever its options
+name no `inference()`. Run a focused file with the
 package root, for example:
 
 ```bash

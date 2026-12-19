@@ -5,7 +5,9 @@
 * with the pair term of the sets. Expected values come from an independent
 * dense calculation in Python on the same deterministic panels (exact trace
 * term); the command simulates that term, so standard errors agree to its
-* Monte Carlo error. Every fevc call names inference().
+* Monte Carlo error. Every fevc call names inference(); the calls that take
+* the lead-share rule name inference(model), the request for this method, or
+* inference(auto) with inferencemodel(repeat_measurement), which selects it.
 version 15.0
 clear all
 set more off
@@ -409,11 +411,12 @@ if `native' {
             _rm_far ci[`j',2] ctl2_match_se_old[1,`j'] 0.12
         }
     }
-    * inference(auto) alone is this model with the automatic interval.
+    * inference(model) alone is this model with the automatic interval.
     quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(rust) ///
-        inference(auto) nodisplay
+        inference(model) nodisplay
     assert "`e(inference_variance_fit)'"=="repeat_measurement"
     assert "`e(backend_selected)'"=="rust" & e(inference_auto)==1
+    assert "`e(inference_request)'"=="model" & "`e(inference_split_reason)'"==""
     confirm matrix e(inference_intervals)
     * Standard errors do not change the estimator. With controls on the
     * native backend they select another executor, so agreement is to solver
@@ -428,13 +431,13 @@ if `native' {
 
     * engine(generic) with an automatic batch: the diagonal queue and the
     * direct CMG attachment executor carry the pass, whose component batch
-    * receipt declares and selects no Gram width. The default is named as
-    * inference(auto) because a suite may switch the plain default off. The
+    * receipt declares and selects no Gram width. The method with the
+    * lead-share rule is named as inference(model). The
     * standard errors equal those of an explicit batch holding every probe,
     * and those of engine(generic) alone, to the 1e-8 the routes promise
     * for changes of batch width, solver and threads.
     foreach deletion in match observation {
-        foreach inference in auto highrank {
+        foreach inference in model highrank {
             local request worker(worker_id) firm(firm_id) backend(rust) ///
                 engine(generic) deletion(`deletion') inference(`inference') nodisplay
             quietly fevc log_wage, `request'
@@ -456,7 +459,7 @@ if `native' {
                 matrix automatic_ci = e(component_inference)
                 local automatic_joint = e(inference_joint_posted)
                 if `automatic_joint' matrix automatic_V = e(V)
-                if "`inference'"=="auto" matrix automatic_table = e(inference_intervals)
+                if "`inference'"=="model" matrix automatic_table = e(inference_intervals)
                 quietly fevc log_wage, `request' preconditioner(`solver') batch(256)
                 assert "`e(status)'"=="`automatic_status'"
                 capture confirm matrix e(rust_component_batch_receipt)
@@ -521,9 +524,9 @@ if `native' {
         assert "`e(native_error_phase)'"=="`phase'"
         quietly fevc_rust snapshot
         assert r(state)==0 & r(handle)==0
-        * The default reports the point estimates and says why.
+        * inference(model) reports the point estimates and says why.
         capture noisily fevc log_wage, worker(worker_id) firm(firm_id) backend(rust) ///
-            engine(generic) preconditioner(cmg) inference(auto) nodisplay
+            engine(generic) preconditioner(cmg) inference(model) nodisplay
         assert _rc==0 & "`e(status)'"=="KSS_POINT_ESTIMATES_ONLY"
         assert strpos("`e(inference_auto_reason)'","STALE_CONTEXT")>0
         quietly fevc_rust snapshot
@@ -764,7 +767,7 @@ if `native' {
 * fitted variance, the remainder, the pieces of its variance, the curvature,
 * the q = 1 interval, and the share of the estimated variance that the
 * direction carries. All three shares exceed five per cent on this small
-* panel, so inference(auto) reports the q = 1 interval for the components
+* panel, so the lead-share rule reports the q = 1 interval for the components
 * and the normal one for their sum, whose nonzero eigenvalues are all equal.
 matrix lead_lambda = (2.764747519099893e-03, 2.764747519099904e-03, ///
     -2.340540535428360e-03, 5.552470849529855e-04)
@@ -971,7 +974,7 @@ foreach model in leaveout_residual target_lowess structured_common Structured_Le
         capture quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
             centering(unknown) inference(`inference') inferencemodel(`model') nodisplay
         assert _rc==198 & "`e(withholding_status)'"=="INFERENCE_MODEL_REMOVED"
-        assert `"`e(withholding_detail)'"'=="inferencemodel(`name') was removed in fevc 0.6.0; fevc reports repeat-measurement standard errors by default (help fevc, Standard errors)"
+        assert `"`e(withholding_detail)'"'=="inferencemodel(`name') was removed in fevc 0.6.0; inference(model) reports repeat-measurement standard errors (help fevc, Standard errors)"
     }
 }
 capture quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
@@ -985,7 +988,8 @@ foreach option in inferencesimulations(1000) inferencebins(16) inferencegramprob
     assert `"`e(withholding_detail)'"'=="`name'() applied only to the variance models removed in fevc 0.6.0"
 }
 * Standard errors of the components and a block projection are separate
-* calls; the default leaves the components to point estimates instead (below).
+* calls; inference(model) leaves the components to point estimates instead
+* (below), as inference(auto) does.
 foreach inference in highrank q1 {
     capture quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
         algorithm(exact) project(x1) projecteffect(firm) inference(`inference') nodisplay
@@ -1047,15 +1051,18 @@ foreach route in "backend(mata) algorithm(exact)" "backend(rust) probes(800)" {
 }
 macro drop RM_SAME_STATUS
 
-* --- the default ---------------------------------------------------------------
-* inference(auto) without a model is the repeat-measurement model with one
-* interval per component: the same numbers as the explicit request.
+* --- the method by name ---------------------------------------------------------
+* inference(model) is the repeat-measurement model with one interval per
+* component: the same numbers as inference(auto) with the model named.
 quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
     algorithm(exact) inference(auto) inferencemodel(repeat_measurement) nodisplay
 matrix explicit = e(inference_intervals)
 local explicit_status "`e(status)'"
+assert "`e(inference_request)'"=="auto"
+assert "`e(inference_split_reason)'"=="inferencemodel(repeat_measurement) was specified"
 quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
-    algorithm(exact) inference(auto) nodisplay
+    algorithm(exact) inference(model) nodisplay
+assert "`e(inference_request)'"=="model" & "`e(inference_split_reason)'"==""
 assert "`e(inference_model)'"=="repeat_measurement"
 assert "`e(inference_variance_fit)'"=="repeat_measurement"
 assert e(inference_auto)==1 & "`e(inference_auto_reason)'"==""
@@ -1071,7 +1078,7 @@ forvalues i = 1/4 {
 foreach options in "deletion(observation)" "stayers(movers)" ///
     "nuisance(fixedoffset)" "centering(corrected)" "centering(none)" {
     quietly fevc log_wage x1, worker(worker_id) firm(firm_id) `options' ///
-        inference(auto) nodisplay
+        inference(model) nodisplay
     if "`e(backend_selected)'"=="mata" | `native' {
         assert "`e(inference_model)'"=="repeat_measurement"
         confirm matrix e(inference_intervals)
@@ -1094,14 +1101,14 @@ egen long match_id = group(worker_id firm_id spell)
 sort row
 foreach deletion in match observation {
     quietly fevc log_wage [fw=frequency], worker(worker_id) firm(firm_id) ///
-        backend(mata) algorithm(exact) deletion(`deletion') inference(auto) nodisplay
+        backend(mata) algorithm(exact) deletion(`deletion') inference(model) nodisplay
     assert "`e(inference_model)'"=="repeat_measurement"
     matrix compressed = e(inference_intervals)
     tempfile weighted
     quietly save `weighted'
     quietly expand frequency
     quietly fevc log_wage, worker(worker_id) firm(firm_id) ///
-        backend(mata) algorithm(exact) deletion(`deletion') inference(auto) nodisplay
+        backend(mata) algorithm(exact) deletion(`deletion') inference(model) nodisplay
     matrix expanded = e(inference_intervals)
     use `weighted', clear
     forvalues i = 1/4 {
@@ -1112,11 +1119,11 @@ foreach deletion in match observation {
     }
 }
 * Deletion IDs (two spells of a worker at one firm declared independent) and
-* target weights: the default carries them, and the two backends, which share
+* target weights: the method carries them, and the two backends, which share
 * no code for the pass, agree to projection and simulation noise.
 foreach options in "deletionid(match_id)" "targetweight(target_mass)" {
     quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
-        algorithm(exact) `options' inference(auto) inferencedraws(64) nodisplay
+        algorithm(exact) `options' inference(model) inferencedraws(64) nodisplay
     assert "`e(inference_model)'"=="repeat_measurement"
     matrix exact = e(inference_intervals)
     forvalues j = 1/4 {
@@ -1124,7 +1131,7 @@ foreach options in "deletionid(match_id)" "targetweight(target_mass)" {
     }
     if `native' {
         quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(rust) ///
-            probes(800) `options' inference(auto) inferencedraws(64) nodisplay
+            probes(800) `options' inference(model) inferencedraws(64) nodisplay
         assert "`e(inference_model)'"=="repeat_measurement"
         matrix native = e(inference_intervals)
         forvalues j = 1/4 {
@@ -1134,10 +1141,10 @@ foreach options in "deletionid(match_id)" "targetweight(target_mass)" {
     }
 }
 if `native' {
-    * Natively, observation deletion needs unit frequencies: the default then
-    * returns point estimates and says why.
+    * Natively, observation deletion needs unit frequencies: inference(model)
+    * then returns point estimates and says why.
     quietly fevc log_wage [fw=frequency], worker(worker_id) firm(firm_id) ///
-        backend(rust) deletion(observation) inference(auto) nodisplay
+        backend(rust) deletion(observation) inference(model) nodisplay
     capture confirm matrix e(inference_intervals)
     assert _rc
     assert e(inference_auto)==1 & "`e(inference_auto_reason)'"!=""
@@ -1145,7 +1152,7 @@ if `native' {
 restore
 * A request the pass cannot carry returns point estimates and says why.
 quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
-    algorithm(exact) project(x1) projecteffect(firm) inference(auto) nodisplay
+    algorithm(exact) project(x1) projecteffect(firm) inference(model) nodisplay
 capture confirm matrix e(V)
 assert _rc
 capture confirm matrix e(inference_intervals)

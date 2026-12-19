@@ -77,11 +77,12 @@ confirm matrix e(inference_leading)
 matrix drop `help_V' `help_ci' `help_table'
 quietly _datasignature
 assert `"`r(datasignature)'"' == `"`caller_signature'"'
-// The help says the default would give the same normal intervals here.
+// The help says the lead-share rule gives the same normal intervals here,
+// those of inference(model).
 preserve
 quietly fevc, simulate_data(ex2) clear
 quietly fevc log_wage productivity i.period, worker(worker_id) ///
-    firm(firm_id) inference(auto) nodisplay
+    firm(firm_id) inference(model) nodisplay
 assert "`e(status)'" == "FEVC_REPEAT_MEASUREMENT_SE"
 assert e(inference_q1_components) == 0 & e(inference_joint_posted) == 1
 restore
@@ -106,11 +107,11 @@ forvalues target = 1/4 {
 matrix drop `help_intervals'
 quietly _datasignature
 assert `"`r(datasignature)'"' == `"`caller_signature'"'
-// The help says the default gives q = 1 here only for the firm variance and
-// the covariance, and then posts no e(V).
+// The help says inference(model) gives q = 1 here only for the firm variance
+// and the covariance, and then posts no e(V).
 preserve
 quietly fevc, simulate_data(ex4) clear
-quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(auto) nodisplay
+quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(model) nodisplay
 assert "`e(status)'" == "FEVC_REPEAT_MEASUREMENT_Q1"
 tempname help_auto
 matrix `help_auto' = e(inference_intervals)
@@ -120,31 +121,45 @@ assert e(inference_q1_components) == 2 & e(inference_joint_posted) == 0
 matrix drop `help_auto'
 restore
 
-// Example 8: the default on the data of Example 4 and the three detailed
-// displays. A suite that switches the default off gets point estimates,
-// and estat inference then says that there are no standard errors.
+// Example 8: inference(model) on the data of Example 4 and the three
+// detailed displays. The request names its method, so the switch of a suite
+// does not change it. As the help says: the worker variance keeps the normal
+// interval (lead share below 10%); the firm variance and the covariance,
+// whose leading direction carries most of their estimated variance (more
+// than all of it on these data), receive the q = 1 interval.
 fevc_run postestimation using fevc.sthlp
-if lower(strtrim(`"`: environment FEVC_DEFAULT_INFERENCE'"'))=="none" | ///
-    lower(strtrim("$FEVC_DEFAULT_INFERENCE"))=="none" {
-    assert "`e(inference_variance_fit)'" == ""
-    capture confirm matrix e(inference_intervals)
-    assert _rc
-}
-else {
-    // As the help says: the worker variance keeps the normal interval
-    // (lead share below 10%); the firm variance and the covariance, whose
-    // leading direction carries most of their estimated variance (more
-    // than all of it on these data), receive the q = 1 interval.
-    assert "`e(status)'" == "FEVC_REPEAT_MEASUREMENT_Q1"
-    tempname help_details
-    matrix `help_details' = e(inference_intervals)
-    assert el(`help_details',1,7) == 0 & el(`help_details',1,10) < .1
-    assert el(`help_details',2,7) == 1 & el(`help_details',2,10) > 1
-    assert el(`help_details',3,7) == 1 & el(`help_details',3,10) > 1
-    assert "`e(inference_leading_request)'" == "auto"
-    matrix drop `help_details'
-}
+assert "`e(status)'" == "FEVC_REPEAT_MEASUREMENT_Q1"
+assert "`e(inference_request)'" == "model"
+tempname help_details help_model
+matrix `help_details' = e(inference_intervals)
+assert el(`help_details',1,7) == 0 & el(`help_details',1,10) < .1
+assert el(`help_details',2,7) == 1 & el(`help_details',2,10) > 1
+assert el(`help_details',3,7) == 1 & el(`help_details',3,10) > 1
+assert "`e(inference_leading_request)'" == "auto"
+matrix `help_model' = e(component_inference)
+matrix drop `help_details'
 assert e(N) == 440
+quietly _datasignature
+assert `"`r(datasignature)'"' == `"`caller_signature'"'
+// The help says that the default reports split-sample standard errors on
+// these data where the native plugin carries them, and that they are larger.
+local help_split 0
+capture quietly fevc_rust probe
+if !_rc {
+    if r(component_split_api) == 2 local help_split 1
+}
+if `help_split' {
+    preserve
+    quietly fevc, simulate_data(ex4) clear
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(auto) nodisplay
+    assert "`e(inference_model)'" == "split_sample"
+    assert "`e(inference_split_reason)'" == ""
+    forvalues target = 1/4 {
+        assert el(e(component_inference),`target',2) > el(`help_model',`target',2)
+    }
+    restore
+}
+matrix drop `help_model'
 quietly _datasignature
 assert `"`r(datasignature)'"' == `"`caller_signature'"'
 

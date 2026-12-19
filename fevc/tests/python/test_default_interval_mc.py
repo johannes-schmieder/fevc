@@ -5,6 +5,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -546,3 +547,21 @@ def test_the_manifest_records_what_an_object_control_realises(tmp_path, monkeypa
 def test_the_task_do_file_puts_a_second_control_in_the_model():
     text = (TOOL / 'mc_task.do').read_text()
     assert 'confirm numeric variable x2' in text and 'local controls "x x2"' in text
+
+
+def test_the_task_do_file_runs_the_method_the_harness_was_registered_for():
+    # The confirmations were registered when the plain command reported repeat-measurement standard
+    # errors. The plain command may now report split-sample ones, so every task whose options name
+    # no inference() names the method, whether the options are "none" or tuning options alone.
+    text = (TOOL / 'mc_task.do').read_text()
+    rule = ('if !regexm(lower("`options\'"),"(^| )infer(e|en|enc|ence)?\\(") '
+            'local options "`options\' inference(model)"')
+    assert rule in text
+    assert text.index('if "`options\'"=="none" local options ""') < text.index(rule)
+    # The pattern of the rule, on options as the task file sees them (lower case, blanks restored).
+    pattern = re.compile(r'(^| )infer(e|en|enc|ence)?\(')
+    for named in ('inference(q1)', 'backend(mata) inference(split)', 'infer(model)', 'inferenc(highrank)'):
+        assert pattern.search(named)
+    for unnamed in ('', 'inferencedraws(16)', 'backend(mata) inferenceseed(7)',
+                    'inferencemodel(repeat_measurement)', 'probes(100)'):
+        assert not pattern.search(unnamed)

@@ -14,7 +14,8 @@ The spec names the run, its seed (1 to 20000), the package directory (ado files 
 the source commit, the cells (design parameters of designs.two_block_panel and designs.truth,
 optionally "control": true and a "realised" object describing the regime the design realises, which
 is copied into the manifest verbatim), the deletion modes, replications per task and tasks per cell,
-native threads, the fevc options ("none": the plain default command) and the standard-error model
+native threads, the fevc options ("none": no option; the task file adds inference(model), the
+default of the registered runs, unless they name inference()) and the standard-error model
 the fits must report; a confirmation spec also carries its tolerances (see confirm.py). The manifest
 adds the hashes of the plugin, of the task do-file, of this file, of the design code and of every
 exported design, and the list of tasks. A task is (cell, deletion, task index); its replications are
@@ -159,8 +160,8 @@ def run_one(run_dir, man, t, stata):
         return 'present'
     work = f"{run_dir}/logs/{t['cell']}__{t['deletion']}__{t['task']}"
     os.makedirs(work, exist_ok=True)
-    # The command must see no switch for its default: a run with the options "none" is the plain
-    # default command.
+    # No switch may change what an omitted inference() means in a task. The task file adds
+    # inference(model), the method the harness was registered for, to options that name none.
     env = dict(os.environ)
     env.pop('FEVC_DEFAULT_INFERENCE', None)
     # Stata's batch mode splits a quoted argument at its blanks: the options travel as one word.
