@@ -262,6 +262,7 @@ impl FullCmgReceipt {
         solutions: &[TwoWaySolution],
         refinement_attempts: usize,
         refined_columns: usize,
+        gate: f64,
     ) -> Result<()> {
         self.rhs_count = checked_add_receipt(
             self.rhs_count,
@@ -314,10 +315,14 @@ impl FullCmgReceipt {
             self.maximum_reduced_residual =
                 self.maximum_reduced_residual.max(receipt.relative_residual);
         }
+        // A recorded column stands above the gate only where the caller deferred this solver's
+        // verdict and certifies the column itself. The maximum stays that of the columns
+        // certified here: its readers hold it against the gate.
         self.maximum_complete_residual = self.maximum_complete_residual.max(
             solutions
                 .iter()
                 .map(|solution| solution.residual.relative_norm)
+                .filter(|&residual| residual <= gate)
                 .fold(0.0_f64, f64::max),
         );
         Ok(())
@@ -725,6 +730,19 @@ impl FullCmgDirectSolver {
             })
     }
 
+    /// Puts back a receipt read with `receipt()`. A caller that goes on after a failed call
+    /// uses it so that the call leaves no work on this solver's count.
+    pub(crate) fn restore_receipt(&self, saved: FullCmgReceipt) -> Result<()> {
+        *self.receipt.lock().map_err(|_| {
+            BackendError::new(
+                ErrorCode::ContextPoisoned,
+                "cmg_full_v2",
+                "full-CMG receipt mutex is poisoned",
+            )
+        })? = saved;
+        Ok(())
+    }
+
     pub(crate) fn record_model_work(
         &self,
         explicit: usize,
@@ -814,6 +832,37 @@ impl FullCmgDirectSolver {
         columns: usize,
         pcg: PcgOptions,
         full_residual_tolerance: f64,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<FullCmgDirectSolve> {
+        self.solve_batch_deferring(
+            operator,
+            worker_rhs,
+            firm_rhs,
+            columns,
+            pcg,
+            full_residual_tolerance,
+            false,
+            interrupt,
+        )
+    }
+
+    /// As `solve_batch_with_options_and_interrupt`. With `defer`, a column that the frozen
+    /// refinements leave above the gate is returned with its residual and not refused: the
+    /// caller must certify every returned column by a complete residual of its own. This
+    /// solver forms `rhs - diagonal * x - sum`, which cancels at firms with many records, so
+    /// its residual can stand above the gate for a solution whose residual, formed row by
+    /// row, is far below it. The gate still chooses the columns to refine and sets their
+    /// targets, so a call whose columns all meet it does the same arithmetic either way.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn solve_batch_deferring(
+        &self,
+        operator: &TwoWayOperator<'_>,
+        worker_rhs: &[f64],
+        firm_rhs: &[f64],
+        columns: usize,
+        pcg: PcgOptions,
+        full_residual_tolerance: f64,
+        defer: bool,
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<FullCmgDirectSolve> {
         let _profile =
@@ -1074,6 +1123,10 @@ impl FullCmgDirectSolver {
             });
             failing = failing_columns(&solution, &receipts, full_residual_tolerance)?;
         }
+        if defer {
+            // Only a residual that is not a finite number is still refused here.
+            failing = failing_columns(&solution, &receipts, f64::INFINITY)?;
+        }
         if let Some(&column) = failing.first() {
             return Err(BackendError::new(
                 ErrorCode::FullResidualFailed,
@@ -1102,6 +1155,7 @@ impl FullCmgDirectSolver {
                 &solution,
                 refinement_attempts,
                 refined_columns,
+                full_residual_tolerance,
             )?;
         Ok(FullCmgDirectSolve {
             solution,
@@ -1781,6 +1835,96 @@ fn map_solve_error(error: CmgError, context: &'static str) -> BackendError {
     BackendError::new(code, "cmg_full_v2", format!("{context}: {error}"))
 }
 
+/// A network on which the complete residual of this solver's own check is dominated by its
+/// rounding. Shared with the tests of the model adapter.
+#[cfg(test)]
+pub(crate) mod weak_link {
+    use crate::problem::{CanonicalInput, CompressedProblem};
+    use crate::types::InputColumns;
+
+    pub(crate) struct WeakLink {
+        pub problem: CompressedProblem,
+        pub worker_rhs: Vec<f64>,
+        pub firm_rhs: Vec<f64>,
+        /// The exact prediction of every row.
+        pub prediction: Vec<f64>,
+    }
+
+    /// Two blocks of 300 firms, each a ring with chords, joined by two movers. Firm `k` of a
+    /// block has one stayer with `stayer(k)` records. The exact solution is a step between the
+    /// blocks, with levels that are not dyadic so that products with them round. Only the four
+    /// records of the two joining movers have a prediction other than zero: the right-hand
+    /// side is small against the solution, and `rhs - diagonal * x - sum` in the firm
+    /// equations cancels terms of the size of the stayers' records.
+    pub(crate) fn weak_link(stayer: impl Fn(usize) -> u64) -> WeakLink {
+        const BLOCK: usize = 300;
+        let level = |firm: usize| {
+            if firm < BLOCK {
+                0.731_058_578_630_004_9
+            } else {
+                -0.268_941_421_369_995_1
+            }
+        };
+        let mut worker = Vec::new();
+        let mut firm = Vec::new();
+        let mut frequency = Vec::new();
+        let mut effect: Vec<f64> = Vec::new();
+        let mut add = |firms: &[usize], records: u64, value: f64| {
+            effect.push(value);
+            for &j in firms {
+                worker.push(effect.len() as u64);
+                firm.push(j as u64 + 1);
+                frequency.push(records);
+            }
+        };
+        for base in [0, BLOCK] {
+            for k in 0..BLOCK {
+                add(&[base + k, base + (k + 1) % BLOCK], 1, -level(base));
+                add(&[base + k, base + (7 * k + 3) % BLOCK], 1, -level(base));
+                add(&[base + k], stayer(k), -level(base));
+            }
+        }
+        add(&[0, BLOCK], 1, 0.0);
+        add(&[5, BLOCK + 5], 1, 0.0);
+        let rows = worker.len();
+        let problem = CanonicalInput::from_validated(
+            InputColumns {
+                worker,
+                firm,
+                deletion: (1..=rows as u64).collect(),
+                outcome: vec![0.0; rows],
+                frequency,
+                target_weight: vec![1.0; rows],
+                controls: Vec::new(),
+            }
+            .validate()
+            .expect("weak-link fixture"),
+        )
+        .expect("canonical")
+        .compress(&vec![true; rows])
+        .expect("compressed");
+        let mut worker_rhs = vec![0.0; problem.workers()];
+        let mut firm_rhs = vec![0.0; problem.firms()];
+        let mut prediction = vec![0.0; problem.outcome.len()];
+        for (row, prediction) in prediction.iter_mut().enumerate() {
+            let (i, j) = (
+                problem.row_worker[row] as usize,
+                problem.row_firm[row] as usize,
+            );
+            *prediction = effect[i] + level(j);
+            let weighted = problem.frequency[row] as f64 * *prediction;
+            worker_rhs[i] += weighted;
+            firm_rhs[j] += weighted;
+        }
+        WeakLink {
+            problem,
+            worker_rhs,
+            firm_rhs,
+            prediction,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2114,6 +2258,192 @@ mod tests {
             .expect("refinement must certify the complete residual");
         assert!(solved.solution[0].residual.relative_norm <= gate);
         assert!(solved.pcg[0].relative_residual <= gate);
+    }
+
+    const WEAK_LINK_PCG: PcgOptions = PcgOptions {
+        tolerance: 1.0e-10,
+        maximum_iterations: 10_000,
+        residual_replacement_interval: 100,
+    };
+
+    fn weak_link_solver(x: &weak_link::WeakLink) -> FullCmgDirectSolver {
+        FullCmgDirectSolver::prepare_with_interrupt(
+            &x.problem,
+            WEAK_LINK_PCG,
+            u64::MAX,
+            FullCmgPlanOptions::production(1, 1.0e-10, None),
+            &mut NeverInterrupt,
+        )
+        .expect("prepared weak-link solver")
+    }
+
+    fn weak_link_solve(
+        x: &weak_link::WeakLink,
+        solver: &FullCmgDirectSolver,
+        defer: bool,
+    ) -> Result<FullCmgDirectSolve> {
+        solver.solve_batch_deferring(
+            &TwoWayOperator::new(&x.problem).expect("operator"),
+            &x.worker_rhs,
+            &x.firm_rhs,
+            1,
+            WEAK_LINK_PCG,
+            complete_residual_tolerance(WEAK_LINK_PCG.tolerance),
+            defer,
+            &mut NeverInterrupt,
+        )
+    }
+
+    /// Largest error of a prediction, and the complete residual with the prediction of every
+    /// row formed first, relative to the right-hand side.
+    fn weak_link_accuracy(x: &weak_link::WeakLink, solution: &TwoWaySolution) -> (f64, f64) {
+        let mut error = 0.0_f64;
+        let mut worker = x.worker_rhs.clone();
+        let mut firm = x.firm_rhs.clone();
+        for row in 0..x.prediction.len() {
+            let (i, j) = (
+                x.problem.row_worker[row] as usize,
+                x.problem.row_firm[row] as usize,
+            );
+            let prediction = solution.worker[i] + solution.firm[j];
+            error = error.max((prediction - x.prediction[row]).abs());
+            let weighted = x.problem.frequency[row] as f64 * prediction;
+            worker[i] -= weighted;
+            firm[j] -= weighted;
+        }
+        let norm = |a: &[f64], b: &[f64]| a.iter().chain(b).map(|v| v * v).sum::<f64>().sqrt();
+        (
+            error,
+            norm(&worker, &firm) / norm(&x.worker_rhs, &x.firm_rhs),
+        )
+    }
+
+    /// With stayers of 2^27 to 2^29 records the firm equations of this solver's check cancel
+    /// terms near 1e8 and leave about 2e-7 of the right-hand side, while every stayer's
+    /// prediction is exactly zero, so the residual formed row by row is at rounding. The plain
+    /// call refuses the column after its three refinements. The deferring call does the same
+    /// work and hands the column to its caller.
+    #[test]
+    fn deferring_call_returns_the_column_its_own_check_refuses() {
+        let gate = complete_residual_tolerance(WEAK_LINK_PCG.tolerance);
+        let heavy: [(&dyn Fn(usize) -> u64, bool); 2] = [
+            (&|k| (1_u64 << 27) << (k % 3), true),
+            // Records that are not powers of two: the recovered worker effects round, and
+            // with them the solution's own residual is above the gate as well.
+            (&|k| 100_000_000 * (1 + (k % 7) as u64), false),
+        ];
+        for (stayer, accurate) in heavy {
+            let x = weak_link::weak_link(stayer);
+            let solver = weak_link_solver(&x);
+            let refused = weak_link_solve(&x, &solver, false).expect_err("plain call");
+            assert_eq!(refused.code, ErrorCode::FullResidualFailed);
+            assert_eq!(refused.phase, "cmg_full_v2_refinement");
+            let before = solver.receipt().expect("receipt");
+            assert_eq!((before.rhs_count, before.batch_calls), (0, 0));
+
+            let solved = weak_link_solve(&x, &solver, true).expect("deferring call");
+            let after = solver.receipt().expect("receipt");
+            let own = solved.solution[0].residual.relative_norm;
+            assert!(own.is_finite() && own > gate, "{own:e}");
+            let (error, by_row) = weak_link_accuracy(&x, &solved.solution[0]);
+            assert!(error <= 1.0e-12, "{error:e}");
+            assert_eq!(by_row <= 1.0e-12, accurate, "{by_row:e}");
+            // The refinements ran as in the plain call, and the column is counted.
+            assert_eq!(after.rhs_count, 1);
+            assert_eq!(after.batch_calls, 1 + REFINEMENT_FACTORS.len() as u64);
+            assert_eq!(after.refinement_attempts, REFINEMENT_FACTORS.len() as u64);
+            assert_eq!(after.refined_columns, REFINEMENT_FACTORS.len() as u64);
+            assert!(after.total_iterations > 0);
+            // The receipt's maximum is that of the columns this solver certified.
+            assert_eq!(after.maximum_complete_residual, 0.0);
+        }
+    }
+
+    /// Where the solver's own check is met, deferring changes no value and no count.
+    #[test]
+    fn deferring_call_equals_the_plain_call_where_the_gate_is_met() {
+        let gate = complete_residual_tolerance(WEAK_LINK_PCG.tolerance);
+        let x = weak_link::weak_link(|k| 1_000_000 * (1 + (k % 7) as u64));
+        let work = |receipt: &FullCmgReceipt| {
+            (
+                receipt.rhs_count,
+                receipt.batch_calls,
+                receipt.refinement_attempts,
+                receipt.refined_columns,
+                receipt.total_iterations,
+                receipt.total_operator_applications,
+                receipt.total_preconditioner_applications,
+                receipt.maximum_reduced_residual.to_bits(),
+                receipt.maximum_complete_residual.to_bits(),
+            )
+        };
+        let mut found = Vec::new();
+        for defer in [false, true] {
+            let solver = weak_link_solver(&x);
+            let solved = weak_link_solve(&x, &solver, defer).expect("certified");
+            assert!(solved.solution[0].residual.relative_norm <= gate);
+            // Debug prints every float so that it reads back to the same bits.
+            found.push((
+                format!("{:?}", solved.solution),
+                format!("{:?}", solved.pcg),
+                work(&solver.receipt().expect("receipt")),
+            ));
+        }
+        assert_eq!(found[0].2 .0, 1);
+        assert_eq!(found[0].2 .2, 0);
+        assert!(found[0] == found[1]);
+    }
+
+    #[test]
+    fn deferred_verdict_still_refuses_nonfinite_residuals() {
+        let solutions = vec![
+            solution_with_residual(1.0e-7),
+            solution_with_residual(f64::INFINITY),
+            solution_with_residual(1.0e-2),
+            solution_with_residual(f64::NAN),
+            solution_with_residual(1.0e-7),
+            solution_with_residual(1.0e-7),
+        ];
+        let receipts = vec![
+            receipt_with_reduced_residual(1.0e-7),
+            receipt_with_reduced_residual(1.0e-7),
+            receipt_with_reduced_residual(1.0e-2),
+            receipt_with_reduced_residual(1.0e-7),
+            receipt_with_reduced_residual(f64::NAN),
+            receipt_with_reduced_residual(f64::INFINITY),
+        ];
+        assert_eq!(
+            failing_columns(&solutions, &receipts, f64::INFINITY).expect("selector"),
+            vec![1, 3, 4, 5]
+        );
+    }
+
+    #[test]
+    fn receipt_maximum_covers_only_columns_within_the_gate() {
+        let solver = FullCmgDirectSolver::prepare_with_interrupt(
+            &fixture(),
+            WEAK_LINK_PCG,
+            u64::MAX,
+            FullCmgPlanOptions::production(1, 1.0e-10, None),
+            &mut NeverInterrupt,
+        )
+        .expect("prepared");
+        let mut receipt = solver.receipt().expect("receipt");
+        let solutions = [
+            solution_with_residual(5.0e-10),
+            solution_with_residual(3.0e-8),
+            solution_with_residual(1.0e-9),
+        ];
+        receipt
+            .record_solve(3, &[], &[], &solutions, 0, 0, 1.0e-9)
+            .expect("recorded");
+        assert_eq!(receipt.rhs_count, 3);
+        assert_eq!(receipt.maximum_complete_residual, 1.0e-9);
+        receipt
+            .record_solve(1, &[], &[], &solutions[1..2], 0, 0, 1.0e-9)
+            .expect("recorded");
+        assert_eq!(receipt.rhs_count, 4);
+        assert_eq!(receipt.maximum_complete_residual, 1.0e-9);
     }
 
     #[test]

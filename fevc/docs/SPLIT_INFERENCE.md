@@ -51,13 +51,38 @@ ties closely together. Four rules keep one of them from deciding the standard er
   mover matches the standard errors at 200 projections are 1 to 6 per cent above those at 3,200.
 
 The exact rows are a refinement and can fail: the matches that need them most bridge weakly joined parts of
-the network, the solution for such a unit vector is large against its right-hand side, and rounding can keep
-its residual above the solver's gate (2e-9 to 6e-9 against 1e-9 on the two older-worker Veneto networks). The
-solver certifies or rejects a call as a whole. At the first rejected call the pass stops asking for rows; the
-units without a certified row stay in the draws with their projected entries. In campaign 4 no row was
-certified in 74 per cent of the draws on the leave-two-out network of older workers and in 16 per cent on
-the leave-one-out network; on the 1996-2001 network rows were certified in every draw. The fallback has no
-automated test; its evidence is these draws.
+the network, and the solution for such a unit vector is large against its right-hand side. Two rules decide
+which solves the pass accepts.
+
+- **Certificate.** Every solve of the split-sample pass is accepted by the complete residual of the model
+  operator at the general gate (1e-9), which forms the prediction of each record before it subtracts. The
+  direct solver's own check computes the same residual from sums by firm; at firms with many records it
+  cancels, and it can stand above the gate for a column whose residual formed record by record is far below
+  it (1.5e-7 against 1.2e-10 on a synthetic network of 2.7 million records). The pass sets the direct
+  solver's verdict aside; only a residual that is not finite is still refused there. `e(split_panel_design)`
+  counts these columns in `deferred_solves` and gives the largest residual of each check among them in
+  `deferred_residual` and `accurate_residual`. The point estimate and the repeat-measurement pass keep the
+  direct solver's check, and the full-CMG receipt's maximum residual covers the columns it certified itself.
+- **No exact row.** The solves for exact rows (the centering of the rows, the fits of the unit vectors and
+  their images) are made one unit per call where the planned width is three or more, and in one call of that
+  width otherwise. When one of them fails because a residual stays above the gate (`FullResidualFailed`),
+  the iteration limit is reached (`PcgMaxIterations`), or the iteration stagnates or breaks down
+  (`PcgStagnation`, `PcgCurvatureBreakdown`, `PcgPreconditionerBreakdown`), that unit and every unit after
+  it have no exact row: they stay in the draws with their projected entries, the units solved before keep
+  their rows, and the command goes on. Any other error, and any failure of another solve of the pass (loads,
+  pseudo-noise, the leading directions and their remainders), stops the attempt. A caught iteration-limit
+  failure first runs its 10,000 iterations; these solves have no cap of their own.
+
+In the benchmark program (direct solver, 8 threads), on eight weakly joined synthetic networks of 54,000
+workers and 4,200 firms on which no exact row was certified before these rules, 25 to 31 units now have exact
+rows; three more runs (169,488 records, and two of 2.7 million records with 1,000 firms) that stopped with
+`FullResidualFailed` now complete, with 17 to 30. Per run 6 to 63 columns are deferred, with largest accurate
+residuals of 2.4e-11 to 1.2e-10. On four inputs whose rows were certified before, the reported variances move
+by at most 8.8e-12 relative, from the image calls of one unit each. In campaign 4 (commit 9d46a065, before these rules) no row was certified in 74 per cent of the
+draws on the leave-two-out network of older workers and in 16 per cent on the leave-one-out network; their
+rejections (residuals of 2e-9 to 6e-9) are of the kind the certificate now accepts, which is inferred from
+the synthetic networks and not yet measured on these networks. `rust/crates/vckss-core/tests/split_panel_attachment.rs`
+injects solver failures into the exact-row solves of a 96-worker panel and checks which units keep their rows.
 
 The command reports the numerical error of the pair sum from its draws, the sampled pairs and the projected
 entries, and names the components where it exceeds 5 per cent of the standard error.

@@ -51,7 +51,7 @@ program define fevc__rust_component_fetch, rclass
         if !_rc {
             capture local split_present = (rowsof(__fevc_split_panel)==4 & ///
                 colsof(__fevc_split_panel)==8 & rowsof(__fevc_split_design)==1 & ///
-                colsof(__fevc_split_design)==15)
+                colsof(__fevc_split_design)==19)
             if _rc local split_present = 0
             local split_draws = r(split_draws)
             local split_offset = r(split_offset_solves)
@@ -284,7 +284,7 @@ program define fevc__rust_component_fetch, rclass
             }
             if __fevc_split_panel[`row',8]<0 local ok = 0
         }
-        forvalues column = 1/15 {
+        forvalues column = 1/19 {
             if missing(__fevc_split_design[1,`column']) | ///
                 __fevc_split_design[1,`column']<0 local ok = 0
         }

@@ -1103,6 +1103,23 @@ typedef struct VckssSplitPanelReportV1 {
     VckssSplitPanelTargetV1 target[4];
 } VckssSplitPanelReportV1;
 
+/* Solves of the split-sample pass. exact_units: units whose rows of the
+ * kernel are solved for. deferred_columns: solver columns of the whole pass
+ * that the complete residual of the model operator certified while the
+ * direct solver's own check of the same residual stood above the gate, with
+ * the largest residual of that check (deferred_residual) and the largest
+ * residual of the model operator (accurate_residual, within the solver's
+ * tolerance) among them; all three zero without such columns. */
+typedef struct VckssSplitPanelSolvesV1 {
+    uint32_t struct_size;
+    uint32_t schema_version;
+    uint64_t generation;
+    uint64_t exact_units;
+    uint64_t deferred_columns;
+    double deferred_residual;
+    double accurate_residual;
+} VckssSplitPanelSolvesV1;
+
 typedef struct VckssComponentVectorV1 {
     double worker;
     double firm;
@@ -1932,6 +1949,11 @@ int32_t vckss_rust_engine_repeat_measurement_leading_v1(
 int32_t vckss_rust_engine_split_panel_report_v1(
     uint64_t generation,
     VckssSplitPanelReportV1 *output,
+    uint32_t output_capacity_bytes
+);
+int32_t vckss_rust_engine_split_panel_solves_v1(
+    uint64_t generation,
+    VckssSplitPanelSolvesV1 *output,
     uint32_t output_capacity_bytes
 );
 /* V2 changes policy, not the frozen V1 tuning-request layout. */

@@ -9,6 +9,12 @@ if `"`package_dir'"' == "" {
     exit 198
 }
 adopath ++ `"`package_dir'"'
+// These routes are those of the point-only default, as in run_all.do. Under
+// inference(auto) the component route probes the native helper while it
+// resolves the standard errors, before the request checks below that must
+// stop without a probe.
+local caller_setting "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 
 // A trap proves that fail-closed public routing never reaches the developer
 // wrapper, and therefore cannot prepare a native Rust context.
@@ -772,7 +778,7 @@ foreach loader in fevc__rust_macos fevc__rust_windows fevc__rust_linux {
 quietly adopath ++ `"`loader_stub'"'
 foreach subcommand in probe snapshot {
     scalar __vckss_rust_core_flags=65535
-    scalar __vckss_rust_comp_split_api=2
+    scalar __vckss_rust_comp_split_api=3
     capture quietly fevc_rust `subcommand'
     assert _rc==9999
     capture confirm scalar __vckss_rust_core_flags
@@ -791,7 +797,7 @@ rmdir `"`loader_stub'"'
 local caller_adopath `"$S_ADO"'
 global S_ADO "BASE"
 scalar __vckss_rust_core_flags=65535
-scalar __vckss_rust_comp_split_api=2
+scalar __vckss_rust_comp_split_api=3
 capture quietly fevc_rust probe
 local missing_loader_rc = _rc
 global S_ADO `"`caller_adopath'"'
@@ -834,4 +840,5 @@ foreach field in abi_compiled abi_runtime support_flags deterministic {
 macro drop VCKSS_ROUTING_NATIVE_CALLED
 macro drop VCKSS_ROUTING_PREPARE_CALLED
 macro drop VCKSS_ROUTING_PROXY_MODE
+global FEVC_DEFAULT_INFERENCE "`caller_setting'"
 di as result "PASS test_backend_routing.do"

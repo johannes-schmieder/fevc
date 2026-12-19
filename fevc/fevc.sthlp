@@ -1322,8 +1322,13 @@ term), {cmd:pair} (the pair sum), {cmd:fallback} (the bound),
 of pairs of units of the two kinds whose products are not independent
 ({cmd:direct}, {cmd:shared}) and how many of each were sampled, the listed
 pairs, the mover units, the two-match workers, the units or two-match
-contrasts with one prediction, the stayers, the seconds of five phases and
-the solves for exact rows of the kernel ({cmd:exact_solves}).
+contrasts with one prediction, the stayers, the seconds of five phases,
+the solves for exact rows of the kernel ({cmd:exact_solves}), the units
+with exact rows ({cmd:exact_units}), and the solves that the direct solver's
+own residual check would have refused while the complete residual of the
+model operator met the gate ({cmd:deferred_solves}), with the largest
+residual of each check among them ({cmd:deferred_residual},
+{cmd:accurate_residual}).
 {cmd:e(inference_support_status)} and {cmd:e(inference_qualification)}
 state what the method rests on.
 {cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1

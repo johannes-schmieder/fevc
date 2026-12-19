@@ -146,7 +146,7 @@ assert `"`r(datasignature)'"' == `"`caller_signature'"'
 local help_split 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api) == 2 local help_split 1
+    if r(component_split_api) == 3 local help_split 1
 }
 if `help_split' {
     preserve

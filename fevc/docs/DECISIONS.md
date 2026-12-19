@@ -609,7 +609,7 @@ The rule:
    omitted, `deletion(match)`, no weights, `targetweight()`, `deletionid()`
    or `project()`, not `rng(stata)` or `engine(compressed)`, and the other
    conditions of the native route); the native plugin loads and reports
-   `component_split_api` 2 and interface version 4; and no earlier attempt
+   `component_split_api` 3 and interface version 4; and no earlier attempt
    of the same command with them stopped. Otherwise it resolves as it did
    before: repeat-measurement standard errors on the native or the Mata
    route with one interval per component by the lead-share rule, and point
@@ -710,3 +710,37 @@ Recorded for the owner's review, not decided by him:
   carries no standard errors. `inference(auto)` then returns point
   estimates with `e(inference_auto_reason)` and
   `e(inference_split_reason)` empty, as it did before this change.
+
+## 2026-12-19: the split-sample pass's residual certificate and its exact rows (branch `claude/fevc-split-inference`)
+
+Decided by the lead developer of the branch; like the entry of 2026-12-18
+it becomes the package's behaviour only if the owner merges the branch.
+
+1. Every solve of the split-sample pass is accepted by the complete
+   residual of the model operator at the general gate, and the direct
+   solver's own residual check is set aside for it: the loads, the fits and
+   images of the pseudo-noise, the remainder images, the solves of the
+   leading directions and of their remainders, the centering of the exact
+   rows, and the fits and images of the unit vectors. The direct solver's
+   check forms the same residual from sums by firm and cancels at firms
+   with many records, so it can refuse any of these columns while the
+   residual formed record by record is far below the gate; the certificate
+   used instead is the one the routes without the direct solver use, at
+   the same gate, and a residual that is not finite is refused by both. The
+   point estimate and the repeat-measurement pass keep the direct solver's
+   check and are unchanged bit for bit. `e(split_panel_design)` counts the
+   columns accepted this way (`deferred_solves`).
+2. The images of the unit vectors for exact rows are solved in calls of at
+   most three columns, one unit per call where the planned width allows it,
+   so that a solve that fails costs only the row of that unit and of the
+   units after it, not those of its whole chunk. On inputs whose rows were
+   all certified before, this changes the split-sample results by rounding
+   only. In the check of this change through the command, on a six-year
+   panel of 120,000 records whose solves run on the direct solver, the
+   largest relative change was 4.4e-13 (6.0e-14 in `e(V)`; `e(b)`
+   unchanged); on the smaller panels, whose solves run on the diagonal
+   queue, nothing changed. In the benchmark program the reported variances
+   moved by at most 8.8e-12.
+
+The evidence of campaign 4 stays bound to its build (commit `9d46a065`)
+and is not restated for this one.

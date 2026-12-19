@@ -734,3 +734,75 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
         Ok(())
     })
 }
+
+/// Solves of the split-sample pass. `exact_units` are the units whose rows of
+/// the kernel are solved for. `deferred_columns` are the solver columns of
+/// the whole pass that the complete residual of the model operator certified
+/// while the direct solver's own check of the same residual stood above the
+/// gate; `deferred_residual` is the largest residual of that check among
+/// them and `accurate_residual` the largest residual of the model operator,
+/// which is within the solver's tolerance. Without such columns the three are
+/// zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct VckssSplitPanelSolvesV1 {
+    pub struct_size: u32,
+    pub schema_version: u32,
+    pub generation: u64,
+    pub exact_units: u64,
+    pub deferred_columns: u64,
+    pub deferred_residual: f64,
+    pub accurate_residual: f64,
+}
+
+const _: [(); 48] = [(); size_of::<VckssSplitPanelSolvesV1>()];
+
+#[no_mangle]
+pub extern "C" fn vckss_rust_engine_split_panel_solves_v1(
+    generation: u64,
+    output: *mut VckssSplitPanelSolvesV1,
+    output_capacity_bytes: u32,
+) -> i32 {
+    ffi_status(|| {
+        require_output_capacity::<VckssSplitPanelSolvesV1>(
+            output.cast::<u8>(),
+            output_capacity_bytes,
+            "split-sample solves",
+        )?;
+        let handle = ContextHandle::from_generation(generation)?;
+        let state = lock_engine("engine_split_panel_solves")?;
+        let solved = state.registry.result(handle)?;
+        let EngineEstimate::GenericJla(generic) = &solved.result else {
+            return Err(BackendError::new(
+                ErrorCode::UnsupportedFeature,
+                "engine_split_panel_solves",
+                "split-sample standard errors require generic JLA",
+            ));
+        };
+        let solves = generic
+            .component_inference
+            .as_ref()
+            .and_then(|result| result.split_panel.as_ref())
+            .ok_or_else(|| {
+                BackendError::new(
+                    ErrorCode::UnsupportedFeature,
+                    "engine_split_panel_solves",
+                    "the generation has no split-sample standard errors",
+                )
+            })?
+            .solves;
+        write_output(
+            output,
+            VckssSplitPanelSolvesV1 {
+                struct_size: struct_size_u32::<VckssSplitPanelSolvesV1>()?,
+                schema_version: 1,
+                generation,
+                exact_units: solves.exact_units,
+                deferred_columns: solves.deferred_columns,
+                deferred_residual: solves.deferred_residual,
+                accurate_residual: solves.accurate_residual,
+            },
+        );
+        Ok(())
+    })
+}

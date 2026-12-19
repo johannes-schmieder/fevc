@@ -133,6 +133,8 @@ pub(super) fn leading_direction(
     cap: u32,
     tolerance: f64,
     receipts: &mut Vec<ComponentInferenceSolveReceipt>,
+    // The split-sample pass certifies its solves through this entry; see `Deferred::solve`.
+    mut deferred: Option<&mut split_panel_attachment::Deferred>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<LeadingDirection> {
     let rows = inference_rows.len(problem);
@@ -197,8 +199,17 @@ pub(super) fn leading_direction(
     let no_controls: [f64; 0] = [];
     loop {
         interrupt.checkpoint("leading_direction_step")?;
-        let solved =
-            solver.solve_batch_with_interrupt(&image.0, &image.1, &no_controls, 1, 1, interrupt)?;
+        let solved = match deferred.as_deref_mut() {
+            Some(deferred) => deferred.solve(solver, &image.0, &image.1, 1, 1, interrupt)?,
+            None => solver.solve_batch_with_interrupt(
+                &image.0,
+                &image.1,
+                &no_controls,
+                1,
+                1,
+                interrupt,
+            )?,
+        };
         steps += 1;
         let solution = &solved.solution[0];
         receipts.push(component_solve_receipt(

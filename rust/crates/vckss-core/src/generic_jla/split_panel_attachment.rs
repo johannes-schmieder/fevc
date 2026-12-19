@@ -20,6 +20,7 @@ use crate::component_inference::{
 use crate::residual_noise::{
     center_units, ControlAdjustment, Diagnostic, NoiseMoments, ResidualCovariance,
 };
+use crate::split_panel::estimator::PanelSolves;
 use crate::split_panel::{
     ControlOutcome, Leading, PanelOptions, PanelOutcome, PanelUnits, FIRM, TARGETS,
 };
@@ -30,6 +31,63 @@ const CONTROL_LEVERAGE_LIMIT: f64 = 0.05;
 
 /// Units with extreme outcomes that are taken out of the pseudo-noise and solved for.
 const EXTREME_UNITS: usize = 8;
+
+/// Solver columns of the pass that were accepted with the direct solver's verdict deferred.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Deferred {
+    columns: u64,
+    /// Largest residual of the direct solver's own check among them.
+    direct: f64,
+    /// Largest complete residual of the model operator among them.
+    accurate: f64,
+}
+
+impl Deferred {
+    /// One solver call of the split-sample pass. Every solve of the pass is certified by the
+    /// complete residual of the model operator at the solver's gate, which forms the prediction
+    /// of each row first and is the only certificate on the routes without the direct solver.
+    /// The direct solver's own check of the same residual cancels at firms with many records
+    /// and can refuse a column that this residual certifies, so its verdict is set aside here.
+    pub(super) fn solve(
+        &mut self,
+        solver: &PreparedModelSolver<'_>,
+        worker: &[f64],
+        firm: &[f64],
+        columns: usize,
+        width: usize,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<crate::model_solver::ModelBatchSolve> {
+        let (solved, direct) = solver.solve_batch_deferring_with_interrupt(
+            worker,
+            firm,
+            &[],
+            columns,
+            width,
+            interrupt,
+        )?;
+        for (solution, &direct) in solved.solution.iter().zip(&direct) {
+            if direct > 0.0 {
+                self.columns += 1;
+                self.direct = self.direct.max(direct);
+                self.accurate = self.accurate.max(solution.receipt.full_residual);
+            }
+        }
+        Ok(solved)
+    }
+}
+
+/// Failures of a solve for exact rows after which the pass goes on without them: the solver
+/// did not certify a column, or its iteration did not converge or broke down.
+fn uncertified(error: &BackendError) -> bool {
+    matches!(
+        error.code,
+        ErrorCode::FullResidualFailed
+            | ErrorCode::PcgMaxIterations
+            | ErrorCode::PcgStagnation
+            | ErrorCode::PcgCurvatureBreakdown
+            | ErrorCode::PcgPreconditionerBreakdown
+    )
+}
 
 pub(super) fn plan(
     problem: &CompressedProblem,
@@ -310,6 +368,7 @@ pub(super) fn run(
     let (workers, firms) = (problem.workers(), problem.firms());
     let draws = crate::component_inference::residual_noise_draws(prepared.options.probes)?;
     let mut receipts = Vec::new();
+    let mut deferred = Deferred::default();
     // Right-hand side of the kernel image of one unit vector, given its worker-firm fit.
     let kernel_rhs = |target: usize,
                       outcome: &[f64],
@@ -358,10 +417,10 @@ pub(super) fn run(
             interrupt,
         )?;
     }
-    let solved = solver.solve_batch_with_interrupt(
+    let solved = deferred.solve(
+        solver,
         &worker_rhs,
         &firm_rhs,
-        &[],
         PRIMITIVE_TARGETS,
         PRIMITIVE_TARGETS,
         interrupt,
@@ -401,6 +460,7 @@ pub(super) fn run(
             proxy,
             mass,
             &mut receipts,
+            Some(&mut deferred),
             interrupt,
         )?)
     } else {
@@ -463,10 +523,9 @@ pub(super) fn run(
     let mut solved_part = [[0.0_f64; TARGETS]; 2];
     // These rows are a refinement. The matches that need them most bridge weakly joined parts of
     // the network, and the solution for such a unit vector is large against its right-hand side:
-    // rounding can then keep the residual above the solver's gate. Where the solver does not
-    // certify a solve, its units stay in the draws and keep their projected entries, and no
-    // further rows are asked for.
-    let uncertified = |error: &BackendError| error.code == ErrorCode::FullResidualFailed;
+    // the residual can then stay above the solver's gate, or the iteration can fail to reach its
+    // target. The units of a solver call that fails so stay in the draws and keep their
+    // projected entries, and no further rows are asked for.
     let center = if centered && !wanted.is_empty() {
         let found = Center::new(
             problem,
@@ -475,7 +534,7 @@ pub(super) fn run(
             &mut panel,
             (&all_ratios, leading.as_ref(), mass),
             width_limit,
-            &mut receipts,
+            (&mut receipts, &mut deferred),
             interrupt,
         );
         match found {
@@ -492,7 +551,7 @@ pub(super) fn run(
     let mut chosen: Vec<u32> = Vec::with_capacity(wanted.len());
     // A unit takes one solve for its row of P and one for each of the three rows of B.
     for some in wanted.chunks(width_limit) {
-        let sum = exact_rows(
+        let (done, sum) = exact_rows(
             problem,
             solver,
             units,
@@ -501,19 +560,17 @@ pub(super) fn run(
             (&product, &all_ratios, leading.as_ref()),
             center.as_ref(),
             width_limit,
-            &mut receipts,
+            (&mut receipts, &mut deferred),
             interrupt,
-        );
-        let sum = match sum {
-            Ok(sum) => sum,
-            Err(error) if uncertified(&error) => break,
-            Err(error) => return Err(error),
-        };
-        chosen.extend_from_slice(some);
+        )?;
+        chosen.extend_from_slice(&some[..done]);
         for (total, sum) in solved_part.iter_mut().zip(sum) {
             for (total, sum) in total.iter_mut().zip(sum) {
                 *total += sum;
             }
+        }
+        if done < some.len() {
+            break;
         }
     }
     drop(center);
@@ -570,8 +627,7 @@ pub(super) fn run(
             },
             interrupt,
         )?;
-        let fitted =
-            solver.solve_batch_with_interrupt(&worker, &firm, &[], vectors, width, interrupt)?;
+        let fitted = deferred.solve(solver, &worker, &firm, vectors, width, interrupt)?;
         let vector = |local: usize, vector: usize| {
             let column = local * VECTORS + vector;
             (
@@ -592,8 +648,7 @@ pub(super) fn run(
             },
             interrupt,
         )?;
-        let images =
-            solver.solve_batch_with_interrupt(&worker, &firm, &[], columns, width, interrupt)?;
+        let images = deferred.solve(solver, &worker, &firm, columns, width, interrupt)?;
         // The remainder kernels of the four targets on the same pseudo-noise.
         let remainder_images = match &leading {
             Some(state) => {
@@ -617,14 +672,7 @@ pub(super) fn run(
                     },
                     interrupt,
                 )?;
-                Some(solver.solve_batch_with_interrupt(
-                    &worker,
-                    &firm,
-                    &[],
-                    columns,
-                    width,
-                    interrupt,
-                )?)
+                Some(deferred.solve(solver, &worker, &firm, columns, width, interrupt)?)
             }
             None => None,
         };
@@ -836,6 +884,12 @@ pub(super) fn run(
             ComponentQ0Status::NonpositiveVariance
         };
     }
+    report.solves = PanelSolves {
+        deferred_columns: deferred.columns,
+        deferred_residual: deferred.direct,
+        accurate_residual: deferred.accurate,
+        ..report.solves
+    };
     result.split_panel = Some(report);
     result.split_leading = split_leading;
     Ok(result)
@@ -894,7 +948,7 @@ impl Center {
         panel: &mut SplitPanel,
         (ratios, leading, mass): (&[Vec<f64>; TARGETS], Option<&LeadingState>, Option<&[f64]>),
         width: usize,
-        receipts: &mut Vec<ComponentInferenceSolveReceipt>,
+        (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<Self> {
         let ComponentInferenceRows::Match { plan, .. } = units else {
@@ -924,9 +978,15 @@ impl Center {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut counted = 0;
-        let solved = solve_certified(solver, rhs, width, (receipts, &mut counted), interrupt);
+        let (solved, failed) = solve_certified(
+            solver,
+            rhs,
+            width,
+            (receipts, &mut counted, deferred),
+            interrupt,
+        );
         panel.count_exact_solves(counted);
-        let solved = solved?;
+        failed?;
         let fitted = unit_value(problem, plan, |k| &solved[k].coefficients);
         let of = |k: usize, v: usize| -0.5 * (vectors[k][v] * root[v] - fitted(k, v));
         let primitive = |t: usize| -> Vec<f32> {
@@ -965,24 +1025,35 @@ impl Center {
     }
 }
 
-/// Solves in calls of at most `width` columns. A call is one batch of the solver, which certifies
-/// or rejects it as a whole, and a certified batch is on the solver's own count of its work: the
-/// receipts and `counted` hold every certified call, also when a later one fails.
+/// Solves in calls of at most `width` columns and returns the solutions of the calls before the
+/// first that fails, with its error. The solver certifies or rejects a call as a whole. An
+/// accepted call is on the solver's own count of its work and a failed one is not: the direct
+/// solver puts its count back, and on the other routes a call is one physical batch, since
+/// `width` is at most the planned width of the pass. The receipts and `counted` therefore hold
+/// every accepted call, also when a later one fails, and they agree with the solver's count.
 fn solve_certified(
     solver: &PreparedModelSolver<'_>,
     rhs: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)>,
     width: usize,
-    (receipts, counted): (&mut Vec<ComponentInferenceSolveReceipt>, &mut u64),
+    (receipts, counted, deferred): (
+        &mut Vec<ComponentInferenceSolveReceipt>,
+        &mut u64,
+        &mut Deferred,
+    ),
     interrupt: &mut dyn InterruptCheck,
-) -> Result<Vec<ModelSolve>> {
+) -> (Vec<ModelSolve>, Result<()>) {
     let mut out = Vec::with_capacity(rhs.len());
     for call in rhs.chunks(width.max(1)) {
-        interrupt.checkpoint("split_panel_exact")?;
         let columns = call.len();
         let worker: Vec<f64> = call.iter().flat_map(|x| x.0.iter().copied()).collect();
         let firm: Vec<f64> = call.iter().flat_map(|x| x.1.iter().copied()).collect();
-        let found =
-            solver.solve_batch_with_interrupt(&worker, &firm, &[], columns, columns, interrupt)?;
+        let found = interrupt
+            .checkpoint("split_panel_exact")
+            .and_then(|()| deferred.solve(solver, &worker, &firm, columns, columns, interrupt));
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => return (out, Err(error)),
+        };
         for solution in &found.solution {
             receipts.push(component_solve_receipt(
                 ComponentInferenceSolvePhase::Influence,
@@ -993,7 +1064,7 @@ fn solve_certified(
         *counted += columns as u64;
         out.extend(found.solution);
     }
-    Ok(out)
+    (out, Ok(()))
 }
 
 /// Solves for the rows of P and B of the units `some`. They replace the projected entries of the
@@ -1001,6 +1072,10 @@ fn solve_certified(
 /// targets and for their remainder kernels. Every unordered pair is counted twice: a pair with a
 /// unit of `earlier` chunks was counted there, a pair of two units of `some` is in the rows of both,
 /// any other pair in one row.
+///
+/// Returns the number of units of `some`, from the first, that have their rows, and the sum for
+/// them. It is below the length of `some` when a solver call failed as `uncertified` describes:
+/// the units of that call and those after it are left as they were.
 #[allow(clippy::too_many_arguments)]
 fn exact_rows(
     problem: &CompressedProblem,
@@ -1011,9 +1086,9 @@ fn exact_rows(
     (product, ratios, leading): (&[Vec<f64>; 2], &[Vec<f64>; TARGETS], Option<&LeadingState>),
     center: Option<&Center>,
     width: usize,
-    receipts: &mut Vec<ComponentInferenceSolveReceipt>,
+    (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
     interrupt: &mut dyn InterruptCheck,
-) -> Result<[[f64; TARGETS]; 2]> {
+) -> Result<(usize, [[f64; TARGETS]; 2])> {
     let ComponentInferenceRows::Match { plan, .. } = units else {
         return Err(BackendError::invariant(
             "split_panel_exact",
@@ -1028,21 +1103,49 @@ fn exact_rows(
             component_transpose_rhs_by(problem, units, one, interrupt)
         })
         .collect::<Result<Vec<_>>>()?;
-    let fit = match solve_certified(solver, rhs, width, (receipts, &mut counted), interrupt) {
-        Ok(fit) => fit,
-        Err(error) => {
-            panel.count_exact_solves(counted);
-            return Err(error);
-        }
-    };
+    let none = (0, [[0.0; TARGETS]; 2]);
+    let (fit, failed) = solve_certified(
+        solver,
+        rhs,
+        width,
+        (receipts, &mut counted, deferred),
+        interrupt,
+    );
+    if let Err(error) = failed {
+        panel.count_exact_solves(counted);
+        return if uncertified(&error) {
+            Ok(none)
+        } else {
+            Err(error)
+        };
+    }
     let rhs = fit
         .iter()
         .flat_map(|fit| (0..PRIMITIVE_TARGETS).map(move |target| (fit, target)))
         .map(|(fit, target)| primitive_target_rhs(problem, &fit.coefficients, target, interrupt))
         .collect::<Result<Vec<_>>>()?;
-    let image = solve_certified(solver, rhs, width, (receipts, &mut counted), interrupt);
+    // One call for the three images of a unit. The direct solver refines all failing columns of
+    // a call to one absolute target, set by the smallest right-hand side among them; an image of
+    // another unit with a large solution may not reach it, and the call then fails as a whole.
+    // A planned width below three splits a unit's images over calls, and a unit has its rows
+    // when all three are solved.
+    let (image, failed) = solve_certified(
+        solver,
+        rhs,
+        width.min(PRIMITIVE_TARGETS),
+        (receipts, &mut counted, deferred),
+        interrupt,
+    );
     panel.count_exact_solves(counted);
-    let image = image?;
+    match failed {
+        Err(error) if !uncertified(&error) => return Err(error),
+        _ => {}
+    }
+    let done = image.len() / PRIMITIVE_TARGETS;
+    if done == 0 {
+        return Ok(none);
+    }
+    let some = &some[..done];
     let row = unit_value(problem, plan, |k| &fit[k].coefficients);
     let images = unit_value(problem, plan, |k| &image[k].coefficients);
     let value = |k: usize, v: usize| {
@@ -1095,7 +1198,8 @@ fn exact_rows(
     };
     let mut sum = [[0.0; TARGETS]; 2];
     for (k, &h) in some.iter().enumerate() {
-        interrupt.checkpoint("split_panel_exact")?;
+        // A label of its own: `split_panel_exact` marks the solver calls for these rows.
+        interrupt.checkpoint("split_panel_exact_sum")?;
         let h = h as usize;
         let over = |term: &(dyn Fn(usize) -> [[f64; TARGETS]; 2] + Sync)| {
             let parts: Vec<_> = panel.install(|| {
@@ -1137,7 +1241,7 @@ fn exact_rows(
         });
         sum = add(sum, part);
     }
-    Ok(sum)
+    Ok((done, sum))
 }
 
 /// The q = 1 decomposition of every target: theta = value (score^2 - its leave-out variance) +
@@ -1286,4 +1390,88 @@ fn finish_leading(
         kernel_solves: draws * REPORTED_TARGETS as u32,
         critical_simulations: prepared.options.critical_simulations,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::full_cmg::weak_link::weak_link;
+    use crate::model_operator::CanonicalModelData;
+    use crate::model_solver::{ModelRoutingOptions, ModelSolverRoute};
+
+    /// The tally holds the columns that the direct solver's own check would refuse and the
+    /// model operator certifies, with the largest residual of either kind, and nothing for a
+    /// column that both accept. The fixture is the direct solver's: stayers with a power of two
+    /// of records put about 2e-7 of rounding into that solver's check of an accurate solution.
+    #[test]
+    fn tally_holds_the_columns_with_a_deferred_verdict() {
+        let x = weak_link(|k| (1_u64 << 27) << (k % 3));
+        let weights: Vec<f64> = x.problem.frequency.iter().map(|&v| v as f64).collect();
+        let mut plan = FullCmgPlanOptions::production(1, 1e-10, Some(1e-10));
+        plan.memory_budget = crate::memory::MemoryBudget::Unspecified;
+        plan.maximum_batch_rhs = 2;
+        let mut solver = PreparedModelSolver::prepare_generic_jla_direct_fe(
+            &x.problem,
+            CanonicalModelData {
+                workers: x.problem.workers(),
+                firms: x.problem.firms(),
+                row_worker: &x.problem.row_worker,
+                row_firm: &x.problem.row_firm,
+                weight: &weights,
+                controls: &[],
+            },
+            ModelRoutingOptions {
+                route: ModelSolverRoute::Cmg,
+                ..Default::default()
+            },
+            plan,
+            0,
+            &mut NeverInterrupt,
+        )
+        .unwrap();
+        solver.configure_full_cmg_capacity(2).unwrap();
+        solver.allocate_full_cmg_pools().unwrap();
+        // The second column is zero: its solution is zero and no check refuses it.
+        let (workers, firms) = (x.problem.workers(), x.problem.firms());
+        let mut worker = x.worker_rhs.clone();
+        let mut firm = x.firm_rhs.clone();
+        worker.resize(2 * workers, 0.0);
+        firm.resize(2 * firms, 0.0);
+        let mut tally = Deferred::default();
+        let solved = tally
+            .solve(&solver, &worker, &firm, 2, 2, &mut NeverInterrupt)
+            .unwrap();
+        let accurate = solved.solution[0].receipt.full_residual;
+        let gate = solved.solution[0].receipt.full_residual_tolerance;
+        assert_eq!(tally.columns, 1);
+        assert!(
+            tally.direct > 1.0e-7 && tally.direct < 1.0e-6,
+            "{:e}",
+            tally.direct
+        );
+        assert!(accurate > 0.0 && accurate <= 1.0e-12 && gate == 1.0e-9);
+        assert_eq!(tally.accurate, accurate);
+        assert_eq!(solved.solution[1].receipt.full_residual, 0.0);
+        let first = tally;
+        tally
+            .solve(&solver, &worker, &firm, 2, 2, &mut NeverInterrupt)
+            .unwrap();
+        assert_eq!(tally.columns, 2);
+        assert_eq!(
+            (tally.direct, tally.accurate),
+            (first.direct, first.accurate)
+        );
+        // A call without such a column adds nothing.
+        tally
+            .solve(
+                &solver,
+                &worker[workers..],
+                &firm[firms..],
+                1,
+                1,
+                &mut NeverInterrupt,
+            )
+            .unwrap();
+        assert_eq!(tally.columns, 2);
+    }
 }

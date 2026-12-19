@@ -37,7 +37,7 @@ global FEVC_DEFAULT_INFERENCE ""
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==2 local native 1
+    if r(component_split_api)==3 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -175,7 +175,7 @@ program define _split_check
     matrix `panel' = e(split_panel)
     matrix `design' = e(split_panel_design)
     assert rowsof(`panel')==4 & colsof(`panel')==8
-    assert rowsof(`design')==1 & colsof(`design')==15
+    assert rowsof(`design')==1 & colsof(`design')==19
     forvalues t = 1/4 {
         assert `ci'[`t',2]>0 & !missing(`ci'[`t',2])
         assert inlist(`panel'[`t',7],0,1,2)
@@ -201,6 +201,12 @@ program define _split_check
     * of the remainders of the leading directions.
     assert inrange(`design'[1,15],4*8+7,4*40+7)
     display "solves for exact rows of the kernel: " `design'[1,15]
+    * Units with exact rows: four solves each. On this small panel the
+    * solver certifies every column by its own check, so no column is
+    * accepted on the model operator's residual alone.
+    assert inrange(`design'[1,16],8,40) & 4*`design'[1,16]<=`design'[1,15]
+    assert `design'[1,17]==0 & `design'[1,18]==0 & `design'[1,19]==0
+    display "units with exact rows of the kernel: " `design'[1,16]
     assert e(inference_stayer_units)>0
     quietly fevc_rust snapshot
     assert r(state)==0 & r(handle)==0

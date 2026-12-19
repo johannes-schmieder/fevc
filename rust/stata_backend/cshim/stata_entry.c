@@ -928,8 +928,10 @@ static int vckss_probe(void)
         (status = vckss_save_u64("__vckss_rust_comp_repeat_api",
             (capabilities.core_ready_flags & VCKSS_CORE_REPEAT_SE_V1_READY) != 0 ? 1u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_comp_split_api",
-            /* 2: the report counts the units with exact kernel entries. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 2u : 0u)) != 0 ||
+            /* 2: the report counts the solves for exact kernel entries.
+             * 3: it also gives the units with such entries and the solver
+             * columns accepted on the model operator's residual alone. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 3u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -3863,6 +3865,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
     VckssRepeatMeasurementDiagnosticV1 repeat;
     VckssRepeatMeasurementLeadingV1 leading;
     VckssSplitPanelReportV1 split;
+    VckssSplitPanelSolvesV1 split_solves;
     uint64_t leading_solves = 0u;
     VckssComponentInferenceResultReceiptV2 *base = &receipt.v3.v2;
     uint64_t generation = 0;
@@ -4307,6 +4310,11 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 status = vckss_rust_engine_split_panel_report_v1(
                     generation, &split, (uint32_t)sizeof(split));
             }
+            memset(&split_solves, 0, sizeof(split_solves));
+            if (status == 0) {
+                status = vckss_rust_engine_split_panel_solves_v1(
+                    generation, &split_solves, (uint32_t)sizeof(split_solves));
+            }
             memset(&leading, 0, sizeof(leading));
             if (status == 0) {
                 status = vckss_rust_engine_repeat_measurement_leading_v1(
@@ -4347,6 +4355,26 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 split.counts[0] == 0u || split.counts[0] > units.independent_units ||
                 split.counts[4] > 4u * units.independent_units + 7u) {
                 free(storage); return vckss_usage("split-sample diagnostics did not reconcile");
+            }
+            /* A unit with exact entries took four solves. A deferred column
+             * is one that the complete residual of the model operator
+             * certified within the tolerance while the direct solver's own
+             * residual of it stood above. */
+            if (split_solves.struct_size != sizeof(split_solves) ||
+                split_solves.schema_version != 1u ||
+                split_solves.generation != generation ||
+                split_solves.exact_units > units.independent_units ||
+                4u * split_solves.exact_units > split.counts[4] ||
+                split_solves.deferred_columns > receipt.solver_columns ||
+                !isfinite(split_solves.deferred_residual) ||
+                !isfinite(split_solves.accurate_residual) ||
+                split_solves.accurate_residual < 0.0 ||
+                split_solves.accurate_residual > base->full_residual_tolerance ||
+                (split_solves.deferred_columns == 0u ?
+                    (split_solves.deferred_residual != 0.0 ||
+                        split_solves.accurate_residual != 0.0) :
+                    !(split_solves.deferred_residual > base->full_residual_tolerance))) {
+                free(storage); return vckss_usage("split-sample solves did not reconcile");
             }
             for (i = 0; i < 4u; ++i) scale = fmax(scale, fabs(split.covariance[5u * i]));
             for (i = 0; i < 16u; ++i) {
@@ -4475,18 +4503,22 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
             /* Per target: variance, first_split, first_single, first_contrast,
              * pair, fallback, replaced, numerical_error. Design: frame direct,
              * shared, sampled direct, sampled shared, listed pairs, the four
-             * first counts, the five timings, then the solves for exact
-             * rows of the kernel. */
+             * first counts, the five timings, the solves for exact rows of
+             * the kernel, the units with such rows, and the solver columns
+             * of the pass accepted with the direct solver's verdict deferred
+             * with their largest direct and model-operator residuals. */
             char name[32];
             unsigned int index;
             unsigned int target_index;
-            const double design[15] = {
+            const double design[19] = {
                 (double)split.frame_direct, (double)split.frame_shared,
                 (double)split.frame_sampled_direct, (double)split.frame_sampled_shared,
                 (double)split.listed_pairs, (double)split.counts[0],
                 (double)split.counts[1], (double)split.counts[2], (double)split.counts[3],
                 split.seconds[0], split.seconds[1], split.seconds[2], split.seconds[3],
-                split.seconds[4], (double)split.counts[4]
+                split.seconds[4], (double)split.counts[4],
+                (double)split_solves.exact_units, (double)split_solves.deferred_columns,
+                split_solves.deferred_residual, split_solves.accurate_residual
             };
             if ((status = vckss_save_leading(&leading)) != 0) return status;
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
@@ -4503,7 +4535,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
                 }
             }
-            for (index = 0; index < 15u; ++index) {
+            for (index = 0; index < 19u; ++index) {
                 snprintf(name, sizeof(name), "__vckss_sp_d_%u", index + 1u);
                 if ((status = vckss_save_double(name, design[index])) != 0) return status;
             }

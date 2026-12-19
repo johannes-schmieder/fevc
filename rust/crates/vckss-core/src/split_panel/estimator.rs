@@ -367,6 +367,21 @@ pub struct Seconds {
     pub evaluate: f64,
 }
 
+/// The exact rows of the kernel, and the solver columns of the whole pass that were accepted on
+/// the complete residual of the model operator alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PanelSolves {
+    /// Units whose rows of the kernel are solved for.
+    pub exact_units: u64,
+    /// Columns for which the direct solver's own check of the residual stood above the gate
+    /// while the model operator's residual, formed row by row, met it.
+    pub deferred_columns: u64,
+    /// Largest residual of the direct solver's check among these columns.
+    pub deferred_residual: f64,
+    /// Largest residual of the model operator among them; within the gate.
+    pub accurate_residual: f64,
+}
+
 /// What the pass reports for the four components.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PanelReport {
@@ -389,6 +404,8 @@ pub struct PanelReport {
     /// Mover units, two-match workers, edges with one prediction, stayers, and the solves for
     /// exact rows of the kernel.
     pub counts: [u64; 5],
+    /// The deferred columns are filled in by the pass that owns the solver.
+    pub solves: PanelSolves,
     pub seconds: Seconds,
 }
 
@@ -1408,6 +1425,10 @@ impl SplitPanel {
                 self.stayers.len() as u64,
                 self.exact_solves,
             ],
+            solves: PanelSolves {
+                exact_units: self.exact.len() as u64,
+                ..PanelSolves::default()
+            },
             seconds,
         })
     }

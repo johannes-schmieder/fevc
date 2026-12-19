@@ -922,6 +922,7 @@ pub(super) fn run(
             &proxy,
             match_mass,
             &mut solve_receipts,
+            None,
             interrupt,
         )?)
     } else {
@@ -1355,6 +1356,8 @@ pub(super) fn prepare_leading(
     proxy: &[f64],
     match_mass: Option<&[f64]>,
     solve_receipts: &mut Vec<ComponentInferenceSolveReceipt>,
+    // The split-sample pass certifies its solves through this entry; see `Deferred::solve`.
+    mut deferred: Option<&mut split_panel_attachment::Deferred>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<LeadingState> {
     let rows = working_y.len();
@@ -1370,6 +1373,7 @@ pub(super) fn prepare_leading(
             prepared.options.spectrum_iterations,
             prepared.options.spectrum_tolerance,
             solve_receipts,
+            deferred.as_deref_mut(),
             interrupt,
         )?;
         direction.push(found);
@@ -1430,14 +1434,24 @@ pub(super) fn prepare_leading(
         &mut firm_rhs,
         interrupt,
     )?;
-    let solved = solver.solve_batch_with_interrupt(
-        &worker_rhs,
-        &firm_rhs,
-        &[],
-        REPORTED_TARGETS,
-        REPORTED_TARGETS,
-        interrupt,
-    )?;
+    let solved = match deferred {
+        Some(deferred) => deferred.solve(
+            solver,
+            &worker_rhs,
+            &firm_rhs,
+            REPORTED_TARGETS,
+            REPORTED_TARGETS,
+            interrupt,
+        )?,
+        None => solver.solve_batch_with_interrupt(
+            &worker_rhs,
+            &firm_rhs,
+            &[],
+            REPORTED_TARGETS,
+            REPORTED_TARGETS,
+            interrupt,
+        )?,
+    };
     let mut prediction = vec![0.0; rows];
     for target in 0..REPORTED_TARGETS {
         let solution = &solved.solution[target];

@@ -1070,6 +1070,51 @@ impl<'a> PreparedModelSolver<'a> {
         )
     }
 
+    /// As `solve_batch_with_interrupt`, for a caller that takes the complete residual of the
+    /// model operator at the solver's gate as the certificate of every column. On the route
+    /// with the direct solver that solver's own final verdict is deferred to this
+    /// certificate; the other routes have no other certificate, and the call is the plain
+    /// one. Returns for each column the residual by which the direct solver's check would
+    /// have refused it, or zero. A call that fails leaves no work on the direct solver's
+    /// count.
+    pub(crate) fn solve_batch_deferring_with_interrupt(
+        &self,
+        worker_rhs: &[f64],
+        firm_rhs: &[f64],
+        control_rhs: &[f64],
+        columns: usize,
+        batch_width: usize,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<(ModelBatchSolve, Vec<f64>)> {
+        if let Some(direct) = &self.direct {
+            return direct.solve_batch_deferring(
+                self,
+                worker_rhs,
+                firm_rhs,
+                control_rhs,
+                columns,
+                batch_width,
+                interrupt,
+            );
+        }
+        let solved = self.solve_batch_with_interrupt(
+            worker_rhs,
+            firm_rhs,
+            control_rhs,
+            columns,
+            batch_width,
+            interrupt,
+        )?;
+        let mut deferred = Vec::new();
+        reserve_exact(
+            &mut deferred,
+            solved.solution.len(),
+            "deferred direct residuals",
+        )?;
+        deferred.resize(solved.solution.len(), 0.0);
+        Ok((solved, deferred))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn solve_batch_with_options_and_interrupt(
         &self,

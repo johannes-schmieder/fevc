@@ -7,12 +7,15 @@ use vckss_core::batch_plan::BatchRequest;
 use vckss_core::component_inference::{
     prepare_split_sample_with_interrupt, ComponentInferenceOptions, ComponentReferenceDistribution,
 };
+use vckss_core::error::{BackendError, ErrorCode};
 use vckss_core::full_cmg::FullCmgPlanOptions;
 use vckss_core::generic_jla::{
+    run_generic_jla_with_direct_attachments_interrupt,
     run_generic_jla_with_resolved_execution_interrupt, GenericJlaExecutionOptions,
-    GenericJlaOptions,
+    GenericJlaOptions, GenericJlaResult,
 };
-use vckss_core::interrupt::NeverInterrupt;
+use vckss_core::interrupt::{InterruptCheck, NeverInterrupt};
+use vckss_core::model_solver::ModelSolverRoute;
 use vckss_core::problem::CanonicalInput;
 use vckss_core::split_inference::driver::bridges;
 use vckss_core::split_panel::{PanelOptions, PanelUnits, SplitPanel};
@@ -451,7 +454,25 @@ fn run(
     hybrid: &PreparedExactStayerHybrid,
     seed: u64,
 ) -> vckss_core::component_inference::ComponentInferenceResult {
-    let execution = GenericJlaExecutionOptions {
+    engine(hybrid, seed, (DRAWS, WIDTH), false, &mut NeverInterrupt)
+        .unwrap()
+        .component_inference
+        .unwrap()
+}
+
+/// Width of the solver calls of the pass; the default of the options.
+const WIDTH: usize = 8;
+
+/// The command's engine entry with the route it resolves itself (the diagonal queue for the 12
+/// firms of the test panel), or with the direct solver named.
+fn engine(
+    hybrid: &PreparedExactStayerHybrid,
+    seed: u64,
+    (draws, width): (u32, usize),
+    direct: bool,
+    interrupt: &mut dyn InterruptCheck,
+) -> vckss_core::error::Result<GenericJlaResult> {
+    let mut execution = GenericJlaExecutionOptions {
         estimator: GenericJlaOptions {
             centering: Centering::Mean,
             deletion: DeletionMode::Match,
@@ -469,13 +490,26 @@ fn run(
     cmg.memory_budget = vckss_core::memory::MemoryBudget::Unspecified;
     let options = ComponentInferenceOptions {
         seed,
-        probes: 4 * DRAWS,
+        probes: 4 * draws,
+        batch_width: width,
         spectrum_iterations: 40,
         reference_distribution: ComponentReferenceDistribution::Q0,
         ..ComponentInferenceOptions::default()
     };
-    let never = &mut NeverInterrupt;
-    let component = prepare_split_sample_with_interrupt(&hybrid.problem, options, never).unwrap();
+    let component =
+        prepare_split_sample_with_interrupt(&hybrid.problem, options, &mut NeverInterrupt).unwrap();
+    if direct {
+        execution.routing.route = ModelSolverRoute::Cmg;
+        return run_generic_jla_with_direct_attachments_interrupt(
+            &hybrid.problem,
+            execution,
+            None,
+            Some(&component),
+            Some(&hybrid.plan),
+            cmg,
+            interrupt,
+        );
+    }
     run_generic_jla_with_resolved_execution_interrupt(
         &hybrid.problem,
         execution,
@@ -484,15 +518,228 @@ fn run(
         Some(&hybrid.plan),
         THREADS,
         cmg,
-        never,
+        interrupt,
     )
-    .unwrap()
-    .component_inference
-    .unwrap()
+}
+
+/// Fails once, at a chosen point of one solver call for exact rows. The checkpoints named
+/// `split_panel_exact` are counted: the first comes before the right-hand sides of the
+/// centering, every other one directly before a solver call. `inside` names a checkpoint within
+/// the call so counted, and the failure comes at its first occurrence after the call began;
+/// without it the failure comes at the counted checkpoint itself.
+struct FailAt {
+    code: ErrorCode,
+    call: usize,
+    inside: Option<&'static str>,
+    calls: usize,
+    fired: bool,
+}
+
+impl FailAt {
+    fn new(code: ErrorCode, call: usize, inside: Option<&'static str>) -> Self {
+        Self {
+            code,
+            call,
+            inside,
+            calls: 0,
+            fired: false,
+        }
+    }
+}
+
+impl InterruptCheck for FailAt {
+    fn checkpoint(&mut self, phase: &'static str) -> vckss_core::error::Result<()> {
+        if phase == "split_panel_exact" {
+            self.calls += 1;
+        }
+        let here = match self.inside {
+            None => phase == "split_panel_exact",
+            Some(label) => phase == label,
+        };
+        if here && self.calls == self.call && !self.fired {
+            self.fired = true;
+            return Err(BackendError::new(self.code, phase, "injected failure"));
+        }
+        Ok(())
+    }
+}
+
+/// A solver call for exact rows that fails as an uncertified or unconverged solve does not end
+/// the pass: the units of that call and of all later ones keep their projected entries, and the
+/// engine still reconciles the solver's count of its work with the receipts of the pass.
+#[test]
+fn failed_solves_for_exact_rows_leave_projected_entries() {
+    const FEW: u32 = 8;
+    let hybrid = prepare(&panel(20_261_217));
+    // Eleven units in chunks of eight: two checkpoints for the centering, then for each chunk
+    // the call for its unit vectors and one call per unit for the three images.
+    const CALLS: usize = 2 + (1 + 8) + (1 + 3);
+    let units_before = |call: usize| match call {
+        0..=3 => 0,
+        4..=11 => call - 4,
+        12 => 8,
+        _ => 8 + (call - 13),
+    };
+    for direct in [false, true] {
+        // A point before the solver has done anything, and one after it has solved the columns:
+        // on the direct route after that solver has counted its batch, on the queue before the
+        // queue counts.
+        let inside: &[Option<&'static str>] = if direct {
+            &[
+                None,
+                Some("cmg_full_v2_solve"),
+                Some("generic_full_cmg_certification"),
+            ]
+        } else {
+            &[None, Some("model_diagonal_queue_collect")]
+        };
+        let summary = |x: &GenericJlaResult| {
+            let inference = x.component_inference.as_ref().unwrap();
+            let report = inference.split_panel.as_ref().unwrap();
+            assert_eq!(
+                inference.solve_receipts.len() as u64,
+                6 * u64::from(FEW) + 3 + report.counts[4]
+            );
+            assert_eq!(report.solves.deferred_columns, 0);
+            assert_eq!(
+                (
+                    report.solves.deferred_residual,
+                    report.solves.accurate_residual
+                ),
+                (0.0, 0.0)
+            );
+            assert!(inference.maximum_complete_residual <= inference.full_residual_tolerance);
+            (
+                report.solves.exact_units,
+                report.counts[4],
+                // Debug prints every float so that it reads back to the same bits.
+                format!(
+                    "{:?}",
+                    (
+                        report.covariance,
+                        report.terms,
+                        report.separable,
+                        report.numerical_error
+                    )
+                ),
+            )
+        };
+        let mut never = FailAt::new(ErrorCode::UserBreak, 0, None);
+        let complete = summary(&engine(&hybrid, 1_000, (FEW, WIDTH), direct, &mut never).unwrap());
+        assert_eq!(never.calls, CALLS, "direct {direct}");
+        assert_eq!(complete.0, 11);
+        assert_eq!(complete.1, 3 + 4 * 11);
+
+        let caught = [
+            ErrorCode::FullResidualFailed,
+            ErrorCode::PcgMaxIterations,
+            ErrorCode::PcgStagnation,
+            ErrorCode::PcgCurvatureBreakdown,
+            ErrorCode::PcgPreconditionerBreakdown,
+        ];
+        let mut by_units: Vec<Option<String>> = vec![None; 12];
+        for call in 1..=CALLS {
+            let mut found = Vec::new();
+            // One code at every point of the call; for the centering, the unit vectors and
+            // an image call of either chunk, every code before the call.
+            let every = [2, 3, 5, 12, 14].contains(&call);
+            let cases = inside
+                .iter()
+                .map(|&point| (caught[call % 5], point))
+                .chain(caught.iter().filter(|_| every).map(|&code| (code, None)));
+            for (code, point) in cases {
+                // The first checkpoint is not within a solver call.
+                if call == 1 && point.is_some() {
+                    continue;
+                }
+                let mut fail = FailAt::new(code, call, point);
+                let x = engine(&hybrid, 1_000, (FEW, WIDTH), direct, &mut fail)
+                    .unwrap_or_else(|e| panic!("direct {direct} call {call} {point:?}: {e:?}"));
+                assert!(fail.fired, "direct {direct} call {call} {point:?}");
+                found.push(summary(&x));
+            }
+            let units = units_before(call);
+            for x in &found {
+                assert_eq!(x, &found[0], "direct {direct} call {call}");
+            }
+            assert_eq!(found[0].0, units as u64, "direct {direct} call {call}");
+            // Calls that leave the same units with rows give the same estimates, whatever
+            // was solved for the units that did not get theirs.
+            match &by_units[units] {
+                Some(expected) => assert_eq!(&found[0].2, expected, "direct {direct} call {call}"),
+                None => by_units[units] = Some(found[0].2.clone()),
+            }
+        }
+        // The rows change the estimates: every unit taken out of the draws moves them.
+        for units in 1..11 {
+            assert_ne!(by_units[units], by_units[units - 1]);
+        }
+        assert_ne!(by_units[10].as_ref(), Some(&complete.2));
+
+        // Any other failure of the same calls ends the pass.
+        for code in [ErrorCode::AllocationFailed, ErrorCode::UserBreak] {
+            for call in [2, 5, 12] {
+                for &point in inside {
+                    let mut fail = FailAt::new(code, call, point);
+                    let error =
+                        engine(&hybrid, 1_000, (FEW, WIDTH), direct, &mut fail).unwrap_err();
+                    assert_eq!(error.code, code, "direct {direct} call {call} {point:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A planned width below three splits the three images of a unit over several solver calls. A
+/// unit has its rows when all three are solved, and every call stays within the planned width,
+/// so that a failed call leaves nothing on the count of a solver without the direct attachment.
+#[test]
+fn exact_rows_with_calls_narrower_than_a_unit() {
+    const FEW: u32 = 8;
+    let hybrid = prepare(&panel(20_261_217));
+    // By width: the calls of a complete run, then a call whose failure leaves no unit with
+    // rows and one whose failure leaves the first unit with them.
+    //  2: the centering takes checkpoints 1 to 3, the first two unit vectors call 4, their six
+    //     images calls 5 to 7; the first unit's last image is in call 6.
+    //  1: the centering takes checkpoints 1 to 4, the first unit vector call 5, its images
+    //     calls 6 to 8, the second unit vector call 9.
+    for (width, calls, none, one) in [(2, 3 + 5 * 4 + 3, 6, 7), (1, 4 + 11 * 4, 8, 9)] {
+        for direct in [false, true] {
+            let units = |call: usize| {
+                let mut fail = FailAt::new(ErrorCode::PcgMaxIterations, call, None);
+                let x = engine(&hybrid, 1_000, (FEW, width), direct, &mut fail)
+                    .unwrap_or_else(|e| panic!("width {width} direct {direct} call {call}: {e:?}"));
+                let inference = x.component_inference.unwrap();
+                let report = inference.split_panel.unwrap();
+                assert_eq!(
+                    inference.solve_receipts.len() as u64,
+                    6 * u64::from(FEW) + 3 + report.counts[4]
+                );
+                (fail.calls, report.solves.exact_units, report.counts[4])
+            };
+            assert_eq!(units(0), (calls, 11, 3 + 4 * 11), "width {width}");
+            assert_eq!(units(none).1, 0, "width {width} direct {direct}");
+            assert_eq!(units(one).1, 1, "width {width} direct {direct}");
+        }
+    }
 }
 
 #[test]
 fn separable_pair_sum_matches_the_dense_kernels() {
+    separable_pair_sum_against_the_dense_kernels(None);
+}
+
+/// A solve for exact rows that fails within a chunk leaves the units solved before it with
+/// their rows (four of the first chunk of eight here) and the others in the draws; the pair
+/// sum must then still agree with the dense kernels.
+#[test]
+fn separable_pair_sum_of_a_chunk_cut_short_matches_the_dense_kernels() {
+    // Checkpoint 8 opens the image call of the fifth unit of the first chunk (`units_before`
+    // in failed_solves_for_exact_rows_leave_projected_entries).
+    separable_pair_sum_against_the_dense_kernels(Some((8, 4)));
+}
+
+fn separable_pair_sum_against_the_dense_kernels(cut: Option<(usize, u64)>) {
     let started = std::time::Instant::now();
     let p = panel(20_261_217);
     let hybrid = prepare(&p);
@@ -504,7 +751,20 @@ fn separable_pair_sum_matches_the_dense_kernels() {
     let mut reference: Option<[f64; 4]> = None;
     for k in 0..SEEDS {
         let seed = 1_000 + k;
-        let x = run(&hybrid, seed);
+        let x = match cut {
+            None => run(&hybrid, seed),
+            Some((call, units)) => {
+                let mut fail = FailAt::new(ErrorCode::PcgMaxIterations, call, None);
+                let x = engine(&hybrid, seed, (DRAWS, WIDTH), false, &mut fail)
+                    .unwrap()
+                    .component_inference
+                    .unwrap();
+                assert!(fail.fired);
+                let solves = x.split_panel.as_ref().unwrap().solves;
+                assert_eq!(solves.exact_units, units, "seed {seed}");
+                x
+            }
+        };
         let report = x.split_panel.unwrap();
         assert!(report.counts[4] >= 8, "exact units {:?}", report.counts);
         separable.push(report.separable);
@@ -596,8 +856,8 @@ fn separable_pair_sum_matches_the_dense_kernels() {
             (mean - dense) / (sd / runs.sqrt()),
             worst / sd
         );
-        // Power: the draws resolve the sum to well under 2 per cent.
-        if sd >= 0.02 * dense.abs() {
+        // Power: the draws resolve the sum to well under 2 per cent with every row solved.
+        if cut.is_none() && sd >= 0.02 * dense.abs() {
             failed.push(format!("target {t}: the draws are too noisy"));
         }
         if (mean - dense).abs() > 4.5 * sd / runs.sqrt() || worst > 4.5 * sd {

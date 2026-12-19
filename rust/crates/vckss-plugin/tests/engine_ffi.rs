@@ -4787,7 +4787,8 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE, VCKSS_CORE_SPLIT_SE_V1_READY,
     };
     use vckss_plugin::ffi_engine::{
-        vckss_rust_engine_split_panel_report_v1, VckssSplitPanelReportV1,
+        vckss_rust_engine_split_panel_report_v1, vckss_rust_engine_split_panel_solves_v1,
+        VckssSplitPanelReportV1, VckssSplitPanelSolvesV1,
     };
     let _guard = TEST_LOCK.lock().expect("test lock");
     reset();
@@ -4999,10 +5000,36 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         }
     }
     assert!(report.seconds.iter().all(|x| x.is_finite() && *x >= 0.0));
+    // The units with exact rows took four solves each. The ring is small and its
+    // route has no direct solver, so no column is accepted with a verdict deferred.
+    let mut solves = VckssSplitPanelSolvesV1::default();
+    assert_eq!(
+        vckss_rust_engine_split_panel_solves_v1(generation, &mut solves, 48),
+        0,
+        "{}",
+        unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
+    );
+    assert_eq!(
+        (solves.struct_size, solves.schema_version, solves.generation),
+        (48, 1, generation)
+    );
+    assert!(solves.exact_units >= 1 && 4 * solves.exact_units <= report.counts[4]);
+    assert_eq!(
+        (
+            solves.deferred_columns,
+            solves.deferred_residual,
+            solves.accurate_residual
+        ),
+        (0, 0.0, 0.0)
+    );
     // A caller built against another layout is refused, and the generation
     // has no repeat-measurement shape.
     assert_eq!(
         vckss_rust_engine_split_panel_report_v1(generation, &mut report, 519),
+        ErrorCode::AbiMismatch as i32
+    );
+    assert_eq!(
+        vckss_rust_engine_split_panel_solves_v1(generation, &mut solves, 47),
         ErrorCode::AbiMismatch as i32
     );
     let mut shape = VckssRepeatMeasurementDiagnosticV1::default();
@@ -5136,6 +5163,10 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
     assert_eq!(
         vckss_rust_engine_split_panel_report_v1(generation, &mut report, 520),
+        ErrorCode::UnsupportedFeature as i32
+    );
+    assert_eq!(
+        vckss_rust_engine_split_panel_solves_v1(generation, &mut solves, 48),
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);

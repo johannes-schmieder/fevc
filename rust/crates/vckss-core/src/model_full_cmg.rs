@@ -337,9 +337,10 @@ impl SharedDirectSolver<'_> {
             1,
             FullCmgPhase::Fit,
             None,
+            false,
             interrupt,
         )?;
-        batch.solution.into_iter().next().ok_or_else(|| {
+        batch.0.solution.into_iter().next().ok_or_else(|| {
             BackendError::invariant("generic_full_cmg", "fit solve returned no column")
         })
     }
@@ -387,6 +388,38 @@ impl SharedDirectSolver<'_> {
             width,
             FullCmgPhase::Probe,
             None,
+            false,
+            interrupt,
+        )
+        .map(|solved| solved.0)
+    }
+
+    /// As `solve_batch`, with the direct solver's own verdict deferred: the complete residual
+    /// of the model operator at the same gate is then the certificate of every column, as it
+    /// is on the routes without the direct solver. Returns for each column the residual by
+    /// which the direct solver's check would have refused it, or zero. A call that fails
+    /// leaves no work on the direct solver's count.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn solve_batch_deferring(
+        &self,
+        model: &PreparedModelSolver<'_>,
+        worker: &[f64],
+        firm: &[f64],
+        control: &[f64],
+        columns: usize,
+        width: usize,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<(ModelBatchSolve, Vec<f64>)> {
+        self.solve_phase(
+            model,
+            worker,
+            firm,
+            control,
+            columns,
+            width,
+            FullCmgPhase::Probe,
+            None,
+            true,
             interrupt,
         )
     }
@@ -413,8 +446,10 @@ impl SharedDirectSolver<'_> {
             width,
             FullCmgPhase::Fit,
             Some(options),
+            false,
             interrupt,
         )
+        .map(|solved| solved.0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -428,8 +463,9 @@ impl SharedDirectSolver<'_> {
         width: usize,
         phase: FullCmgPhase,
         override_options: Option<ModelSolverOptions>,
+        defer: bool,
         interrupt: &mut dyn InterruptCheck,
-    ) -> Result<ModelBatchSolve> {
+    ) -> Result<(ModelBatchSolve, Vec<f64>)> {
         let _profile =
             crate::pipeline_profile::Scope::new(crate::pipeline_profile::Phase::ModelSolve);
         validate_batch_rhs(
@@ -442,6 +478,61 @@ impl SharedDirectSolver<'_> {
             interrupt,
         )?;
         let solver = self.lock()?;
+        if !defer {
+            return self.solve_locked(
+                model,
+                &solver,
+                worker,
+                firm,
+                control,
+                columns,
+                width,
+                phase,
+                override_options,
+                false,
+                interrupt,
+            );
+        }
+        // A deferring caller may go on after a failed call. The direct solver counts a
+        // physical batch before the model operator certifies its columns, and a call can
+        // span several batches, so its count is put back when the call fails: the solver's
+        // work then stays equal to the columns its callers hold. The lock is held throughout,
+        // so nothing else records in between.
+        let saved = solver.receipt()?;
+        let solved = self.solve_locked(
+            model,
+            &solver,
+            worker,
+            firm,
+            control,
+            columns,
+            width,
+            phase,
+            override_options,
+            true,
+            interrupt,
+        );
+        if solved.is_err() {
+            solver.restore_receipt(saved)?;
+        }
+        solved
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_locked(
+        &self,
+        model: &PreparedModelSolver<'_>,
+        solver: &FullCmgDirectSolver,
+        worker: &[f64],
+        firm: &[f64],
+        control: &[f64],
+        columns: usize,
+        width: usize,
+        phase: FullCmgPhase,
+        override_options: Option<ModelSolverOptions>,
+        defer: bool,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<(ModelBatchSolve, Vec<f64>)> {
         let setup = solver.receipt()?.setup;
         let (pcg_options, gate) = override_options.map_or_else(
             || solver.phase_options(phase),
@@ -450,17 +541,22 @@ impl SharedDirectSolver<'_> {
         let width = width.min(setup.maximum_batch_rhs);
         let mut solution = Vec::new();
         reserve_exact(&mut solution, columns, "generic direct results")?;
+        let mut deferred = Vec::new();
+        if defer {
+            reserve_exact(&mut deferred, columns, "deferred direct residuals")?;
+        }
         let workers = model.operator.workers();
         let firms = model.operator.firms();
         for first in (0..columns).step_by(width) {
             let count = width.min(columns - first);
-            let batch = solver.solve_batch_with_options_and_interrupt(
+            let batch = solver.solve_batch_deferring(
                 &self.operator,
                 &worker[first * workers..(first + count) * workers],
                 &firm[first * firms..(first + count) * firms],
                 count,
                 pcg_options,
                 gate,
+                defer,
                 interrupt,
             )?;
             if batch.solution.len() != count || batch.pcg.len() != count {
@@ -469,6 +565,12 @@ impl SharedDirectSolver<'_> {
                     "direct column count mismatch",
                 ));
             }
+            if defer {
+                for (solved, pcg) in batch.solution.iter().zip(&batch.pcg) {
+                    let own = solved.residual.relative_norm.max(pcg.relative_residual);
+                    deferred.push(if own > gate { own } else { 0.0 });
+                }
+            }
             let mut certified = Vec::new();
             reserve_exact(&mut certified, count, "generic certified result slots")?;
             certified.resize_with(count, || None);
@@ -476,7 +578,7 @@ impl SharedDirectSolver<'_> {
                 crate::pipeline_profile::Phase::GenericCertification,
             );
             crate::ordered_work::run(
-                Some(crate::ordered_work::Pool::Cmg(&solver)),
+                Some(crate::ordered_work::Pool::Cmg(solver)),
                 count,
                 batch
                     .solution
@@ -557,7 +659,7 @@ impl SharedDirectSolver<'_> {
                 if model.control_schur.direct_geometry.is_some() && residual.relative_norm > gate {
                     self.refine_controlled(
                         model,
-                        &solver,
+                        solver,
                         coefficients,
                         residual,
                         &mut receipt.pcg,
@@ -567,7 +669,7 @@ impl SharedDirectSolver<'_> {
                         interrupt,
                     )?;
                 }
-                if residual.relative_norm > gate {
+                if !certifies(residual.relative_norm, gate) {
                     return Err(BackendError::new(
                         ErrorCode::FullResidualFailed,
                         "generic_full_cmg",
@@ -594,7 +696,7 @@ impl SharedDirectSolver<'_> {
             },
             0,
         )?;
-        Ok(ModelBatchSolve { columns, solution })
+        Ok((ModelBatchSolve { columns, solution }, deferred))
     }
 
     /// Fixed full-system iterative correction. Only a failing logical column
@@ -693,6 +795,13 @@ impl SharedDirectSolver<'_> {
         }
         Ok(())
     }
+}
+
+/// The certificate of a column: its complete residual through the model operator is finite and
+/// at or below the gate. A residual that is not a number fails every comparison, so the test is
+/// written as acceptance, not as refusal.
+fn certifies(residual: f64, gate: f64) -> bool {
+    residual.is_finite() && residual <= gate
 }
 
 #[cfg(test)]
@@ -1008,5 +1117,249 @@ mod tests {
             .unwrap()
             .inverse = original;
         compare_oracle(&model.solve(rhs).unwrap(), &expected);
+    }
+
+    use crate::full_cmg::weak_link::{weak_link, WeakLink};
+
+    fn fe_data<'a>(problem: &'a CompressedProblem, weights: &'a [f64]) -> CanonicalModelData<'a> {
+        CanonicalModelData {
+            workers: problem.workers(),
+            firms: problem.firms(),
+            row_worker: &problem.row_worker,
+            row_firm: &problem.row_firm,
+            weight: weights,
+            controls: &[],
+        }
+    }
+
+    fn direct_fe<'a>(
+        problem: &'a CompressedProblem,
+        weights: &'a [f64],
+        threads: usize,
+        maximum_batch_rhs: usize,
+    ) -> PreparedModelSolver<'a> {
+        // The probe tolerance of generic JLA, which gives the gate 1e-9.
+        let mut plan = FullCmgPlanOptions::production(threads, 1e-10, Some(1e-10));
+        plan.memory_budget = MemoryBudget::Unspecified;
+        plan.maximum_batch_rhs = maximum_batch_rhs;
+        let mut fe = PreparedModelSolver::prepare_generic_jla_direct_fe(
+            problem,
+            fe_data(problem, weights),
+            ModelRoutingOptions {
+                route: ModelSolverRoute::Cmg,
+                ..Default::default()
+            },
+            plan,
+            0,
+            &mut NeverInterrupt,
+        )
+        .unwrap();
+        fe.configure_full_cmg_capacity(maximum_batch_rhs).unwrap();
+        fe.allocate_full_cmg_pools().unwrap();
+        fe
+    }
+
+    fn row_weights(problem: &CompressedProblem) -> Vec<f64> {
+        problem.frequency.iter().map(|&v| v as f64).collect()
+    }
+
+    fn weak_link_solve(
+        x: &WeakLink,
+        model: &PreparedModelSolver<'_>,
+        defer: bool,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<(ModelBatchSolve, Vec<f64>)> {
+        if defer {
+            model.solve_batch_deferring_with_interrupt(
+                &x.worker_rhs,
+                &x.firm_rhs,
+                &[],
+                1,
+                1,
+                interrupt,
+            )
+        } else {
+            model
+                .solve_batch_with_interrupt(&x.worker_rhs, &x.firm_rhs, &[], 1, 1, interrupt)
+                .map(|solved| (solved, Vec::new()))
+        }
+    }
+
+    /// The stayers' records are powers of two: the direct solver's check stands near 2e-7 of
+    /// the right-hand side from its own rounding, and the residual of the model operator at
+    /// rounding (see the direct solver's tests of this fixture).
+    #[test]
+    fn deferring_entry_certifies_by_the_model_residual() {
+        let x = weak_link(|k| (1_u64 << 27) << (k % 3));
+        let weights = row_weights(&x.problem);
+        let model = direct_fe(&x.problem, &weights, 1, 1);
+        let refused = weak_link_solve(&x, &model, false, &mut NeverInterrupt).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::FullResidualFailed);
+        assert_eq!(refused.phase, "cmg_full_v2_refinement");
+        assert_eq!(model.full_cmg_receipt().unwrap().unwrap().rhs_count, 0);
+
+        let (solved, deferred) = weak_link_solve(&x, &model, true, &mut NeverInterrupt).unwrap();
+        let solution = &solved.solution[0];
+        let gate = solution.receipt.full_residual_tolerance;
+        assert_eq!(gate, 1.0e-9);
+        assert_eq!(deferred.len(), 1);
+        assert!(
+            deferred[0] > 1.0e-7 && deferred[0] < 1.0e-6,
+            "{:e}",
+            deferred[0]
+        );
+        assert!(solution.receipt.full_residual <= 1.0e-12);
+        assert_eq!(
+            solution.receipt.full_residual,
+            solution.residual.relative_norm
+        );
+        for (row, expected) in x.prediction.iter().enumerate() {
+            let prediction = solution.coefficients.worker[x.problem.row_worker[row] as usize]
+                + solution.coefficients.firm[x.problem.row_firm[row] as usize];
+            assert!((prediction - expected).abs() <= 1.0e-12);
+        }
+        let receipt = model.full_cmg_receipt().unwrap().unwrap();
+        assert_eq!(receipt.rhs_count, 1);
+        assert!(receipt.maximum_complete_residual <= gate);
+    }
+
+    #[test]
+    fn certificate_refuses_a_residual_that_is_not_finite() {
+        assert!(certifies(0.0, 1.0e-9) && certifies(1.0e-9, 1.0e-9));
+        assert!(!certifies(1.0e-9 * (1.0 + f64::EPSILON), 1.0e-9));
+        for residual in [f64::NAN, f64::INFINITY, -f64::NAN] {
+            assert!(!certifies(residual, 1.0e-9), "{residual}");
+        }
+    }
+
+    /// A deferring caller may go on after a failed call, so the call must leave the direct
+    /// solver's count as it was, also when the failure comes after the direct solver has
+    /// counted its batch.
+    #[test]
+    fn failed_deferring_call_leaves_the_direct_count_as_it_was() {
+        // The model residual itself is above the gate: the certificate refuses the column
+        // that the direct solver has returned and counted.
+        let x = weak_link(|k| 100_000_000 * (1 + (k % 7) as u64));
+        let weights = row_weights(&x.problem);
+        let model = direct_fe(&x.problem, &weights, 1, 1);
+        let before = format!("{:?}", model.full_cmg_receipt().unwrap().unwrap());
+        let refused = weak_link_solve(&x, &model, true, &mut NeverInterrupt).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::FullResidualFailed);
+        assert_eq!(refused.phase, "generic_full_cmg");
+        assert_eq!(
+            format!("{:?}", model.full_cmg_receipt().unwrap().unwrap()),
+            before
+        );
+
+        // The same with work already on the count, for a failure between the direct solve
+        // and the certificate.
+        struct FailCertification(ErrorCode);
+        impl InterruptCheck for FailCertification {
+            fn checkpoint(&mut self, phase: &'static str) -> Result<()> {
+                if phase == "generic_full_cmg_certification" {
+                    Err(BackendError::new(self.0, phase, "injected"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let x = weak_link(|k| 1024 << (k % 3));
+        let weights = row_weights(&x.problem);
+        let model = direct_fe(&x.problem, &weights, 1, 1);
+        weak_link_solve(&x, &model, true, &mut NeverInterrupt).unwrap();
+        let counted = model.full_cmg_receipt().unwrap().unwrap();
+        assert_eq!(counted.rhs_count, 1);
+        let before = format!("{counted:?}");
+        for code in [ErrorCode::PcgMaxIterations, ErrorCode::UserBreak] {
+            let failed =
+                weak_link_solve(&x, &model, true, &mut FailCertification(code)).unwrap_err();
+            assert_eq!(failed.code, code);
+            assert_eq!(
+                format!("{:?}", model.full_cmg_receipt().unwrap().unwrap()),
+                before
+            );
+        }
+        // The injected failure does come after the count: the plain entry, whose accounting
+        // is not changed, keeps the batch.
+        let failed = weak_link_solve(
+            &x,
+            &model,
+            false,
+            &mut FailCertification(ErrorCode::UserBreak),
+        );
+        assert_eq!(failed.unwrap_err().code, ErrorCode::UserBreak);
+        assert_eq!(model.full_cmg_receipt().unwrap().unwrap().rhs_count, 2);
+    }
+
+    /// Where the direct solver's own check is met, and on a solver without the direct
+    /// attachment, the deferring entry returns what the plain one returns, bit for bit.
+    #[test]
+    fn deferring_entry_equals_the_plain_entry_where_nothing_is_deferred() {
+        let problem = problem();
+        let weights = row_weights(&problem);
+        let columns = 5;
+        let (workers, firms) = (problem.workers(), problem.firms());
+        let mut worker = vec![0.0; columns * workers];
+        let mut firm = vec![0.0; columns * firms];
+        for column in 0..columns {
+            for (row, weight) in weights.iter().enumerate() {
+                let value = weight * ((row + column * 11) as f64 * 0.17).cos();
+                worker[column * workers + problem.row_worker[row] as usize] += value;
+                firm[column * firms + problem.row_firm[row] as usize] += value;
+            }
+        }
+        let plain = PreparedModelSolver::prepare_with_interrupt(
+            fe_data(&problem, &weights),
+            ModelSolverOptions::default(),
+            &mut NeverInterrupt,
+        )
+        .unwrap();
+        for threads in [1, 4] {
+            let direct = direct_fe(&problem, &weights, threads, 3);
+            for model in [&direct, &plain] {
+                for width in [1, 3, 5] {
+                    let expected = model
+                        .solve_batch_with_interrupt(
+                            &worker,
+                            &firm,
+                            &[],
+                            columns,
+                            width,
+                            &mut NeverInterrupt,
+                        )
+                        .unwrap();
+                    let (found, deferred) = model
+                        .solve_batch_deferring_with_interrupt(
+                            &worker,
+                            &firm,
+                            &[],
+                            columns,
+                            width,
+                            &mut NeverInterrupt,
+                        )
+                        .unwrap();
+                    assert_eq!(deferred, vec![0.0; columns]);
+                    // Debug prints every float so that it reads back to the same bits.
+                    assert_eq!(
+                        format!("{:?}", found.solution),
+                        format!("{:?}", expected.solution)
+                    );
+                }
+            }
+            let receipt = direct.full_cmg_receipt().unwrap().unwrap();
+            assert_eq!(receipt.rhs_count, 6 * columns as u64);
+        }
+
+        // A weak link with light stayers: the direct solver's check is met without deferral.
+        let x = weak_link(|k| 1024 << (k % 3));
+        let weights = row_weights(&x.problem);
+        let model = direct_fe(&x.problem, &weights, 1, 1);
+        let (expected, _) = weak_link_solve(&x, &model, false, &mut NeverInterrupt).unwrap();
+        let (found, deferred) = weak_link_solve(&x, &model, true, &mut NeverInterrupt).unwrap();
+        assert_eq!(deferred, [0.0]);
+        assert_eq!(
+            format!("{:?}", found.solution),
+            format!("{:?}", expected.solution)
+        );
     }
 }

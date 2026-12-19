@@ -82,6 +82,9 @@ _Static_assert(sizeof(VckssSplitPanelTargetV1) == 64, "split-sample target size"
 _Static_assert(sizeof(VckssSplitPanelReportV1) == 520, "split-sample report size");
 _Static_assert(offsetof(VckssSplitPanelReportV1, covariance) == 96, "split-sample covariance offset");
 _Static_assert(offsetof(VckssSplitPanelReportV1, target) == 264, "split-sample target offset");
+_Static_assert(sizeof(VckssSplitPanelSolvesV1) == 48, "split-sample solves size");
+_Static_assert(offsetof(VckssSplitPanelSolvesV1, exact_units) == 16, "split-sample exact units offset");
+_Static_assert(offsetof(VckssSplitPanelSolvesV1, deferred_residual) == 32, "split-sample deferred residual offset");
 _Static_assert(offsetof(VckssRepeatMeasurementLeadingTargetV1, eigenvalue) == 16, "repeat-measurement leading eigenvalue offset");
 _Static_assert(offsetof(VckssRepeatMeasurementDiagnosticV1, scale_floored) == 24, "repeat-measurement floor count offset");
 _Static_assert(offsetof(VckssRepeatMeasurementDiagnosticV1, scale_floor) == 56, "repeat-measurement scale floor offset");

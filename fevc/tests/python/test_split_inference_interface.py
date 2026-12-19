@@ -73,6 +73,32 @@ def test_report_export_layout():
     assert "int32_t vckss_rust_engine_split_panel_report_v1(" in header
     tests = read("rust/crates/vckss-plugin/tests/engine_ffi.rs")
     assert "fn split_sample_standard_errors_cross_the_plugin_boundary()" in tests
+    # The solves of the pass travel in a struct of their own; the report keeps its layout.
+    assert 'pub extern "C" fn vckss_rust_engine_split_panel_solves_v1(' in v5
+    assert "const _: [(); 48] = [(); size_of::<VckssSplitPanelSolvesV1>()];" in v5
+    assert "} VckssSplitPanelSolvesV1;" in header
+    assert "int32_t vckss_rust_engine_split_panel_solves_v1(" in header
+    assert "vckss_rust_engine_split_panel_solves_v1(generation, &mut solves, 48)" in tests
+    abi = read("rust/stata_backend/tests/abi_header_compat_test.c")
+    assert "sizeof(VckssSplitPanelSolvesV1) == 48" in abi
+    shim = read("rust/stata_backend/cshim/stata_entry.c")
+    assert "vckss_rust_engine_split_panel_solves_v1(" in shim
+    assert "split-sample solves did not reconcile" in shim
+    assert "const double design[19] = {" in shim and "index < 19u" in shim
+    # 3: the units with exact rows and the columns accepted with a verdict deferred.
+    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 3u : 0u" in shim
+    transport = read("rust/stata_backend/tests/cshim_error_transport_test.c")
+    assert "saved_component_split_api == 3" in transport
+    fetch = read("fevc/fevc__rust_component_fetch.ado")
+    assert "colsof(__fevc_split_design)==19" in fetch
+    assert "forvalues column = 1/19 {" in fetch
+    assert "matrix `split_design' = J(1,19,.)" in read("fevc/fevc_rust.ado")
+    assert _column_names("split_design")[15:] == [
+        "exact_units",
+        "deferred_solves",
+        "deferred_residual",
+        "accurate_residual",
+    ]
 
 
 def test_shim_gives_fit_5_its_own_validation():
@@ -117,7 +143,7 @@ def test_stata_front_end_routes_and_posts_split():
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
-    assert "(`se_split' & r(component_split_api)!=2)" in route
+    assert "(`se_split' & r(component_split_api)!=3)" in route
     # Every reason names the option; algorithm(auto) is resolved after the route.
     for reason in (
         '"need the native backend"',
@@ -366,7 +392,7 @@ def test_returns_of_the_split_post_are_documented():
 def test_columns_of_the_split_report_are_documented():
     panel = _column_names("split_panel")
     design = _column_names("split_design")
-    assert len(panel) == 8 and len(design) == 15
+    assert len(panel) == 8 and len(design) == 19
     help_text = read("fevc/fevc.sthlp")
     returns = read("fevc/docs/FAILURES_AND_RETURNS.md")
     for name in panel:

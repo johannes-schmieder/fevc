@@ -180,8 +180,17 @@ sampled pairs of units and their projected kernel entries), and in
 `e(split_panel_design)`, one row with the columns `direct`, `shared`,
 `sampled_direct`, `sampled_shared`, `listed_pairs`, `mover_units`,
 `two_match_workers`, `one_prediction`, `stayers`, `plan_seconds`,
-`leverage_seconds`, `target_seconds`, `solve_seconds`, `evaluate_seconds`
-and `exact_solves`. `e(variance_floor)`, `e(variance_floor_share)`,
+`leverage_seconds`, `target_seconds`, `solve_seconds`, `evaluate_seconds`,
+`exact_solves`, `exact_units` (the units whose rows of the kernel were
+solved for), `deferred_solves`, `deferred_residual` and `accurate_residual`.
+The pass accepts each of its solves by the complete residual of the model
+operator at the general gate. `deferred_solves` counts the columns that the
+direct solver's own residual check would have refused while that residual
+met the gate; `deferred_residual` is the largest direct residual among them
+and `accurate_residual` the largest model-operator residual among them, at
+most the gate. All three are zero without the direct solver. The full-CMG
+receipt's maximum, `e(cmg_max_complete_residual)`, covers the columns that
+the direct solver certified itself. `e(variance_floor)`, `e(variance_floor_share)`,
 `e(inference_repeat)`, `e(inference_repeat_sets)` and
 `e(inference_pair_term)` belong to the variance model and are not posted.
 `e(inference_effective_rank)`, `e(inference_min_effective_rank)`,

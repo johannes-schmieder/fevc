@@ -25,6 +25,36 @@ exact binaries, corresponding source and evidence. Windows scope is one/two
 workers; Mac x86-64 runtime tests use Rosetta. Published installation checks
 are recorded separately. Historical evidence below retains its original scope.
 
+## Split-sample standard errors (branch `claude/fevc-split-inference`)
+
+Residual certificate and exact rows. In `full_cmg.rs`,
+`deferring_call_returns_the_column_its_own_check_refuses`,
+`deferring_call_equals_the_plain_call_where_the_gate_is_met`,
+`deferred_verdict_still_refuses_nonfinite_residuals` and
+`receipt_maximum_covers_only_columns_within_the_gate` check the direct
+solver's deferring call on a weak link whose stayers' records make its own
+check fail while every prediction is exact. In `model_full_cmg.rs`,
+`deferring_entry_certifies_by_the_model_residual`,
+`failed_deferring_call_leaves_the_direct_count_as_it_was`,
+`deferring_entry_equals_the_plain_entry_where_nothing_is_deferred` and
+`certificate_refuses_a_residual_that_is_not_finite` check the certificate
+through the model operator, the restored receipt after a caught failure, and
+bitwise equality with the plain entry. `tally_holds_the_columns_with_a_deferred_verdict`
+in `split_panel_attachment.rs` checks the pass's tally. In
+`tests/split_panel_attachment.rs`,
+`failed_solves_for_exact_rows_leave_projected_entries` injects every caught
+failure code at every solver call for exact rows, on the diagonal queue and
+the direct solver, and checks which units keep their rows, the receipts and
+that other errors end the pass; `exact_rows_with_calls_narrower_than_a_unit`
+covers planned widths 1 and 2; and
+`separable_pair_sum_of_a_chunk_cut_short_matches_the_dense_kernels` compares
+the pair sum of runs whose first chunk is cut short after four units with the
+dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
+48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
+size and offsets and `cshim_error_transport_test.c` the capability
+`component_split_api` 3. `fevc/tests/stata/test_split_inference.do` checks
+the 19 columns of `e(split_panel_design)`.
+
 ## November 13 implementation checkpoint (historical)
 
 Focused gates: `cargo test -p vckss-core residual_noise` now also runs the
