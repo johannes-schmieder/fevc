@@ -7,6 +7,10 @@ is attached to these changes; the distributed plugins predate split-sample
 standard errors, so with them the default keeps reporting
 repeat-measurement standard errors and says why.
 
+- `fevc` typed alone after an estimate redisplays the table and the notes
+  under it from `e()` and leaves `e()` unchanged. In 0.6.1 it failed with
+  r(100) and replaced the estimates with a failure record; without `fevc`
+  estimates it is now r(301), as for `estat`.
 - The default, `inference(auto)`, reports split-sample standard errors
   (Kline, Saggio and Sølvsten 2020; no model of the error variances)
   whenever the request carries them: the native backend with

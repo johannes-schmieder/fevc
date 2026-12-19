@@ -346,6 +346,7 @@ timing evidence and complete restrictions.
 
   {it:Command}{col 40}What it shows
   {hline 76}
+    {cmd:fevc}{col 40}the results again, from {cmd:e()}
     {cmd:estat decomposition}{col 40}main decomposition table
     {cmd:estat decomposition, full}{col 40}raw covariance, shares, and model fit
     {cmd:estat sample}{col 40}retained sample and exclusions

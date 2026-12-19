@@ -21,6 +21,16 @@ program define fevc, eclass
         _vckss_impl `0'
         exit
     }
+    // Replay: fevc alone redisplays the last estimates from e() and leaves
+    // them unchanged, as estat does.
+    if strtrim(`"`0'"') == "" {
+        if "`e(cmd)'" != "fevc" |                                ///
+            inlist("`e(status)'", "WITHHELD", "ALPHA", "RELEASED") {
+            error 301
+        }
+        fevc__display
+        exit
+    }
 
     // Own one unused timer for the entire public invocation, including Ado
     // work between native calls. Never borrow an active or accumulated timer.
