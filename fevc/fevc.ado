@@ -57,6 +57,10 @@ program define fevc, eclass
     // The reason that split-sample standard errors under deletion(observation)
     // cannot be carried; the same text as the plugin's refusal.
     global VCKSS_SPLIT_UNITS_REASON "split-sample standard errors under deletion(observation) need every mover match to have one observation"
+    // A native refusal under memory_gib(): the forecast of the attempt with
+    // standard errors exceeds the budget. _fevc_command prints no failure
+    // block for it, since one of the reruns below follows.
+    global VCKSS_SE_MEMORY_REASON "need more memory than memory_gib() allows"
     capture noisily _fevc_command `0'
     local command_rc = _rc
     if `command_rc' & `command_rc'!=1 & "$VCKSS_SE_SEARCH_ATTACHED"=="1" & ///
@@ -97,8 +101,13 @@ program define fevc, eclass
             if strpos(`"`e(withholding_detail)'"',"$VCKSS_SPLIT_UNITS_REASON") {
                 global VCKSS_SE_SPLIT_SUPPRESS_REASON "$VCKSS_SPLIT_UNITS_REASON"
             }
-            capture macro drop VCKSS_SE_PHASE
-            di as txt _newline "Note: the run with split-sample standard errors stopped (`se_failure')."
+            local se_stop "the run with split-sample standard errors stopped (`se_failure')"
+            if "$VCKSS_SE_MEMORY_STOP"=="1" {
+                global VCKSS_SE_SPLIT_SUPPRESS_REASON "split-sample standard errors $VCKSS_SE_MEMORY_REASON"
+                local se_stop "$VCKSS_SE_SPLIT_SUPPRESS_REASON"
+            }
+            capture macro drop VCKSS_SE_PHASE VCKSS_SE_MEMORY_STOP
+            di as txt _newline "Note: `se_stop'."
             di as txt "      Estimating once more with repeat-measurement standard errors."
             capture noisily _fevc_command `0'
             local command_rc = _rc
@@ -130,8 +139,14 @@ program define fevc, eclass
                 strpos(`"`e(withholding_detail)'"',"$VCKSS_SPLIT_UNITS_REASON") {
                 global VCKSS_SE_SUPPRESS_REASON "$VCKSS_SPLIT_UNITS_REASON"
             }
+            local se_stop "the run with standard errors stopped (`se_failure')"
+            if "$VCKSS_SE_MEMORY_STOP"=="1" {
+                global VCKSS_SE_SUPPRESS_REASON "the calculation that carried them needs more memory than memory_gib() allows"
+                local se_stop "the standard errors $VCKSS_SE_MEMORY_REASON"
+            }
+            capture macro drop VCKSS_SE_MEMORY_STOP
             if `"`se_failure'"'!="INFERENCE_SPLIT_UNITS" {
-                di as txt _newline "Note: the run with standard errors stopped (`se_failure')."
+                di as txt _newline "Note: `se_stop'."
                 di as txt "      Estimating once more without them; specify inference(none) to skip this attempt."
             }
             capture noisily _fevc_command `0'
@@ -143,7 +158,7 @@ program define fevc, eclass
         SPLIT_SUPPRESS SPLIT_SUPPRESS_REASON {
         capture macro drop VCKSS_SE_`key'
     }
-    capture macro drop VCKSS_SPLIT_UNITS_REASON
+    capture macro drop VCKSS_SPLIT_UNITS_REASON VCKSS_SE_MEMORY_REASON VCKSS_SE_MEMORY_STOP
     if "`report_timer'" != "" {
         quietly mata: vckss_timer__off(`report_timer')
         if !`command_rc' & "$VCKSS_REPORT_LEVEL"=="2" & ///
@@ -350,8 +365,18 @@ program define _fevc_command, eclass
     // The refusal of INFERENCE_SPLIT_UNITS comes before any native work and
     // is always followed by the rerun without standard errors, which reports
     // its reason; it prints no failure block.
+    // The same for a memory refusal of an attempt with standard errors:
+    // fevc reruns it, as for any failure after the native executor started.
+    capture macro drop VCKSS_SE_MEMORY_STOP
+    if `command_rc' & `command_rc'!=1 & "$VCKSS_SE_PHASE"=="1" &           ///
+        ("$VCKSS_SE_SPLIT_ATTACHED"=="1" | "$VCKSS_SE_ATTACHED"=="1") &    ///
+        `"`e(withholding_status)'"'=="RESOURCE_LIMIT" &                    ///
+        strpos(`"`e(withholding_detail)'"',"exceeds the declared budget") {
+        global VCKSS_SE_MEMORY_STOP 1
+    }
     if `command_rc' & `"`e(status)'"' == "WITHHELD" &                    ///
-        `"`e(withholding_status)'"' != "INFERENCE_SPLIT_UNITS" {
+        `"`e(withholding_status)'"' != "INFERENCE_SPLIT_UNITS" &          ///
+        "$VCKSS_SE_MEMORY_STOP"!="1" {
         _vckss_display_failure
     }
     quietly _vckss_route_context_clear

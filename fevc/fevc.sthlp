@@ -512,7 +512,11 @@ backend: {cmd:probeorder()} or {cmd:wallseconds()} with
 {cmd:preconditioner(cmg)} or a {cmd:batch()} width. The other is a
 {cmd:memory_gib()} budget: the split-sample calculation needs more memory
 than the repeat-measurement one and can stop under a budget that the
-other runs under.
+other runs under. When {cmd:memorycheck(error)} refuses it by its
+forecast, a note replaces the error and the reason says that
+split-sample standard errors need more memory than {cmd:memory_gib()}
+allows; {cmd:inference(split)} then returns point estimates with that
+reason.
 
 {pstd}
 {it:Asking for a method by name.} {cmd:inference(split)} reports

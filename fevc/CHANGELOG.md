@@ -7,6 +7,13 @@ is attached to these changes; the distributed plugins predate split-sample
 standard errors, so with them the default keeps reporting
 repeat-measurement standard errors and says why.
 
+- When `memorycheck(error)` refuses an attempt with standard errors by
+  its memory forecast, the command prints a note instead of the failure
+  block and reruns it as before; the reason names `memory_gib()`
+  ("split-sample standard errors need more memory than memory_gib()
+  allows", or for point estimates "the calculation that carried them needs
+  more memory than memory_gib() allows") instead of "stopped
+  (RESOURCE_LIMIT)".
 - An explicit `preconditioner(cmg)` with standard errors no longer stops
   with "the solved generation did not use CMG_FULL_V2" and reruns without
   them. The default numerical MCSE on the CMG route asked the plugin for a
