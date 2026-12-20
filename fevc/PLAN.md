@@ -4,6 +4,49 @@ Owner's goal (December 16): the split-sample SEs become the default of `fevc`, a
 the model-based SEs, for any two-way panel and all four components. The default changes only on the
 owner's decision after the paper's benchmarks.
 
+Status (December 19, after a pass over the open points of December 18; decisions with their evidence are
+in [docs/DECISIONS.md](docs/DECISIONS.md), entries of December 18 and 19):
+- **The default on this branch.** `inference(auto)` reports split-sample standard errors wherever the
+  request carries them, and otherwise the repeat-measurement standard errors of 0.6.1 with unchanged numbers
+  and one line under the table that gives the reason; where neither can be carried it returns point
+  estimates with a reason. This is one commit (18edbbd2). Whether it becomes the package's default is the
+  owner's decision.
+- **The five open points below.**
+  1. Requests that split does not carry are answered by that routing. The same command still reports
+     different standard errors with a plugin that carries split and without one.
+  2. Observation deletion is carried where the model has `nuisance(joint)` and every mover match has one
+     observation, as on the two-year Veneto sample; elsewhere the default reports repeat-measurement standard
+     errors with the reason.
+  3. Memory: the pair list is no longer stored, which lowers the forecast (1.15 against 1.49 GB at about one
+     million records, 4.18 against 5.42 GB at about five million). Whether the limit of 1.5 is now met on the
+     graphs of movers only is for campaign 5.
+  4. The small older-worker samples: every solve of the pass is accepted by the complete residual of the
+     model operator, and a failed solve for an exact row costs that row only, with tests of that fallback.
+     The q = 1 interval takes as the variance of the leading score the larger of the pass's own estimate and
+     the leave-out one, as the default does; on draws used in development this raised coverage on the
+     leave-two-out design (0.940, 0.985, 0.950 to 0.975, 0.995, 0.980) and brought the intervals on the real
+     sample from 0.57 to 0.76 of the default's to 0.86 to 1.01. Seed noise and coverage with these rules are
+     for campaign 5.
+  5. Plugins and release checks are as below: no Windows or release plugin, and `run_checks.py` still stops
+     on this Mac because the tracked macOS plugin does not load.
+- **Also changed.** Split-sample standard errors no longer depend on `nativethreads()` or the memory budget
+  (bit for bit at 1 and 8 threads on the panels checked; on the direct solver the point estimate's own
+  leverage values can depend on the batch width at about 1e-14, as in 0.6.1). The pass keeps its solver calls
+  within the width the solver admits, which under a tight `memory_gib()` or few probes had stopped it.
+  A constant added to every outcome (a wage in levels) no longer stops the standard errors of either
+  method. Three defects that 0.6.1 has too are fixed: `fevc` typed alone redisplays the estimates, an
+  explicit `preconditioner(cmg)` keeps its standard errors, and a design in which every worker is at every
+  firm no longer fails in the search for the leading direction. A memory refusal names `memory_gib()`, and
+  two failures of very small panels say what to try.
+- **Checks at 4b92be9c on this Mac.** 1,213 Python tests, the CMG assembly check, `cargo fmt` and `clippy`
+  in both workspaces, 647 core and 92 plugin-boundary tests pass. With a development plugin built from that
+  commit the full Stata suite passes under the old default and, with `run_all.do full default`, under the
+  new one. `inference(none)` and `inference(model)` are unchanged bit for bit against the commit before each
+  change.
+- **Campaign 5** (SCC, limits and manifest frozen before its first run) repeats coverage, seed noise, time
+  and memory on the code of this commit and adds observation deletion, the routing of the default and the
+  thread count. Its results are added here when it has run.
+
 Status (December 18):
 - **Native estimator and command.** `inference(split)` (development) reports all four components on
   any panel length, with controls, with the normal or the q = 1 interval by the default's rule. The

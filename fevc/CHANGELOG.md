@@ -73,6 +73,14 @@ repeat-measurement standard errors and says why.
   repeat-measurement variance model cannot be fitted, `inference(split)` or
   `inference(none)`; when the projection estimate of a match's adjustment is
   not positive, more `probes()` or `algorithm(exact)`.
+- A constant added to every outcome (a wage in levels) no longer stops the
+  standard errors of either method at an internal compatibility check
+  while the point estimates run; a call that passed before is unchanged
+  bit for bit.
+- A design in which every worker is observed at every firm, where the
+  covariance target is exactly zero, no longer stops the standard errors
+  with `FULL_RESIDUAL_FAILED` in the search for the leading direction;
+  0.6.1 had the same defect.
 - If the run with split-sample standard errors stops, the command says so
   and runs once more with repeat-measurement standard errors; if that run
   stops too, it runs once more without standard errors, as the default did
