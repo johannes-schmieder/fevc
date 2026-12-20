@@ -73,6 +73,26 @@ which solves the pass accepts.
   pseudo-noise, the leading directions and their remainders), stops the attempt. A caught iteration-limit
   failure first runs its 10,000 iterations; these solves have no cap of their own.
 
+**Thread count.** The results do not depend on the number of threads or on the memory budget, which
+set the widths of the batches of projections and of the solver calls of the pass. The products of a pair's
+values are summed in blocks of eight consecutive projections, counted from the first of each half, each
+block in one fixed order, and the blocks are added to the entry in their order; the projections of a block
+that a batch leaves incomplete, at most seven, wait for the next batch, and the last block of each half
+is shorter. The pair sum of the exact rows is added over the units in their order, whatever calls
+their solves ran in, and the sums that set the sampling probabilities of the exceptional pairs run over
+blocks of fixed size. This rests on each solver column not depending on the other columns of its call,
+as on the diagonal queue and, on the inputs checked, the direct solver; where it does not, the point
+estimate's leverage values already depend on the batch width (about 1e-14 relative in one synthetic
+benchmark panel on the direct solver), and so does what the pass computes from them. Through the command,
+`nativethreads(1)` and `nativethreads(8)` give identical `e(b)`, `e(V)`, `e(inference_intervals)`,
+`e(split_panel)` and `e(split_panel_design)` but its times, on six-year panels with stayers on the
+diagonal queue and on the direct solver, and on a two-year panel under `deletion(match)` and
+`deletion(observation)`, each with and without a control. Against the package before this change the
+standard errors moved by at most 3.4e-9 relative and the interval bounds by at most 1.8e-9;
+`inference(none)` and `inference(model)` are unchanged bit for bit. Recording the projections takes 15
+to 30 per cent longer (the leverage projections alone up to 53 per cent on a small panel), the whole pass
+about 1 per cent.
+
 In the benchmark program (direct solver, 8 threads), on eight weakly joined synthetic networks of 54,000
 workers and 4,200 firms on which no exact row was certified before these rules, 25 to 31 units now have exact
 rows; three more runs (169,488 records, and two of 2.7 million records with 1,000 firms) that stopped with

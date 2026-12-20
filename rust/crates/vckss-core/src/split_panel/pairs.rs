@@ -188,6 +188,22 @@ fn factor(budget: f64, expected: impl Fn(f64) -> f64) -> f64 {
     low.exp()
 }
 
+/// Sum of `term` over `0..count` in blocks of a fixed size, added in their order. A parallel sum
+/// splits where the pool size says, and its rounding could move the bisection of `factor` and
+/// with it the sample.
+fn fixed_sum(count: usize, term: impl Fn(usize) -> f64 + Sync) -> f64 {
+    const BLOCK: usize = 4_096;
+    let blocks: Vec<f64> = (0..count.div_ceil(BLOCK))
+        .into_par_iter()
+        .map(|block| {
+            (block * BLOCK..((block + 1) * BLOCK).min(count))
+                .map(&term)
+                .sum()
+        })
+        .collect();
+    blocks.iter().sum()
+}
+
 fn probability(scale: f64, x: f64) -> f64 {
     if scale * x < 1.0 {
         scale * x
@@ -328,11 +344,14 @@ pub(super) fn exceptional_pairs(
         })
         .collect();
     let scale = factor(budget as f64, |scale| {
-        direct
-            .par_iter()
-            .filter(|&&x| x > 0.0)
-            .map(|&x| probability(scale, f64::from(x)))
-            .sum()
+        fixed_sum(direct.len(), |at| {
+            let x = f64::from(direct[at]);
+            if x > 0.0 {
+                probability(scale, x)
+            } else {
+                0.0
+            }
+        })
     });
     let mut pairs: Vec<EdgePair> = direct
         .par_iter()
@@ -388,7 +407,7 @@ pub(super) fn exceptional_pairs(
         .map(|x| (x.len() * x.len().saturating_sub(1) / 2) as u64)
         .sum();
     let scale = factor(budget as f64, |scale| {
-        lists.par_iter().map(|x| expected_pairs(x, scale)).sum()
+        fixed_sum(lists.len(), |k| expected_pairs(lists[k], scale))
     });
     let shared: Vec<EdgePair> = lists
         .par_iter()
@@ -432,6 +451,26 @@ mod tests {
             .collect();
         x.sort_by(|a, b| b.0.total_cmp(&a.0));
         x
+    }
+
+    /// The sums that set the sampling probabilities are the same bits in pools of any size.
+    #[test]
+    fn fixed_sums_do_not_depend_on_the_threads() {
+        let x: Vec<f64> = (0..100_000_u64)
+            .map(|k| uniform(mix(9, k, 1)).powi(-2))
+            .collect();
+        let sums: Vec<u64> = [1, 3, 8]
+            .map(|threads| {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                pool.install(|| fixed_sum(x.len(), |k| x[k])).to_bits()
+            })
+            .into();
+        assert!(sums.iter().all(|&s| s == sums[0]));
+        let blocked: f64 = x.chunks(4_096).map(|b| b.iter().sum::<f64>()).sum();
+        assert_eq!(sums[0], blocked.to_bits());
     }
 
     #[test]

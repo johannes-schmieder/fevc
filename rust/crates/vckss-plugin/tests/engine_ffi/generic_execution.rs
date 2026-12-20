@@ -2105,3 +2105,174 @@ fn default_pooled_request_carries_leaveout_residual_standard_errors() {
         ok(vckss_rust_engine_release_v1(generation));
     }
 }
+
+/// The threads that a caller names set the widths of the batches of probes and, with automatic
+/// component batches, of the solver calls of the split-sample pass. On both executors the point
+/// estimate, the split-sample report, the covariance and the q = 1 pieces are the same bits with
+/// 1, 3 and 8 threads, timings aside.
+#[test]
+fn split_sample_standard_errors_do_not_depend_on_the_threads() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    // Movers with three matches of two observations each over a ring of firms.
+    let mut columns = OwnedColumns::structured_component_sized(1, 1);
+    for vector in [
+        &mut columns.worker,
+        &mut columns.firm,
+        &mut columns.deletion,
+        &mut columns.outcome,
+        &mut columns.frequency,
+        &mut columns.target_weight,
+    ] {
+        vector.clear();
+    }
+    for worker in 0..60_usize {
+        for (spell, step) in [0_usize, 1, 3].into_iter().enumerate() {
+            let firm = (worker + step * (1 + worker % 4)) % 12;
+            for replicate in 0..2 {
+                let row = columns.worker.len();
+                columns.worker.push((worker + 1) as f64);
+                columns.firm.push((firm + 1) as f64);
+                columns.deletion.push((worker * 3 + spell + 1) as f64);
+                let shock = (((row * 37 + 11) % 101) as f64 / 50.0 - 1.0) * 0.3;
+                columns.outcome.push(
+                    0.05 * worker as f64 - 0.2 * firm as f64 + 0.1 * replicate as f64 + shock,
+                );
+                columns.frequency.push(1.0);
+                columns.target_weight.push(1.0);
+            }
+        }
+    }
+    for executor in [
+        VCKSS_GENERIC_EXECUTION_DIAGONAL_QUEUE,
+        VCKSS_GENERIC_EXECUTION_DIRECT_ATTACHMENTS,
+    ] {
+        let mut found = Vec::new();
+        for threads in [1, 3, 8] {
+            reset();
+            let generation =
+                prepare_with_controls_memory(&columns, &[], VCKSS_DELETION_MATCH, 1 << 30);
+            let mut augmentation = VckssComponentInferenceAugmentationRequestInterruptV1::default();
+            ok(
+                vckss_rust_engine_default_component_inference_augmentation_request_interrupt_v1(
+                    &mut augmentation,
+                    bytes::<VckssComponentInferenceAugmentationRequestInterruptV1>(),
+                ),
+            );
+            augmentation.options.variance_source = VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE;
+            augmentation.options.seed = 8_675_309;
+            augmentation.options.probes = 64;
+            augmentation.options.batch_width = 0;
+            augmentation.options.reference_distribution = VCKSS_COMPONENT_REFERENCE_Q1;
+            augmentation.options.spectrum_iterations = 40;
+            augmentation.options.spectrum_tolerance = 1.0e-3;
+            ok(
+                vckss_rust_engine_augment_match_component_inference_interrupt_v5(
+                    generation,
+                    &augmentation,
+                    513,
+                ),
+            );
+            let mut old = request(
+                VCKSS_DELETION_MATCH,
+                VCKSS_NUISANCE_FIXED_OFFSET,
+                0,
+                executor,
+                threads,
+                false,
+            );
+            old.v4.v3.v2.v1.probes = 200;
+            old.v4.v3.v2.v1.seed = 8_675_309;
+            let mut solve = VckssEngineSolveRequestV7 {
+                v6: old,
+                ..Default::default()
+            };
+            solve.v6.v4.v3.v2.v1.struct_size = bytes::<VckssEngineSolveRequestV7>();
+            ok(vckss_rust_engine_solve_v7(generation, &solve));
+            let mut batch = VckssComponentBatchReceiptV1::default();
+            ok(vckss_rust_engine_component_batch_receipt_v1(
+                generation,
+                &mut batch,
+                bytes::<VckssComponentBatchReceiptV1>(),
+            ));
+            let mut result = VckssEngineResultV1::default();
+            ok(vckss_rust_engine_result_v1(
+                generation,
+                &mut result,
+                bytes::<VckssEngineResultV1>(),
+            ));
+            let mut primitive = [42.0; 9];
+            let mut covariance = [42.0; 16];
+            let mut mcse = [42.0; 9];
+            let mut spectrum = [42.0; 60];
+            let mut summaries = [42.0; 24];
+            let mut folds = [42.0; 150];
+            let mut cv = [42.0; 490];
+            let mut targets = [42.0; 8];
+            let mut receipt = VckssComponentInferenceResultReceiptV5::default();
+            ok(vckss_rust_engine_component_inference_result_v5(
+                generation,
+                primitive.as_mut_ptr(),
+                9,
+                covariance.as_mut_ptr(),
+                16,
+                mcse.as_mut_ptr(),
+                9,
+                spectrum.as_mut_ptr(),
+                60,
+                ptr::null_mut(),
+                0,
+                summaries.as_mut_ptr(),
+                24,
+                folds.as_mut_ptr(),
+                150,
+                cv.as_mut_ptr(),
+                490,
+                targets.as_mut_ptr(),
+                8,
+                &mut receipt,
+                288,
+            ));
+            let mut report = VckssSplitPanelReportV1::default();
+            ok(vckss_rust_engine_split_panel_report_v1(
+                generation,
+                &mut report,
+                520,
+            ));
+            assert!(report.counts[4] > 0);
+            report.seconds = [0.0; 5];
+            let mut solves = VckssSplitPanelSolvesV1::default();
+            ok(vckss_rust_engine_split_panel_solves_v1(
+                generation,
+                &mut solves,
+                48,
+            ));
+            let mut leading = VckssRepeatMeasurementLeadingV1::default();
+            ok(vckss_rust_engine_repeat_measurement_leading_v1(
+                generation,
+                &mut leading,
+                872,
+            ));
+            assert_eq!(leading.present, 1);
+            // Generations differ from run to run.
+            (report.generation, solves.generation, leading.generation) = (0, 0, 0);
+            let bits = |x: &[f64]| x.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            found.push((
+                batch.component_width,
+                component_bits(result.corrected),
+                [&primitive[..], &covariance, &spectrum, &targets].map(bits),
+                format!("{report:?} {solves:?} {leading:?}"),
+            ));
+            ok(vckss_rust_engine_release_v1(generation));
+        }
+        // The calls of the pass are wider with more threads.
+        assert!(found[0].0 < found[2].0, "executor {executor}");
+        for (k, x) in found.iter().enumerate().skip(1) {
+            let science =
+                |x: &(u64, [u64; 4], [Vec<u64>; 4], String)| (x.1, x.2.clone(), x.3.clone());
+            assert!(
+                science(x) == science(&found[0]),
+                "executor {executor}: run {k} differs"
+            );
+        }
+    }
+}

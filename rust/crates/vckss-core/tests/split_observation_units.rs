@@ -1118,3 +1118,79 @@ fn the_other_conditions_of_observation_units_hold() {
     assert_eq!(error.code, ErrorCode::UnsupportedFeature);
     assert!(error.message.contains("joint model"), "{error:?}");
 }
+
+/// Observation units go through the same pass: in pools of 1, 3 and 8 threads, whose batches of
+/// probes differ in width, and with solver calls of different widths, the point estimate and the
+/// whole report but its timings are the same bits, with and without a control and with the
+/// q = 1 pieces.
+#[test]
+fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
+    for control in [false, true] {
+        let p = panel(20_261_219, (2, 4), (2, 5), control);
+        let order: Vec<usize> = (0..p.records.len()).collect();
+        let problem = observation_route(&p, control, &order);
+        let label = format!("control {control}");
+        let request = Request {
+            q1: true,
+            ..Request::new(Centering::Mean)
+        };
+        let mut widths = Vec::new();
+        let mut found: Vec<String> = Vec::new();
+        for (threads, width) in [(1, 8), (3, 3), (8, 2)] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let x = pool.install(|| {
+                let never = &mut NeverInterrupt;
+                let options = ComponentInferenceOptions {
+                    batch_width: width,
+                    ..request.options()
+                };
+                let component = prepare_split_sample_for_unit_with_interrupt(
+                    &problem,
+                    ComponentInferenceUnit::Observation,
+                    options,
+                    never,
+                )
+                .unwrap();
+                let mut cmg = FullCmgPlanOptions::production(threads, 1.0e-12, None);
+                cmg.memory_budget = vckss_core::memory::MemoryBudget::Unspecified;
+                run_generic_jla_with_resolved_execution_interrupt(
+                    &problem,
+                    request.execution(DeletionMode::Observation),
+                    None,
+                    Some(&component),
+                    None,
+                    threads,
+                    cmg,
+                    never,
+                )
+                .unwrap()
+            });
+            let batch = x.receipt.execution.batch;
+            widths.push((batch.leverage_active_width, batch.target_active_width));
+            let inference = x.component_inference.unwrap();
+            assert_eq!(
+                inference.inference_unit,
+                ComponentInferenceUnit::Observation
+            );
+            let mut report = inference.split_panel.unwrap();
+            assert!(report.solves.exact_units > 0, "{label}");
+            report.seconds = Default::default();
+            assert!(inference.split_leading.is_some(), "{label}");
+            found.push(format!(
+                "{:?}\n{:?}\n{:?}\n{report:?}\n{:?}\n{}",
+                x.corrected,
+                inference.covariance,
+                inference.influence,
+                inference.split_leading,
+                inference.solve_receipts.len()
+            ));
+        }
+        assert_ne!(widths[0], widths[2], "{label}");
+        for (k, x) in found.iter().enumerate().skip(1) {
+            assert!(*x == found[0], "{label}: run {k} differs");
+        }
+    }
+}

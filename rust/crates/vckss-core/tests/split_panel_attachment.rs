@@ -186,6 +186,13 @@ fn panel(seed: u64) -> Panel {
 }
 
 fn prepare(p: &Panel) -> PreparedExactStayerHybrid {
+    prepare_with(p, false)
+}
+
+/// With `control`, one control that varies from record to record.
+fn prepare_with(p: &Panel, control: bool) -> PreparedExactStayerHybrid {
+    let mut rng = Rng(20_261_219);
+    let columns = usize::from(control);
     let mut mover = InputColumns {
         worker: Vec::new(),
         firm: Vec::new(),
@@ -193,7 +200,7 @@ fn prepare(p: &Panel) -> PreparedExactStayerHybrid {
         outcome: Vec::new(),
         frequency: Vec::new(),
         target_weight: Vec::new(),
-        controls: Vec::new(),
+        controls: vec![Vec::new(); columns],
     };
     for (k, m) in p.movers.iter().enumerate() {
         for &y in &m.outcomes {
@@ -201,6 +208,9 @@ fn prepare(p: &Panel) -> PreparedExactStayerHybrid {
             mover.firm.push(m.firm as u64 + 1);
             mover.deletion.push(k as u64 + 1);
             mover.outcome.push(y);
+            for x in &mut mover.controls {
+                x.push(rng.normal());
+            }
         }
     }
     let mut stayer = StayerAugmentationInput {
@@ -209,13 +219,16 @@ fn prepare(p: &Panel) -> PreparedExactStayerHybrid {
         outcome: Vec::new(),
         frequency: Vec::new(),
         target_weight: Vec::new(),
-        controls: Vec::new(),
+        controls: vec![Vec::new(); columns],
     };
     for m in &p.stayers {
         for &y in &m.outcomes {
             stayer.worker.push(m.worker as u64 + 1);
             stayer.firm.push(m.firm as u64 + 1);
             stayer.outcome.push(y);
+            for x in &mut stayer.controls {
+                x.push(rng.normal());
+            }
         }
     }
     let rows = mover.worker.len();
@@ -720,6 +733,108 @@ fn exact_rows_with_calls_narrower_than_a_unit() {
             assert_eq!(units(0), (calls, 11, 3 + 4 * 11), "width {width}");
             assert_eq!(units(none).1, 0, "width {width} direct {direct}");
             assert_eq!(units(one).1, 1, "width {width} direct {direct}");
+        }
+    }
+}
+
+/// The number of threads sets the widths of the batches of probes, and the caller sets those of
+/// the solver calls of the pass. Neither may change the result: with and without a control,
+/// under the q = 0 and the q = 1 reference and on both routes, the point estimate and every
+/// number of the report but its timings are the same bits in pools of 1, 3 and 8 threads.
+#[test]
+fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
+    for control in [false, true] {
+        let hybrid = prepare_with(&panel(20_261_217), control);
+        for (q1, direct) in [(false, false), (true, false), (true, true)] {
+            let label = format!("control {control} q1 {q1} direct {direct}");
+            let mut widths = Vec::new();
+            let mut found: Vec<String> = Vec::new();
+            for (threads, width) in [(1, 8), (3, 3), (8, 2)] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                let x = pool.install(|| {
+                    let mut execution = GenericJlaExecutionOptions {
+                        estimator: GenericJlaOptions {
+                            centering: Centering::Mean,
+                            deletion: DeletionMode::Match,
+                            nuisance: NuisanceMode::Joint,
+                            probes: 200,
+                            seed: 8_675_309,
+                            memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
+                            ..GenericJlaOptions::default()
+                        },
+                        leverage_batch: BatchRequest::Auto,
+                        target_batch: BatchRequest::Auto,
+                        ..GenericJlaExecutionOptions::default()
+                    };
+                    let mut cmg = FullCmgPlanOptions::production(threads, 1.0e-12, None);
+                    cmg.memory_budget = vckss_core::memory::MemoryBudget::Unspecified;
+                    let options = ComponentInferenceOptions {
+                        seed: 1_000,
+                        probes: 4 * 32,
+                        batch_width: width,
+                        spectrum_iterations: 40,
+                        reference_distribution: if q1 {
+                            ComponentReferenceDistribution::Q1
+                        } else {
+                            ComponentReferenceDistribution::Q0
+                        },
+                        ..ComponentInferenceOptions::default()
+                    };
+                    let never = &mut NeverInterrupt;
+                    let component =
+                        prepare_split_sample_with_interrupt(&hybrid.problem, options, never)
+                            .unwrap();
+                    let (problem, plan) = (&hybrid.problem, Some(&hybrid.plan));
+                    if direct {
+                        execution.routing.route = ModelSolverRoute::Cmg;
+                        run_generic_jla_with_direct_attachments_interrupt(
+                            problem,
+                            execution,
+                            None,
+                            Some(&component),
+                            plan,
+                            cmg,
+                            never,
+                        )
+                    } else {
+                        run_generic_jla_with_resolved_execution_interrupt(
+                            problem,
+                            execution,
+                            None,
+                            Some(&component),
+                            plan,
+                            threads,
+                            cmg,
+                            never,
+                        )
+                    }
+                    .unwrap()
+                });
+                let batch = x.receipt.execution.batch;
+                widths.push((batch.leverage_active_width, batch.target_active_width));
+                let inference = x.component_inference.unwrap();
+                let mut report = inference.split_panel.unwrap();
+                assert!(report.counts[4] > 0, "{label}: no exact rows");
+                assert!(report.solves.exact_units > 0, "{label}");
+                report.seconds = Default::default();
+                assert_eq!(inference.split_leading.is_some(), q1, "{label}");
+                found.push(format!(
+                    "{:?}\n{:?}\n{:?}\n{report:?}\n{:?}\n{}",
+                    x.corrected,
+                    inference.covariance,
+                    inference.influence,
+                    inference.split_leading,
+                    inference.solve_receipts.len()
+                ));
+            }
+            // The widths do differ: the batches of eight threads are wider.
+            assert_ne!(widths[0], widths[2], "{label}");
+            for (k, x) in found.iter().enumerate().skip(1) {
+                assert!(*x == found[0], "{label}: run {k} differs");
+            }
         }
     }
 }

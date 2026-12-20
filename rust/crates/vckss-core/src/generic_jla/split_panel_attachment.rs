@@ -549,14 +549,15 @@ pub(super) fn run(
         None
     };
     let mut chosen: Vec<u32> = Vec::with_capacity(wanted.len());
+    let mut solved_rows = Vec::with_capacity(wanted.len());
     // A unit takes one solve for its row of P and one for each of the three rows of B.
     for some in wanted.chunks(width_limit) {
-        let (done, sum) = exact_rows(
+        let (done, rows) = exact_rows(
             problem,
             solver,
             units,
             &mut panel,
-            (some, &chosen),
+            (some, &wanted),
             (&product, &all_ratios, leading.as_ref()),
             center.as_ref(),
             width_limit,
@@ -564,13 +565,24 @@ pub(super) fn run(
             interrupt,
         )?;
         chosen.extend_from_slice(&some[..done]);
-        for (total, sum) in solved_part.iter_mut().zip(sum) {
-            for (total, sum) in total.iter_mut().zip(sum) {
-                *total += sum;
-            }
-        }
+        solved_rows.extend(rows);
         if done < some.len() {
             break;
+        }
+    }
+    // Every unordered pair is counted twice: a pair of two units with rows is in the row of
+    // each, any other pair twice in the row of its unit with a row. The sum runs over the rows
+    // in the order of `wanted`, so it does not depend on how the solves were cut into calls.
+    for row in &solved_rows {
+        let mut sum = row.rest;
+        for (unit, pair) in wanted.iter().zip(&row.wanted) {
+            let times = if chosen.contains(unit) { 1.0 } else { 2.0 };
+            for (sum, pair) in sum.iter_mut().flatten().zip(pair.iter().flatten()) {
+                *sum += times * pair;
+            }
+        }
+        for (total, sum) in solved_part.iter_mut().flatten().zip(sum.iter().flatten()) {
+            *total += sum;
         }
     }
     drop(center);
@@ -1072,28 +1084,34 @@ fn solve_certified(
     (out, Ok(()))
 }
 
-/// Solves for the rows of P and B of the units `some`. They replace the projected entries of the
-/// panel, and give the part of sum_{u,v} C_uv^2 a_u a_v from the pairs of these units, for the four
-/// targets and for their remainder kernels. Every unordered pair is counted twice: a pair with a
-/// unit of `earlier` chunks was counted there, a pair of two units of `some` is in the rows of both,
-/// any other pair in one row.
+/// The terms C_hv^2 a_h a_v of the row of unit h, for the four targets and for their remainder
+/// kernels: twice their sum over the units v not in `wanted`, and each term of a unit of `wanted`,
+/// in its order.
+struct ExactRow {
+    rest: [[f64; TARGETS]; 2],
+    wanted: Vec<[[f64; TARGETS]; 2]>,
+}
+
+/// Solves for the rows of P and B of the units `some`, a chunk of `wanted`. They replace the
+/// projected entries of the panel, and give the terms of sum_{u,v} C_uv^2 a_u a_v in the rows of
+/// these units.
 ///
-/// Returns the number of units of `some`, from the first, that have their rows, and the sum for
-/// them. It is below the length of `some` when a solver call failed as `uncertified` describes:
-/// the units of that call and those after it are left as they were.
+/// Returns the number of units of `some`, from the first, that have their rows, and their rows.
+/// It is below the length of `some` when a solver call failed as `uncertified` describes: the
+/// units of that call and those after it are left as they were.
 #[allow(clippy::too_many_arguments)]
 fn exact_rows(
     problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
     units: ComponentInferenceRows<'_>,
     panel: &mut SplitPanel,
-    (some, earlier): (&[u32], &[u32]),
+    (some, wanted): (&[u32], &[u32]),
     (product, ratios, leading): (&[Vec<f64>; 2], &[Vec<f64>; TARGETS], Option<&LeadingState>),
     center: Option<&Center>,
     width: usize,
     (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
     interrupt: &mut dyn InterruptCheck,
-) -> Result<(usize, [[f64; TARGETS]; 2])> {
+) -> Result<(usize, Vec<ExactRow>)> {
     let ComponentInferenceRows::Match { plan, .. } = units else {
         return Err(BackendError::invariant(
             "split_panel_exact",
@@ -1108,7 +1126,7 @@ fn exact_rows(
             component_transpose_rhs_by(problem, units, one, interrupt)
         })
         .collect::<Result<Vec<_>>>()?;
-    let none = (0, [[0.0; TARGETS]; 2]);
+    let none = (0, Vec::new());
     let (fit, failed) = solve_certified(
         solver,
         rhs,
@@ -1201,7 +1219,7 @@ fn exact_rows(
         }
         a
     };
-    let mut sum = [[0.0; TARGETS]; 2];
+    let mut out = Vec::with_capacity(some.len());
     for (k, &h) in some.iter().enumerate() {
         // A label of its own: `split_panel_exact` marks the solver calls for these rows.
         interrupt.checkpoint("split_panel_exact_sum")?;
@@ -1222,15 +1240,7 @@ fn exact_rows(
         let shift = center.map(|center| {
             over(&|v| kernel(k, h, v).map(|c| c.map(|c| c * center.root[v] / center.total)))
         });
-        let part = over(&|v| {
-            let v_unit = v as u32;
-            let times = if earlier.contains(&v_unit) {
-                0.0
-            } else if some.contains(&v_unit) {
-                1.0
-            } else {
-                2.0
-            };
+        let term = |v: usize, times: f64| {
             let mut c = kernel(k, h, v);
             if let (Some(shift), Some(center)) = (&shift, center) {
                 for (c, shift) in c.iter_mut().flatten().zip(shift.iter().flatten()) {
@@ -1243,10 +1253,15 @@ fn exact_rows(
                     times * a[h] * a[v] * c[t] * c[t]
                 })
             })
+        };
+        let elsewhere = |v: usize| f64::from(!wanted.contains(&(v as u32))) * 2.0;
+        let rest = over(&|v| term(v, elsewhere(v)));
+        out.push(ExactRow {
+            rest,
+            wanted: wanted.iter().map(|&v| term(v as usize, 1.0)).collect(),
         });
-        sum = add(sum, part);
     }
-    Ok((done, sum))
+    Ok((done, out))
 }
 
 /// The q = 1 decomposition of every target: theta = value (score^2 - its leave-out variance) +

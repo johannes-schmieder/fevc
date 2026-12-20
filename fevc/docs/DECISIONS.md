@@ -765,3 +765,40 @@ like it, it applies only if the owner merges the branch.
 3. One plugin capability, `component_split_api` 3, stands for the solves of
    2026-12-19 and for observation units; no plugin with an earlier value
    carries either.
+
+## 2026-12-19: split-sample standard errors independent of the thread count (branch `claude/fevc-split-inference`)
+
+Decided by the lead developer of the branch; like the entries before it, it
+becomes the package's behaviour only if the owner merges the branch.
+
+1. The split-sample pass gives the same numbers, bit for bit, whatever the
+   number of threads and the memory budget, which set the widths of the
+   batches of projections and of its solver calls. Before, `nativethreads(1)`
+   and `nativethreads(8)` differed by 2.6e-11 to 4.0e-10 (`mreldif` over
+   `e(b)`, `e(V)`, `e(inference_intervals)`, `e(split_panel)` and
+   `e(split_panel_design)` without its times) on six-year and two-year
+   panels.
+2. The kernel entries are summed over blocks of eight projections counted
+   from the first of each half, each block in a fixed order and the blocks
+   in their order; a block left incomplete by a batch is carried, at most
+   seven columns, to the next batch, and its memory is in the forecast. The
+   pair sum of the exact rows is added unit by unit in a fixed order
+   instead of chunk by chunk. The sums that set the sampling probabilities
+   of the exceptional pairs run over blocks of fixed size. No constant of
+   the estimator, the pair budget, the number of exact rows or the
+   precision of the entries changes.
+3. The numbers move by rounding. Through the command, on six-year panels of
+   4,800 and 120,000 records with stayers (diagonal queue and direct
+   solver) and on a two-year panel of 2,000 records under both deletion
+   modes, each with and without a control, the largest relative change was
+   3.4e-9 for a standard error and 1.8e-9 for an interval bound;
+   `inference(none)` and `inference(model)` are unchanged bit for bit.
+   Recording the projections takes 15 to 30 per cent longer (the leverage
+   projections alone up to 53 per cent on a small panel); the whole pass
+   0.7 to 1.3 per cent.
+4. The guarantee rests on every solver column not depending on the other
+   columns of its call. In one synthetic benchmark panel on the direct
+   solver the point estimate's leverage values depend on the leverage batch
+   width (about 1e-14 relative), so there the point estimate, and with it
+   every kind of standard error, still depends on the thread count; this
+   change does not address that.

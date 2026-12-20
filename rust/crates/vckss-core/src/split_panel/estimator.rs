@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use super::entries::{leverage_batch, target_batch, zeroed, Leverage, Target};
+use super::entries::{leverage_batch, target_batch, zeroed, Carry, Leverage, Target, PROBE_BLOCK};
 use super::network::{Network, PanelUnits, NONE};
 use super::pairs::{exceptional_pairs, inverted, EdgePair, FrameSize, Sizes, Supports};
 use super::predictions::{predictions, PredictionOptions, Scratch};
@@ -287,6 +287,8 @@ pub struct SplitPanel {
     scale: [[f64; 2]; 2],
     pool: Option<Arc<rayon::ThreadPool>>,
     seconds: Seconds,
+    /// The incomplete last block of the leverage and of the target probes recorded so far.
+    carry: [Carry; 2],
 }
 
 /// Predictions from path searches for pairs of edges that use each other, kept from one
@@ -341,6 +343,10 @@ pub struct PanelBytes {
     /// For every probe of a batch while it is recorded: its values on the mover units. A batch
     /// of target probes holds two such sets.
     pub column: u64,
+    /// The values of the probes of an incomplete block, fewer than a block, which are kept from
+    /// one batch to the next; while a batch is recorded the old and the new carry are held. A
+    /// batch of target probes holds two such sets.
+    pub carry: u64,
     /// At most, during an evaluation: the users of every edge, the noise and the path searches
     /// of the exceptional pairs, and the search state of every thread.
     pub evaluation: u64,
@@ -349,7 +355,7 @@ pub struct PanelBytes {
 impl PanelBytes {
     /// The most that is held at one time when the probes come in batches of these widths.
     pub fn peak(self, leverage: usize, target: usize) -> u64 {
-        let rows = |width: usize| self.column * width as u64;
+        let rows = |width: usize| self.column * width as u64 + 2 * self.carry;
         self.plan
             + rows(leverage)
                 .max(self.targets + 2 * rows(target))
@@ -808,6 +814,7 @@ impl SplitPanel {
             scale: [[0.0; 2]; 2],
             pool: None,
             seconds: Seconds::default(),
+            carry: Default::default(),
         })
     }
 
@@ -975,6 +982,7 @@ impl SplitPanel {
             plan,
             targets: listed * size_of::<Target>() as u64,
             column: 4 * self.movers as u64,
+            carry: 4 * self.movers as u64 * (PROBE_BLOCK as u64 - 1),
             // The users of an edge are positions of the supports. A pair or a two-match worker
             // keeps at most its predicted noise, 40 bytes, and one search result with the
             // overhead of its table; a search holds 4 bytes for every edge of the graph and 28
@@ -1012,8 +1020,10 @@ impl SplitPanel {
         if let Values::Projected(entries, _) = &mut self.values {
             self.scale[0] = inverse_halves(probes);
             within(&self.pool, || -> Result<()> {
-                let add = leverage_batch(movers, (first, width, probes), &value)?;
-                listing.for_each(entries, add);
+                let carry = &mut self.carry[0];
+                if let Some(add) = leverage_batch(movers, (first, width, probes), carry, &value)? {
+                    listing.for_each(entries, add);
+                }
                 Ok(())
             })?;
         }
@@ -1042,8 +1052,11 @@ impl SplitPanel {
                 if target.is_empty() {
                     *target = entries(listing.layout.listed)?;
                 }
-                let add = target_batch(movers, (first, width, probes), &worker, &firm)?;
-                listing.for_each(target, add);
+                let carry = &mut self.carry[1];
+                let add = target_batch(movers, (first, width, probes), carry, &worker, &firm)?;
+                if let Some(add) = add {
+                    listing.for_each(target, add);
+                }
                 Ok(())
             })?;
         }
@@ -3250,6 +3263,105 @@ mod tests {
         }
         // The small budget leaves a sample of the exceptional pairs.
         assert!(exceptional[1] < exceptional[0] && exceptional[3] < exceptional[2] / 10);
+    }
+
+    /// Projections in batches of any width: every block of a half is added once, the incomplete
+    /// block at the end of a batch waits for the next one, and the last blocks of the two halves
+    /// are added with the batches that complete them. The entries are the sums over the probes
+    /// of each half, and the same bits whatever the widths.
+    #[test]
+    fn entries_do_not_depend_on_the_batch_widths() {
+        let (worker, firm, mass) = panel();
+        let units = PanelUnits {
+            outcome: &[],
+            worker: &worker,
+            firm: &firm,
+            mass: &mass,
+            movers: worker.len(),
+            workers: 36,
+            firms: 8,
+        };
+        // Halves of 22 and 23 probes, neither a multiple of the block.
+        let probes = 45;
+        let mut rng = Rng(5);
+        let values: Vec<[Vec<f64>; 3]> = (0..probes)
+            .map(|_| core::array::from_fn(|_| (0..worker.len()).map(|_| rng.error()).collect()))
+            .collect();
+        let record = |widths: &[usize]| {
+            let mut panel = SplitPanel::plan(units, PanelOptions::default()).unwrap();
+            let (mut first, mut k) = (0, 0);
+            while first < probes {
+                let width = widths[k % widths.len()].min(probes - first);
+                let values = &values;
+                let side = move |s: usize| move |c: usize, u: usize| values[first + c][s][u];
+                panel
+                    .record_leverage((first, width, probes), side(0))
+                    .unwrap();
+                panel
+                    .record_target((first, width, probes), side(1), side(2))
+                    .unwrap();
+                (first, k) = (first + width, k + 1);
+            }
+            assert!(panel.carry.iter().all(Carry::is_empty));
+            panel
+        };
+        let bits = |panel: &SplitPanel| -> Vec<u64> {
+            (0..panel.layout.listed)
+                .flat_map(|slot| {
+                    let (p, b) = panel.raw(slot);
+                    p.into_iter().chain(b.into_iter().flatten())
+                })
+                .map(f64::to_bits)
+                .collect()
+        };
+        let whole = record(&[probes]);
+        let listing = whole.listing();
+        let mut pairs = Vec::new();
+        for run in 0..listing.layout.runs.len() {
+            listing.walk(run, |u, v| pairs.push((u as usize, v as usize)));
+        }
+        for (slot, &(u, v)) in pairs.iter().enumerate() {
+            let (p, b) = whole.raw(slot);
+            let got = [p, b[0], b[1], b[2]];
+            for (h, half) in [0..probes / 2, probes / 2..probes].into_iter().enumerate() {
+                let mean = |f: &dyn Fn(&[Vec<f64>; 3]) -> f64| -> [f64; 2] {
+                    let n = half.len() as f64;
+                    half.clone().fold([0.0; 2], |[sum, size], k| {
+                        let x = f(&values[k]);
+                        [sum + x / n, size + x.abs() / n]
+                    })
+                };
+                let want = [
+                    mean(&|x| x[0][u] * x[0][v]),
+                    mean(&|x| x[1][u] * x[1][v]),
+                    mean(&|x| x[2][u] * x[2][v]),
+                    mean(&|x| 0.5 * (x[1][u] * x[2][v] + x[2][u] * x[1][v])),
+                ];
+                for (t, [want, size]) in want.into_iter().enumerate() {
+                    let error = (got[t][h] - want).abs();
+                    assert!(error <= 1e-5 * size, "pair {u} {v} entry {t} half {h}");
+                }
+            }
+        }
+        let reference = bits(&whole);
+        for widths in [
+            &[1][..],
+            &[3],
+            &[8],
+            &[13],
+            &[21, 2],
+            &[5, 17, 1],
+            &[22, 23],
+        ] {
+            assert!(bits(&record(widths)) == reference, "widths {widths:?}");
+        }
+        // A batch that does not follow the last one is refused.
+        let mut panel = SplitPanel::plan(units, PanelOptions::default()).unwrap();
+        panel.record_leverage((0, 5, probes), |_, _| 1.0).unwrap();
+        for first in [0, 8] {
+            let error = panel.record_leverage((first, 3, probes), |_, _| 1.0);
+            assert_eq!(error.unwrap_err().code, ErrorCode::InternalInvariantFailed);
+        }
     }
 
     #[test]

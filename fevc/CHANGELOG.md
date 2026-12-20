@@ -53,6 +53,10 @@ repeat-measurement standard errors and says why.
   fails costs that row only; `e(split_panel_design)` has four more columns
   (`exact_units`, `deferred_solves`, `deferred_residual`,
   `accurate_residual`).
+- Split-sample standard errors no longer depend on `nativethreads()` or
+  on the memory budget: `nativethreads(1)` and `nativethreads(8)` give
+  the same numbers bit for bit. Against the earlier numbers they move by
+  rounding, at most 3.4e-9 relative.
 - If the run with split-sample standard errors stops, the command says so
   and runs once more with repeat-measurement standard errors; if that run
   stops too, it runs once more without standard errors, as the default did

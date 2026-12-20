@@ -74,6 +74,25 @@ two-year panel against `deletion(match)` (same `e(sample)`, standard errors
 equal to 1e-10) and the refusal on a panel with mover matches of two
 observations; `test_default_inference.do` covers `inference(auto)` on both.
 
+Thread count. `the_report_does_not_depend_on_the_threads_or_the_batch_widths`
+in `tests/split_panel_attachment.rs` runs the pass in rayon pools of 1, 3 and
+8 threads (batches of probes of different widths, solver calls of widths 8,
+3 and 2), with and without a control, under `q = 0` and `q = 1`, on the
+resolved route and on the direct solver, and requires the point estimate,
+the covariance, the loads, the whole report but its timings and the leading
+pieces to be the same bits; the test of that name in
+`tests/split_observation_units.rs` does the same for observation units.
+`entries_do_not_depend_on_the_batch_widths` in `split_panel::estimator`
+records 45 probes (halves of 22 and 23) in batches of widths 1, 3, 8, 13,
+21 and 2, 5, 17 and 1, and 22 and 23 and checks every entry bitwise against
+one batch and against the sums over each half to 1e-5, and that a batch out
+of order is refused. `fixed_sums_do_not_depend_on_the_threads` in
+`split_panel::pairs` checks the sums behind the sampling probabilities in
+pools of 1, 3 and 8 threads. In `engine_ffi.rs`,
+`split_sample_standard_errors_do_not_depend_on_the_threads` solves through
+`vckss_rust_engine_solve_v7` with automatic component batches on both
+executors with 1, 3 and 8 threads and compares the exports bitwise.
+
 ## November 13 implementation checkpoint (historical)
 
 Focused gates: `cargo test -p vckss-core residual_noise` now also runs the
