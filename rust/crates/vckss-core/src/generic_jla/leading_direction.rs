@@ -181,7 +181,12 @@ pub(super) fn leading_direction(
         let rhs = reported_target_rhs(problem, &coefficients(vector), target, interrupt)?;
         let mut image = (rhs.0, rhs.1);
         let rounding = target_rhs_rounding(problem, &coefficients(vector), interrupt)?;
-        if image.0.iter().chain(&image.1).all(|value| value.abs() <= rounding) {
+        if image
+            .0
+            .iter()
+            .chain(&image.1)
+            .all(|value| value.abs() <= rounding)
+        {
             image.0.fill(0.0);
             image.1.fill(0.0);
         }

@@ -112,7 +112,13 @@ fn leading_eigenvalues(split: bool, route: ModelSolverRoute) -> [f64; 4] {
     let leading = if split {
         inference.split_leading.unwrap()
     } else {
-        inference.residual_noise.unwrap().repeat.unwrap().leading.unwrap()
+        inference
+            .residual_noise
+            .unwrap()
+            .repeat
+            .unwrap()
+            .leading
+            .unwrap()
     };
     core::array::from_fn(|t| leading.spectrum[t].leading_eigenvalue)
 }
