@@ -172,9 +172,29 @@ pub(super) fn leading_direction(
         }
         Ok(norm)
     };
+    // An image no larger than the rounding of its own construction is the image of a vector
+    // in the target's null space, and is returned as exactly zero. The solver then reports a
+    // zero right-hand side, where the rounding left alone, along the worker--firm null
+    // direction, is a right-hand side without a solution. This happens where the targets are
+    // orthogonal on the design, as in a balanced panel in which every worker is at every firm.
     let apply = |vector: &Pair, interrupt: &mut dyn InterruptCheck| -> Result<Pair> {
         let rhs = reported_target_rhs(problem, &coefficients(vector), target, interrupt)?;
-        Ok((rhs.0, rhs.1))
+        let mut image = (rhs.0, rhs.1);
+        let rounding = target_rhs_rounding(problem, &coefficients(vector), interrupt)?;
+        if image.0.iter().chain(&image.1).all(|value| value.abs() <= rounding) {
+            image.0.fill(0.0);
+            image.1.fill(0.0);
+        }
+        Ok(image)
+    };
+    let vanishes = |image: &Pair| image.0.iter().chain(&image.1).all(|&value| value == 0.0);
+    let fixed_start = || -> Pair {
+        (
+            (0..workers as u64).map(start_value).collect(),
+            (0..firms as u64)
+                .map(|index| start_value(workers as u64 + index))
+                .collect(),
+        )
     };
 
     let mut first: Pair = match start {
@@ -182,17 +202,22 @@ pub(super) fn leading_direction(
             (value.worker.clone(), value.firm.clone())
         }
         Some(_) => return Err(invalid("leading-direction start has the wrong dimension")),
-        None => (
-            (0..workers as u64).map(start_value).collect(),
-            (0..firms as u64)
-                .map(|index| start_value(workers as u64 + index))
-                .collect(),
-        ),
+        None => fixed_start(),
     };
     if normalise(&mut first, &mut prediction, interrupt)? <= 0.0 {
         return Err(invalid("leading-direction start vanishes on the units"));
     }
     let mut image = apply(&first, interrupt)?;
+    // The direction of another target can lie in this target's null space: the search then
+    // starts again from the fixed sequence, which an image of zero leaves only for a target
+    // with no spectrum at all.
+    if start.is_some() && vanishes(&image) {
+        first = fixed_start();
+        if normalise(&mut first, &mut prediction, interrupt)? <= 0.0 {
+            return Err(invalid("leading-direction start vanishes on the units"));
+        }
+        image = apply(&first, interrupt)?;
+    }
     let mut basis = vec![first];
     let mut projected = vec![inner(&basis[0], &image)];
     let mut steps = 0_u32;
