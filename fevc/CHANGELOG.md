@@ -57,6 +57,10 @@ repeat-measurement standard errors and says why.
   on the memory budget: `nativethreads(1)` and `nativethreads(8)` give
   the same numbers bit for bit. Against the earlier numbers they move by
   rounding, at most 3.4e-9 relative.
+- Split-sample standard errors no longer stop with "statistical queue
+  exceeds solver admission" when a memory budget or few `probes()` leave
+  the solver room for fewer columns than the pass's calls; the numbers are
+  the same as without the budget.
 - If the run with split-sample standard errors stops, the command says so
   and runs once more with repeat-measurement standard errors; if that run
   stops too, it runs once more without standard errors, as the default did

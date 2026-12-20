@@ -92,6 +92,15 @@ pools of 1, 3 and 8 threads. In `engine_ffi.rs`,
 `split_sample_standard_errors_do_not_depend_on_the_threads` solves through
 `vckss_rust_engine_solve_v7` with automatic component batches on both
 executors with 1, 3 and 8 threads and compares the exports bitwise.
+`the_report_does_not_depend_on_the_solver_capacity`, in both test files,
+runs the pass on the diagonal queue with admitted capacities 2, 3 and 5
+(explicit batches of probes; a capacity of 1 cannot occur, as a target batch
+takes two columns) and on the direct solver under a budget it cannot meet
+(`memorycheck` warn), with and without a control, under `q = 1`, and
+requires the report of the run without a budget bit for bit.
+`test_memory_policy.do` and `test_rust_point_routes_full_cmg.do` require
+split-sample standard errors from the default under a tiny budget and with
+`probes(9)`.
 
 ## November 13 implementation checkpoint (historical)
 

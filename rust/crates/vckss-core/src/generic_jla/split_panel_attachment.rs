@@ -519,7 +519,10 @@ pub(super) fn run(
             wanted.push(unit);
         }
     }
-    let width_limit = prepared.options.batch_width.clamp(1, draws);
+    // The solver takes at most `admitted` columns in one call, fewer than the planned width
+    // where a memory budget lowered its capacity.
+    let admitted = solver.owned_batch_capacity()?.unwrap_or(usize::MAX).max(1);
+    let width_limit = prepared.options.batch_width.min(admitted).clamp(1, draws);
     let mut solved_part = [[0.0_f64; TARGETS]; 2];
     // These rows are a refinement. The matches that need them most bridge weakly joined parts of
     // the network, and the solution for such a unit vector is large against its right-hand side:
@@ -612,7 +615,9 @@ pub(super) fn run(
         let mut outcome = vec![0.0; rows * vectors];
         let mut worker = vec![0.0; workers * vectors];
         let mut firm = vec![0.0; firms * vectors];
-        solver.statistical_work(
+        admitted_work(
+            solver,
+            admitted,
             outcome
                 .chunks_mut(rows)
                 .zip(worker.chunks_mut(workers).zip(firm.chunks_mut(firms))),
@@ -650,7 +655,9 @@ pub(super) fn run(
         let columns = width * IMAGES.len();
         let mut worker = vec![0.0; workers * columns];
         let mut firm = vec![0.0; firms * columns];
-        solver.statistical_work(
+        admitted_work(
+            solver,
+            admitted,
             worker.chunks_mut(workers).zip(firm.chunks_mut(firms)),
             "split_panel_kernel_rhs",
             |column, (worker, firm), interrupt| {
@@ -664,7 +671,9 @@ pub(super) fn run(
         // The remainder kernels of the four targets on the same pseudo-noise.
         let remainder_images = match &leading {
             Some(state) => {
-                solver.statistical_work(
+                admitted_work(
+                    solver,
+                    admitted,
                     worker.chunks_mut(workers).zip(firm.chunks_mut(firms)),
                     "split_panel_remainder_rhs",
                     |column, (worker, firm), interrupt| {
@@ -690,7 +699,9 @@ pub(super) fn run(
         };
         drop((worker, firm));
         let mut sums = vec![[[0.0; TARGETS]; 2]; width];
-        solver.statistical_work(
+        admitted_work(
+            solver,
+            admitted,
             sums.iter_mut(),
             "split_panel_kernel_images",
             |local, sums, interrupt| {
@@ -910,6 +921,33 @@ pub(super) fn run(
     result.split_panel = Some(report);
     result.split_leading = split_leading;
     Ok(result)
+}
+
+/// Statistical work on `items` in calls of at most `admitted` items, as many as the solver takes
+/// at once. `operation` gets the position of an item among all of them; every item is built on
+/// its own, so the calls do not change the results.
+fn admitted_work<I: Send>(
+    solver: &PreparedModelSolver<'_>,
+    admitted: usize,
+    items: impl Iterator<Item = I>,
+    phase: &'static str,
+    operation: impl Fn(usize, I, &mut dyn InterruptCheck) -> Result<()> + Sync,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<()> {
+    let mut items: Vec<I> = items.collect();
+    let mut first = 0;
+    while !items.is_empty() {
+        let rest = items.split_off(admitted.min(items.len()));
+        let count = items.len();
+        solver.statistical_work(
+            items.into_iter(),
+            phase,
+            |column, item, interrupt| operation(first + column, item, interrupt),
+            interrupt,
+        )?;
+        (items, first) = (rest, first + count);
+    }
+    Ok(())
 }
 
 /// The units with most of the noise of the sum over the draws, by a rough measure: the square of

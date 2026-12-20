@@ -839,6 +839,133 @@ fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
     }
 }
 
+/// The solver's admitted capacity, which a memory budget can push below the width of the pass's
+/// solver calls, caps the columns of every statistical call of the pass. On the diagonal queue
+/// with explicit batches of probes the capacity is the larger of the leverage width and twice the
+/// target width, 2, 3 or 5 here; on the direct solver a budget that cannot be met, with a warning,
+/// gives the smallest batches. The report is the same bits as without a budget.
+#[test]
+fn the_report_does_not_depend_on_the_solver_capacity() {
+    use vckss_core::generic_jla::run_generic_jla_with_diagonal_queue_attachments_interrupt as queued;
+    use vckss_core::memory::{MemoryBudget, MemoryCheck};
+    for control in [false, true] {
+        let hybrid = prepare_with(&panel(20_261_217), control);
+        let run = |route: Option<(usize, usize)>, direct: bool, budget: MemoryBudget| {
+            let mut execution = GenericJlaExecutionOptions {
+                estimator: GenericJlaOptions {
+                    centering: Centering::Mean,
+                    deletion: DeletionMode::Match,
+                    nuisance: NuisanceMode::Joint,
+                    probes: 200,
+                    seed: 8_675_309,
+                    memory_budget: budget,
+                    ..GenericJlaOptions::default()
+                },
+                leverage_batch: BatchRequest::Auto,
+                target_batch: BatchRequest::Auto,
+                ..GenericJlaExecutionOptions::default()
+            };
+            let mut cmg = FullCmgPlanOptions::production(THREADS, 1.0e-12, None);
+            cmg.memory_budget = budget;
+            let options = ComponentInferenceOptions {
+                seed: 1_000,
+                probes: 4 * 32,
+                spectrum_iterations: 40,
+                reference_distribution: ComponentReferenceDistribution::Q1,
+                ..ComponentInferenceOptions::default()
+            };
+            let never = &mut NeverInterrupt;
+            let component =
+                prepare_split_sample_with_interrupt(&hybrid.problem, options, never).unwrap();
+            let (problem, plan) = (&hybrid.problem, Some(&hybrid.plan));
+            let x = match (route, direct) {
+                (Some((leverage, target)), _) => {
+                    execution.routing.route = ModelSolverRoute::Diagonal;
+                    execution.leverage_batch = BatchRequest::Explicit(leverage);
+                    execution.target_batch = BatchRequest::Explicit(target);
+                    queued(
+                        problem,
+                        execution,
+                        None,
+                        Some(&component),
+                        plan,
+                        THREADS,
+                        never,
+                    )
+                }
+                (None, true) => {
+                    execution.routing.route = ModelSolverRoute::Cmg;
+                    run_generic_jla_with_direct_attachments_interrupt(
+                        problem,
+                        execution,
+                        None,
+                        Some(&component),
+                        plan,
+                        cmg,
+                        never,
+                    )
+                }
+                (None, false) => run_generic_jla_with_resolved_execution_interrupt(
+                    problem,
+                    execution,
+                    None,
+                    Some(&component),
+                    plan,
+                    THREADS,
+                    cmg,
+                    never,
+                ),
+            }
+            .unwrap_or_else(|e| panic!("control {control} {route:?} direct {direct}: {e:?}"));
+            let receipt = &x.receipt.execution;
+            let capacity = receipt
+                .diagonal_queue
+                .as_ref()
+                .map(|queue| queue.plan.maximum_rhs)
+                .or(receipt
+                    .full_cmg
+                    .as_ref()
+                    .map(|cmg| cmg.setup.maximum_batch_rhs))
+                .unwrap();
+            let inference = x.component_inference.unwrap();
+            let mut report = inference.split_panel.unwrap();
+            report.seconds = Default::default();
+            let found = format!(
+                "{:?}\n{:?}\n{:?}\n{report:?}\n{:?}\n{}",
+                x.corrected,
+                inference.covariance,
+                inference.influence,
+                inference.split_leading,
+                inference.solve_receipts.len()
+            );
+            (capacity, found)
+        };
+        let label = format!("control {control}");
+        let unlimited = MemoryBudget::Unspecified;
+        let (wide, reference) = run(None, false, unlimited);
+        assert!(wide >= 32, "{label}: capacity {wide}");
+        for (widths, capacity) in [((1, 1), 2), ((3, 1), 3), ((5, 2), 5)] {
+            let (found, x) = run(Some(widths), false, unlimited);
+            assert_eq!(found, capacity, "{label}");
+            assert!(x == reference, "{label}: capacity {capacity} differs");
+        }
+        let (wide, reference) = run(None, true, unlimited);
+        let warn = MemoryBudget::Explicit {
+            bytes: 1,
+            check: MemoryCheck::Warn,
+        };
+        let (narrow, x) = run(None, true, warn);
+        assert!(
+            narrow < 4 && narrow < wide,
+            "{label}: capacity {narrow} of {wide}"
+        );
+        assert!(
+            x == reference,
+            "{label}: the direct solver's capacity {narrow} differs"
+        );
+    }
+}
+
 #[test]
 fn separable_pair_sum_matches_the_dense_kernels() {
     separable_pair_sum_against_the_dense_kernels(None);

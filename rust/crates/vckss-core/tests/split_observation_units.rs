@@ -1194,3 +1194,123 @@ fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
         }
     }
 }
+
+/// Observation units under a solver capacity below the width of the pass's calls: on the
+/// diagonal queue with capacities 2, 3 and 5, and on the direct solver under a budget that
+/// cannot be met, the report is the same bits as without a budget.
+#[test]
+fn the_report_does_not_depend_on_the_solver_capacity() {
+    use vckss_core::generic_jla::{
+        run_generic_jla_with_diagonal_queue_attachments_interrupt as queued,
+        run_generic_jla_with_direct_attachments_interrupt,
+    };
+    use vckss_core::memory::{MemoryBudget, MemoryCheck};
+    use vckss_core::model_solver::ModelSolverRoute;
+    for control in [false, true] {
+        let p = panel(20_261_219, (2, 4), (2, 5), control);
+        let order: Vec<usize> = (0..p.records.len()).collect();
+        let problem = observation_route(&p, control, &order);
+        let label = format!("control {control}");
+        let request = Request {
+            q1: true,
+            ..Request::new(Centering::Mean)
+        };
+        let run = |route: Option<(usize, usize)>, direct: bool, budget: MemoryBudget| {
+            let never = &mut NeverInterrupt;
+            let component = prepare_split_sample_for_unit_with_interrupt(
+                &problem,
+                ComponentInferenceUnit::Observation,
+                request.options(),
+                never,
+            )
+            .unwrap();
+            let mut execution = request.execution(DeletionMode::Observation);
+            execution.estimator.memory_budget = budget;
+            let mut cmg = cmg();
+            cmg.memory_budget = budget;
+            let x = match (route, direct) {
+                (Some((leverage, target)), _) => {
+                    execution.routing.route = ModelSolverRoute::Diagonal;
+                    execution.leverage_batch = BatchRequest::Explicit(leverage);
+                    execution.target_batch = BatchRequest::Explicit(target);
+                    queued(
+                        &problem,
+                        execution,
+                        None,
+                        Some(&component),
+                        None,
+                        THREADS,
+                        never,
+                    )
+                }
+                (None, true) => {
+                    execution.routing.route = ModelSolverRoute::Cmg;
+                    run_generic_jla_with_direct_attachments_interrupt(
+                        &problem,
+                        execution,
+                        None,
+                        Some(&component),
+                        None,
+                        cmg,
+                        never,
+                    )
+                }
+                (None, false) => run_generic_jla_with_resolved_execution_interrupt(
+                    &problem,
+                    execution,
+                    None,
+                    Some(&component),
+                    None,
+                    THREADS,
+                    cmg,
+                    never,
+                ),
+            }
+            .unwrap_or_else(|e| panic!("control {control} {route:?} direct {direct}: {e:?}"));
+            let receipt = &x.receipt.execution;
+            let capacity = receipt
+                .diagonal_queue
+                .as_ref()
+                .map(|queue| queue.plan.maximum_rhs)
+                .or(receipt
+                    .full_cmg
+                    .as_ref()
+                    .map(|cmg| cmg.setup.maximum_batch_rhs))
+                .unwrap();
+            let inference = x.component_inference.unwrap();
+            let mut report = inference.split_panel.unwrap();
+            report.seconds = Default::default();
+            let found = format!(
+                "{:?}\n{:?}\n{:?}\n{report:?}\n{:?}\n{}",
+                x.corrected,
+                inference.covariance,
+                inference.influence,
+                inference.split_leading,
+                inference.solve_receipts.len()
+            );
+            (capacity, found)
+        };
+        let unlimited = MemoryBudget::Unspecified;
+        let (wide, reference) = run(None, false, unlimited);
+        assert!(wide >= 32, "{label}: capacity {wide}");
+        for (widths, capacity) in [((1, 1), 2), ((3, 1), 3), ((5, 2), 5)] {
+            let (found, x) = run(Some(widths), false, unlimited);
+            assert_eq!(found, capacity, "{label}");
+            assert!(x == reference, "{label}: capacity {capacity} differs");
+        }
+        let (wide, reference) = run(None, true, unlimited);
+        let warn = MemoryBudget::Explicit {
+            bytes: 1,
+            check: MemoryCheck::Warn,
+        };
+        let (narrow, x) = run(None, true, warn);
+        assert!(
+            narrow < 4 && narrow < wide,
+            "{label}: capacity {narrow} of {wide}"
+        );
+        assert!(
+            x == reference,
+            "{label}: the direct solver's capacity {narrow} differs"
+        );
+    }
+}
