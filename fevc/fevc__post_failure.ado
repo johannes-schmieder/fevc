@@ -4,7 +4,7 @@
 program define fevc__post_failure, eclass
     version 15.0
     args failure_status failure_detail
-    quietly fevc__failure_guidance "`failure_status'"
+    quietly fevc__failure_guidance "`failure_status'" `"`failure_detail'"'
     local failure_reason `"`r(reason)'"'
     local failure_suggestion `"`r(suggestion)'"'
     if `"`failure_detail'"' == "" local failure_detail `"`failure_reason'"'

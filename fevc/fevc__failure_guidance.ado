@@ -1,13 +1,25 @@
 *! Maps failure statuses to explanations and suggested checks for users.
+*! The native detail, "STATUS [phase]: message", names the phase where one
+*! status has more than one cause.
 
 program define fevc__failure_guidance, rclass
     version 15.0
-    args failure_status
+    args failure_status failure_detail
 
     local reason "The requested calculation did not pass a registered validation gate."
     local suggestion "Review the technical detail and the troubleshooting section of the help file before changing the model or sample."
 
-    if inlist("`failure_status'", "INVALID_DEPVAR",              ///
+    if "`failure_status'" == "JLA_CONSTRAINT_FAILED" &          ///
+        strpos(`"`failure_detail'"', "[repeat_measurement_variance]") > 0 {
+        local reason "The repeat-measurement variance model cannot be fitted on this sample: the mean leave-out variance product of the units it is fitted to is not positive."
+        local suggestion "Use inference(split) for split-sample standard errors, which need no variance model, or inference(none) for the point estimates alone."
+    }
+    else if "`failure_status'" == "BLOCK_INVERSE_FAILED" &      ///
+        strpos(`"`failure_detail'"', "[generic_jla_match_adjustment]") > 0 {
+        local reason "The projection estimate of a match's leave-out adjustment is not positive: too few random projections for that match."
+        local suggestion "Use more probes(), or algorithm(exact) where the design is small enough."
+    }
+    else if inlist("`failure_status'", "INVALID_DEPVAR",              ///
         "INVALID_CONTROLS", "INVALID_INPUT", "NONFINITE_INPUT", ///
         "INVALID_FREQUENCY", "INVALID_TARGET_WEIGHT",           ///
         "INVALID_IDENTIFIER", "INVALID_PROBE_ORDER") {

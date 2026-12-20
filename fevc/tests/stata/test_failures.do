@@ -412,4 +412,23 @@ assert _rc == 2000
 assert "`e(withholding_status)'" == "NO_USABLE_OBSERVATIONS"
 restore
 
+* Two failures of the standard-error passes have advice of their own, chosen
+* by the phase in the native detail; the same status from another phase
+* keeps the general advice.
+quietly fevc__failure_guidance "JLA_CONSTRAINT_FAILED" ///
+    "JLA_CONSTRAINT_FAILED [repeat_measurement_variance]: the mean leave-out variance product of the fitted units is not positive"
+assert strpos(`"`r(reason)'"', "repeat-measurement variance model cannot be fitted") > 0
+assert strpos(`"`r(suggestion)'"', "inference(split)") > 0
+assert strpos(`"`r(suggestion)'"', "inference(none)") > 0
+quietly fevc__failure_guidance "JLA_CONSTRAINT_FAILED" ///
+    "JLA_CONSTRAINT_FAILED [generic_jla_constraint]: another cause"
+assert strpos(`"`r(suggestion)'"', "maxiter()") > 0
+quietly fevc__failure_guidance "BLOCK_INVERSE_FAILED" ///
+    "BLOCK_INVERSE_FAILED [generic_jla_match_adjustment]: the collapsed-match finite-projection maker is nonpositive"
+assert strpos(`"`r(reason)'"', "projection estimate of a match's leave-out adjustment is not positive") > 0
+assert strpos(`"`r(suggestion)'"', "probes()") > 0
+assert strpos(`"`r(suggestion)'"', "algorithm(exact)") > 0
+quietly fevc__failure_guidance "BLOCK_INVERSE_FAILED"
+assert strpos(`"`r(suggestion)'"', "Inspect collinear") > 0
+
 di as result "PASS test_failures.do"

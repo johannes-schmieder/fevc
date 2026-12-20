@@ -69,6 +69,10 @@ repeat-measurement standard errors and says why.
   `e(b)` and `e(V)` do not change. In `e(inference_leading)`,
   `var_b1_fitted` is now the method's own estimate and `var_b1` the value
   used.
+- Two failures of the standard-error passes now say what to try: when the
+  repeat-measurement variance model cannot be fitted, `inference(split)` or
+  `inference(none)`; when the projection estimate of a match's adjustment is
+  not positive, more `probes()` or `algorithm(exact)`.
 - If the run with split-sample standard errors stops, the command says so
   and runs once more with repeat-measurement standard errors; if that run
   stops too, it runs once more without standard errors, as the default did
