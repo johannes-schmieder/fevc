@@ -1,11 +1,17 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 set varabbrev off
 
 capture confirm file "fevc/fevc.mata"
 if _rc {
     di as error "run the solver production test from the repository root"
+    global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
     exit 601
 }
 adopath ++ "`c(pwd)'/fevc"
@@ -244,4 +250,5 @@ assert e(route_terminal_vertices) > 0 & e(route_terminal_vertices) <= 6144
 assert strpos(lower(`"`e(routing_reason)'"'),"converged") == 0
 
 di as result "PASS test_solver_prod_fixes.do"
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 exit 0

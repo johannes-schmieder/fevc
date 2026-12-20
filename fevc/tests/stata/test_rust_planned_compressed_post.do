@@ -1,5 +1,10 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 
 args package_dir
@@ -738,3 +743,4 @@ assert `"`public_exact_sortedby'"' == `"`exact_sortedby'"'
 quietly _datasignature
 assert `"`r(datasignature)'"' == `"`exact_signature'"'
 restore
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"

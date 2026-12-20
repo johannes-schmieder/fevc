@@ -1,4 +1,9 @@
 version 15.0
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 clear
 set more off
 set varabbrev off
@@ -93,4 +98,5 @@ capture noisily fevc y, worker(worker) firm(firm) batch(none) nodisplay
 assert _rc == 198
 assert "`e(withholding_status)'" == "INVALID_TUNING"
 
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 di as result "PASS test_routing_api.do"

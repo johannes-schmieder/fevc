@@ -1,5 +1,10 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 set varabbrev off
 args package_dir
@@ -301,4 +306,5 @@ capture noisily fevc y x, worker(worker) firm(firm) stayers(movers) deletion(obs
 assert _rc==198 & "`e(withholding_status)'"=="INFERENCE_OPTION_REMOVED"
 quietly fevc_rust snapshot
 assert r(state)==0 & r(handle)==0
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 display as result "PASS test_rust_execution_paths.do"

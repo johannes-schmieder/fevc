@@ -1,5 +1,10 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 set varabbrev off
 
@@ -9,6 +14,7 @@ if _rc {
     capture confirm file "../../fevc.ado"
     if _rc {
         di as error "run from the repository root or fevc/tests/stata"
+        global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
         exit 601
     }
     quietly cd "../.."
@@ -580,4 +586,5 @@ di as txt "compressed command fixture timings (seconds): P40="    ///
 
 quietly cd `"`oldpwd'"'
 di as result "PASS test_scale_command.do"
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 exit 0

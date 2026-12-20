@@ -1,5 +1,10 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 set varabbrev off
 args package_dir thread_grid
@@ -73,4 +78,5 @@ foreach stayer_rows in 0 512 {
     assert `"`e(cmg_backend)'"'=="CMG_FULL_V2"
     assert e(N_retained)==4096
 }
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 display "PASS test_rust_pooled_full_cmg.do"

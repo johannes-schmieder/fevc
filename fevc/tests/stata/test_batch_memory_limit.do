@@ -1,5 +1,10 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 set varabbrev off
 
@@ -81,4 +86,5 @@ matrix drop `compat_assert_b'
 assert `"`c(rngstate)'"' == `"`rng_before'"'
 
 di as result "PASS test_batch_memory_limit.do"
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 exit 0

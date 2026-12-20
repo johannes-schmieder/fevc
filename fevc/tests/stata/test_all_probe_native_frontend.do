@@ -1,5 +1,10 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 args package_dir
 if `"`package_dir'"'=="" exit 198
@@ -135,4 +140,5 @@ foreach name in status executed error point_rhs {
     capture confirm scalar __vckss_nmc_`name'
     assert _rc
 }
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 di as result "FEVC ALL PROBE NATIVE FRONTEND PASS"

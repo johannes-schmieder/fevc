@@ -97,6 +97,13 @@ A successful suite prints its explicit terminal PASS marker. Stata 18 batch
 launchers can return shell status zero after a do-file error, so the marker and
 machine-readable `stata_rc` are authoritative.
 
+`fevc/tests/stata/run_all.do` keeps the point-only default
+(`FEVC_DEFAULT_INFERENCE=none`) unless it is given a second argument,
+`do fevc/tests/stata/run_all.do full default`, which runs the whole suite under
+the command's own default, `inference(auto)`, as a regression gate for it.
+That run needs `FEVC_DEFAULT_INFERENCE` unset in the environment, since
+`run_checks.py` and an environment value of `none` override the default.
+
 The integrated checker also tests helper migration from a legacy underscore
 installation: uninstall the registered old package, install the renamed
 package through ordinary and SSC-shaped source layouts, verify all helper

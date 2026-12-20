@@ -1,4 +1,9 @@
 version 15.0
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 // The ordinary uncentered reference/oracle in this test requires centering(none).
 clear
 set more off
@@ -637,4 +642,5 @@ assert _rc != 0
 assert original_order == _n
 assert `"`c(rngstate)'"' == `"`caller_rng'"'
 
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 di as result "PASS test_stayers_hybrid.do"

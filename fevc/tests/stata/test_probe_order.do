@@ -1,5 +1,10 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 set varabbrev off
 
@@ -77,4 +82,5 @@ assert e(solver_max_residual) <= 1e-9
 assert `"`c(rngstate)'"' == `"`rng_before'"'
 
 di as result "PASS test_probe_order.do"
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 exit 0

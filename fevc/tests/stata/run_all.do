@@ -3,17 +3,22 @@ clear all
 set more off
 set varabbrev off
 
-* The suite was written for the point-only default and keeps it. The files
-* on standard errors name their requests; test_default_inference.do checks
-* the command's own default and restores this setting.
-global FEVC_DEFAULT_INFERENCE "none"
-
-args suite
+args suite inference_default
 if "`suite'" == "" local suite quick
 if !inlist("`suite'", "quick", "full") {
     di as error "unknown fevc test suite: `suite'"
     exit 198
 }
+if !inlist("`inference_default'", "", "default") {
+    di as error "unknown second argument: `inference_default' (only default)"
+    exit 198
+}
+* The suite was written for the point-only default and keeps it. The files
+* on standard errors name their requests; test_default_inference.do checks
+* the command's own default and restores this setting. The second argument
+* default leaves the switch alone, so that the suite runs under the
+* command's own default, inference(auto).
+if "`inference_default'" == "" global FEVC_DEFAULT_INFERENCE "none"
 
 local oldpwd `"`c(pwd)'"'
 capture confirm file "fevc/fevc.ado"

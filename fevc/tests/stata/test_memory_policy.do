@@ -1,5 +1,10 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 set varabbrev off
 args package_dir
@@ -69,4 +74,20 @@ assert "$VCKSS_MEMORY_ACTIVE"=="" & "$VCKSS_MEMORY_PRESENT"==""
 assert `"`c(rngstate)'"' == `"`original_rng'"'
 quietly fevc_rust snapshot
 assert r(state)==0 & r(handle)==0
+* --- Under the default inference ---------------------------------------
+* An explicit batch(8) with a tiny memory_gib() under memorycheck(warn)
+* and memorycheck(off) on the native backend. Under the default the same
+* calls carry standard errors. inference(auto), named so that the switch
+* above does not apply, must return the point estimates and either standard
+* errors or the reason it has none; it must not stop.
+foreach policy in warn off {
+    capture noisily fevc y, worker(worker) firm(firm) stayers(movers) backend(rust) ///
+        engine(generic) preconditioner(diagonal) batch(8) probes(40) ///
+        memory_gib(.000001) memorycheck(`policy') inference(auto) nodisplay
+    assert _rc==0
+    confirm matrix e(kss)
+    if "`e(inference_variance_fit)'"!="" confirm matrix e(component_inference)
+    else assert `"`e(inference_auto_reason)'`e(inference_split_reason)'"'!=""
+}
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 di "FEVC MEMORY POLICY PASS"

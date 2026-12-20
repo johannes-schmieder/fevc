@@ -1,10 +1,16 @@
 version 15.0
 clear all
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 set more off
 
 args package_dir
 if `"`package_dir'"' == "" {
     di as error "package source directory argument required"
+    global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
     exit 198
 }
 adopath ++ `"`package_dir'"'
@@ -1538,4 +1544,5 @@ assert `"`c(rngstate)'"' == `"`probe_state'"'
 restore
 
 di as result "FEVC RUST PUBLIC GENERIC PASS"
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 exit 0

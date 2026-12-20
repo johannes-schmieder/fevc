@@ -1,4 +1,9 @@
 version 15.0
+* Written for the point-only default: its checks are of point estimates.
+* It sets the switch itself and gives the caller's setting back at its
+* end and at every early exit.
+local caller_inference_default "$FEVC_DEFAULT_INFERENCE"
+global FEVC_DEFAULT_INFERENCE "none"
 
 clear
 set more off
@@ -7,6 +12,7 @@ set varabbrev off
 capture confirm file "fevc/fevc_cmg.mata"
 if _rc {
     di as error "run the forced-CMG estimator test from the repository root"
+    global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
     exit 601
 }
 
@@ -74,4 +80,5 @@ assert(route[3] > 0)
 assert(route[4] >= 1)
 end
 
+global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 di as result "PASS test_forced_cmg_e2e.do"
