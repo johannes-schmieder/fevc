@@ -429,7 +429,11 @@ pub fn firm_variance(w: &WorkerRows<'_>, options: DriverOptions) -> Result<Compo
                 &s,
                 theta_offset,
                 &result1,
-                if options.offset_term { year.as_ref() } else { None },
+                if options.offset_term {
+                    year.as_ref()
+                } else {
+                    None
+                },
                 options.fallback,
                 options.alpha,
                 q,

@@ -199,7 +199,7 @@ fn local_fit(
             for r in 0..j {
                 d -= a[j * m + r] * a[j * m + r];
             }
-            if !(d > 1e-12) {
+            if d.is_nan() || d <= 1e-12 {
                 return Err(BackendError::invalid(
                     "split_predictions",
                     "local fit is not connected",

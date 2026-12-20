@@ -195,7 +195,7 @@ fn main() {
         (vec![], 0_usize, 0.0, 0.0, 0.0, 0.0, 0_usize);
     let t0 = Instant::now();
     for draw in 1..=draws {
-        let mut rng = Rng(key.wrapping_mul(0x1000_0000_0000_0001) ^ (draw as u64) << 20);
+        let mut rng = Rng(key.wrapping_mul(0x1000_0000_0000_0001) ^ ((draw as u64) << 20));
         let y: Vec<f64> = mu
             .iter()
             .zip(&v)

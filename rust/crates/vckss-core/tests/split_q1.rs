@@ -107,8 +107,18 @@ fn joint_point_year_term_and_q1_pieces_match_dense_reference() {
         let dy: Vec<f64> = f.y.iter().map(|v| v - terms.delta).collect();
         let plan = SplitPlan::build(&ctx, &paths, PlanOptions::default()).unwrap();
         let result = plan.evaluate(&ctx, &paths, &dy, BulkMode::Exact).unwrap();
-        close(&format!("{name} theta fixed"), result.theta, e("theta_fixed"), 1e-9);
-        close(&format!("{name} variance fixed"), result.variance, e("variance_fixed"), 1e-8);
+        close(
+            &format!("{name} theta fixed"),
+            result.theta,
+            e("theta_fixed"),
+            1e-9,
+        );
+        close(
+            &format!("{name} variance fixed"),
+            result.variance,
+            e("variance_fixed"),
+            1e-8,
+        );
         let (tj, tf, _) = joint_point(
             &ctx,
             &terms,
@@ -122,13 +132,28 @@ fn joint_point_year_term_and_q1_pieces_match_dense_reference() {
         close(&format!("{name} joint point"), tj, e("theta_joint"), 1e-9);
         close(&format!("{name} fixed point"), tf, e("theta_fixed"), 1e-9);
         let s = plan.row_variances(&paths, &dy);
-        close(&format!("{name} var delta"), terms.var_delta(&s), e("var_delta"), 1e-9);
+        close(
+            &format!("{name} var delta"),
+            terms.var_delta(&s),
+            e("var_delta"),
+            1e-9,
+        );
         let g = -2.0 * result.cy.iter().sum::<f64>();
         let offset = g * g * terms.var_delta(&s) + 4.0 * g * terms.cov_delta(&result.cy, &s);
-        close(&format!("{name} offset term"), offset, e("offset_variance"), 1e-8);
+        close(
+            &format!("{name} offset term"),
+            offset,
+            e("offset_variance"),
+            1e-8,
+        );
 
         let lead = leading_firm_direction(&ctx, 40, 1e-12, 16, 7).unwrap();
-        close(&format!("{name} lambda"), lead.deflation.lambda, e("lambda"), 1e-9);
+        close(
+            &format!("{name} lambda"),
+            lead.deflation.lambda,
+            e("lambda"),
+            1e-9,
+        );
         let wabs: f64 = lead.w.iter().map(|x| x.abs()).sum();
         close(&format!("{name} |w|"), wabs, e("w_abs_sum"), 1e-8);
         let target1 = target.deflated(lead.deflation.clone()).unwrap();
@@ -160,9 +185,24 @@ fn joint_point_year_term_and_q1_pieces_match_dense_reference() {
             close(&format!("{name} v_b"), q.v_b, e("v_b"), 1e-9);
             close(&format!("{name} theta1"), q.theta1, e("theta1"), 1e-8);
             assert!(q.identity_error <= 1e-9 * result.theta.abs().max(1e-12));
-            close(&format!("{name} s11{suffix}"), q.sigma[0], e(&format!("s11{suffix}")), 1e-8);
-            close(&format!("{name} s12{suffix}"), q.sigma[1], e(&format!("s12{suffix}")), 1e-7);
-            close(&format!("{name} s22{suffix}"), q.sigma[2], e(&format!("s22{suffix}")), 1e-7);
+            close(
+                &format!("{name} s11{suffix}"),
+                q.sigma[0],
+                e(&format!("s11{suffix}")),
+                1e-8,
+            );
+            close(
+                &format!("{name} s12{suffix}"),
+                q.sigma[1],
+                e(&format!("s12{suffix}")),
+                1e-7,
+            );
+            close(
+                &format!("{name} s22{suffix}"),
+                q.sigma[2],
+                e(&format!("s22{suffix}")),
+                1e-7,
+            );
             if q.status == 0 {
                 assert!(q.lower < q.upper && q.critical > 0.0);
                 assert!(q.lower <= result.theta + q.lambda * q.v_b);

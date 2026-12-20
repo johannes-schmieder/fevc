@@ -133,7 +133,9 @@ pub fn leading_firm_direction(
         Ok(ctx.target.factor(&u))
     };
     // Outcome-free start: a fixed pseudo-random vector over the firm index.
-    let mut q0: Vec<f64> = (0..j).map(|f| unit_draw(0x51F1_17ED, 0, f as u64)).collect();
+    let mut q0: Vec<f64> = (0..j)
+        .map(|f| unit_draw(0x51F1_17ED, 0, f as u64))
+        .collect();
     let nrm = dot(&q0, &q0).sqrt();
     q0.iter_mut().for_each(|x| *x /= nrm);
     let mut basis: Vec<Vec<f64>> = vec![q0];
@@ -178,7 +180,7 @@ pub fn leading_firm_direction(
         basis.push(z.iter().map(|x| x / bnext).collect());
     }
     let (theta, coef, residual, second) = best;
-    if !(theta > 0.0) || !theta.is_finite() {
+    if !theta.is_finite() || theta <= 0.0 {
         return Err(BackendError::new(
             ErrorCode::InvalidInput,
             "split_q1",
@@ -197,7 +199,11 @@ pub fn leading_firm_direction(
     let v: Vec<f64> = u.iter().map(|x| x * scale).collect();
     // Sign convention: the weights sum to a nonnegative value. S v = X'(X v).
     let w0 = apply_x(ctx.tail, ctx.head, &v);
-    let sign = if w0.iter().sum::<f64>() < 0.0 { -1.0 } else { 1.0 };
+    let sign = if w0.iter().sum::<f64>() < 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
     let w: Vec<f64> = w0.iter().map(|x| sign * x).collect();
     let sv = super::kernel::apply_xt(ctx.tail, ctx.head, &w, j);
     let deflation = Deflation {
@@ -364,7 +370,7 @@ pub fn assemble_q1(
         comparator += add;
     }
     let mut code = 0;
-    if fallback && !(s22 > 0.0) {
+    if fallback && (s22.is_nan() || s22 <= 0.0) {
         if first > 0.0 {
             s22 = first;
             code = 1;
@@ -398,16 +404,16 @@ pub fn assemble_q1(
         seconds: 0.0,
         max_w2: w.iter().map(|x| x * x).fold(0.0, f64::max),
     };
-    if !(s11 > 0.0) {
+    if s11.is_nan() || s11 <= 0.0 {
         out.status = 1;
         return Ok(out);
     }
-    if !(s22 > 0.0) {
+    if s22.is_nan() || s22 <= 0.0 {
         out.status = 2;
         return Ok(out);
     }
     let rho2 = s12 * s12 / (s11 * s22);
-    if !(rho2 < 1.0) {
+    if rho2.is_nan() || rho2 >= 1.0 {
         out.status = 3;
         return Ok(out);
     }

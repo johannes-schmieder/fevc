@@ -134,7 +134,10 @@ fn run(f1: &[u32], f2: &[u32], mu: &[f64], var: &[f64], n_ids: usize) {
     out("q1_s12", s12);
     out("q1_s22", s22);
     out("q1_s11_delta", s11 + gb * gb * var_delta + 2.0 * gb * cb);
-    out("q1_s12_delta", s12 + gb * g1 * var_delta + cb * g1 + gb * c1);
+    out(
+        "q1_s12_delta",
+        s12 + gb * g1 * var_delta + cb * g1 + gb * c1,
+    );
     out("q1_s22_delta", s22 + g1 * g1 * var_delta + 2.0 * g1 * c1);
     // Variance share of the leading direction, as fevc's rule computes it.
     let lead_var = 4.0 * lambda * lambda * b * b * s11 + 2.0 * lambda * lambda * s11 * s11;

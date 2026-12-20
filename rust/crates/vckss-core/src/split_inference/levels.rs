@@ -489,7 +489,7 @@ fn diagonals(dz: &Design<'_>) -> Result<Diagonals> {
                 rhs[b] = 0.0;
                 rhs[a] = 0.0;
                 let p = g[b] - g[a];
-                if !(p < 1.0 - 1e-9) {
+                if p.is_nan() || p >= 1.0 - 1e-9 {
                     return Err(BackendError::invalid(
                         "match_bound",
                         "a mover has no leave-one-out prediction (bridge)",
@@ -711,9 +711,11 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
             "invalid firm index or nonfinite outcome",
         ));
     }
-    if !(options.fit_weight >= 0.0 && options.fit_weight <= 1.0)
-        || !(options.eta > 0.0)
-        || !(options.shrink >= 0.0)
+    if !(0.0..=1.0).contains(&options.fit_weight)
+        || options.eta.is_nan()
+        || options.eta <= 0.0
+        || options.shrink.is_nan()
+        || options.shrink < 0.0
     {
         return Err(BackendError::invalid(
             "match_bound",
@@ -763,7 +765,7 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
             + (0..ns)
                 .map(|s| (ones.s2[s] - pone.s2[s]).powi(2) + (ones.s1[s] - pone.s1[s]).powi(2))
                 .sum::<f64>();
-        if !(den > 0.0) {
+        if den.is_nan() || den <= 0.0 {
             return Err(BackendError::invalid(
                 "match_bound",
                 "year offset is not identified",
@@ -880,7 +882,8 @@ pub fn match_bounds(w: &LevelRows<'_>, options: MatchBoundOptions) -> Result<Mat
                         let (r1, r2) = mover_residuals(&dz, &centers, &y, m, rho, w_fit);
                         let r = (r1 * r1 + r2 * r2) / (1.0 + w_fit * w_fit);
                         for k in 0..BOUNDED {
-                            let l = (load[k].m1[m] * load[k].m1[m]).max(load[k].m2[m] * load[k].m2[m]);
+                            let l =
+                                (load[k].m1[m] * load[k].m1[m]).max(load[k].m2[m] * load[k].m2[m]);
                             acc[k] += 4.0 * l * r;
                         }
                         acc
@@ -1118,8 +1121,9 @@ pub fn match_bound_diagnostic(
     }
     if options.year_offset
         || options.eta != 1.0
-        || !(options.fit_weight >= 0.0 && options.fit_weight <= 1.0)
-        || !(options.shrink >= 0.0)
+        || !(0.0..=1.0).contains(&options.fit_weight)
+        || options.shrink.is_nan()
+        || options.shrink < 0.0
     {
         return Err(BackendError::invalid(
             "match_bound",

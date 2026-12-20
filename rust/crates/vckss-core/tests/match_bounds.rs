@@ -343,7 +343,12 @@ fn reported_max_bound_equals_the_diagnostic_max_variant() {
             // Variant 6 is shrink_max (the existing blend with the options' fit weight).
             let want = d.kernels[k].u[6][0] + d.kernels[k].u[6][1];
             if MAX_JUSTIFIED[k] {
-                close(&format!("max bound {k} shrink {shrink}"), out.max_bound[k], want, 1e-9);
+                close(
+                    &format!("max bound {k} shrink {shrink}"),
+                    out.max_bound[k],
+                    want,
+                    1e-9,
+                );
             } else {
                 assert!(out.max_bound[k].is_nan());
             }

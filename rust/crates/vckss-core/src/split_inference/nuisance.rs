@@ -76,7 +76,7 @@ pub fn year_terms(
     let xu = super::kernel::apply_x(ctx.tail, ctx.head, &u);
     let workers = (n + stayer_dy.len()) as f64;
     let s_c = workers - compensated_sum(&xu);
-    if !(s_c > 0.0) {
+    if s_c.is_nan() || s_c <= 0.0 {
         return Err(BackendError::invalid(
             "split_nuisance",
             "the year change is not identified",
@@ -141,7 +141,7 @@ pub fn joint_point(
         let a = terms.a[w];
         let bj = b_diag[w] + 2.0 * a * terms.r[w] / sc + terms.tau * a * a / (sc * sc);
         let mj = 1.0 - p_diag[w] - a * a / sc;
-        if !(mj > 0.0) {
+        if mj.is_nan() || mj <= 0.0 {
             return Err(BackendError::invalid(
                 "split_nuisance",
                 "a mover has no leave-one-out prediction in the joint design",
