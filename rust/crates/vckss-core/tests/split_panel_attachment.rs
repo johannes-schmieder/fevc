@@ -1253,3 +1253,90 @@ fn the_memory_forecast_holds_the_plan_of_the_pass() {
         assert_eq!(error.code, ErrorCode::ResourceLimit, "{error}");
     }
 }
+
+/// The q = 1 reference takes the larger of the pass's own estimate of the variance of the leading
+/// score and the leave-out estimate. On the panel of seed 20,261,218 the leave-out estimate is the
+/// larger for the worker variance, the firm variance and the covariance; the variance used is it
+/// exactly, and the pass still reports its own estimate. On the panel of seed 20,261,217 it binds
+/// for no target.
+#[test]
+fn the_leave_out_variance_floors_the_variance_of_the_leading_score() {
+    for (seed, binding) in [
+        (20_261_218, [true, true, true, false]),
+        (20_261_217, [false; 4]),
+    ] {
+        let x = engine_q1(&prepare(&panel(seed)), 1_000);
+        let leading = x.split_leading.unwrap();
+        for t in 0..4 {
+            let q = &leading.q1[t];
+            let (fitted, leave_out) = (
+                leading.leading_variance_fitted[t],
+                q.leading_variance_correction,
+            );
+            assert_eq!(
+                q.leading_variance.to_bits(),
+                fitted.max(leave_out).to_bits(),
+                "{seed} {t}"
+            );
+            assert_eq!(
+                leave_out > fitted,
+                binding[t],
+                "{seed} {t}: {fitted:e} {leave_out:e}"
+            );
+            if binding[t] {
+                assert_eq!(
+                    q.status,
+                    vckss_core::component_inference::ComponentQ1Status::Computed
+                );
+                assert!(
+                    q.standardized_determinant > 0.0 && q.confidence_lower < q.confidence_upper
+                );
+            }
+        }
+    }
+}
+
+/// The command's engine with the q = 1 reference and 32 draws.
+fn engine_q1(
+    hybrid: &PreparedExactStayerHybrid,
+    seed: u64,
+) -> vckss_core::component_inference::ComponentInferenceResult {
+    let execution = GenericJlaExecutionOptions {
+        estimator: GenericJlaOptions {
+            centering: Centering::Mean,
+            deletion: DeletionMode::Match,
+            nuisance: NuisanceMode::Joint,
+            probes: 200,
+            seed: 8_675_309,
+            memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
+            ..GenericJlaOptions::default()
+        },
+        leverage_batch: BatchRequest::Auto,
+        target_batch: BatchRequest::Auto,
+        ..GenericJlaExecutionOptions::default()
+    };
+    let mut cmg = FullCmgPlanOptions::production(THREADS, 1.0e-12, None);
+    cmg.memory_budget = vckss_core::memory::MemoryBudget::Unspecified;
+    let options = ComponentInferenceOptions {
+        seed,
+        probes: 4 * 32,
+        spectrum_iterations: 40,
+        reference_distribution: ComponentReferenceDistribution::Q1,
+        ..ComponentInferenceOptions::default()
+    };
+    let component =
+        prepare_split_sample_with_interrupt(&hybrid.problem, options, &mut NeverInterrupt).unwrap();
+    run_generic_jla_with_resolved_execution_interrupt(
+        &hybrid.problem,
+        execution,
+        None,
+        Some(&component),
+        Some(&hybrid.plan),
+        THREADS,
+        cmg,
+        &mut NeverInterrupt,
+    )
+    .unwrap()
+    .component_inference
+    .unwrap()
+}

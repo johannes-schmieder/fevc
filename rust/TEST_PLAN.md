@@ -102,6 +102,17 @@ requires the report of the run without a budget bit for bit.
 split-sample standard errors from the default under a tiny budget and with
 `probes(9)`.
 
+Variance of the leading score. `the_leave_out_variance_is_a_floor_on_the_leading_variance`
+in `split_panel_attachment.rs` checks the selection of the `q = 1` covariance
+(floor not binding, binding, after the bound, on a fitted value that is not
+positive, and a leave-out value that is not a number);
+`the_leave_out_variance_floors_the_variance_of_the_leading_score` in
+`tests/split_panel_attachment.rs` finds the floor binding for three targets
+on the panel of seed 20,261,218 and for none on that of 20,261,217;
+`engine_ffi.rs` checks `leading_variance == max(fitted, leave_out)` across
+the C ABI; and `test_leading_variance_floor` in
+`cshim_error_transport_test.c` checks the shim's validation of the record.
+
 ## November 13 implementation checkpoint (historical)
 
 Focused gates: `cargo test -p vckss-core residual_noise` now also runs the

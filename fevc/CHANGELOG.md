@@ -61,6 +61,14 @@ repeat-measurement standard errors and says why.
   exceeds solver admission" when a memory budget or few `probes()` leave
   the solver room for fewer columns than the pass's calls; the numbers are
   the same as without the budget.
+- With split-sample standard errors the `q = 1` interval uses as the
+  variance of the leading score the larger of the method's own estimate and
+  the leave-out one, as repeat-measurement standard errors already did.
+  Where the leave-out estimate is the larger, `q = 1` intervals are wider
+  (1.26 to 1.82 times on a weakly joined test panel); normal intervals,
+  `e(b)` and `e(V)` do not change. In `e(inference_leading)`,
+  `var_b1_fitted` is now the method's own estimate and `var_b1` the value
+  used.
 - If the run with split-sample standard errors stops, the command says so
   and runs once more with repeat-measurement standard errors; if that run
   stops too, it runs once more without standard errors, as the default did

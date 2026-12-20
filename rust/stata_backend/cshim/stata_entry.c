@@ -3763,8 +3763,9 @@ static int vckss_store_result_matrix(
  * kernels per pseudo-noise draw. Returns 0, or 1 for a malformed record, 2
  * for an invalid target, 3 for solves that do not reconcile. controls: the
  * fitted variance of the score may then have either sign. split: the
- * split-sample record reports one leading variance and a positive remainder
- * variance for every computed target. */
+ * split-sample record uses as the leading variance exactly the larger of its
+ * own estimate and the leave-out one, and has a positive remainder variance
+ * for every computed target. */
 static int vckss_check_leading(const VckssRepeatMeasurementLeadingV1 *leading,
     uint64_t generation, uint64_t probes, int controls, int split, uint64_t *solves)
 {
@@ -3793,7 +3794,10 @@ static int vckss_check_leading(const VckssRepeatMeasurementLeadingV1 *leading,
              * non-positive leading variance as a status. */
             (!controls && lead->leading_variance_fitted <= 0.0) ||
             lead->leading_variance < lead->leading_variance_fitted ||
-            (split && lead->leading_variance != lead->leading_variance_fitted) ||
+            /* Both methods take the larger of their own estimate of the
+             * score's variance and the leave-out one. */
+            (split && lead->leading_variance !=
+                fmax(lead->leading_variance_fitted, lead->leading_variance_leave_out)) ||
             !isfinite(lead->remainder_estimate) ||
             !isfinite(lead->leading_remainder_covariance) ||
             !isfinite(lead->remainder_variance) ||

@@ -1056,6 +1056,46 @@ static void test_marked_column_bounds(ST_plugin *plugin)
     ingest_stop = 0;
 }
 
+/* A split-sample record uses the larger of its own estimate of the leading
+ * variance and the leave-out one, exactly; a repeat-measurement record any
+ * value at least its own estimate. */
+static void test_leading_variance_floor(void)
+{
+    VckssRepeatMeasurementLeadingV1 leading;
+    uint64_t solves = 0u;
+    size_t i;
+    memset(&leading, 0, sizeof(leading));
+    leading.struct_size = sizeof(leading);
+    leading.schema_version = 1u;
+    leading.generation = 7u;
+    leading.present = 1u;
+    leading.direction_solves = 4u;
+    leading.influence_solves = 4u;
+    leading.kernel_solves = 32u;
+    leading.critical_simulations = 1000u;
+    for (i = 0; i < 4u; ++i) {
+        VckssRepeatMeasurementLeadingTargetV1 *lead = &leading.target[i];
+        lead->status = 1u;
+        lead->steps = 1u;
+        lead->leading_variance_fitted = 0.25;
+        lead->leading_variance_leave_out = i < 2u ? 0.5 : 0.125;
+        lead->leading_variance = i < 2u ? 0.5 : 0.25;
+    }
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 0);
+    assert(solves == 40u);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 0);
+    /* The split-sample record that kept its own estimate below the floor. */
+    leading.target[0].leading_variance = 0.25;
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 2);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 0);
+    /* A variance above both. */
+    leading.target[0].leading_variance = 0.75;
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 2);
+    /* Below the method's own estimate under either method. */
+    leading.target[0].leading_variance = 0.125;
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 2);
+}
+
 int main(void)
 {
     ST_plugin plugin = {0};
@@ -1068,6 +1108,7 @@ int main(void)
     plugin.rowsof = mock_matrix_rows;
     plugin.colsof = mock_matrix_columns;
     _stata_ = &plugin;
+    test_leading_variance_floor();
     {
         char *a[]={"numericalresultv1","1","nmccond","nmclev","nmcraw","nmcall","nmcse","nmcmeta","nmcrhs"};
         numerical_result=(VckssNumericalResultV1){.struct_size=sizeof(numerical_result),.schema_version=1u,

@@ -5152,7 +5152,13 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     );
     for target in &leading.target {
         assert!(target.status <= 3 && target.steps >= 1);
-        assert_eq!(target.leading_variance_fitted, target.leading_variance);
+        // The variance used is the larger of the pass's own and the leave-out estimate.
+        assert_eq!(
+            target.leading_variance,
+            target
+                .leading_variance_fitted
+                .max(target.leading_variance_leave_out)
+        );
         if target.status == 0 {
             assert!(target.remainder_variance > 0.0);
             assert!(target.confidence_lower <= target.confidence_upper);
@@ -5476,7 +5482,12 @@ fn split_sample_standard_errors_carry_observation_units() {
             for target in &leading.target {
                 assert!(target.status <= 3 && target.converged <= 1 && target.steps >= 1);
                 assert!(target.leading_variance_fitted > 0.0);
-                assert_eq!(target.leading_variance, target.leading_variance_fitted);
+                assert_eq!(
+                    target.leading_variance,
+                    target
+                        .leading_variance_fitted
+                        .max(target.leading_variance_leave_out)
+                );
                 if target.status == 0 {
                     assert!(target.remainder_variance > 0.0);
                     assert!(target.confidence_lower <= target.confidence_upper);

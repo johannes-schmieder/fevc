@@ -802,3 +802,52 @@ becomes the package's behaviour only if the owner merges the branch.
    width (about 1e-14 relative), so there the point estimate, and with it
    every kind of standard error, still depends on the thread count; this
    change does not address that.
+
+## 2026-12-19: the larger of the split-sample and the leave-out variance of the leading score (branch `claude/fevc-split-inference`)
+
+Decided by the lead developer of the branch; like the entries before it, it
+becomes the package's behaviour only if the owner merges the branch.
+
+1. In the `q = 1` reference of split-sample standard errors the variance of
+   the leading score is the larger of the method's own estimate (the 11
+   entry of the estimate, or of the bound where the estimate is not positive
+   definite) and the leave-out estimate that recentres the leading square,
+   also with controls. Repeat-measurement standard errors already take the
+   larger of their fit and the same leave-out estimate. Both estimates rest
+   on the few units that carry the direction, the split-sample one on
+   products of two residuals of those units, and either can be far too small
+   or negative where the other is not. Raising a diagonal entry keeps a
+   positive definite matrix positive definite. `e(inference_leading)`
+   reports the method's own estimate in `var_b1_fitted` and the value used
+   in `var_b1`.
+2. Development evidence, on draws already used and not a confirmation: on
+   draws 1 to 200 of the two older-worker designs with known truth (build
+   `9d46a065`; intervals recomputed offline from the stored pieces of
+   `e(inference_leading)`, which reproduce the stored intervals to 1e-10),
+   the split-sample estimate of the score's variance fell below half its
+   true value in 0.5, 13.5 and 1.0 per cent of the draws on the
+   leave-one-out design (worker variance, firm variance, covariance) and in
+   19 per cent on the leave-two-out design; the larger of the two estimates
+   did so in 0 to 2.3 per cent. Coverage of the reported 95 per cent
+   intervals (worker variance, firm variance, covariance) was 0.990, 0.990
+   and 1.000 before and after on the leave-one-out design, with mean length
+   0.3 to 0.7 per cent longer; on the leave-two-out design 0.940, 0.985 and
+   0.950 before and 0.975, 0.995 and 0.980 after, with mean length 7.5 to
+   9.2 per cent longer. On the real older leave-two-out sample the
+   split-sample estimate was 0.0116 against a leave-out estimate of 0.0266,
+   and the split-sample intervals were 0.57 to 0.76 times the
+   repeat-measurement ones; with the rule they are 0.86 to 1.01 times.
+3. The leave-out estimate alone (KSS's entry of eq. 55) was considered and
+   not taken: it fell below half the true value in 6 to 7 per cent of the
+   draws.
+4. Through the command, on the three panels of the entry above and a
+   weakly joined two-year panel of 2,400 records whose worker variance, firm
+   variance and covariance get the `q = 1` interval, the reported intervals
+   changed only where the `q = 1` interval is reported and the leave-out
+   estimate is the larger: 12 of the 16 intervals of the weak panel (both
+   deletion modes, with and without a control), 1.26 to 1.82 times as long.
+   The normal intervals, `e(b)` and `e(V)` did not change; the `q = 1`
+   pieces of one normal interval moved on the two-year panel with a
+   control. `inference(none)` and `inference(model)` are unchanged bit for
+   bit.
+

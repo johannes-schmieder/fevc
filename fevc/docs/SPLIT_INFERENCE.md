@@ -93,6 +93,14 @@ standard errors moved by at most 3.4e-9 relative and the interval bounds by at m
 to 30 per cent longer (the leverage projections alone up to 53 per cent on a small panel), the whole pass
 about 1 per cent.
 
+**The variance of the leading score.** The q = 1 interval uses as the variance of the leading score
+the larger of the pass's own estimate and the leave-out estimate that recentres the leading square,
+as the repeat-measurement standard errors do. Both rest on the few units that carry the direction,
+the pass's estimate on products of two residuals of those units, and either can be far too small or
+negative where the other is not; on the older leave-two-out design with known truth the pass's estimate
+fell below half the true value in 19 per cent of the draws, the larger of the two in at most 2.3 per
+cent (development evidence; see [DECISIONS.md](DECISIONS.md), December 19, 2026).
+
 In the benchmark program (direct solver, 8 threads), on eight weakly joined synthetic networks of 54,000
 workers and 4,200 firms on which no exact row was certified before these rules, 25 to 31 units now have exact
 rows; three more runs (169,488 records, and two of 2.7 million records with 1,000 firms) that stopped with

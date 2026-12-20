@@ -569,6 +569,9 @@ If the estimate of $\Sigma$ is not positive definite, $\sum_i\hat G_i\hat G_i'(y
 with unadjusted loads, every unit by itself and no pair term (for a worker with $C_{2,ab}=0$ the
 bound on its two units with the squared contrast residual). It is positive semidefinite for every
 outcome, and conditioning on the other units shows that its expectation is at least $\Sigma$. The
+11 entry of the matrix used, estimate or bound, is the larger of its own value and the leave-out
+estimate $\widehat{\Var}(\hat b)$, as in the repeat-measurement pass: both rest on the few units that
+carry the direction, and raising a diagonal entry keeps the matrix positive definite. The
 interval is KSS's: the range of $\lambda b^2+\theta_2$ over the ellipse of $\hat\Sigma$ with the
 Andrews--Mikusheva critical value at the estimated curvature. Coverage need not rise with
 $\hat\Sigma$, but a fixed matrix above $\Sigma$ keeps at least the nominal coverage for normal

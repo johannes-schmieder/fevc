@@ -521,7 +521,10 @@ when neither exists), the reported bounds, the share of the estimated
 variance carried by the leading direction, curvature, critical value,
 eigenvalue share, largest squared weight, convergence of the search, and the
 status of the decomposition) and `e(inference_leading)` (one row per target
-with the 28 values of the leading direction and its decomposition), with
+with the 28 values of the leading direction and its decomposition;
+`var_b1_fitted` is the method's own estimate of the variance of the leading
+score and `var_b1` the value used, the larger of it and the leave-out
+estimate `var_b1_leaveout`, under both methods), with
 `e(inference_q1_components)`, `e(inference_leading_steps)`,
 `e(inference_leading_unresolved)`, `e(inference_share_threshold)`,
 `e(inference_leading_request)` (`auto`, `highrank` or `q1`) and
