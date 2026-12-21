@@ -558,6 +558,8 @@ struct Products {
     residual: [Vec<f64>; 2],
     /// Leave-out products y (y - prediction) with either prediction.
     single: [Vec<f64>; 2],
+    /// The scaled residual y - prediction of every unit with its first prediction.
+    first_residual: Vec<f64>,
     /// One residual of every edge whose square bounds the error variance: for the edges with one
     /// prediction, and for the bound on every unit.
     alone: Vec<f64>,
@@ -1322,12 +1324,14 @@ impl SplitPanel {
             }
         }
         let mut single = [vec![0.0; y.len()], vec![0.0; y.len()]];
+        let mut first_residual = vec![0.0; y.len()];
         for u in 0..self.movers {
             let e = self.network.unit_edge[u] as usize;
             let sign = self.sign(u);
             for s in 0..2 {
                 single[s][u] = y[u] * sign * self.mass[u].sqrt() * residual[s][e];
             }
+            first_residual[u] = sign * self.mass[u].sqrt() * residual[0][e];
         }
         for &(first, end) in &self.stayers {
             let group = &self.stayer_units[first as usize..end as usize];
@@ -1335,6 +1339,7 @@ impl SplitPanel {
                 let (p1, p2) = stayer_predictions(group, k, y);
                 single[0][u as usize] = y[u as usize] * (y[u as usize] - p1);
                 single[1][u as usize] = y[u as usize] * (y[u as usize] - p2);
+                first_residual[u as usize] = y[u as usize] - p1;
             }
         }
         let mut firm = single[0].clone();
@@ -1351,6 +1356,7 @@ impl SplitPanel {
             value,
             residual,
             single,
+            first_residual,
             firm,
         }
     }
@@ -1490,13 +1496,7 @@ impl SplitPanel {
         let mut out = [0.0; TARGETS * TARGETS];
         let mut largest = [0.0_f64; TARGETS];
         for u in 0..self.mass.len() {
-            let y = input.outcome[u];
-            // y (y - prediction) over y is the scaled residual; an outcome of zero has none.
-            let residual = if y == 0.0 {
-                0.0
-            } else {
-                products.single[0][u] / y
-            };
+            let residual = products.first_residual[u];
             let score: [f64; TARGETS] = core::array::from_fn(|t| input.load[t][u] * residual);
             for t in 0..TARGETS {
                 largest[t] = largest[t].max(score[t] * score[t]);

@@ -1506,3 +1506,35 @@ fn the_fallback_with_a_control_is_never_negative() {
         }
     }
 }
+
+/// The influences that give the correlations of the components take the residual of every unit
+/// from its prediction, so an outcome of exactly zero has its residual like any other: setting
+/// every third outcome to zero and to 1e-9, without centring so that the zeros reach the pass,
+/// gives the same correlations to about 1e-6.
+#[test]
+fn an_outcome_of_zero_keeps_its_residual_in_the_correlations() {
+    let correlations = |level: f64| {
+        let mut p = panel(20_261_221, (2, 2), (2, 2), false);
+        for k in (0..p.records.len()).step_by(3) {
+            p.records[k].outcome = level;
+        }
+        let result = run_match(&match_route(&p, false), Request::new(Centering::None));
+        let c = result
+            .component_inference
+            .unwrap()
+            .split_panel
+            .unwrap()
+            .covariance;
+        let mut out = Vec::new();
+        for t in 0..4 {
+            for s in t + 1..4 {
+                out.push(c[4 * t + s] / (c[5 * t] * c[5 * s]).sqrt());
+            }
+        }
+        out
+    };
+    let (zero, small) = (correlations(0.0), correlations(1e-9));
+    for (a, b) in zero.iter().zip(&small) {
+        assert!((a - b).abs() < 1e-6, "{zero:?} {small:?}");
+    }
+}
