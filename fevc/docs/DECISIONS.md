@@ -1009,3 +1009,47 @@ The owner's statements of December 21, 2026, in his words.
    split-sample standard errors) wait for the owner's answer; the others
    are fixed on the branch, each with a test
    ([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), outside review of December 21).
+
+## 2026-12-21: stayers, controls, `e(V)` and the restriction test under split-sample standard errors
+
+The owner's answers of December 21, 2026 to the four questions the outside
+review left with him, and what follows from each.
+
+1. **Stayers.** "For stayers, I prefer the bound", with independence across
+   a stayer's records as an option the user can choose. The default
+   standard error therefore treats a stayer's whole match as one unit whose
+   wages, net of a centre that does not depend on them, could be all noise.
+   It is valid under any dependence within a match. The option restores the
+   present treatment, in which a stayer's records are independent. The
+   bound contains the stayer's own worker effect, so it widens the standard
+   errors of the worker variance and of the sum by a multiple that is to be
+   measured in the dense reference and reported to the owner before the
+   default is switched; the firm variance and the covariance barely change.
+   The point estimates of the worker variance and of the sum still take
+   their bias correction from products within a stayer, as KSS's code does
+   by default; no standard error repairs that under serial correlation.
+2. **Controls.** The joint fit stays the default and the fixed offset an
+   option, as in `fevc` without split-sample standard errors. The standard
+   error is to describe the estimate that is reported: the loads of the
+   jointly fitted estimate are added to the split pass (finding 3 of the
+   review). The default route's numbers stay bit for bit.
+3. **`e(V)`.** Not withheld. The diagonal is sound. A split-sample
+   covariance between two components does not exist (for a worker with two
+   matches only the sum of two error variances is identified, and the
+   conservative rules differ by component), so the off-diagonal entries are
+   first-order approximations. They are to be chosen so that the matrix is
+   positive semidefinite, has the reported variances on its diagonal and
+   reproduces the reported variance of the sum under the adding-up identity;
+   the help file says what they are. `e(V)` is withheld only where no such
+   matrix exists.
+4. **Restriction test.** "Implement the restriction test as well": the test
+   of many linear restrictions of KSS's Remark 6, `A = R'(R S^-1 R')^-1 R / r`,
+   with the split-sample standard error and the upper-tail normal p-value.
+5. Otherwise the proposed order stands: the remaining findings of the
+   review and a second outside review; the stayer bound and, beside the
+   bound for movers without two predictions, a standard error that imputes
+   their error variance from the movers that have two ("connected at
+   random", section 4.2 of the handbook chapter); a table that traces the
+   gaps to KSS's code; a newly registered campaign; then the default, the
+   plugins and the memo. Merging, tagging, releasing and the Windows
+   collector's export list remain separate owner decisions.
