@@ -147,6 +147,19 @@ def test_component_result_zeroes_every_receipt_before_any_branch():
     assert unfilled <= zeroed, sorted(unfilled - zeroed)
 
 
+def test_split_gives_no_q1_interval_for_a_search_that_did_not_converge():
+    # Only the split-sample call passes the replaced vector; the default
+    # route keeps the q = 1 interval of a capped search.
+    post = read("fevc/fevc__residual_se_post.ado")
+    assert (
+        "if \"`replaced'\"!=\"\" & `q1_status'==0 & `leading'[`t',2]!=1 {" in post
+    )
+    assert "matrix `table'[`t',16] = `q1_status'" in post
+    stata = read("fevc/tests/stata/test_split_inference.do")
+    assert "assert __fevc_split_rule[1,7]==0 & __fevc_split_rule[1,16]==6" in stata
+    assert "assert __fevc_split_rule[1,7]==1 & __fevc_split_rule[1,16]==0" in stata
+
+
 def test_stata_front_end_routes_and_posts_split():
     route = read("fevc/fevc__component_model_route.ado")
     assert '"none", "auto", "split", "model", "highrank", "q1"' in route

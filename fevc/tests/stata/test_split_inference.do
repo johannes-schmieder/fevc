@@ -625,6 +625,51 @@ foreach request in "estat split" "estat split, time(no_such_variable)" {
 set linesize `caller_linesize'
 global S_ADO `"`caller_adopath'"'
 
+* The interval rule on a fixed leading table, without a plugin. Under
+* split-sample standard errors (the call with a replaced vector) a search that
+* stopped at its cap without converging gives no q = 1 interval: the
+* component keeps the normal interval and has q1_status 6. The default route
+* (the call without one) keeps the q = 1 interval of such a search.
+tempname split_V split_b split_replaced
+matrix __fevc_se_leading = J(4,28,0)
+forvalues t = 1/4 {
+    matrix __fevc_se_leading[`t',2] = `t'!=1
+    matrix __fevc_se_leading[`t',3] = 2
+    matrix __fevc_se_leading[`t',5] = 1
+    matrix __fevc_se_leading[`t',11] = 3
+    matrix __fevc_se_leading[`t',14] = 1
+    matrix __fevc_se_leading[`t',26] = -1
+    matrix __fevc_se_leading[`t',27] = 4
+}
+matrix `split_V' = I(4)
+matrix `split_b' = J(1,4,1)
+matrix `split_replaced' = J(4,1,0)
+local caller_leading "$VCKSS_SE_LEADING"
+global VCKSS_SE_LEADING auto
+foreach route in split default {
+    matrix __fevc_se_leading_kept = __fevc_se_leading
+    if "`route'"=="split" {
+        fevc__residual_se_post regime_decide `split_V' `split_b' 95 `split_replaced'
+    }
+    else fevc__residual_se_post regime_decide `split_V' `split_b' 95
+    matrix __fevc_split_rule = __fevc_se_intervals
+    assert __fevc_split_rule[2,7]==1 & __fevc_split_rule[2,16]==0
+    assert __fevc_split_rule[3,7]==1 & __fevc_split_rule[3,16]==0
+    if "`route'"=="split" {
+        assert __fevc_split_rule[1,7]==0 & __fevc_split_rule[1,16]==6
+        assert missing(__fevc_split_rule[1,5]) & missing(__fevc_split_rule[1,6])
+        assert __fevc_split_rule[1,8]==__fevc_split_rule[1,3]
+    }
+    else {
+        assert __fevc_split_rule[1,7]==1 & __fevc_split_rule[1,16]==0
+        assert __fevc_split_rule[1,8]==__fevc_split_rule[1,5]
+    }
+    fevc__residual_se_post regime_clear
+    matrix __fevc_se_leading = __fevc_se_leading_kept
+}
+matrix drop __fevc_se_leading __fevc_se_leading_kept __fevc_split_rule
+global VCKSS_SE_LEADING "`caller_leading'"
+
 macro drop SPLIT_SAME_STATUS SPLIT_SAME_MODEL
 global FEVC_DEFAULT_INFERENCE "`caller_setting'"
 display "PASS test_split_inference.do native=`native'"

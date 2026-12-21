@@ -271,7 +271,10 @@ end
 // where the variance estimate was not positive and a larger bound replaced
 // it. The rule then counts that component as having no usable normal
 // estimate: it gets the q = 1 interval when that exists, and otherwise
-// keeps the normal interval with the replaced variance.
+// keeps the normal interval with the replaced variance. With replaced, a
+// search for the leading direction that stopped at its cap without
+// converging certifies no direction: that component has no q = 1 interval,
+// and its q1_status is 6, an uncertified mode.
 program define _fevc_se_regime_decide
     version 15.0
     args V b level replaced
@@ -297,6 +300,11 @@ program define _fevc_se_regime_decide
         local leadvar = `leading'[`t',14]
         local q1_ok = (`leading'[`t',1]==0 & !missing(`leading'[`t',26]) & ///
             !missing(`leading'[`t',27]))
+        local q1_status = `leading'[`t',1]
+        if "`replaced'"!="" & `q1_status'==0 & `leading'[`t',2]!=1 {
+            local q1_ok = 0
+            local q1_status = 6
+        }
         local normal_ok = (`variance'>0 & !missing(`variance'))
         local usable = `normal_ok'
         if "`replaced'"!="" {
@@ -350,7 +358,7 @@ program define _fevc_se_regime_decide
         matrix `table'[`t',13] = `leading'[`t',8]
         matrix `table'[`t',14] = `leading'[`t',9]
         matrix `table'[`t',15] = `leading'[`t',2]
-        matrix `table'[`t',16] = `leading'[`t',1]
+        matrix `table'[`t',16] = `q1_status'
     }
     matrix rownames `table' = worker_variance firm_variance ///
         worker_firm_covariance total_variance

@@ -721,7 +721,14 @@ decomposition, {cmd:e(inference_effective_rank)} the effective ranks; in it,
 leading score, {cmd:var_b1_leaveout} the leave-out estimate and
 {cmd:var_b1} the value used: the larger of the two with repeat-measurement
 standard errors, and with split-sample standard errors the leave-out
-estimate where it is usable (otherwise the larger of the two).
+estimate where it is usable (otherwise the larger of the two). With
+split-sample standard errors and fitted controls, that leave-out estimate
+has the score's control-adjusted weights, and {cmd:var_b1_leaveout}, which
+recentres the leading square, does not. With split-sample standard errors a
+component whose search for its direction stopped at the cap without
+converging has no q = 1 interval: its {cmd:q1_status} in
+{cmd:e(inference_intervals)} is 6, an uncertified mode, and it keeps the
+normal interval.
 {cmd:estat inference} shows them and warns when that weight exceeds 0.1
 for a component with the q = 1 interval, when a search for a direction did
 not settle, when a component calls for an interval that could not be

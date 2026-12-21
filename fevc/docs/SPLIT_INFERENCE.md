@@ -123,6 +123,12 @@ times as long, and the firm variance's interval, .0211 to .0235, is next to KSS'
 then ran the rule on 2,000 draws that no version had been run on and met every coverage criterion (0.954 to
 1.000; below).
 
+**A search that did not converge.** A leading direction whose search stopped at its cap of solves without
+converging is not certified, so the component gets no q = 1 interval: its `q1_status` in
+`e(inference_intervals)` is 6, as for an uncertified mode, and it keeps the normal interval, with the
+warning of `estat inference` where the rule calls for the q = 1 interval. Repeat-measurement standard
+errors keep the q = 1 interval of such a search.
+
 In the benchmark program (direct solver, 8 threads), on eight weakly joined synthetic networks of 54,000
 workers and 4,200 firms on which no exact row was certified before these rules, 25 to 31 units now have exact
 rows; three more runs (169,488 records, and two of 2.7 million records with 1,000 firms) that stopped with
