@@ -12,7 +12,7 @@
   "rows": [
     {
       "id": "repeat-measurement-se",
-      "surface": "Repeat-measurement component standard errors and normal/q=1 intervals (inference(model); the default where split-sample standard errors are not carried)",
+      "surface": "Default repeat-measurement component standard errors and normal/q=1 intervals (inference(auto); inference(model) by name)",
       "mata": "qualified",
       "rust": "qualified",
       "alpha_required": false,
@@ -20,11 +20,11 @@
     },
     {
       "id": "split-sample-se",
-      "surface": "Split-sample component standard errors and normal/q=1 intervals (inference(split); the default where the request carries them)",
+      "surface": "Split-sample component standard errors and normal/q=1 intervals (the option inference(split))",
       "mata": "deferred",
       "rust": "implemented",
       "alpha_required": false,
-      "evidence": "In this source and in no release. Native generic JLA without weights, targetweight(), deletionid() or project(), under match deletion and, with joint nuisance, under observation deletion where every mover match has one observation; no Mata implementation, so inference(auto) reports repeat-measurement standard errors there and inference(split) point estimates with a reason. Dense references, simulations and the benchmark campaigns of December 2026 are recorded in SPLIT_INFERENCE.md. The five distributed plugins predate the capability (component_split_api); qualified native binaries with it have not been released."
+      "evidence": "In this source and in no release. Native generic JLA without weights, targetweight(), deletionid() or project(), under match deletion and, with joint nuisance, under observation deletion where every mover match has one observation; no Mata implementation, so inference(split) returns point estimates with a reason there. Dense references, simulations and the benchmark campaigns of December 2026 are recorded in SPLIT_INFERENCE.md. The five distributed plugins predate the capability (component_split_api); qualified native binaries with it have not been released."
     },
     {
       "id": "stata15-compatibility",

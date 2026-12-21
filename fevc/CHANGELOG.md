@@ -3,51 +3,56 @@
 ## Unreleased
 
 On the branch `claude/fevc-split-inference`. No version, plugin or release
-is attached to these changes; the distributed plugins predate split-sample
-standard errors, so with them the default keeps reporting
-repeat-measurement standard errors and says why.
+is attached to these changes. The default, `inference(auto)`, is unchanged
+from 0.6.1: repeat-measurement standard errors with the same numbers and the
+same display. Split-sample standard errors are a new option,
+`inference(split)`; the distributed plugins predate them, so with those
+plugins `inference(split)` returns point estimates and says why.
 
-- When `memorycheck(error)` refuses an attempt with standard errors by
-  its memory forecast, the command prints a note instead of the failure
-  block and reruns it as before; the reason names `memory_gib()`
-  ("split-sample standard errors need more memory than memory_gib()
-  allows", or for point estimates "the calculation that carried them needs
-  more memory than memory_gib() allows") instead of "stopped
-  (RESOURCE_LIMIT)".
-- An explicit `preconditioner(cmg)` with standard errors no longer stops
-  with "the solved generation did not use CMG_FULL_V2" and reruns without
-  them. The default numerical MCSE on the CMG route asked the plugin for a
-  full-CMG receipt that this route does not produce; 0.6.1 had the same
-  defect.
-- `fevc` typed alone after an estimate redisplays the table and the notes
-  under it from `e()` and leaves `e()` unchanged. In 0.6.1 it failed with
-  r(100) and replaced the estimates with a failure record; without `fevc`
-  estimates it is now r(301), as for `estat`.
-- The default, `inference(auto)`, reports split-sample standard errors
-  (Kline, Saggio and Sølvsten 2020; no model of the error variances)
-  whenever the request carries them: the native backend with
-  `algorithm(jla)` named or omitted, no weights,
-  `targetweight()`, `deletionid()` or `project()`, an even
-  `inferencedraws()` of at least 4, no `inferencemodel()`, and a plugin
-  that carries them. For every other request it reports the
-  repeat-measurement standard errors of 0.6.0 and 0.6.1, with the same
-  numbers as before, and one line under the table gives the reason, for
-  example "Repeat-measurement standard errors: split-sample standard
-  errors, the default, do not support weights." Where neither method can be
-  carried it returns point estimates with a reason, as before.
+- New option `inference(split)`: split-sample standard errors (Kline,
+  Saggio and Sølvsten 2020; no model of the error variances) on panels of
+  any length, with or without controls, with one interval per component by
+  the lead-share rule. They are carried by the native backend with
+  `algorithm(jla)` named or omitted, no weights, `targetweight()`,
+  `deletionid()` or `project()`, an even `inferencedraws()` of at least 4,
+  no `inferencemodel()`, and a plugin that carries them. The option is
+  strict: for a request it does not carry it returns point estimates with a
+  reason that names the option, and it never reports another kind of
+  standard error. A request that the native preflight moves to the Mata
+  backend returns point estimates as well; the development option reported
+  the variance of another method there. If the run with split-sample
+  standard errors stops, the command says so and runs once more without
+  standard errors.
 - Split-sample standard errors are carried under `deletion(observation)`
   as well when the model has `nuisance(joint)` and every mover match has
   one observation, as on a two-year panel with one observation per worker
   and year. The command checks the estimation sample before any native
-  call. Where a mover match has two or more observations, `inference(auto)`
-  reports repeat-measurement standard errors and `inference(split)` point
-  estimates, both with the reason "split-sample standard errors under
-  deletion(observation) need every mover match to have one observation";
-  with `nuisance(fixedoffset)` the reason says that they need
-  `nuisance(joint)`. On the same two-year data the two deletion modes keep
-  the same sample, and their standard errors agree to rounding only where
-  both list the units alike; otherwise, as with real data in which a
-  stayer's wage repeats, up to the noise of the random projections.
+  call. Where a mover match has two or more observations,
+  `inference(split)` returns point estimates with the reason "split-sample
+  standard errors under deletion(observation) need every mover match to
+  have one observation"; with `nuisance(fixedoffset)` the reason says that
+  they need `nuisance(joint)`. On the same two-year data the two deletion
+  modes keep the same sample, and their standard errors agree to rounding
+  only where both list the units alike; otherwise, as with real data in
+  which a stayer's wage repeats, up to the noise of the random projections.
+- Split-sample standard errors are usually larger than repeat-measurement
+  ones, each of the four variances is bounded on its own, and `e(V)` does
+  not satisfy the adding-up identity of the components (`help
+  fevc##split_V`). The command takes 10 to 17 per cent longer with them on
+  large data and can need up to about one and a half times the memory on
+  networks where every record is a mover's: in the benchmark of December
+  20, 2026 the limit of 1.5 times was missed on two of ten synthetic
+  graphs (1.53, 1.54), and the Veneto inputs needed 1.09 to 1.14 times.
+  In the same benchmark the standard error of the covariance under
+  observation deletion changed with the seed by 3.3 per cent on the
+  two-year Veneto sample, above the limit of 3. The benchmark campaigns
+  ran `inference(split)` by name; campaign 5 also checked the routing that
+  is now behind the test switch below. [docs/SPLIT_INFERENCE.md](docs/SPLIT_INFERENCE.md) records the
+  method's evidence and limits.
+- Split-sample standard errors need an even `inferencedraws()` of at least
+  4: the draws are used in pairs, and one pair gives no estimate of the
+  numerical error. `inference(split)` stops with return code 198
+  otherwise.
 - The split-sample pass accepts each of its solves by the complete residual
   of the model operator, and a solve for an exact row of the kernel that
   fails costs that row only; `e(split_panel_design)` has four more columns
@@ -69,6 +74,23 @@ repeat-measurement standard errors and says why.
   `e(b)` and `e(V)` do not change. In `e(inference_leading)`,
   `var_b1_fitted` is now the method's own estimate and `var_b1` the value
   used.
+- `inference(model)` asks for repeat-measurement standard errors with the
+  lead-share rule by name. It is `inference(auto)`, number for number, as
+  in 0.6.0 and 0.6.1.
+- When `memorycheck(error)` refuses an attempt with standard errors by
+  its memory forecast, the command prints a note instead of the failure
+  block and reruns it as before; the reason names `memory_gib()` ("the
+  calculation that carried them needs more memory than memory_gib()
+  allows") instead of "stopped (RESOURCE_LIMIT)".
+- An explicit `preconditioner(cmg)` with standard errors no longer stops
+  with "the solved generation did not use CMG_FULL_V2" and reruns without
+  them. The default numerical MCSE on the CMG route asked the plugin for a
+  full-CMG receipt that this route does not produce; 0.6.1 had the same
+  defect.
+- `fevc` typed alone after an estimate redisplays the table and the notes
+  under it from `e()` and leaves `e()` unchanged. In 0.6.1 it failed with
+  r(100) and replaced the estimates with a failure record; without `fevc`
+  estimates it is now r(301), as for `estat`.
 - Two failures of the standard-error passes now say what to try: when the
   repeat-measurement variance model cannot be fitted, `inference(split)` or
   `inference(none)`; when the projection estimate of a match's adjustment is
@@ -81,59 +103,35 @@ repeat-measurement standard errors and says why.
   covariance target is exactly zero, no longer stops the standard errors
   with `FULL_RESIDUAL_FAILED` in the search for the leading direction;
   0.6.1 had the same defect.
-- If the run with split-sample standard errors stops, the command says so
-  and runs once more with repeat-measurement standard errors; if that run
-  stops too, it runs once more without standard errors, as the default did
-  before.
-- `inference(model)` asks for repeat-measurement standard errors with the
-  lead-share rule. It is what `inference(auto)` was in 0.6.0 and 0.6.1,
-  number for number. `inferencemodel(repeat_measurement)` with
-  `inference(auto)` selects the same method.
-- `inference(split)` asks for split-sample standard errors on panels of any
-  length, with or without controls, with one interval per component by the
-  lead-share rule. It is strict: for a request it does not carry it returns
-  point estimates with a reason that names the option, and it never reports
-  another kind of standard error. A request that the native preflight moves
-  to the Mata backend now returns point estimates as well; it reported the
-  variance of another method before.
-- Split-sample standard errors are usually larger than repeat-measurement
-  ones, each of the four variances is bounded on its own, and `e(V)` does
-  not satisfy the adding-up identity of the components (`help
-  fevc##split_V`). The command takes 10 to 17 per cent longer with them on
-  large data and can need up to about one and a half times the memory on
-  networks where every record is a mover's: in the benchmark of December
-  20, 2026 the limit of 1.5 times was missed on two of ten synthetic
-  graphs (1.53, 1.54), and the Veneto inputs needed 1.09 to 1.14 times.
-  In the same benchmark the standard error of the covariance under
-  observation deletion changed with the seed by 3.3 per cent on the
-  two-year Veneto sample, above the limit of 3. [docs/SPLIT_INFERENCE.md](docs/SPLIT_INFERENCE.md) records the
-  method's evidence and limits.
 - New stored results: `e(inference_request)` (`auto`, `split` or `model`
-  after those requests; it was set after `inference(split)` only) and
-  `e(inference_split_reason)` (why `inference(auto)` did not use
-  split-sample standard errors; empty otherwise). `e(inference_model)` and
-  `e(inference_variance_fit)` name the method of the fit, `split_sample` or
-  `repeat_measurement`. With split-sample standard errors `e(inference)` is
-  `split`, the status is `FEVC_SPLIT_SAMPLE_SE`, `FEVC_SPLIT_SAMPLE_Q1` or
+  after those requests; it was set after `inference(split)` only).
+  `e(inference_model)` and `e(inference_variance_fit)` name the method of
+  the fit, `split_sample` or `repeat_measurement`. With split-sample
+  standard errors `e(inference)` is `split`, the status is
+  `FEVC_SPLIT_SAMPLE_SE`, `FEVC_SPLIT_SAMPLE_Q1` or
   `FEVC_SPLIT_SAMPLE_SE_PARTIAL`, and `e(split_panel)`,
   `e(split_panel_design)` and `e(inference_split_replaced)` hold the
   method's report.
-- `estat inference` names the request and the method, repeats the reason
-  line, and after split-sample standard errors lists the parts of every
-  variance estimate. The notes of `inference(highrank)` now say "the
-  lead-share rule" where they said "the default rule".
-- Split-sample standard errors need an even `inferencedraws()` of at least
-  4: the draws are used in pairs, and one pair gives no estimate of the
-  numerical error. `inference(split)` stops with return code 198 otherwise;
-  `inference(auto)` reports repeat-measurement standard errors, which
-  accept any number from 2.
+- `estat inference` names the request and the method, and after
+  split-sample standard errors lists the parts of every variance estimate.
+  The notes of `inference(highrank)` now say "the lead-share rule" where
+  they said "the default rule".
 - An `inferenceseed()` outside [1, 2147483629] stops every request with
   standard errors with return code 198, the default and `inference(split)`
   included. 0.6.1 checked it under `inference(highrank)` and
   `inference(q1)` only.
-- `FEVC_DEFAULT_INFERENCE=model`, in the environment or as a global macro,
-  makes an omitted `inference()` mean `inference(model)`; `none` keeps its
-  meaning and wins.
+- The test switch `FEVC_DEFAULT_INFERENCE`, in the environment or as a
+  global macro: `model` makes an omitted `inference()` mean
+  `inference(model)`; `none` keeps its meaning and wins. `split_first`
+  makes `inference(auto)`, named or omitted, take the routing that was the
+  default on this branch from December 18 to 20, 2026: split-sample
+  standard errors where the request carries them, and otherwise
+  repeat-measurement ones with the reason in `e(inference_split_reason)`
+  and in a line under the table; a run with split-sample standard errors
+  that stops is followed by one with repeat-measurement ones and then, if
+  that stops too, by one without standard errors. It keeps that routing
+  tested so that the default can be changed in one place
+  (`docs/DECISIONS.md`, 2026-12-20).
 - The help's Example 8 names `inference(model)`, whose numbers its text
   describes.
 

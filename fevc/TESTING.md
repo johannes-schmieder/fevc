@@ -103,6 +103,9 @@ machine-readable `stata_rc` are authoritative.
 the command's own default, `inference(auto)`, as a regression gate for it.
 That run needs `FEVC_DEFAULT_INFERENCE` unset in the environment, since
 `run_checks.py` and an environment value of `none` override the default.
+The files that check the routing kept behind the test switch
+`FEVC_DEFAULT_INFERENCE=split_first` set it as a global macro around those
+calls and give the caller's setting back.
 
 The integrated checker also tests helper migration from a legacy underscore
 installation: uninstall the registered old package, install the renamed
@@ -219,17 +222,20 @@ focused source and documentation checks under the evidence rules above.
 
 ## Standard errors of the components
 
-Since 0.6.0 the command reports standard errors by default
-([INFERENCE.md](docs/INFERENCE.md)): in the released 0.6.0 and 0.6.1
-always repeat-measurement ones, and in this source split-sample ones where
-the request carries them and repeat-measurement ones otherwise. The
-registered Stata suites
+Since 0.6.0 the command reports repeat-measurement standard errors by
+default ([INFERENCE.md](docs/INFERENCE.md)); in this source
+`inference(split)` asks for split-sample ones. The registered Stata suites
 were written for the earlier point-only default and keep it through
 `FEVC_DEFAULT_INFERENCE=none`; `FEVC_DEFAULT_INFERENCE=model` makes an
-omitted `inference()` mean `inference(model)`, the repeat-measurement
-default of 0.6.0. The files below name `inference()` or check
-the default explicitly; those that test the repeat-measurement method with
-the lead-share rule name `inference(model)`.
+omitted `inference()` mean `inference(model)`, the same method as the
+default. `FEVC_DEFAULT_INFERENCE=split_first` makes `inference(auto)`, named
+or omitted, take the routing that was the default on this branch from
+December 18 to 20, 2026 (split-sample standard errors where the request
+carries them, repeat-measurement ones otherwise, with the reason in
+`e(inference_split_reason)`); it is kept so that the default can be
+changed in one place and stays tested. The files below name `inference()`
+or check the default explicitly; those that test the repeat-measurement
+method with the lead-share rule name `inference(model)`.
 
 - `test_repeat_measurement_se.do` compares the Mata routes, and the native
   route when the loaded plugin carries the method, with an independent
@@ -238,8 +244,12 @@ the lead-share rule name `inference(model)`.
   leading directions and the interval of every component, a variance
   estimate that is not positive, and the messages for the removed models.
 - `test_default_inference.do` checks the command's own default,
-  `inference(auto)`, and restores the suite setting: split-sample standard
-  errors on a native match-deletion request; the numbers of
+  `inference(auto)`, and restores the suite setting: without the switch,
+  the numbers of `inference(model)`, element by element, with no reason
+  about split-sample standard errors, under match and observation deletion
+  and with weights, and the plain command against both. Under
+  `split_first`: split-sample standard errors on a native match-deletion
+  request; the numbers of
   `inference(model)`, element by element, with the reason in
   `e(inference_split_reason)` for every kind of request that split-sample
   standard errors do not carry (weights, `targetweight()`, `deletionid()`,
@@ -256,13 +266,15 @@ the lead-share rule name `inference(model)`.
   injected through `fevc__rust_public_call`, and one request is used that
   the native preflight moves to Mata after the route chose split-sample
   standard errors. It names `inference(auto)`, so the checks run under the
-  suite's switch; the plain command is compared with `inference(auto)`
-  where the environment does not hide the default.
+  suite's switch; the plain command is compared with `inference(auto)`,
+  with and without `split_first`, where the environment does not hide the
+  default.
 - `test_split_inference.do` checks `inference(split)`: the standard errors,
-  the leading directions and the intervals natively; the same numbers,
-  element by element, from `inference(auto)`; point estimates with a reason
-  for every request it does not carry, where `inference(auto)` equals
-  `inference(model)` element by element; and a request that the native
+  the leading directions and the intervals natively; under `split_first`,
+  which the file sets, the same numbers, element by element, from
+  `inference(auto)`; point estimates with a reason for every request it
+  does not carry, where `inference(auto)` equals `inference(model)` element
+  by element; and a request that the native
   preflight moves to Mata, which returns point estimates and never the
   variance of another method.
 - `test_help_examples.do` runs the help's examples through `fevc_run`,
@@ -272,8 +284,9 @@ the lead-share rule name `inference(model)`.
   with
   `estat decomposition, full`, `estat diagnostics` and `estat inference`),
   and checks what the help says `inference(model)` reports on the same
-  data and, with a plugin that carries them, that the default reports
-  larger split-sample standard errors there.
+  data, that the default reports the same numbers and, with a plugin that
+  carries them, that `inference(split)` reports larger split-sample
+  standard errors there.
 - `test_inference_display.do` checks the display on `ex4` on Mata JLA,
   Mata exact and, with a capable plugin, natively: the same table in the
   three modes (columns, no p-values, the interval of every row and its lead
@@ -283,9 +296,12 @@ the lead-share rule name `inference(model)`.
   result but the regime equal to that of `inference(model)`), the numerical
   MCSE line with its ratio to the standard errors and its warning (forced
   with `probes(8)`), `estat inference` and `estat diagnostics`, the table and the lines of
-  `inference(auto)` (split-sample standard errors where they are carried;
-  otherwise the table of `inference(model)` and the line that gives the
-  reason, also in `estat inference`), and that
+  `inference(auto)` (the table of `inference(model)` and no line about
+  split-sample standard errors), of `inference(split)` (the split-sample
+  table) and of `inference(auto)` under `split_first` (split-sample
+  standard errors where they are carried; otherwise the table of
+  `inference(model)` and the line that gives the reason, also in
+  `estat inference`), and that
   the default output shows no live progress while `verbose` does. It also
   forces the search to stop under `inference(highrank)` (a native failure
   of the attachment that carries it, injected through

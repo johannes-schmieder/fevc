@@ -182,40 +182,35 @@ is close to normal and otherwise the `q = 1` interval of Kline, Saggio and
 Sølvsten (2020, Section 7.1), chosen component by component from the share
 of the estimated sampling variance carried by the leading direction
 (threshold ten per cent), and their covariance as `e(V)` when every
-component is normal. The default, `inference(auto)`, has two methods for
-the standard errors and says under the table which one a fit has, and why.
+component is normal. The standard errors have two methods.
 
-- Split-sample standard errors (Kline, Saggio and Sølvsten 2020) wherever
-  the request carries them: the native backend with `algorithm(jla)`, no
-  weights, `targetweight()`, `deletionid()` or `project()`, an even
-  `inferencedraws()` of at least 4, and under `deletion(observation)`
-  `nuisance(joint)` and one observation in every mover match (a two-year
-  panel with one observation per worker and year). They use no
-  model of the error variances. Units that the network does not let the
-  method split enter through a bound, so they are usually larger; each
-  component is bounded on its own, and `e(V)` does not satisfy the
-  adding-up identity of the components (`help fevc##split_V`). The command
-  takes 5 to 15 per cent longer with them on large data and can need up to
-  about one and a half times the memory on networks where every record is
-  a mover's.
-- Repeat-measurement standard errors for every other request. Deletion
+- Repeat-measurement standard errors, the default (`inference(auto)`, as
+  in release 0.6.1; `inference(model)` names the method). Deletion
   units that repeat a worker–firm cell receive
   their own sample variance and the others a fitted model, so the intervals
   are as good as that model for those units and not robust to arbitrary
   heteroskedasticity; with controls, their estimation enters to first order.
-  The line under the table then gives the reason, for example
-  "Repeat-measurement standard errors: split-sample standard errors, the
-  default, do not support weights."
+- Split-sample standard errors (Kline, Saggio and Sølvsten 2020), new and
+  optional: `inference(split)`. They are carried by the native backend
+  with `algorithm(jla)`, no weights, `targetweight()`, `deletionid()` or
+  `project()`, an even `inferencedraws()` of at least 4, and under
+  `deletion(observation)` `nuisance(joint)` and one observation in every
+  mover match (a two-year panel with one observation per worker and year);
+  for any other request `inference(split)` returns point estimates with a
+  one-line reason and never another kind of standard error. They use no
+  model of the error variances. Units that the network does not let the
+  method split enter through a bound, so they are usually larger; each
+  component is bounded on its own, and `e(V)` does not satisfy the
+  adding-up identity of the components (`help fevc##split_V`). The command
+  takes 10 to 17 per cent longer with them on large data and can need up to
+  about one and a half times the memory on networks where every record is
+  a mover's.
 
-`inference(split)` and `inference(model)` ask for one method by name and
-never report the other. `inference(highrank)` gives normal intervals only
+`inference(highrank)` gives normal intervals only
 and `inference(q1)` the `q = 1` interval wherever it exists, both with
 repeat-measurement standard errors, and `inference(none)` point estimates
-only. `e(inference_model)` records the method, `e(inference_request)` the
-request and `e(inference_split_reason)` why `inference(auto)` did not use
-split-sample standard errors. This is the default of this source and of
-no release: the released versions 0.6.0 and 0.6.1 report
-repeat-measurement standard errors by default.
+only. `e(inference_model)` records the method and `e(inference_request)`
+the request.
 The display shows one table with the same columns in every mode:
 estimate, standard error, interval, which interval it is, and the leading
 direction's share of the estimated sampling variance (also under

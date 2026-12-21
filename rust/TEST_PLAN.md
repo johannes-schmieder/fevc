@@ -99,8 +99,8 @@ takes two columns) and on the direct solver under a budget it cannot meet
 (`memorycheck` warn), with and without a control, under `q = 1`, and
 requires the report of the run without a budget bit for bit.
 `test_memory_policy.do` and `test_rust_point_routes_full_cmg.do` require
-split-sample standard errors from the default under a tiny budget and with
-`probes(9)`.
+split-sample standard errors from `inference(split)` under a tiny budget and
+with `probes(9)`.
 
 Variance of the leading score. `the_leave_out_variance_is_a_floor_on_the_leading_variance`
 in `split_panel_attachment.rs` checks the selection of the `q = 1` covariance

@@ -124,10 +124,9 @@ recorded `fixed observed mean` and `1` under Mean.
 
 The standard errors of the components (the default since 0.6.0; off with
 `inference(none)`) come from two methods: the default, `inference(auto)`,
-reports split-sample standard errors where the request carries them and
-repeat-measurement standard errors otherwise, and `inference(split)` and
-`inference(model)` name one method ([`INFERENCE.md`](INFERENCE.md) has the
-routing rule). Both post `e(component_inference)`
+reports repeat-measurement standard errors, as `inference(model)` does, and
+the option `inference(split)` split-sample standard errors where the
+request carries them ([`INFERENCE.md`](INFERENCE.md) has the conditions). Both post `e(component_inference)`
 (estimate, high-rank standard error and normal endpoints for each target)
 and, when the joint covariance is admissible and every component has a
 normal interval, `e(V_primitive)` for worker variance, firm variance, and
@@ -155,8 +154,8 @@ controls, whose estimation enters to first order, and one without controls.
 
 `inference(split)` posts the same matrices with the split-sample standard
 errors in `e(component_inference)` and in the column `highrank_se` of
-`e(inference_intervals)`, which keeps its name, and so does
-`inference(auto)` when it reports split-sample standard errors. Under
+`e(inference_intervals)`, which keeps its name (as does `inference(auto)`
+under the test switch `split_first` when it reports them). Under
 `deletion(observation)` every observation is a unit;
 `e(inference_mover_units)` is then the movers' observations (column
 `mover_units` of `e(split_panel_design)`) and `e(inference_stayer_units)`
@@ -488,9 +487,9 @@ application. The statuses `KSS_HIGHRANK_INFERENCE`, `KSS_Q1_INFERENCE`,
 `_PARTIAL` forms belonged to the models removed in 0.6.0 and are no longer
 reachable from the command.
 The repeat-measurement standard errors of the components
-(`inference(model)`; `inference(highrank)` or `inference(q1)`;
-`inference(auto)`, the default, where split-sample standard errors are not
-carried; `inferencemodel(repeat_measurement)` names their variance model)
+(`inference(auto)`, the default; `inference(model)`; `inference(highrank)`
+or `inference(q1)`; `inferencemodel(repeat_measurement)` names their
+variance model)
 post
 `FEVC_REPEAT_MEASUREMENT_SE`, or `FEVC_REPEAT_MEASUREMENT_SE_PARTIAL` when a
 component variance is withheld (`FEVC_STRUCTURED_INFERENCE_UNAVAILABLE`, a
@@ -563,8 +562,11 @@ and otherwise states why the request returned
 point estimates only; that outcome is not a failure and keeps the
 point-estimate status. If the run that carried them stops, the command runs
 once more without them and the reason names the status of the stopped run.
-`e(inference_split_reason)` holds, in one line, why `inference(auto)` did
-not use split-sample standard errors: an option that they do not support
+`e(inference_split_reason)` is posted only under the test switch
+`FEVC_DEFAULT_INFERENCE=split_first` ([`INFERENCE.md`](INFERENCE.md)), and
+is empty without it. Under the switch it holds, in one line, why
+`inference(auto)` did not use split-sample standard errors: an option that
+they do not support
 (`split-sample standard errors do not support weights`, and likewise
 `need the native backend`, `need algorithm(jla)`,
 `under deletion(observation) need nuisance(joint)`,
@@ -597,7 +599,8 @@ before release, posted `FEVC_LEAVEOUT_RESIDUAL_SE` or
 repeat-measurement route posts none of them.
 
 `inference(split)`, the split-sample standard errors of KSS (2020) on the
-native backend, and `inference(auto)` where it reports them, post
+native backend, posts (and so does `inference(auto)` under the test switch
+`split_first` where it reports them)
 `FEVC_SPLIT_SAMPLE_SE`, or
 `FEVC_SPLIT_SAMPLE_SE_PARTIAL` when a component variance is withheld
 (`FEVC_STRUCTURED_INFERENCE_UNAVAILABLE` when none is available), and
@@ -632,9 +635,6 @@ are what `inference(none)` gives for the same call (`e(inference)` is
 `not implemented`, or `none` with `project()`, where the status is
 `KSS_PROJECTION_INFERENCE`), and none of the split-sample returns is
 posted. It never posts another kind of standard error in their place.
-`inference(auto)` reports repeat-measurement standard errors in these
-cases, where they can be carried, with the reason in
-`e(inference_split_reason)`.
 
 ## Withholding statuses
 
@@ -683,16 +683,17 @@ estimand. The catalog includes:
   odd or below 4 stops with `INVALID_INFERENCE_TUNING`; a request that it
   cannot carry for another reason returns point estimates with the reason
   in `e(inference_auto_reason)`. `inference(auto)` stops for neither: it
-  reports repeat-measurement standard errors;
+  reports repeat-measurement standard errors, which accept any
+  `inferencedraws()` from 2;
 - `INFERENCE_SPLIT_BACKEND_UNAVAILABLE` (return code 498) for an attempt
   that the route resolved to split-sample standard errors while
   `backend(auto)` pointed at the plugin and that the native preflight then
   moved to Mata, which has no split-sample pass. The attempt stops before
-  the Mata preparation, and the command runs once more: with
-  repeat-measurement standard errors under `inference(auto)`
-  (`e(inference_split_reason)` names this status), without standard errors
-  under `inference(split)` (`e(inference_auto_reason)` names it). It is the
-  final status only if that second run fails too;
+  the Mata preparation, and the command runs once more without standard
+  errors under `inference(split)` (`e(inference_auto_reason)` names this
+  status; under the test switch `split_first`, `inference(auto)` reruns
+  with repeat-measurement standard errors and `e(inference_split_reason)`
+  names it). It is the final status only if that second run fails too;
 - `INFERENCE_SPLIT_UNITS` (return code 498) for `inference(split)` with
   `deletion(observation)` when a mover match of the complete-case sample has
   two or more observations. Split-sample standard errors under observation
@@ -704,9 +705,8 @@ estimand. The catalog includes:
   command runs once more without standard errors, with
   "split-sample standard errors under deletion(observation) need every mover
   match to have one observation" in `e(inference_auto_reason)`; a refusal by
-  the plugin gives the same reason. `inference(auto)` does not stop: on such
-  a sample it reports repeat-measurement standard errors in the same attempt,
-  with the reason in `e(inference_split_reason)`;
+  the plugin gives the same reason. `inference(auto)` is not affected: it
+  reports repeat-measurement standard errors;
 - `JLA_INFERENCE_UNSUPPORTED`, `RUST_INFERENCE_UNSUPPORTED`, and
   `COUNTER_INFERENCE_UNSUPPORTED` for a projection tuple outside the
   separately documented block capability;

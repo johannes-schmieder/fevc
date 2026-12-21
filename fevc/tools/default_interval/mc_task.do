@@ -11,7 +11,7 @@
 * runs with that many threads. The options word "none" stands for no option, and a task whose options name no
 * inference() runs inference(model): repeat-measurement standard errors with the lead-share rule. That was the
 * command's default when the harness and its confirmations were registered, and it is the method the harness
-* tests; the command's default may now report split-sample standard errors instead.
+* tests; naming it keeps the harness independent of the command's default.
 * Random numbers: Stata's stream generator (mt64s). Replication r draws from stream r + 1 of the cell's seed, so
 * its outcomes depend on the cell and on r alone, not on how replications are split into tasks or on their order.
 * A design with the columns x and xb has a control: x enters the model and xb (its contribution) the outcome.

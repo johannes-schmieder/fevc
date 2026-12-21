@@ -279,22 +279,22 @@ selection is explicit in `e(stayers)` and `e(stayer_option_schema)`.
 ## Scope of the result
 
 These formulas define the ordinary point estimates; the Mean default modifies
-the correction as specified above. The standard errors of the components,
-reported by default, come from two methods on the same deletion units and
-population as the point estimate. Where the request carries them (the
-native backend, no weights, `targetweight()`, `deletionid()` or
-`project()`, and under observation deletion joint nuisance and one
-observation in every mover match) the default reports the split-sample
-standard errors of KSS (2020), which use no variance model
-([`SPLIT_INFERENCE.md`](SPLIT_INFERENCE.md)). Otherwise it reports those of
-the repeat-measurement model of
-[`INFERENCE.md`](INFERENCE.md): sample variances for units that repeat a
+the correction as specified above. The standard errors of the components
+come from two methods on the same deletion units and population as the
+point estimate. The default (`inference(auto)`, as in 0.6.1;
+`inference(model)` names it) reports those of the repeat-measurement model
+of [`INFERENCE.md`](INFERENCE.md): sample variances for units that repeat a
 worker--firm
 cell and a fitted model for the others, with the estimation of the controls
-entering to first order. With controls both are the standard errors of the
+entering to first order. The option `inference(split)` reports instead,
+where the request carries them (the native backend, no weights,
+`targetweight()`, `deletionid()` or `project()`, and under observation
+deletion joint nuisance and one observation in every mover match), the
+split-sample standard errors of KSS (2020), which use no variance model
+([`SPLIT_INFERENCE.md`](SPLIT_INFERENCE.md)), and otherwise point
+estimates with a reason. With controls both are the standard errors of the
 fixed-offset estimate; INFERENCE.md states what this leaves out under joint
-nuisance. `inference(split)` and `inference(model)` name one method, and
-the routing rule is in INFERENCE.md. The standard errors never change the
+nuisance and gives the conditions in full. The standard errors never change the
 point estimator, its
 backend, algorithm or solver route. The exact and structured variance
 models of 0.5.2 were removed from the command in 0.6.0.

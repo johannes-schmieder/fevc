@@ -111,9 +111,9 @@ pieces of the rule. Stata's log for each task is under `logs/`.
   with them. Native threads are set by `threads` in the spec.
 - The harness tests repeat-measurement standard errors with the lead-share rule. They were the command's
   own default when its confirmations were registered, and `options: "none"` then ran the plain command.
-  The default may now report split-sample standard errors, so the task file adds `inference(model)` to
-  every task whose options name no `inference()`, `options: "none"` included: the same method, number for
-  number. Options that name `inference()` are passed as they are. The environment variable
+  They are the default again (DECISIONS.md, 2026-12-20), but the task file still adds `inference(model)`
+  to every task whose options name no `inference()`, `options: "none"` included, so that the harness does
+  not depend on the default: the same method, number for number. Options that name `inference()` are passed as they are. The environment variable
   `FEVC_DEFAULT_INFERENCE` is removed for every task.
 - The plugin name `fevc_rust_macos_arm64.plugin` is the one the runs used; another platform needs that name
   changed in `pkgmc.py`.

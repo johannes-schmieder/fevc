@@ -1,8 +1,8 @@
 # Split-sample inference
 
 Development record for branch `claude/fevc-split-inference`. The first section describes
-`inference(split)`, the split-sample standard errors of `fevc` for general panels, which on this
-branch the default `inference(auto)` reports wherever the request carries them. The sections after it
+`inference(split)`, the split-sample standard errors of `fevc` for general panels, an option beside
+the default `inference(auto)`, which reports the repeat-measurement standard errors of 0.6.1. The sections after it
 record the two-period prototype of November 2026: the KSS (2020) split-sample standard error and
 the KSS Remark 6 test of many restrictions for the **two-period first-differenced design**. The
 prototype is not part of the package: `fevc_split.ado` and `fevc_match.ado` are not listed in
@@ -14,10 +14,11 @@ distributed plugins are not rebuilt; a merge, a package default or a release are
 
 `fevc ..., inference(split)` reports split-sample standard errors for the worker variance, the
 firm variance, their covariance and the variance of the sum, on panels of any length, with or
-without controls. On this branch the default, `inference(auto)`, reports them wherever the request
-carries them and the repeat-measurement standard errors of 0.6.1 elsewhere, with the reason under the
-table ([DECISIONS.md](DECISIONS.md), December 18, 2026); whether that becomes the package's default is
-the owner's decision, and the distributed plugins predate the method. The method is in
+without controls. They are an option; the default, `inference(auto)`, stays the repeat-measurement
+standard errors of 0.6.1 ([DECISIONS.md](DECISIONS.md), December 20, 2026). From December 18 to 20 the
+default on this branch reported them wherever the request carried them; that routing is kept behind the
+test switch `FEVC_DEFAULT_INFERENCE=split_first`. The benchmark campaigns below ran `inference(split)`
+by name; campaign 5 also checked that routing. The distributed plugins predate the method. The method is in
 [split_panel/panel_split_note.tex](split_panel/panel_split_note.tex) (Sections 2 to 8). The
 two-period prototype described in the rest of this file is separate code.
 
