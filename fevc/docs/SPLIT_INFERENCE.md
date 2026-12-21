@@ -262,6 +262,35 @@ panels of 1,500 and 3,000 workers with the extreme errors. Split's lowest values
 the default there, but it is not immune. On the two-year panel of 30,000 workers with the same errors both
 methods cover 0.955 or more.
 
+### Outside review of the mathematics and the code (December 21, 2026)
+
+An outside reviewer read the method note, the dense reference and the Rust and Stata code of commit
+8be03a09 and ran its own programs against them. It confirmed the algebra of the idealized estimator (KSS's
+six cases, the two-match branch, the corrections of the first term, the pieces of the q = 1 interval) and
+reproduced all 32 cells of campaigns 5 and 6 from the stored draws. It found ten defects in how the
+production pass departs from that estimator and recommended that `inference(split)` not be published before
+they are dealt with. Three independent checks then reproduced every finding and measured it on simulated
+panels of realistic shape (two-period and six-year panels, year dummies, trends, an age profile). The
+request, the answer, the reviewer's programs and the checks are in the worktree's `.local/review-20261221/`.
+
+| # | Finding | Size on realistic panels | State |
+|---|---|---|---|
+| 1 | With controls, the leave-out variance of the leading score in the q = 1 interval had the weights without the control adjustment (the default's has them) | 0.94 to 1.02 of the true variance; a constructed case gave 0.99 against 5 and coverage of 80 in 120 draws | fixed, d4d2b510 |
+| 2 | A stayer's records reach the pass sorted by wage, and the two predictions of a record are the means of alternate records | mean variance estimate over true variance higher by 0.043 (worker variance), 0.010 to 0.015 (covariance), 0.084 to 0.090 (sum); none for the firm variance | open |
+| 3 | The point estimate fits the controls jointly; the standard error has the loads of the estimate with the fitted controls held fixed | none in two periods; six years with a trend of 0.30: the variance described is 0.90 (worker variance) and 0.93 (sum) of the joint estimate's, and the split-sample estimate stays above both; the default has the same loads | open |
+| 4 | The check of the controls' leverage on the predictions ignores the controls' variation within a match, and a unit that fails it keeps its overlap corrections | largest full leverage 0.0004 to 0.0016 against the limit 0.05 | open |
+| 5 | The smaller of two squares for a contrast with one prediction is chosen from averages that contain the contrast's own outcome through other contrasts' predictions | none above about 100 pooled contrasts | open |
+| 6 | With controls the last-resort bound of a two-match worker could be negative, reported as "no variation left" | needs controls and a path taken in 1 of 1,600 draws without them | fixed, 70a2b870 |
+| 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; a check of the eigenvalue itself: open, shared with the default |
+| 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | open |
+| 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; what `e(V)` should be: open |
+| 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; others open |
+
+No finding lowers a standard error on the realistic panels; 2 and 8 raise the variance estimate by a few per
+cent. The coverage results of campaigns 5 and 6 are those of the versions they ran. A build of a4606a04 with
+MSVC also failed on a receipt that one branch could read unset (fixed, 4b32aff3). The six fixes change
+nothing without `inference(split)`; each has a test that fails on the code before it.
+
 ### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
 
 Campaign 6 runs commit 38b955f9: `inference(split)` as an option, the repeat-measurement method as the

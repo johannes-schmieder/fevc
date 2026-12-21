@@ -984,3 +984,28 @@ be dropped (`e4cb403a`).
    is not involved; the cell was the registered condition for carrying
    campaign 5's results on numerical noise, time and memory, which now
    rest on a compatibility review recorded with the campaign.
+
+## 2026-12-21: version 0.7.0; split-sample standard errors to become the default once the implementation is strong
+
+The owner's statements of December 21, 2026, in his words.
+
+1. On the one identity cell that campaign 6 missed and the review that
+   carries campaign 5's results on numerical noise, time and memory to the
+   candidate: "The compatibility is fine."
+2. "Version 0.7.0 sounds good." The version commit is `a4606a04`.
+3. "You can publish binaries." After the outside review of the same day
+   recommended against publishing `inference(split)` as it stood: "Ok, stop
+   the qualification of the plugins." No plugin is built, qualified or
+   adopted for 0.7.0, and nothing is merged, tagged or released.
+4. On the default: "Once we are confident that we have a very strong SE
+   implementation I'm happy to make it the default." This reopens the
+   decision of 2026-12-20, under which split-sample standard errors are an
+   option. Until the owner changes it, `inference(auto)` stays the
+   repeat-measurement method, bit for bit, and `inference(split)` stays the
+   strict option.
+5. The defects the review found are to be fixed. Those whose fix changes
+   what the command reports (a stayer's standard error under dependence
+   across its records, the controls' treatment in the default, `e(V)` under
+   split-sample standard errors) wait for the owner's answer; the others
+   are fixed on the branch, each with a test
+   ([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), outside review of December 21).
