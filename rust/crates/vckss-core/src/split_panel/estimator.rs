@@ -404,9 +404,12 @@ pub struct PanelSolves {
 /// What the pass reports for the four components.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PanelReport {
-    /// Covariance matrix of the components, row-major. Its diagonal holds the reported
-    /// variances; the correlations are those of the units' influences.
+    /// Covariance matrix of the components, row-major (`joint_covariance`). Its diagonal holds
+    /// the reported variances; without `joint` the other entries are zero and mean nothing.
     pub covariance: [f64; TARGETS * TARGETS],
+    /// Some covariance matrix has the four reported variances and the variance of the sum that
+    /// they imply.
+    pub joint: bool,
     pub terms: [TargetVariance; TARGETS],
     /// sum_{u,v} C_uv^2 a_u a_v over all pairs of units, the diagonal included, with a the first
     /// leave-out products (zero for a flagged unit): the separable part of the pair terms before
@@ -536,6 +539,99 @@ pub struct TargetVariance {
     /// With a leading direction: what the two-match workers with two contrast predictions add
     /// to the variance of the score and to its covariance with the remainder.
     pub score: [f64; 2],
+}
+
+/// The covariance matrix of the four components: the reported variances on the diagonal, and
+/// off it first-order approximations that make the matrix satisfy sum = worker variance +
+/// firm variance + 2 covariance.
+///
+/// No split-sample estimate of the covariance of two components exists: a worker with two
+/// matches identifies only the sum of the two error variances, and the variances are bounds of
+/// their own for each component. The correlations of the primitives start from those of the
+/// units' influences, R. With w = (s_1, s_2, 2 s_3) the primitives' standard errors in the sum, R
+/// implies the variance w'Rw for the sum. R is then moved towards the correlation matrix that
+/// makes w'Rw largest (all ones) or smallest until w'Rw is the reported variance of the sum. The
+/// mixture of two correlation matrices is one, so the result is positive semidefinite. The smallest w'Rw
+/// is zero where the three lengths w close to a triangle, and otherwise the square of the
+/// longest less the two others. `None`: the reported variance of the sum is outside the range,
+/// and no covariance matrix has these four variances.
+fn joint_covariance(
+    variance: &[f64; TARGETS],
+    influence: &[f64; TARGETS * TARGETS],
+) -> Option<[f64; TARGETS * TARGETS]> {
+    const N: usize = TARGETS - 1;
+    if variance.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return None;
+    }
+    let s: [f64; N] = core::array::from_fn(|t| variance[t].sqrt());
+    let w = [s[0], s[1], 2.0 * s[2]];
+    let matrix = |entry: &dyn Fn(usize, usize) -> f64| -> [[f64; N]; N] {
+        core::array::from_fn(|i| {
+            core::array::from_fn(|j| {
+                if i == j {
+                    1.0
+                } else {
+                    entry(i.min(j), i.max(j)).clamp(-1.0, 1.0)
+                }
+            })
+        })
+    };
+    let own = matrix(&|i, j| {
+        let at = |i: usize, j: usize| influence[i * TARGETS + j];
+        let scale = (at(i, i) * at(j, j)).sqrt();
+        if scale > 0.0 {
+            at(i, j) / scale
+        } else {
+            0.0
+        }
+    });
+    let of_sum: f64 = (0..N * N)
+        .map(|k| w[k / N] * w[k % N] * own[k / N][k % N])
+        .sum();
+    let total: f64 = w.iter().sum();
+    let gap = variance[N] - of_sum;
+    let (target, bound) = if gap >= 0.0 {
+        (matrix(&|_, _| 1.0), total * total)
+    } else {
+        let longest = (0..N).fold(0, |a, t| if w[t] > w[a] { t } else { a });
+        let excess = 2.0 * w[longest] - total;
+        if excess > 0.0 {
+            let sign = |t: usize| if t == longest { -1.0 } else { 1.0 };
+            (matrix(&|i, j| sign(i) * sign(j)), excess * excess)
+        } else {
+            let third = |i: usize, j: usize| w[N - i - j];
+            let closing = matrix(&|i, j| {
+                (third(i, j).powi(2) - w[i] * w[i] - w[j] * w[j]) / (2.0 * w[i] * w[j])
+            });
+            (closing, 0.0)
+        }
+    };
+    // Differences below the rounding of w'Rw are none.
+    let rounding = 1e-12 * total * total;
+    let share = if gap.abs() <= rounding {
+        0.0
+    } else if (variance[N] - bound) * gap.signum() > rounding {
+        return None;
+    } else {
+        (gap / (bound - of_sum)).min(1.0)
+    };
+    let mut out = [0.0; TARGETS * TARGETS];
+    for i in 0..N {
+        for j in 0..N {
+            out[i * TARGETS + j] = if i == j {
+                variance[i]
+            } else {
+                s[i] * s[j] * ((1.0 - share) * own[i][j] + share * target[i][j])
+            };
+        }
+    }
+    for i in 0..N {
+        let with_sum = out[i * TARGETS] + out[i * TARGETS + 1] + 2.0 * out[i * TARGETS + 2];
+        out[i * TARGETS + N] = with_sum;
+        out[N * TARGETS + i] = with_sum;
+    }
+    out[N * TARGETS + N] = variance[N];
+    Some(out)
 }
 
 fn mean(a: [f64; 2]) -> f64 {
@@ -1485,17 +1581,15 @@ impl SplitPanel {
                 (x.fallback, 2)
             };
         }
-        let covariance = core::array::from_fn(|k| {
-            let (t, s) = (k / TARGETS, k % TARGETS);
-            if t == s {
-                return variance[t];
-            }
-            let scale = (influence[t * TARGETS + t] * influence[s * TARGETS + s]).sqrt();
-            if scale > 0.0 {
-                influence[k] / scale * (variance[t] * variance[s]).max(0.0).sqrt()
-            } else {
-                0.0
-            }
+        let joint = joint_covariance(&variance, &influence);
+        let covariance = joint.unwrap_or_else(|| {
+            core::array::from_fn(|k| {
+                if k % (TARGETS + 1) == 0 {
+                    variance[k / TARGETS]
+                } else {
+                    0.0
+                }
+            })
         });
         let edges = self.network.edges();
         let one = (0..edges).filter(|&e| self.supports().one(e)).count();
@@ -1503,6 +1597,7 @@ impl SplitPanel {
         seconds.evaluate = start.elapsed().as_secs_f64();
         Ok(PanelReport {
             covariance,
+            joint: joint.is_some(),
             terms,
             separable,
             replaced,
@@ -3191,6 +3286,112 @@ fn least_upper(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Symmetric, the reported variances on the diagonal, the sum's row and column those of
+    /// worker + firm + 2 covariance, and no other null contrast unless the reported variance of
+    /// the sum is at an end of its range. The rescaled matrix of influence products, which the
+    /// report held before, has none of the last two.
+    #[test]
+    fn the_joint_covariance_adds_up_and_keeps_the_reported_variances() {
+        let mut state = 7_u64;
+        let mut uniform = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) as f64 / (1_u64 << 31) as f64
+        };
+        let (mut raised, mut closed, mut long) = (0, 0, 0);
+        for draw in 0..4_000 {
+            // Influences of six units on the primitives, and the sum's.
+            let scale = [0, 1, 2].map(|_| 10.0_f64.powf(1.5 * uniform() - 4.0));
+            let mut influence = [0.0; TARGETS * TARGETS];
+            for _ in 0..6 {
+                let x = scale.map(|s| s * (uniform() - 0.5));
+                let x = [x[0], x[1], x[2], x[0] + x[1] + 2.0 * x[2]];
+                for k in 0..TARGETS * TARGETS {
+                    influence[k] += x[k / TARGETS] * x[k % TARGETS];
+                }
+            }
+            let v = [0, 1, 2].map(|t| influence[t * (TARGETS + 1)] * (0.2 + 3.0 * uniform()));
+            let w = [v[0].sqrt(), v[1].sqrt(), 2.0 * v[2].sqrt()];
+            let total: f64 = w.iter().sum();
+            let excess = (2.0 * w.iter().fold(0.0, |a: f64, x| a.max(*x)) - total).max(0.0);
+            let (low, high) = (excess * excess, total * total);
+            // The ends of the range every tenth draw.
+            let share = match draw % 20 {
+                0 => 0.0,
+                10 => 1.0,
+                _ => 1e-3 + 0.998 * uniform(),
+            };
+            let sum = low + share * (high - low);
+            if sum <= 1e-9 * high {
+                continue;
+            }
+            let variance = [v[0], v[1], v[2], sum];
+            let c = joint_covariance(&variance, &influence).unwrap();
+            let at = |i: usize, j: usize| c[i * TARGETS + j];
+            for i in 0..TARGETS {
+                assert_eq!(at(i, i).to_bits(), variance[i].to_bits());
+                for j in 0..TARGETS {
+                    assert_eq!(at(i, j).to_bits(), at(j, i).to_bits());
+                }
+                // The null contrast (1, 1, 2, -1).
+                let null = at(i, 0) + at(i, 1) + 2.0 * at(i, 2) - at(i, 3);
+                assert!(
+                    null.abs() <= 1e-12 * (variance[i] * high).sqrt().max(high),
+                    "{null}"
+                );
+            }
+            // The principal minors of the primitives' correlations.
+            let r = |i: usize, j: usize| at(i, j) / (v[i] * v[j]).sqrt();
+            let (a, b, d) = (r(0, 1), r(0, 2), r(1, 2));
+            let determinant = 1.0 + 2.0 * a * b * d - a * a - b * b - d * d;
+            assert!([a, b, d].iter().all(|x| x.abs() <= 1.0 + 1e-12));
+            assert!(determinant >= -1e-12, "{determinant}");
+            if draw % 10 != 0 {
+                assert!(determinant > 0.0, "{determinant}");
+            }
+            let own: f64 = (0..9)
+                .map(|k| (k / 3, k % 3))
+                .map(|(i, j)| {
+                    let products = influence[i * (TARGETS + 1)] * influence[j * (TARGETS + 1)];
+                    w[i] * w[j] * influence[i * TARGETS + j] / products.sqrt()
+                })
+                .sum();
+            match (sum >= own, excess > 0.0) {
+                (true, _) => raised += 1,
+                (false, true) => long += 1,
+                (false, false) => closed += 1,
+            }
+            // Outside the range no covariance matrix has these variances.
+            for outside in [high * (1.0 + 1e-6), low * (1.0 - 1e-6)] {
+                let variance = [v[0], v[1], v[2], outside];
+                if outside > high || low > 1e-3 * high {
+                    assert!(joint_covariance(&variance, &influence).is_none());
+                }
+            }
+        }
+        assert!(
+            raised > 300 && closed > 100 && long > 100,
+            "{raised} {closed} {long}"
+        );
+    }
+
+    /// Where the reported variance of the sum is what the influences imply, the correlations are
+    /// those of the influences; a variance of zero has no matrix.
+    #[test]
+    fn the_joint_covariance_keeps_correlations_that_already_add_up() {
+        let x = [[1.0, 0.5, -0.2], [0.3, -0.4, 0.6], [-0.7, 0.2, 0.1]];
+        let x = x.map(|[a, b, c]| [a, b, c, a + b + 2.0 * c]);
+        let influence: [f64; TARGETS * TARGETS] =
+            core::array::from_fn(|k| x.iter().map(|x| x[k / TARGETS] * x[k % TARGETS]).sum());
+        let variance = core::array::from_fn(|t| influence[t * (TARGETS + 1)]);
+        let found = joint_covariance(&variance, &influence).unwrap();
+        for (found, expected) in found.iter().zip(&influence) {
+            assert!((found - expected).abs() <= 1e-14);
+        }
+        assert!(joint_covariance(&[1.0, 0.0, 1.0, 1.0], &influence).is_none());
+    }
 
     /// A position k of side s is packed as 2k + s in 32 bits: 2^31 positions on a side fit, one
     /// more would alias the first and is refused with the error of too many listed pairs.

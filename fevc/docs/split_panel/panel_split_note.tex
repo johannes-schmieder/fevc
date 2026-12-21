@@ -786,6 +786,14 @@ reference estimator \eqref{eq:est} without the rules of Section~\ref{sec:tight}.
 replaces a non-positive estimate by its first term, as KSS's code does, and then by the bound with
 one squared residual per unit; its simulations, with the $q=1$ intervals, are in
 \texttt{docs/SPLIT\_INFERENCE.md}.
+\item \textbf{Covariances of the components.} Each of the four variances is a bound of its own, and no
+split-sample estimate of the covariance of two components exists. The matrix that the native version
+posts has the four variances on its diagonal. Its other entries are first-order approximations: with
+$w=(s_1,s_2,2s_3)$ from the standard errors of the worker variance, the firm variance and the
+covariance, the correlation matrix $R$ of the units' influences is mixed with the correlation matrix
+that makes $w'Rw$ largest, or with the one that makes it smallest, until $w'Rw$ is the estimated variance of the
+sum. The result is positive semidefinite and satisfies the identity of the sum. Tests across
+components inherit the approximation.
 \item \textbf{Size.} The simulations of this note use panels of about 2{,}400 units and 30 to 83
 firms, and no real data.
 \end{itemize}

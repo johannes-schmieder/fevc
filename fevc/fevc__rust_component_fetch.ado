@@ -302,17 +302,13 @@ program define fevc__rust_component_fetch, rclass
             forvalues column = 1/3 {
                 if reldif(`primitive'[`row',`column'],`covariance'[`row',`column'])>1e-12 local ok = 0
             }
-            // Split-sample standard errors estimate the variance of the sum
-            // on its own; its covariances follow the units' influences.
             local mapped = `primitive'[`row',1]+`primitive'[`row',2]+ ///
                 2*`primitive'[`row',3]
-            if `variance_fit'!=5 & ///
-                abs(`covariance'[`row',4]-`mapped')>1e-12*`scale' local ok = 0
+            if abs(`covariance'[`row',4]-`mapped')>1e-12*`scale' local ok = 0
         }
         local mapped44 = `primitive'[1,1]+`primitive'[2,2]+4*`primitive'[3,3]+ ///
             2*`primitive'[1,2]+4*`primitive'[1,3]+4*`primitive'[2,3]
-        if `variance_fit'!=5 & ///
-            abs(`covariance'[4,4]-`mapped44')>1e-12*`scale' local ok = 0
+        if abs(`covariance'[4,4]-`mapped44')>1e-12*`scale' local ok = 0
     }
     local names worker_variance firm_variance worker_firm_covariance total_variance
     matrix rownames `primitive' = worker_variance firm_variance worker_firm_covariance

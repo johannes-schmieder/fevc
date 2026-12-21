@@ -518,26 +518,32 @@ def test_refusals_of_split_are_documented():
 
 
 def test_help_says_what_e_V_is_under_split():
-    # Each variance on the diagonal, correlations from the units' influences.
+    # The reported variances on the diagonal; the other entries make the matrix add up.
     estimator = read("rust/crates/vckss-core/src/split_panel/estimator.rs")
-    assert "influence[k] / scale * (variance[t] * variance[s]).max(0.0).sqrt()" in estimator
-    # The fetch helper exempts this source from the adding-up identity.
+    assert "let joint = joint_covariance(&variance, &influence);" in estimator
+    attachment = read("rust/crates/vckss-core/src/generic_jla/split_panel_attachment.rs")
+    assert "if !report.joint {" in attachment
+    # The fetch helper checks the adding-up identity for every method.
     fetch = read("fevc/fevc__rust_component_fetch.ado")
-    assert fetch.count("if `variance_fit'!=5 & ///") == 2
+    assert "if `variance_fit'!=5 &" not in fetch
+    assert "if abs(`covariance'[`row',4]-`mapped')>1e-12*`scale' local ok = 0" in fetch
+    assert "if abs(`covariance'[4,4]-`mapped44')>1e-12*`scale' local ok = 0" in fetch
     for text in (_words("fevc/fevc.sthlp"), _words("fevc/docs/FAILURES_AND_RETURNS.md")):
-        assert "positive semidefinite" in text
+        assert "positive semidefinite and satisfies" in text
+        assert "first-order approximations" in text
     help_words = _words("fevc/fevc.sthlp")
     assert "{marker split_V}" in help_words and "{help fevc##split_V:" in help_words
     for sentence in (
-        "it does not satisfy the adding-up identity of the four components",
-        "{cmd:worker_variance + firm_variance + 2*worker_firm_covariance - total_variance}, "
-        "which the identity makes zero, gets a positive standard error",
-        "For the sum, use the reported row, {cmd:total_variance}.",
-        "give a covariance matrix that satisfies the identity",
+        "The diagonal of {cmd:e(V)} holds the four reported variances.",
+        "until the matrix reproduces the reported variance of the sum",
+        "A test or a linear combination across components inherits the approximation",
+        "no covariance matrix has the four reported variances",
     ):
         assert sentence in help_words
+    display = read("fevc/fevc__display.ado")
+    assert display.count("e(V) is not posted: no covariance matrix has the four reported variances.") == 2
     returns_words = _words("fevc/docs/FAILURES_AND_RETURNS.md")
-    assert "does not satisfy `total=worker+firm+2*covariance`" in returns_words
+    assert "`e(V)` is not posted and `e(inference_joint_status)` is 2" in returns_words
 
 
 def test_help_counts_six_solves_per_draw_under_split():

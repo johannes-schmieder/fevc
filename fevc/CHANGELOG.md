@@ -36,10 +36,11 @@ plugins `inference(split)` returns point estimates and says why.
   only where both list the units alike; otherwise, as with real data in
   which a stayer's wage repeats, up to the noise of the random projections.
 - Split-sample standard errors are usually larger than repeat-measurement
-  ones, each of the four variances is bounded on its own, and `e(V)` does
-  not satisfy the adding-up identity of the components (`help
-  fevc##split_V`). The command takes 10 to 17 per cent longer with them on
-  large data and can need up to about one and a half times the memory on
+  ones, and each of the four variances is bounded on its own. The
+  off-diagonal elements of `e(V)` are first-order approximations, set so
+  that the matrix satisfies the adding-up identity of the components with
+  the reported variances (`help fevc##split_V`). The command takes 10 to 17
+  per cent longer with them on large data and can need up to about one and a half times the memory on
   networks where every record is a mover's: in the benchmark of December
   20, 2026 the limit of 1.5 times was missed on two of ten synthetic
   graphs (1.53, 1.54), and the Veneto inputs needed 1.09 to 1.14 times.

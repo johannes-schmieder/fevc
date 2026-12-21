@@ -508,6 +508,9 @@ program define _fevc_display_interval_notes
     }
     else if `q1' di as txt "e(V) is not posted: a component has a q = 1 interval."
     else if `missing_se' di as txt "e(V) is not posted: a variance estimate is not positive."
+    else if "`e(inference_variance_fit)'"=="split_sample" {
+        di as txt "e(V) is not posted: no covariance matrix has the four reported variances."
+    }
     else di as txt "e(V) is not posted: the estimated covariance is not admissible."
 end
 
@@ -714,6 +717,9 @@ program define _fevc_display_inference_details
     if e(inference_joint_posted)==1 {
         di as txt "e(V) is posted for the four components; " as result "test" ///
             as txt " and " as result "lincom" as txt " use it."
+    }
+    else if "`e(inference_variance_fit)'"=="split_sample" & e(inference_joint_status)==2 {
+        di as txt "e(V) is not posted: no covariance matrix has the four reported variances."
     }
     else di as txt "e(V) is not posted: some component lacks a normal interval."
     di as txt "{p 0 2 2}Stored: e(inference_intervals), e(inference_leading), "       ///

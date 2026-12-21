@@ -307,6 +307,39 @@ if `native' {
         fevc__display
         estat inference
     }
+    * A dense network, on which every component has a normal interval: e(V)
+    * holds the reported variances and adds up (total = worker + firm +
+    * 2 covariance), so lincom gives the reported standard error of the sum.
+    preserve
+    clear
+    set seed 4407
+    set obs 1200
+    generate long worker_id = ceil(_n/4)
+    bysort worker_id: generate byte year = _n
+    generate long firm_id = ceil(12*runiform())
+    bysort firm_id (worker_id year): generate double psi = .3*rnormal() if _n==1
+    by firm_id: replace psi = psi[1]
+    bysort worker_id (year): generate double alpha = .3*rnormal() if _n==1
+    by worker_id: replace alpha = alpha[1]
+    generate double wage = alpha+psi+.05*year+.1*rnormal()
+    foreach controls in "" "i.year" {
+        quietly fevc wage `controls', worker(worker_id) firm(firm_id) inference(split) nodisplay
+        assert "`e(status)'"=="FEVC_SPLIT_SAMPLE_SE" & e(inference_joint_posted)==1
+        tempname V ci null vectors values
+        matrix `V' = e(V)
+        matrix `ci' = e(component_inference)
+        matrix `null' = `V'*(1\1\2\-1)
+        forvalues t = 1/4 {
+            assert reldif(`ci'[`t',2]^2,`V'[`t',`t'])<1e-12
+            assert abs(`null'[`t',1])<=1e-12*trace(`V')
+        }
+        matrix symeigen `vectors' `values' = `V'
+        assert abs(`values'[1,4])<=1e-12*`values'[1,1]
+        assert `values'[1,3]>1e-6*`values'[1,1]
+        quietly lincom worker_variance+firm_variance+2*worker_firm_covariance
+        assert reldif(r(se),`ci'[4,2])<1e-8
+    }
+    restore
     * An explicit native route and stayers(movers).
     quietly fevc log_wage, `common' inference(none) stayers(movers)
     matrix point_movers = e(b)

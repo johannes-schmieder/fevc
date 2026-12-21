@@ -287,7 +287,7 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 | 6 | With controls the last-resort bound of a two-match worker could be negative, reported as "no variation left" | needs controls and a path taken in 1 of 1,600 draws without them | fixed, 70a2b870 |
 | 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; a check of the eigenvalue itself: open, shared with the default |
 | 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | open |
-| 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; what `e(V)` should be: open |
+| 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; `e(V)`: fixed (this commit), its off-diagonal entries are calibrated to the reported variance of the sum (see below) |
 | 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; others open |
 
 No finding lowers a standard error on the realistic panels; 2 and 8 raise the variance estimate by a few per
@@ -409,6 +409,23 @@ standard errors for the last column:
 Both columns divide by the same simulated variance, whose error gives either a standard error of about 0.1. The six-year
 panels have 2,000 workers and 60 firms, the two-period panel 4,000 and 80; the controls are year dummies, in
 the last panel also a square in age with a coefficient of -0.30.
+
+**Finding 9, the fix.** The diagonal of `e(V)` keeps the four reported variances. A split-sample estimate of the
+covariance of two components does not exist: for a worker with two matches only the sum of the two error
+variances is identified, and the variances are bounds that differ by component, so a covariance formed from
+the variances of a sum and its parts would be a difference of bounds. The entries off the diagonal are therefore
+first-order approximations. With s the standard errors of the worker variance, the firm variance and the
+covariance, w = (s_1, s_2, 2 s_3) and R the correlations of the units' influences on the three, R implies the
+variance w'Rw for the sum. If the reported variance of the sum is larger, R is mixed with the matrix of ones, for
+which w'Rw is largest; if it is smaller, with the correlation matrix for which w'Rw is smallest (zero where
+lengths w close to a triangle, otherwise the square of the longest less the other two). The weight is the one that
+gives the reported variance of the sum, whose row and column then follow from sum = worker + firm + 2 covariance. A
+mixture of correlation matrices is one, so the result is positive semidefinite; it has the four reported variances
+and the adding-up identity exactly, and no other null contrast unless the reported variance of the sum is at an end
+of its range. Outside the range no covariance matrix has the four variances, and `e(V)` is not posted (joint status
+2). In 2,400 draws of the simulated panels above, before and after, this never happened; the reported variance
+of the sum was between 7 and 32 per cent of the largest possible one. The rule for when `e(V)` is posted is otherwise unchanged:
+not when a component has the q = 1 interval. Tests across components inherit the approximation.
 
 ### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
 

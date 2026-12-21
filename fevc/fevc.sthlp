@@ -613,21 +613,21 @@ reduce it.
 estimates the variance of each of the four components on its own, the
 variance of the sum included, and each estimate is a bound of its own, for
 that component alone: the units that cannot be split enter each of them
-differently. The diagonal of
-{cmd:e(V)} holds these four estimates. The off-diagonal elements combine
-them with the correlations of the units' influences on the components.
-{cmd:e(V)} is positive semidefinite, but it does not satisfy the adding-up
-identity of the four components (total = worker + firm + 2 covariance). The
-combination
-{cmd:worker_variance + firm_variance + 2*worker_firm_covariance - total_variance},
-which the identity makes zero, gets a positive standard error from
-{cmd:lincom}, and the standard error of
-{cmd:worker_variance + firm_variance + 2*worker_firm_covariance} computed
-from {cmd:e(V)} differs from the one reported for the variance of the sum
-(it can be larger or smaller). For the sum, use the reported row,
-{cmd:total_variance}. The repeat-measurement standard errors
-({cmd:inference(model)}, {cmd:inference(highrank)}) give a covariance
-matrix that satisfies the identity.
+differently. It gives no estimate of the covariance of two components. The
+diagonal of {cmd:e(V)} holds the four reported variances. The off-diagonal
+elements are first-order approximations: they start from the correlations of
+the units' influences on the components, which are moved towards the largest
+or the smallest possible ones until the matrix reproduces the reported
+variance of the sum.
+{cmd:e(V)} is therefore positive semidefinite and satisfies the adding-up
+identity of the four components (total = worker + firm + 2 covariance), and
+{cmd:lincom worker_variance + firm_variance + 2*worker_firm_covariance}
+gives the standard error reported for {cmd:total_variance}. A test or a
+linear combination across components inherits the approximation: its standard
+error is not a split-sample estimate, and the bound that holds for each
+reported variance does not carry over to it. In rare cases no covariance
+matrix has the four reported variances; {cmd:e(V)} is then not posted, and
+the display says so.
 
 {pstd}
 {it:Cost.} On the native backend the repeat-measurement standard errors

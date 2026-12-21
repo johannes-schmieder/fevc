@@ -14,8 +14,8 @@ use rayon::prelude::*;
 use super::residual_noise_attachment::{prepare_leading, remainder_target_rhs, LeadingState};
 use super::*;
 use crate::component_inference::{
-    finish_q1_interval, residual_noise_result, ComponentQ0Status, ComponentQ1Status,
-    ComponentQ1TargetResult, ComponentSpectrumDiagnostics,
+    finish_q1_interval, residual_noise_result, ComponentJointStatus, ComponentQ0Status,
+    ComponentQ1Status, ComponentQ1TargetResult, ComponentSpectrumDiagnostics,
 };
 use crate::residual_noise::{
     center_units, ControlAdjustment, Diagnostic, NoiseMoments, RepeatControl, ResidualCovariance,
@@ -1160,9 +1160,12 @@ pub(super) fn run(
         maker_inverse,
     )?;
     result.variance_source = prepared.variance_source;
-    // Every reported component keeps its own estimate; the correlations come from one positive
-    // semidefinite matrix of unit influences.
+    // Every reported component keeps its own estimate; the entries off the diagonal are
+    // approximations that make the matrix add up.
     result.covariance = report.covariance;
+    if !report.joint {
+        result.joint_status = ComponentJointStatus::Indefinite;
+    }
     for (target, status) in result.q0_status.iter_mut().enumerate() {
         *status = if report.covariance[target * REPORTED_TARGETS + target] > 0.0 {
             ComponentQ0Status::Computed

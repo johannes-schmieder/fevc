@@ -163,16 +163,14 @@ the other units, the stayers' observations, while the column `stayers`
 counts stayers; the four match diagnostics are not posted. Its `e(V)` is posted by the
 same rule but built differently. The variance of each of the four targets,
 the total included, is estimated on its own and each is a bound of its own.
-These four estimates are the diagonal of `e(V)`; an off-diagonal element is
-the product of the two standard errors and the correlation of the units'
-influences on the two targets. `e(V)` is positive semidefinite, but it does
-not satisfy `total=worker+firm+2*covariance`: the combination
-`worker+firm+2*covariance-total`, which the identity makes zero, has a
-positive variance in `e(V)`, and the standard error of
-`worker+firm+2*covariance` computed from `e(V)` differs from the one
-reported for the total (in either direction). The reported total is the one
-to use for the sum; the repeat-measurement standard errors post a matrix
-that satisfies the identity. `e(V_primitive)` is the block of `e(V)` for
+These four estimates are the diagonal of `e(V)`. The off-diagonal elements are
+first-order approximations: the correlations of the units' influences on the
+targets, moved until the matrix reproduces the reported variance of the
+total. `e(V)` is positive semidefinite and satisfies
+`total=worker+firm+2*covariance`; tests and combinations across targets
+inherit the approximation. Where no covariance matrix has the four reported
+variances, `e(V)` is not posted and `e(inference_joint_status)` is 2.
+`e(V_primitive)` is the block of `e(V)` for
 worker variance, firm variance and covariance. The report of the method is
 in `e(split_panel)`, one row per target with the columns `variance` (the
 estimate before any replacement, the first term less the pair sum),

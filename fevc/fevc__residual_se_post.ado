@@ -495,7 +495,7 @@ program define _fevc_split_se_post, eclass
     ereturn local inference_execution_scope                       ///
         "successful computation does not establish the normal approximation"
     ereturn local inference_covariance                            ///
-        "each variance estimated on its own; correlations from the units' influences"
+        "each variance estimated on its own; off-diagonal elements approximate, set so that the matrix gives the reported variance of the sum"
     ereturn local inference_capability                            ///
         "split-sample standard errors; generic JLA; `deletion' deletion; no weights, targetweight(), deletionid() or project()"
     ereturn local inference_deletion "`deletion' deletion; `units_text'"
