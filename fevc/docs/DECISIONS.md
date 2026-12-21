@@ -851,3 +851,39 @@ becomes the package's behaviour only if the owner merges the branch.
    control. `inference(none)` and `inference(model)` are unchanged bit for
    bit.
 
+
+## 2026-12-20: split-sample standard errors are an option; the default stays the repeat-measurement standard errors
+
+The owner decided on December 20, 2026, in his words: "a version that we can
+release where the new is an option, but not yet the default". This replaces
+the routing of the decision of 2026-12-18 as the default of the branch
+`claude/fevc-split-inference`.
+
+1. `inference(auto)`, named or omitted, reports repeat-measurement standard
+   errors with one interval per component by the lead-share rule, as in
+   0.6.0 and 0.6.1 (decision of 2026-11-13): the stored results `e(b)`,
+   `e(V)`, `e(kss)` and `e(inference_intervals)` are those of
+   `inference(model)` bit for bit, the display has no line about
+   split-sample standard errors, and `e(inference_split_reason)` is empty.
+   `e(inference_request)` is `auto`.
+2. `inference(split)` is a documented option and stays strict: split-sample
+   standard errors where the request carries them (the native plugin that
+   carries them, no weights, `targetweight()`, `deletionid()` or
+   `project()`, and match deletion, or observation deletion with
+   `nuisance(joint)` where every mover match has one observation), and
+   otherwise point estimates with a one-line reason; it never reports
+   another method's standard errors. `inference(model)` and
+   `inference(none)` are unchanged.
+3. The routing of December 18 remains in the code, reachable only through
+   the test switch `FEVC_DEFAULT_INFERENCE=split_first` (environment or
+   global macro), which makes `inference(auto)`, named or omitted, take it.
+   The switch is read in one place, `fevc__component_model_route.ado`, so
+   that the default can be changed there later; the Stata tests of that
+   routing set it and keep it tested. Its numbers under the switch are
+   those of the branch at `e194d620` bit for bit.
+4. The benchmark campaigns of December 2026 ran `inference(split)`
+   explicitly, so their results describe the option as it now is; campaign
+   5 also checked the routing of December 18, which is the one behind the
+   switch.
+
+No version, plugin, tag or release is attached to this decision.
