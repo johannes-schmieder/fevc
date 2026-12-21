@@ -1457,17 +1457,17 @@ struct LeadingSelection {
     fitted: f64,
 }
 
-/// The variance of the leading score is KSS's leave-out estimate (the entry of their eq. 55
-/// that recentres the leading square) wherever it is positive and, with the split-sample
-/// estimate's covariance and remainder variance, gives a positive definite matrix. Where it does
-/// not, the matrix is the split-sample estimate when that is positive definite, else its bound,
-/// with the variance of the score raised to the leave-out estimate where that is larger
-/// (`f64::max`, so a leave-out value that is not a number is ignored). Both estimates of the
-/// score's variance rest on the few units that carry the direction, the split-sample one on
-/// products of two of their residuals; on the designs with known truth the leave-out one alone
-/// covers at the nominal level with the shorter interval (docs/DECISIONS.md, December 20, 2026).
-/// `fitted` stays the pass's own value: the 11 entry of the estimate, or of the bound where the
-/// estimate is not positive definite.
+/// The variance of the leading score is KSS's leave-out estimate (the 11 entry of the covariance
+/// estimate of their Section 6.2, which also recentres the leading square) wherever it is
+/// positive and, with the split-sample estimate's covariance and remainder variance, gives a
+/// positive definite matrix. Where it does not, the matrix is the split-sample estimate when
+/// that is positive definite, else its bound, with the variance of the score raised to the
+/// leave-out estimate where that is larger (`f64::max`, so a leave-out value that is not a
+/// number is ignored). Both estimates of the score's variance rest on the few units that carry
+/// the direction, the split-sample one on products of two of their residuals; on the designs
+/// with known truth the leave-out one alone covers at the nominal level with the shorter
+/// interval (docs/DECISIONS.md, December 20, 2026). `fitted` stays the pass's own value: the 11
+/// entry of the estimate, or of the bound where the estimate is not positive definite.
 fn leading_covariance(
     x: &crate::split_panel::LeadingCovariance,
     leave_out: f64,
