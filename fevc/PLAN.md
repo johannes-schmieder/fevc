@@ -4,6 +4,60 @@ Owner's goal (December 16): the split-sample SEs become the default of `fevc`, a
 the model-based SEs, for any two-way panel and all four components. The default changes only on the
 owner's decision after the paper's benchmarks.
 
+Status (December 20, after the owner's decision of that day: "a version that we can release where the new
+is an option, but not yet the default"; decisions with their evidence are in
+[docs/DECISIONS.md](docs/DECISIONS.md), three entries of December 20):
+- **The candidate.** `inference(auto)`, the default, reports the repeat-measurement standard errors of
+  0.6.1 again, with the numbers of `inference(model)` bit for bit (3bd70cfd). `inference(split)` is a strict
+  option: split-sample standard errors where the request carries them, otherwise point estimates with a
+  one-line reason. The routing of December 18 stays in the code behind the test switch
+  `FEVC_DEFAULT_INFERENCE=split_first`, tested, so that the default can be changed in one place.
+- **The variance of the leading score** (e4cb403a, ef420df9). The q = 1 interval of split-sample standard
+  errors takes the leave-out estimate where it is usable, in place of the larger of two estimates. Recomputed
+  from campaign 5's stored pieces (1,600 draws) the reported intervals cover 0.969 to 0.996 with it, 0.974 to
+  0.999 with the larger of the two and 0.930 to 0.999 with the split-sample estimate alone, and are 8 to 13
+  per cent shorter than with the larger of the two for the worker variance and the covariance. On the younger
+  leave-two-out sample the earlier rule had replaced the whole matrix by a bound; the firm variance's interval
+  is now .0211 to .0235 beside KSS's published .0209 to .0234. It is KSS's entry where every mover has two
+  predictions; for movers with one their supplement uses a conservative square, and no ordering of the
+  matrix is claimed. Standard errors, estimates and normal intervals are unchanged bit for bit.
+- **Against KSS's own code** (firm variance, the 300 simulated draws both ran on; development draws). Mean
+  standard error 0.00169 against 0.00169 (older leave-two-out network) and 0.00240 against 0.00237
+  (leave-one-out); correlation 0.80 and 0.93; equal coverage of the normal intervals; reported interval 1.80
+  and 1.61 times 3.92 SDs of the estimates against 1.76 and 1.63 for KSS's q = 1 interval. On a single draw the
+  ratio of the two standard errors lies between 0.54 and 1.67 on the leave-two-out network, which places the
+  17 per cent gap on the real older leave-two-out sample at the 20th percentile. The 14 per cent gap on the
+  younger leave-two-out sample is not traced: one run of KSS's code takes ten hours there.
+- **Serial correlation within a job** (development simulation, `.local/serial-20261220/`; AR(1) within every
+  match, rho 0, 0.3, 0.6; a two-year and a six-year synthetic panel; 2,400 calls, none failed). The firm
+  variance and the covariance stay unbiased and their intervals cover 0.965 to 1.000 (split) and 0.935 to
+  0.995 (repeat-measurement). The point estimate of the worker variance is biased upward by 7 and 14 per cent
+  in the two-year and by 3 and 7 per cent in the six-year panel, so neither method's interval contains the
+  truth; around the estimator's own mean split covers 0.985 or more for the worker variance and 0.905 to 0.975
+  for the sum, repeat-measurement 0.895 to 0.940 and 0.815 to 0.920.
+- **Campaign 6** (SCC; source 38b955f9; manifest `c0b189b0...76d5` frozen before its first job; harness in
+  `.local/bench-20261221/`): coverage of the candidate on 2,000 draws that no version has been run on, the
+  default against `inference(model)`, 4 against 28 threads, and a new identity check that the candidate's
+  standard errors equal campaign 5's on the real samples, through which campaign 5's results on seed noise,
+  time and memory carry over with its three misses. The smoke stage met 21 of 21 checks; the main run was
+  submitted on December 20. Its results are added here when it has run.
+- **Memo for the authors of KSS** (untracked, `.local/memo-20261220/split_vs_kss.pdf`): what the
+  implementation keeps and changes relative to the paper and its Table IV code, the head-to-head numbers, the
+  scope. One outside review round is applied (prompt, response and the edit script are in its `review/`).
+- **Checks at 38b955f9.** 1,213 Python tests, the CMG assembly check and the parity check pass; Rust core and
+  plugin-interface suites pass (776 tests) with `cargo fmt` and `clippy` clean in both workspaces; the full
+  Stata suite passes with and without `default` with a development plugin (a clone of this commit). One
+  plugin unit test of the progress display failed in release builds on this Mac for a fault in the test
+  itself (it read through a reference what the callback writes through a pointer); the test is corrected.
+- **For a release with the option, still open, all the owner's.** The version number and the version
+  commit; rebuilt and qualified plugins (macOS through `qualify_macos.sh`, which now avoids the stripping
+  that macOS 27 rejects; Linux on SCC, whose deploy script expects `main` or a snapshot; Windows through the
+  hosted build workflow and the private runner, whose export list predates the split functions); the
+  adoption commit with its manifest and the tests pinned to it; merge, tag and release. A preview that an
+  outside reader can install needs plugin binaries on a public ref, which the repository rules reserve to
+  the owner; with the 0.6.1 binaries `inference(split)` returns point estimates and says that the plugin
+  predates it.
+
 Status (December 19, after a pass over the open points of December 18; decisions with their evidence are
 in [docs/DECISIONS.md](docs/DECISIONS.md), entries of December 18 and 19):
 - **The default on this branch.** `inference(auto)` reports split-sample standard errors wherever the
