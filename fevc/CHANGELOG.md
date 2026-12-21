@@ -67,13 +67,14 @@ plugins `inference(split)` returns point estimates and says why.
   the solver room for fewer columns than the pass's calls; the numbers are
   the same as without the budget.
 - With split-sample standard errors the `q = 1` interval uses as the
-  variance of the leading score the larger of the method's own estimate and
-  the leave-out one, as repeat-measurement standard errors already did.
-  Where the leave-out estimate is the larger, `q = 1` intervals are wider
-  (1.26 to 1.82 times on a weakly joined test panel); normal intervals,
-  `e(b)` and `e(V)` do not change. In `e(inference_leading)`,
-  `var_b1_fitted` is now the method's own estimate and `var_b1` the value
-  used.
+  variance of the leading score the leave-out estimate, as KSS's own
+  interval does, wherever it is positive and gives a positive definite
+  matrix with the method's covariance and remainder variance; otherwise
+  the larger of the method's own estimate and the leave-out one.
+  Repeat-measurement standard errors keep the larger of the two. Normal
+  intervals, `e(b)` and `e(V)` do not depend on the rule. In
+  `e(inference_leading)`, `var_b1_fitted` is the method's own estimate,
+  `var_b1_leaveout` the leave-out one and `var_b1` the value used.
 - `inference(model)` asks for repeat-measurement standard errors with the
   lead-share rule by name. It is `inference(auto)`, number for number, as
   in 0.6.0 and 0.6.1.

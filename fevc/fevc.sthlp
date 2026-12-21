@@ -718,8 +718,10 @@ largest squared weight of one deletion unit in the direction (KSS's
 Lindeberg statistic). {cmd:e(inference_leading)} holds the pieces of the
 decomposition, {cmd:e(inference_effective_rank)} the effective ranks; in it,
 {cmd:var_b1_fitted} is the method's own estimate of the variance of the
-leading score and {cmd:var_b1} the value used, the larger of it and the
-leave-out estimate {cmd:var_b1_leaveout}, under both methods.
+leading score, {cmd:var_b1_leaveout} the leave-out estimate and
+{cmd:var_b1} the value used: the larger of the two with repeat-measurement
+standard errors, and with split-sample standard errors the leave-out
+estimate where it is usable (otherwise the larger of the two).
 {cmd:estat inference} shows them and warns when that weight exceeds 0.1
 for a component with the q = 1 interval, when a search for a direction did
 not settle, when a component calls for an interval that could not be

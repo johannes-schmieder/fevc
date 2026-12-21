@@ -887,3 +887,69 @@ the routing of the decision of 2026-12-18 as the default of the branch
    switch.
 
 No version, plugin, tag or release is attached to this decision.
+
+## 2026-12-20: the leave-out variance of the leading score in the split-sample q = 1 interval (branch `claude/fevc-split-inference`)
+
+Decided by the lead developer of the branch; it replaces item 1 of the entry
+"2026-12-19: the larger of the split-sample and the leave-out variance of the
+leading score" for split-sample standard errors and becomes the package's
+behaviour only if the owner merges the branch. The owner had been asked which
+of the two rules to use and had not answered; the commit is separate and can
+be dropped (`e4cb403a`).
+
+1. In the `q = 1` reference of split-sample standard errors the variance of
+   the leading score is the leave-out estimate that recentres the leading
+   square wherever it is positive and gives a positive definite matrix with
+   the 12 and 22 entries of the split-sample estimate. This is the 11 entry
+   of KSS's own covariance estimate (their Section 6.2; the published
+   article has no equation 55, the number under which earlier entries cite
+   it). Where it cannot be used, the rule of December 19 applies unchanged:
+   the split-sample estimate, or its bound where the estimate is not
+   positive definite, with the 11 entry raised to the leave-out estimate
+   where that is larger. `var_b1_fitted` keeps its meaning. The
+   repeat-measurement method keeps the larger of its fit and the leave-out
+   estimate.
+2. Evidence, all of it development evidence. Recomputed offline from the
+   stored pieces of campaign 5 (build `b1d0ac8f`; main-stage draws 2101 to
+   2900 of the two older-worker designs, 800 each; the port reproduces the
+   stored `q = 1` intervals to 1e-9 of their length), coverage and mean
+   length over 3.92 true standard deviations of the reported 95 per cent
+   interval are, for the larger of the two (as run), the split-sample
+   estimate alone, and the leave-out estimate: leave-one-out design, worker
+   variance 0.989 and 1.34, 0.986 and 1.33, 0.976 and 1.16; firm variance
+   0.998 and 1.45, 0.998 and 1.43, 0.996 and 1.42; covariance 0.999 and
+   1.59, 0.999 and 1.58, 0.995 and 1.44; leave-two-out design, worker
+   variance 0.974 and 1.12, 0.930 and 1.02, 0.969 and 1.03; firm variance
+   0.979 and 1.81, 0.974 and 1.67, 0.978 and 1.66; covariance 0.979 and
+   1.19, 0.945 and 1.09, 0.973 and 1.09. The entry of December 19 had
+   rejected the leave-out estimate alone because it fell below half the
+   true value in 6 to 7 per cent of the draws; it had not computed its
+   coverage.
+3. A development build of `e4cb403a` on the cluster (run folder `run6dev`,
+   outputs `c6dev_*`; draws 1 to 200 of both designs and the six Table IV
+   samples with three seeds) reproduces the offline numbers on those draws
+   (coverage 0.960, 0.990, 0.995 on the leave-one-out and 0.965, 0.985,
+   0.970 on the leave-two-out design). Against campaign 5's records of the
+   same calls, every entry of `e(kss)`, every estimate, standard error and
+   normal bound of `e(inference_intervals)` and every entry of
+   `e(split_panel)` is equal bit for bit on all six samples and all 400
+   draws. On the younger leave-two-out sample, where the rule of December 19
+   had replaced the split-sample matrix by its bound for every component,
+   the bound is no longer used, the reported interval of the firm variance
+   is 0.80 and that of the covariance 0.47 times as long (the covariance
+   now gets the normal interval), and the firm variance's interval is .0211
+   to .0235 beside KSS's published `q = 1` interval of .0209 to .0234. On
+   the older leave-one-out sample the intervals of the worker variance and
+   the covariance are 0.93 and 0.94 times as long; the older leave-two-out
+   sample does not change. On the younger leave-one-out sample the
+   leave-out estimate is negative, the bound stays, and the reported
+   intervals are normal.
+4. On common simulated draws KSS's own code and this method agree for the
+   firm variance: mean standard error 0.00169 against 0.00169 (leave-two-out,
+   200 draws) and 0.00237 against 0.00240 (leave-one-out, 100 draws), and
+   with the leave-out rule the reported interval has mean length 1.80 and
+   1.61 times 3.92 true standard deviations where KSS's `q = 1` interval
+   has 1.76 and 1.63.
+5. The draws of item 2 have been used for this choice. The rule is
+   confirmed, or not, by campaign 6 on draws that no version has been run
+   on; campaign 5's coverage results are those of the rule of December 19.

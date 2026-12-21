@@ -99,12 +99,21 @@ to 30 per cent longer (the leverage projections alone up to 53 per cent on a sma
 about 1 per cent.
 
 **The variance of the leading score.** The q = 1 interval uses as the variance of the leading score
-the larger of the pass's own estimate and the leave-out estimate that recentres the leading square,
-as the repeat-measurement standard errors do. Both rest on the few units that carry the direction,
-the pass's estimate on products of two residuals of those units, and either can be far too small or
-negative where the other is not; on the older leave-two-out design with known truth the pass's estimate
-fell below half the true value in 19 per cent of the draws, the larger of the two in at most 2.3 per
-cent (development evidence; see [DECISIONS.md](DECISIONS.md), December 19, 2026).
+the leave-out estimate that recentres the leading square, which is the 11 entry of KSS's own covariance
+estimate (their Section 6.2), wherever it is positive and gives a positive definite matrix with the pass's
+estimates of the covariance and of the remainder's variance. Where it does not, the matrix is the pass's
+estimate, or its bound if that is not positive definite, with the variance of the score raised to the
+leave-out estimate where that is larger. Both estimates of the score's variance rest on the few units that
+carry the direction, the pass's own on products of two residuals of those units. Recomputed from the
+stored pieces of campaign 5 (1,600 draws on the two older-worker designs), the reported intervals of the
+worker variance, the firm variance and the covariance cover 0.969 to 0.996 with the leave-out estimate,
+0.930 to 0.999 with the pass's own estimate alone and 0.974 to 0.999 with the larger of the two, which was
+the rule from December 19 to 20 and the one campaign 5 ran; with the leave-out estimate the intervals of
+the worker variance and the covariance are 8 to 13 per cent shorter than with the larger of the two. On the
+younger leave-two-out sample the earlier rule had replaced the whole matrix by the bound; with the
+leave-out estimate the reported interval of the firm variance is 0.80 and that of the covariance 0.47
+times as long, and the firm variance's interval, .0211 to .0235, is next to KSS's published q = 1 interval,
+.0209 to .0234 (development evidence; see [DECISIONS.md](DECISIONS.md), December 20, 2026).
 
 In the benchmark program (direct solver, 8 threads), on eight weakly joined synthetic networks of 54,000
 workers and 4,200 firms on which no exact row was certified before these rules, 25 to 31 units now have exact
