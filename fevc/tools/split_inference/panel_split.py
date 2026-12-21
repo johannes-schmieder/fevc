@@ -909,7 +909,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     every unit, then use these residuals in place of the one prediction's; a cell of a mover with
     one prediction uses its contrast itself where (k^2) d^2 < s^2 (1 / (M_a + M_b) - 1), with s^2
     the mean split product of the movers' cells with two predictions and d^2 the mean square of
-    their contrasts net of it, per unit of mass.
+    their contrasts net of it, per unit of mass. The means for a cell run over the cells whose
+    two predictions use neither of its units, so the choice depends on the other units only.
     changes: the pair term of the firm variance in wage changes (class Changes, built for the same
     C). It holds the dependence terms of the cells, whose own corrections are then left out.
     reroute: products made for the pair (class Reroute) in place of the rules for pairs without
@@ -1006,6 +1007,11 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     if stayers is not None:
         # Two records of one stayer share every other record in their leave-out products.
         Ct_pub = Ct_pub * ~stayers.same
+    if left_out is not None and nc:
+        # Cells of movers with two predictions that neither prediction of cell c draws on.
+        movers_two = plan.cell_two & (plan.cls[a] == "M2y")
+        uses = lambda PI: (PI[:, a] != 0) | (PI[:, b] != 0)      # [c', c]: c' uses a unit of c
+        pool = (movers_two[:, None] & ~uses(plan.PI1) & ~uses(plan.PI2)).T.astype(float)
     exact_share = len(direct["bid"]) / max(len(direct["bid"]) + int(np.sum(kk < 0)) + len(kk), 1)
     out = {k: np.zeros(R) for k in ("estimate", "first_E", "first_N", "first_D", "pair",
                                     "branch_a_share", "first_D_raw", "first_D_unbiased_only",
@@ -1045,11 +1051,11 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
             if nc:
                 z = ka * y[a] + kb * y[b]
                 alone_cell = kappa * alone[a] / sa
-                movers_two = plan.cell_two & (plan.cls[a] == "M2y")
                 split_cell = (z - plan.PI1 @ y) * (z - plan.PI2 @ y)
-                s2 = split_cell[movers_two].mean() if movers_two.any() else 0.0
-                d2 = (np.sum(z[movers_two] ** 2) - np.sum(split_cell[movers_two])) / max(np.sum(kappa[movers_two] ** 2), 1e-300)
-                own = ~plan.cell_two & (s2 > 0) & (kappa**2 * d2 < s2 * (1.0 / (M[a] + M[b]) - 1.0))
+                count = pool.sum(axis=1)
+                s2 = (pool @ split_cell) / np.maximum(count, 1)
+                d2 = (pool @ z**2 - pool @ split_cell) / np.maximum(pool @ kappa**2, 1e-300)
+                own = ~plan.cell_two & (count > 0) & (s2 > 0) & (kappa**2 * d2 < s2 * (1.0 / (M[a] + M[b]) - 1.0))
                 alone_cell = np.where(own, z, alone_cell)
         fE = 4.0 * np.sum(cy[isE] ** 2 * split[isE])
         if wi is not None:

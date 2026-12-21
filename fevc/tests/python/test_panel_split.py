@@ -189,6 +189,31 @@ def test_stayer_pair_products_are_unbiased():
             assert np.isclose(value, scale[i] ** 2 * scale[l] ** 2 * var**2, rtol=1e-10), (size, i, l)
 
 
+def test_a_contrast_with_one_prediction_keeps_the_bound():
+    # Four two-match workers at firms AB, BC, AC, AC with 1, 1, 3 and 1 records per match: AB and
+    # BC have one prediction, through the AC workers, whose predictions in turn hold AB. Exact
+    # expectation over the four equiprobable outcomes: with the square chosen from averages over
+    # all contrasts the firm-variance estimate fell short of the true variance (52.27 against
+    # 54.63); with averages over the contrasts that do not use AB it may not.
+    size = [1, 1, 3, 1]
+    w = np.repeat(np.arange(4), np.array(size) * 2)
+    f = np.repeat([0, 1, 1, 2, 0, 2, 0, 2], np.repeat(size, 2))
+    units = PS.collapse(w, f)
+    X, _, kernels, P = PS.design(w, f, units)
+    plan = PS.build_plan(units, X, P)
+    assert (~plan.cell_two).sum() == 2
+    C, maker = kernels["firm"], 1.0 - np.diag(P)
+    est, point = [], []
+    for a in (2.0, 10.0):
+        for x in (1.0, 11.0):
+            y = np.array([a, 0.0, 0.0, 0.0, x, 0.0, 6.0, 0.0]) * np.sqrt(units.mass)
+            out = PS.estimate(y, C, plan, np.zeros(units.n), units.mass, changes=PS.Changes(C, plan, units),
+                              left_out=(((y - P @ y) / maker)[None], maker))
+            est.append(out["estimate"][0])
+            point.append(y @ C @ y)
+    assert np.mean(est) >= np.var(point)
+
+
 # --------------------------------------------------------------------------------------------
 # Controls
 # --------------------------------------------------------------------------------------------

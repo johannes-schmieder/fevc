@@ -851,3 +851,92 @@ fn the_order_of_a_stayers_records_changes_nothing() {
         }
     }
 }
+
+/// Four two-match workers whose contrasts AB and BC have one prediction, through the two AC
+/// workers, and four equiprobable outcomes (`make_panel_fixtures.py`, `one_prediction`). The
+/// square for AB was chosen from averages over the AC workers, whose predictions hold AB's own
+/// outcome: the mean of the firm-variance estimate was 52.27 against a true variance of 54.63.
+/// With the averages over the contrasts that do not use it, the pass takes the leave-out residual
+/// and its mean is at least the true variance; it equals the dense reference.
+#[test]
+fn a_contrast_with_one_prediction_keeps_the_bound() {
+    let path = format!(
+        "{}/tests/fixtures/split_panel/one_prediction.txt",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().map(|l| {
+        l.split(' ')
+            .map(|x| x.parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let head = lines.next().unwrap();
+    let (n, workers, firms, records) = (head[0] as usize, head[1], head[2], head[3]);
+    let units: Vec<Vec<f64>> = lines.by_ref().take(n).collect();
+    let mut matrix = || -> Vec<Vec<f64>> { lines.by_ref().take(n).collect() };
+    let (p, b) = (matrix(), matrix());
+    let ratio = lines.next().unwrap();
+    let maker_inverse = lines.next().unwrap();
+    let c: Vec<Vec<f64>> = lines.by_ref().take(n).collect();
+    let draws: Vec<Vec<f64>> = lines.by_ref().take(4).collect();
+    let reference = lines.next().unwrap();
+    let worker: Vec<u32> = units.iter().map(|x| x[0] as u32).collect();
+    let firm: Vec<u32> = units.iter().map(|x| x[1] as u32).collect();
+    let mass: Vec<f64> = units.iter().map(|x| x[2]).collect();
+    let mut panel = SplitPanel::plan(
+        PanelUnits {
+            worker: &worker,
+            firm: &firm,
+            mass: &mass,
+            outcome: &[],
+            movers: n,
+            workers: workers as usize,
+            firms: firms as usize,
+        },
+        PanelOptions::default(),
+    )
+    .unwrap();
+    panel.set_exact(|u, v| [p[u][v], b[u][v], b[u][v], b[u][v]]);
+    let (mut estimate, mut point, mut square) = (0.0, 0.0, 0.0);
+    for (y, want) in draws.iter().zip(&reference) {
+        let times = |m: &[Vec<f64>]| -> Vec<f64> {
+            m.iter()
+                .map(|row| row.iter().zip(y).map(|(a, b)| a * b).sum())
+                .collect()
+        };
+        let load = times(&c);
+        let fit = times(&p);
+        let left_out: Vec<f64> = (0..n).map(|u| (y[u] - fit[u]) * maker_inverse[u]).collect();
+        let [_, products] = panel.leave_out_products(y);
+        let mut separable = [0.0; 4];
+        for u in 0..n {
+            for v in 0..n {
+                separable[1] += c[u][v] * c[u][v] * products[u] * products[v];
+            }
+        }
+        let report = panel
+            .report(
+                PanelOutcome {
+                    outcome: y,
+                    load: [&load; 4],
+                    ratio: [&ratio; 4],
+                    left_out: &left_out,
+                    maker_inverse: &maker_inverse,
+                    records,
+                    controls: None,
+                    leading: None,
+                },
+                separable,
+                [0.0; 4],
+            )
+            .unwrap();
+        let got = report.terms[1].variance;
+        assert!(close(got, *want, want.abs()), "{got} against {want}");
+        let value: f64 = (0..n).map(|u| y[u] * load[u]).sum();
+        estimate += got / 4.0;
+        point += value / 4.0;
+        square += value * value / 4.0;
+    }
+    let truth = square - point * point;
+    assert!(estimate >= truth, "{estimate} against {truth}");
+}

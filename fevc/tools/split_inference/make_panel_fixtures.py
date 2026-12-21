@@ -8,6 +8,11 @@ fixed-offset estimate. The panels without controls also hold the leading directi
 component, the loads and ratios of the remainder, and the covariance of the leading score with the
 remainder (estimate and bound).
 
+one_prediction.txt is a panel of four two-match workers (firms AB, BC, AC, AC with 1, 1, 3 and 1
+records per match) whose contrasts AB and BC have one prediction: the design, the exact entries
+of the firm variance, its kernel, the four equiprobable outcomes of the case and the reference's
+firm-variance estimates on them.
+
     ./.venv/bin/python fevc/tools/split_inference/make_panel_fixtures.py
 """
 import sys
@@ -152,5 +157,40 @@ def main():
         print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})
 
 
+def one_prediction():
+    """Wage differences a = 2 or 10 for AB and x = 1 or 11 for the first AC worker, 0 for BC and 6
+    for the second, second matches at zero and repeated wages identical: the choice of the square
+    for AB from averages over all contrasts would let it depend on a through the AC predictions."""
+    size = [1, 1, 3, 1]
+    w = np.repeat(np.arange(4), np.array(size) * 2)
+    f = np.repeat([0, 1, 1, 2, 0, 2, 0, 2], np.repeat(size, 2))
+    units = PS.collapse(w, f)
+    X, targets, kernels, P = PS.design(w, f, units)
+    plan = PS.build_plan(units, X, P)
+    sinv = pinv_sym(X.T @ X)
+    B = X @ sinv @ targets["firm"] @ sinv @ X.T
+    maker = 1.0 - np.diag(P)
+    C = kernels["firm"]
+    lines = [f"{units.n} 4 3 {len(w)}"]
+    lines += [f"{units.worker[u]} {units.firm[u]} {units.mass[u]:.17g}" for u in range(units.n)]
+    for matrix in (P, B):
+        lines += [" ".join(f"{x:.17g}" for x in row) for row in matrix]
+    lines.append(" ".join(f"{x:.17g}" for x in np.diag(B) / maker))
+    lines.append(" ".join(f"{x:.17g}" for x in 1.0 / maker))
+    lines += [" ".join(f"{x:.17g}" for x in row) for row in C]
+    estimates = []
+    for a in (2.0, 10.0):
+        for x in (1.0, 11.0):
+            y = np.array([a, 0.0, 0.0, 0.0, x, 0.0, 6.0, 0.0]) * np.sqrt(units.mass)
+            lines.append(" ".join(f"{v:.17g}" for v in y))
+            left_out = (y - P @ y) / maker
+            est = PS.estimate(y, C, plan, np.zeros(units.n), units.mass, changes=PS.Changes(C, plan, units),
+                              left_out=(left_out[None], maker))
+            estimates.append(float(est["estimate"][0]))
+    lines.append(" ".join(f"{x:.17g}" for x in estimates))
+    (OUT / "one_prediction.txt").write_text("\n".join(lines) + "\n")
+
+
 if __name__ == "__main__":
     main()
+    one_prediction()

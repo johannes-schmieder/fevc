@@ -1274,28 +1274,54 @@ impl SplitPanel {
     /// with one prediction the contrast itself, with its mean, is the alternative (KSS); it is
     /// taken where its expected square is smaller, at the average error variance and the average
     /// squared mean of the contrasts with two predictions.
+    ///
+    /// The averages for contrast e leave out the contrasts whose predictions use e, so the
+    /// choice depends on the outcomes of the other units only. Given those, the leave-out
+    /// residual is e's error plus a fixed number and the contrast its error plus its mean:
+    /// either square has expectation at least e's error variance, whichever is taken.
     fn alone(&self, input: &PanelOutcome<'_>, value: &[f64], residual: &[Vec<f64>; 2]) -> Vec<f64> {
         let (network, sup) = (&self.network, self.supports());
         let scale = |e: usize| {
             let [a, b] = network.edge_units[e].map(|u| self.mass[u as usize]);
             a * b / (a + b)
         };
-        let (mut error, mut square, mut inverse, mut count) = (0.0, 0.0, 0.0, 0.0);
+        // Split product, square, scale and count of a contrast with two predictions.
+        let pooled = |e: usize| {
+            [
+                scale(e) * residual[0][e] * residual[1][e],
+                scale(e) * value[e] * value[e],
+                scale(e),
+                1.0,
+            ]
+        };
+        let mut total = [0.0; 4];
         for e in (0..network.contrasts).filter(|&e| !sup.one(e)) {
-            error += scale(e) * residual[0][e] * residual[1][e];
-            square += scale(e) * value[e] * value[e];
-            inverse += scale(e);
-            count += 1.0;
+            total = core::array::from_fn(|k| total[k] + pooled(e)[k]);
         }
-        // Average variance of a scaled contrast and average squared mean of a raw one.
-        let error_mean = error / f64::max(count, 1.0);
-        let mean_square = (square - error) / f64::max(inverse, f64::MIN_POSITIVE);
+        let (start, users) = self.users.get_or_init(|| self.users());
         (0..network.edges())
             .map(|e| {
                 let units = network.edge_units[e];
                 let first = units[0] as usize;
                 let left_out = input.left_out[first] / self.mass[first].sqrt();
-                if network.is_contrast(e) && sup.one(e) && count > 0.0 && error > 0.0 {
+                if !(network.is_contrast(e) && sup.one(e)) {
+                    return left_out;
+                }
+                // The users of e are sorted by edge; those with two predictions are listed.
+                let mut sums = total;
+                let mut last = None;
+                for &(m, _) in &users[start[e]..start[e + 1]] {
+                    let m = m as usize;
+                    if m < network.contrasts && last != Some(m) {
+                        sums = core::array::from_fn(|k| sums[k] - pooled(m)[k]);
+                        last = Some(m);
+                    }
+                }
+                let [error, square, inverse, count] = sums;
+                if count > 0.5 && error > 0.0 {
+                    // Average variance of a scaled contrast and average squared mean of a raw one.
+                    let error_mean = error / count;
+                    let mean_square = (square - error) / f64::max(inverse, f64::MIN_POSITIVE);
                     let maker: f64 = units
                         .iter()
                         .map(|&u| 1.0 / input.maker_inverse[u as usize])
@@ -3599,6 +3625,110 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Which square a contrast with one prediction takes, the contrast or the leave-out
+    /// residual, does not depend on the contrast's own outcome.
+    #[test]
+    fn the_square_of_a_contrast_with_one_prediction_is_chosen_without_its_outcome() {
+        // Two-match workers at eight firms, and firms 8 to 19 each joined to two of them by one
+        // worker on either side: these workers' contrasts have one prediction, through the other,
+        // and the predictions of contrasts between the two firms can run through them.
+        let mut rng = Rng(37);
+        let (mut worker, mut firm, mut mass) = (Vec::new(), Vec::new(), Vec::new());
+        let mut add = |w: u32, a: u32, b: u32, f: f64| {
+            for (k, x) in [a, b].into_iter().enumerate() {
+                worker.push(w);
+                firm.push(x);
+                mass.push(f + k as f64);
+            }
+        };
+        let mut w = 0;
+        while w < 60 {
+            let a = (rng.uniform() * 8.0) as u32;
+            let b = (rng.uniform() * 8.0) as u32;
+            if a != b {
+                add(w, a, b, 1.0 + f64::from(w % 3));
+                w += 1;
+            }
+        }
+        for h in 0..12 {
+            let (a, b) = (h % 8, (h + 1 + h / 8) % 8);
+            add(w, a, 8 + h, 1.0);
+            add(w + 1, 8 + h, b, 2.0);
+            w += 2;
+        }
+        let units = PanelUnits {
+            outcome: &[],
+            worker: &worker,
+            firm: &firm,
+            mass: &mass,
+            movers: worker.len(),
+            workers: w as usize,
+            firms: 20,
+        };
+        let panel = SplitPanel::plan(units, PanelOptions::default()).unwrap();
+        let (network, sup) = (&panel.network, panel.supports());
+        let (start, users) = panel.users.get_or_init(|| panel.users());
+        // Contrasts with one prediction that the predictions of contrasts with two use.
+        let used: Vec<usize> = (0..network.contrasts)
+            .filter(|&e| sup.one(e))
+            .filter(|&e| {
+                users[start[e]..start[e + 1]]
+                    .iter()
+                    .any(|&(m, _)| (m as usize) < network.contrasts)
+            })
+            .collect();
+        let ones = (0..network.contrasts).filter(|&e| sup.one(e)).count();
+        assert!(
+            used.len() >= 5,
+            "{} of {ones} of {}",
+            used.len(),
+            network.contrasts
+        );
+        let n = worker.len();
+        let mut rng = Rng(41);
+        let effect: Vec<f64> = (0..w + 20).map(|_| rng.uniform()).collect();
+        let base: Vec<f64> = (0..n)
+            .map(|u| {
+                let mean = effect[worker[u] as usize] + 0.2 * effect[(w + firm[u]) as usize];
+                mass[u].sqrt() * (mean + 0.3 * rng.error())
+            })
+            .collect();
+        let left_out: Vec<f64> = (0..n).map(|_| rng.error()).collect();
+        let maker_inverse: Vec<f64> = (0..n).map(|_| 1.5 + 3.0 * rng.uniform()).collect();
+        let zero = vec![0.0; n];
+        let choice = |y: &[f64], e: usize| {
+            let products = panel.products(&PanelOutcome {
+                outcome: y,
+                load: [&zero; TARGETS],
+                ratio: [&zero; TARGETS],
+                left_out: &left_out,
+                maker_inverse: &maker_inverse,
+                records: n as f64,
+                controls: None,
+                leading: None,
+            });
+            products.alone[e] == products.value[e]
+        };
+        let (mut contrast, mut residual) = (0, 0);
+        for &e in &used {
+            let own = network.edge_units[e];
+            let want = choice(&base, e);
+            (contrast, residual) = if want {
+                (contrast + 1, residual)
+            } else {
+                (contrast, residual + 1)
+            };
+            for shift in [-40.0, -6.0, -1.0, 0.5, 3.0, 25.0] {
+                let mut y = base.clone();
+                y[own[0] as usize] += shift * mass[own[0] as usize].sqrt();
+                y[own[1] as usize] -= 0.3 * shift * mass[own[1] as usize].sqrt();
+                assert_eq!(choice(&y, e), want, "contrast {e}, shift {shift}");
+            }
+        }
+        // Both squares are taken somewhere.
+        assert!(contrast > 0 && residual > 0, "{contrast} {residual}");
     }
 
     #[test]

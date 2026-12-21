@@ -163,7 +163,7 @@ pair of records; a two-match worker may use either of its two contrast
 predictions in a pair. The firm variance takes the contrast of a two-match worker as one unit with
 KSS's pair rules, as in their first-difference design. A unit with one prediction, and the bound on
 every unit, use the residual from the fit without the unit, or the contrast itself where its expected
-square is smaller. With controls the loads are those of the fixed-offset estimate (in small
+square is smaller, judged from averages over the contrasts whose predictions do not use it. With controls the loads are those of the fixed-offset estimate (in small
 panels with five or six controls its variance is within 1 per cent of the joint estimate's with
 year dummies and within 4 per cent with tenure), and a unit whose predictions the fitted controls
 influence by more than 0.05 of the error variance takes the squared load-weighted leave-out
@@ -279,10 +279,10 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 | # | Finding | Size on realistic panels | State |
 |---|---|---|---|
 | 1 | With controls, the leave-out variance of the leading score in the q = 1 interval had the weights without the control adjustment (the default's has them) | 0.94 to 1.02 of the true variance; a constructed case gave 0.99 against 5 and coverage of 80 in 120 draws | fixed, d4d2b510 |
-| 2 | A stayer's records reach the pass sorted by wage, and the two predictions of a record are the means of alternate records | mean variance estimate over true variance higher by 0.043 (worker variance), 0.010 to 0.015 (covariance), 0.084 to 0.090 (sum); none for the firm variance | fixed: the mean over every balanced split, which does not depend on the order (see below) |
+| 2 | A stayer's records reach the pass sorted by wage, and the two predictions of a record are the means of alternate records | mean variance estimate over true variance higher by 0.043 (worker variance), 0.010 to 0.015 (covariance), 0.084 to 0.090 (sum); none for the firm variance | fixed, 8981cb54: the mean over every balanced split, which does not depend on the order (see below) |
 | 3 | The point estimate fits the controls jointly; the standard error has the loads of the estimate with the fitted controls held fixed | none in two periods; six years with a trend of 0.30: the variance described is 0.90 (worker variance) and 0.93 (sum) of the joint estimate's, and the split-sample estimate stays above both; the default has the same loads | open |
 | 4 | The check of the controls' leverage on the predictions ignores the controls' variation within a match, and a unit that fails it keeps its overlap corrections | largest full leverage 0.0004 to 0.0016 against the limit 0.05 | open |
-| 5 | The smaller of two squares for a contrast with one prediction is chosen from averages that contain the contrast's own outcome through other contrasts' predictions | none above about 100 pooled contrasts | open |
+| 5 | The smaller of two squares for a contrast with one prediction is chosen from averages that contain the contrast's own outcome through other contrasts' predictions | none above about 100 pooled contrasts | fixed: averages over the contrasts that do not use it (see below) |
 | 6 | With controls the last-resort bound of a two-match worker could be negative, reported as "no variation left" | needs controls and a path taken in 1 of 1,600 draws without them | fixed, 70a2b870 |
 | 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; a check of the eigenvalue itself: open, shared with the default |
 | 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | open |
@@ -331,6 +331,18 @@ by draw: the pseudo-noise draws of the pair sum are addressed by record, so the 
 moves them, by at most 0.31 of the reported numerical error in 30 draws of the first panel. With exact
 entries the pass gives the same numbers to 1e-11 in either order (`the_order_of_a_stayers_records_changes_nothing`
 in `rust/crates/vckss-core/tests/split_panel.rs`).
+
+**Finding 5, the fix.** For a contrast e with one prediction, the averages that decide between the leave-out
+residual and the contrast itself now run over the contrasts with two predictions that neither prediction of
+which uses e (the global sums less those of e's users, which the pass lists once). The choice then depends
+on the other units' outcomes only, and given those either square has expectation at least e's error
+variance, so the bound holds exactly for known control coefficients. Where no such contrast is left the
+leave-out residual is used. In the reviewer's case of four workers (AB, BC, AC, AC) the mean of the firm
+variance estimate over the four outcomes goes from 52.27 to 100.25 against a true variance of 54.63, in the
+native pass and the dense reference alike (`a_contrast_with_one_prediction_keeps_the_bound`). In the four
+fixtures of the dense reference one contrast of eight draws changes its choice (the panel with controls, to
+the contrast); its estimates move by -1.11 per cent (worker variance), 0.00 (firm), -0.05 (covariance) and
+-6.16 per cent (sum), and nothing else changes.
 
 ### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
 

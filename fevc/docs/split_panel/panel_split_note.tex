@@ -517,8 +517,10 @@ residual from the least-squares fit without the unit, which the point estimate h
 contrast of a two-match worker with one prediction it uses $q$ itself, as KSS do, where the expected
 square is smaller: where $k^2\hat d^2<\hat s^2\,(1/M_w-1)$, with $M_w$ the leave-out factor of the
 contrast, $k^2=f_af_b/(f_a+f_b)$, $\hat s^2$ the mean of $\tilde\tau_w$ and $\hat d^2$ the mean squared
-difference of firm effects, both averages over the workers with two predictions. The choice depends on
-the outcomes only through these two averages; their effect on the bound is neglected.
+difference of firm effects, both averages over the workers with two predictions neither of which uses
+the contrast. The choice is then a function of the other units' outcomes, and given those either square
+has expectation at least $\sigma_i^2$: the bound holds exactly for known control coefficients. With no
+such worker the residual is used.
 
 \paragraph{Stayers.} A stayer's records reach the estimator in an order, and \fevc{} sorts them by
 wage. Predictions from fixed positions in that order then depend on the outcomes, and the product of
