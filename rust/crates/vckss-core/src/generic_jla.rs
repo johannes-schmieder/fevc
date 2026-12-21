@@ -2955,12 +2955,19 @@ fn run_generic_jla_with_execution_interrupt(
                 (movers, movers.rows.len())
             }
         };
+        let precision = residual_control_adjustment
+            .as_ref()
+            .map(|control| control.precision.as_slice())
+            .ok_or_else(|| {
+                BackendError::invariant("split_panel", "the split pass lost its control inputs")
+            })?;
         Some(split_panel_attachment::left_out(
             problem,
             plan,
             mover_units,
             &canonical.columns,
             &deleted_adjusted,
+            (&geometry.residualized, precision),
             interrupt,
         )?)
     } else {

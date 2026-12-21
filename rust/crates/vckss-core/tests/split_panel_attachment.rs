@@ -1410,3 +1410,73 @@ fn engine_q1(
     .component_inference
     .unwrap()
 }
+
+/// Six records with one control: workers 1 and 2 at firms AAB and ABB, the control (4, -2, 0,
+/// 2, 2, 0) and the outcome (4, 4, 0, 6, 2, 2) + s (4, -4, 0, 0, 0, 0) with s = -1 or 1. Net of the
+/// worker and firm effects the control is (3, -3, 0, 0, 1, -1): its unit sums are those of a
+/// control without leverage on the predictions, while the first match holds 90 per cent of its
+/// information within the match. The joint firm-variance estimate is 4 - 34 s / 15, of variance
+/// 5.1378. The check of the leverage on the unit sums flagged no unit, and the estimates averaged
+/// 0.1256; with the leverage on the deviations within a match every unit takes its bound.
+#[test]
+fn the_controls_leverage_within_a_match_flags_its_unit() {
+    let mut cmg = FullCmgPlanOptions::production(THREADS, 1.0e-12, None);
+    cmg.memory_budget = vckss_core::memory::MemoryBudget::Unspecified;
+    let mut mean = 0.0;
+    for s in [-1.0, 1.0] {
+        let input = InputColumns {
+            worker: vec![1, 1, 1, 2, 2, 2],
+            firm: vec![1, 1, 2, 1, 2, 2],
+            deletion: vec![1, 1, 2, 3, 4, 4],
+            outcome: vec![4.0 + 4.0 * s, 4.0 - 4.0 * s, 0.0, 6.0, 2.0, 2.0],
+            controls: vec![vec![4.0, -2.0, 0.0, 2.0, 2.0, 0.0]],
+            frequency: vec![1; 6],
+            target_weight: vec![1.0; 6],
+        };
+        let problem = CanonicalInput::from_validated(input.validate().unwrap())
+            .unwrap()
+            .compress(&[true; 6])
+            .unwrap();
+        let execution = GenericJlaExecutionOptions {
+            estimator: GenericJlaOptions {
+                centering: Centering::Mean,
+                deletion: DeletionMode::Match,
+                nuisance: NuisanceMode::Joint,
+                probes: 4_000,
+                seed: 8_675_309,
+                memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
+                ..GenericJlaOptions::default()
+            },
+            leverage_batch: BatchRequest::Auto,
+            target_batch: BatchRequest::Auto,
+            ..GenericJlaExecutionOptions::default()
+        };
+        let options = ComponentInferenceOptions {
+            seed: 1_000,
+            probes: 4 * 8,
+            spectrum_iterations: 40,
+            reference_distribution: ComponentReferenceDistribution::Q1,
+            ..ComponentInferenceOptions::default()
+        };
+        let component =
+            prepare_split_sample_with_interrupt(&problem, options, &mut NeverInterrupt).unwrap();
+        let result = run_generic_jla_with_resolved_execution_interrupt(
+            &problem,
+            execution,
+            None,
+            Some(&component),
+            None,
+            THREADS,
+            cmg,
+            &mut NeverInterrupt,
+        )
+        .unwrap();
+        let inference = result.component_inference.unwrap();
+        let firm = inference.split_panel.unwrap().terms[1];
+        // Every unit takes its bound and nothing is subtracted for it.
+        assert_eq!(firm.pair, 0.0);
+        assert_eq!(firm.variance.to_bits(), firm.fallback.to_bits());
+        mean += firm.variance / 2.0;
+    }
+    assert!(mean > 5.1378, "{mean}");
+}

@@ -463,8 +463,12 @@ leverage is small for every unit. Few controls are not enough: the third reviewe
 control that is non-zero on two records of one stayer only. It makes one residual identically
 zero, and the estimate is too small in expectation however large the sample. In the panels of
 Table~\ref{tab:controls} the leverage is at most 0.073, and the loss it implies for the first
-term is $-$1.4 to $-$0.3 per cent of $V^{\rm f}$. A unit with high leverage would need the bound of the next
-paragraph instead; neither the check nor that fallback is implemented.
+term is $-$1.4 to $-$0.3 per cent of $V^{\rm f}$. A unit's first term also uses the deviations of its
+records from their match mean, on which the leverage of the controls is at most the trace of $P$ on
+these deviations, their sum of squares in a basis in which the residualized controls are orthonormal.
+The native version flags a unit when the larger leverage on its two residuals plus that on its
+deviations exceeds 0.05; a flagged unit takes the square of its load-weighted leave-out residual in
+place of its first term, and its pairs and the corrections of its own first term leave the pair term.
 
 \paragraph{A bound with fitted controls.} Let $\hat{\mathbf y}_i$ be any prediction of the
 records of unit $i$ that uses other units only, such as the fit of the full design without unit
@@ -750,7 +754,8 @@ fixed centre and fixed load shifts. With fitted controls no bound holds in gener
 falls by an amount that the leverage of the controls on the predictions governs (at most
 0.073 here), and a control that is concentrated on a few records can make it too small in any
 sample size. The native version replaces the part of a unit by the square of its load-weighted leave-out
-residual when that leverage exceeds 0.05.
+residual, and drops its pairs, when that leverage, on the residuals and on the deviations within the
+match, exceeds 0.05.
 The pair term and the corrections use the two-way kernel. The controls here are five year dummies
 and, in two panels, tenure in the match; many controls are not examined.
 \item \textbf{Skewness and tails} for the worker variance and the sum: $T_w$ and $J_w$. An

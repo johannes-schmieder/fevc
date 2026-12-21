@@ -195,23 +195,40 @@ pub(super) fn record_target(
 }
 
 /// Leave-out residuals of the fit with controls, by unit: their sum over the root of the mass,
-/// and for each control the sum of products with its deviations from the unit mean.
+/// and for each control the sum of products with its deviations from the unit mean. And the
+/// leverage of the fitted controls on the deviations of a unit's records from their mean.
 pub(super) struct LeftOut {
     sum: Vec<f64>,
     within: Vec<f64>,
+    deviations: Vec<f64>,
 }
 
+/// `residualized` holds the controls net of the worker and firm effects by stored row, control
+/// by control, and `precision` the inverse of their cross product over the records.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn left_out(
     problem: &CompressedProblem,
     plan: &MatchPlan,
     movers: usize,
     controls: &[Vec<f64>],
     deleted_adjusted: &[f64],
+    (residualized, precision): (&[f64], &[f64]),
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<LeftOut> {
     let units = plan.rows.len();
+    let (q, rows_total) = (controls.len(), problem.outcome.len());
+    if residualized.len() != checked_matrix_length(rows_total, q, "residualized controls")?
+        || precision.len() != q * q
+    {
+        return Err(BackendError::invariant(
+            "split_panel",
+            "the control geometry of the split pass has inconsistent dimensions",
+        ));
+    }
     let mut sum = vec![0.0; units];
     let mut within = vec![0.0; checked_matrix_length(units, controls.len(), "left-out products")?];
+    let mut deviations = vec![0.0; units];
+    let mut deviation = vec![0.0; q];
     for (unit, rows) in plan.rows.iter().enumerate() {
         checkpoint_chunk(interrupt, unit, "split_panel_left_out")?;
         // Stored rows of movers carry the root of their frequency; a stayer unit is one record.
@@ -232,8 +249,37 @@ pub(super) fn left_out(
                 .map(|&r| (control[r] - mean) * residual(r))
                 .sum();
         }
+        // sum_r f_r d_r' precision d_r over the records' deviations d_r from the unit mean of the
+        // residualized controls: their squares in a basis in which these are orthonormal.
+        if rows.len() > 1 {
+            let column = |k: usize| &residualized[k * rows_total..(k + 1) * rows_total];
+            let means: Vec<f64> = (0..q)
+                .map(|k| rows.iter().map(|&r| weight(r) * column(k)[r]).sum::<f64>() / mass)
+                .collect();
+            for &r in rows {
+                for (k, d) in deviation.iter_mut().enumerate() {
+                    *d = column(k)[r] - means[k];
+                }
+                let mut square = 0.0;
+                for k in 0..q {
+                    for j in 0..q {
+                        square += deviation[k] * precision[k * q + j] * deviation[j];
+                    }
+                }
+                deviations[unit] += weight(r) * square;
+            }
+            if !deviations[unit].is_finite() {
+                return Err(nonfinite(
+                    "the controls' leverage on a unit's records is nonfinite",
+                ));
+            }
+        }
     }
-    Ok(LeftOut { sum, within })
+    Ok(LeftOut {
+        sum,
+        within,
+        deviations,
+    })
 }
 
 /// Loads with estimated controls: `unit` is summed over the records of a unit, `within` and
@@ -284,10 +330,11 @@ fn control_loads(
     Ok(out)
 }
 
-/// Units whose predictions the fitted controls influence too much.
+/// Units whose products the fitted controls influence too much.
 fn flagged_units(
     panel: &SplitPanel,
     control: &ControlAdjustment,
+    left_out: &LeftOut,
     units: usize,
 ) -> Result<Vec<bool>> {
     let q = control.controls;
@@ -323,7 +370,7 @@ fn flagged_units(
             x
         })
         .collect();
-    Ok(panel.control_leverage(&orthonormal, CONTROL_LEVERAGE_LIMIT))
+    Ok(panel.control_leverage(&orthonormal, &left_out.deviations, CONTROL_LEVERAGE_LIMIT))
 }
 
 /// The three primitive vectors and their combination for the variance of the sum.
@@ -476,13 +523,13 @@ pub(super) fn run(
     // Target and vector of the four kernel images of a draw.
     const IMAGES: [(usize, usize); 4] = [(0, 0), (1, 0), (2, 0), (FIRM, 1)];
     let vector_of = |target: usize| usize::from(target == FIRM);
-    let product = panel.leave_out_products(working_y);
+    let mut product = panel.leave_out_products(working_y);
     let all_loads = with_sum(&influence);
     let all_ratios = with_sum(ratios);
     let controls = match (control, &left_out) {
         (Some(control), Some(left_out)) => Some((
             control_loads(control, left_out, slices(&all_loads))?,
-            flagged_units(&panel, control, rows)?,
+            flagged_units(&panel, control, left_out, rows)?,
         )),
         (None, None) => None,
         _ => {
@@ -492,6 +539,14 @@ pub(super) fn run(
             ))
         }
     };
+    // A flagged unit enters with its bound alone: none of its products is in the pair sums.
+    if let Some((_, flagged)) = &controls {
+        for (u, _) in flagged.iter().enumerate().filter(|x| *x.1) {
+            for product in &mut product {
+                product[u] = 0.0;
+            }
+        }
+    }
     let input = PanelOutcome {
         outcome: working_y,
         load: slices(controls.as_ref().map_or(&all_loads, |x| &x.0.unit)),

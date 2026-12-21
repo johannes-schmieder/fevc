@@ -214,6 +214,29 @@ def test_a_contrast_with_one_prediction_keeps_the_bound():
     assert np.mean(est) >= np.var(point)
 
 
+def test_a_flagged_unit_has_no_pair_products(panel):
+    # A flagged unit contributes 4 F^2 and nothing to the pair term. With every unit flagged the
+    # pair term vanishes and the estimate is the sum of the bounds; flagging some units leaves the
+    # first terms of the others unchanged.
+    plan, units, rng = panel["plan"], panel["units"], np.random.RandomState(14)
+    Y = panel["mu"] + np.sqrt(panel["v"]) * rng.standard_normal((2, units.n))
+    F = rng.standard_normal((2, units.n))
+    zero = np.zeros(units.n)
+    for k in PS.COMPONENTS:
+        C = panel["kernels"][k]
+        changes = PS.Changes(C, plan, units) if k == "firm" else None
+        out = PS.estimate(Y, C, plan, zero, units.mass, changes=changes, flagged=np.ones(units.n, bool), bound=F)
+        assert np.all(out["pair"] == 0.0), k
+        assert np.allclose(out["estimate"], 4.0 * np.sum(F**2, axis=1), rtol=1e-12)
+        assert np.allclose(out["conservative"], 4.0 * np.sum(F**2, axis=1), rtol=1e-12)
+        some = np.zeros(units.n, bool)
+        some[np.flatnonzero(plan.kind == "E")[::4]] = True
+        base = PS.estimate(Y, C, plan, zero, units.mass, changes=changes)
+        part = PS.estimate(Y, C, plan, zero, units.mass, changes=changes, flagged=some, bound=F)
+        assert np.allclose(part["first_N"], base["first_N"], rtol=1e-12)
+        assert not np.allclose(part["pair"], base["pair"])
+
+
 # --------------------------------------------------------------------------------------------
 # Controls
 # --------------------------------------------------------------------------------------------

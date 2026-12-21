@@ -4,7 +4,9 @@ Each fixture holds one small synthetic panel: the deletion units, the reference'
 weights on the edges of the native network, exact P and B entries between movers' units, two
 outcome draws with their loads and within-unit terms, and the reference's terms for the four
 components. The last panel has year dummies and tenure as controls; its loads are those of the
-fixed-offset estimate. The panels without controls also hold the leading direction of every
+fixed-offset estimate. Each of its draws also holds the terms with some units flagged for the
+leverage of the controls: the flags, the numbers F whose 4 F^2 replace a flagged unit's part (for
+the three primitive targets; the sum's are w + f + 2c), and the four rows of terms. The panels without controls also hold the leading direction of every
 component, the loads and ratios of the remainder, and the covariance of the leading score with the
 remainder (estimate and bound).
 
@@ -126,6 +128,15 @@ def main():
                 lines.append(f"{directions[k][0]:.17g}")
                 for vector in (lead.w, directions[k][3]):
                     lines.append(" ".join(f"{x:.17g}" for x in vector))
+        # Flagged units of the panel with controls: some two-unit cells (both units), some units of
+        # workers with three or more matches and some records of stayers.
+        flag = np.zeros(n, bool)
+        for c in range(len(plan.cell_a)):
+            if c % 5 == 1:
+                flag[[plan.cell_a[c], plan.cell_b[c]]] = True
+        others = np.flatnonzero(plan.cls != "S2")
+        others = others[~np.isin(others, np.concatenate([plan.cell_a, plan.cell_b]))]
+        flag[others[3::7]] = True
         for y, terms in draws:
             lines.append(" ".join(f"{x:.17g}" for x in y))
             left_out = (y - P @ y) / maker
@@ -134,6 +145,7 @@ def main():
                 for k in primitive:
                     lines.append(" ".join(f"{x:.17g}" for x in terms[k][part]))
             a = y * PS.residuals(y, plan)[0]
+            flagged_rows, bounds = [], []
             for k in ("worker", "firm", "sorting", "sum"):
                 C = kernels[k]
                 load, within = terms[k]
@@ -144,6 +156,15 @@ def main():
                 row = [float(first @ (C * C) @ first)] + [float(est[key][0]) for key in
                                                  ("first_E", "first_N", "first_D", "pair", "estimate", "conservative")]
                 lines.append(" ".join(f"{x:.17g}" for x in row))
+                if with_controls:
+                    bound = load * left_out + within
+                    est = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None],
+                                      within=within[None], changes=changes, left_out=(left_out[None], maker),
+                                      flagged=flag, bound=bound[None])
+                    first = np.where(flag, 0.0, first)
+                    flagged_rows.append([float(first @ (C * C) @ first)] + [float(est[key][0]) for key in (
+                        "first_E", "first_N", "first_D", "pair", "estimate", "conservative")])
+                    bounds.append(bound)
                 if not with_controls:
                     C1 = directions[k][2]
                     changes = PS.Changes(C1, plan, units) if k == "firm" else None
@@ -153,6 +174,12 @@ def main():
                     lines.append(" ".join(f"{x:.17g}" for x in C1 @ y))
                     lines.append(" ".join(f"{x:.17g}" for x in (float(first @ (C1 * C1) @ first), *(float(q[key][0]) for key in (
                         "s11", "s12", "estimate", "f11", "f12", "f22")))))
+            if with_controls:
+                lines.append(" ".join(str(int(x)) for x in flag))
+                for bound in bounds[:3]:
+                    lines.append(" ".join(f"{x:.17g}" for x in bound))
+                for row in flagged_rows:
+                    lines.append(" ".join(f"{x:.17g}" for x in row))
         (OUT / f"{name}.txt").write_text("\n".join(lines) + "\n")
         print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})
 

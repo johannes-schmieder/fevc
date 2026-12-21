@@ -409,7 +409,8 @@ pub struct PanelReport {
     pub covariance: [f64; TARGETS * TARGETS],
     pub terms: [TargetVariance; TARGETS],
     /// sum_{u,v} C_uv^2 a_u a_v over all pairs of units, the diagonal included, with a the first
-    /// leave-out products: the separable part of the pair terms before its corrections.
+    /// leave-out products (zero for a flagged unit): the separable part of the pair terms before
+    /// its corrections.
     pub separable: [f64; TARGETS],
     /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the fallback.
     pub replaced: [u8; TARGETS],
@@ -512,8 +513,8 @@ pub struct LeadingCovariance {
 pub struct ControlOutcome<'a> {
     /// Load-weighted deviations of the records of a unit from their mean.
     pub within: [&'a [f64]; TARGETS],
-    /// Units whose predictions the fitted controls influence too much, and the load-weighted
-    /// leave-out residual that bounds the part of such a unit.
+    /// Units on whose products the fitted controls have too much leverage, and the load-weighted
+    /// leave-out residual whose square replaces the part of such a unit; it has no pair products.
     pub flagged: &'a [bool],
     pub bound: [&'a [f64]; TARGETS],
 }
@@ -888,14 +889,25 @@ impl SplitPanel {
         }
     }
 
-    /// Units for which the fitted controls have leverage above `limit` on the predictions.
+    /// Units for which the fitted controls have leverage above `limit` on the products that the
+    /// unit's part of the estimate uses.
     ///
     /// `control[k]` holds the unit sums, over the root of the mass, of control k net of the
     /// worker and firm effects, in a basis in which these controls are orthonormal over the
-    /// records. With v the records of a unit net of those of a prediction, the leverage is
-    /// v_1'P v_2, and fitting the controls lowers the expected product of the two residuals by
-    /// about this share of the error variance.
-    pub fn control_leverage(&self, control: &[Vec<f64>], limit: f64) -> Vec<bool> {
+    /// records. With v the records of a unit net of those of a prediction, the leverage on the
+    /// two residuals is v_1'P v_2, and fitting the controls lowers the expected product of the
+    /// two residuals by about this share of the error variance. `deviations[u]` is the trace of the
+    /// controls' hat matrix on the deviations of unit u's records from their mean, the sum of
+    /// squares of these deviations in the same basis: it bounds the leverage on any combination
+    /// of them, which the unit's within-match terms are. A unit is flagged when the larger of
+    /// the leverages on its residuals plus that on its deviations, those of both matches for a
+    /// two-match worker, exceeds `limit`.
+    pub fn control_leverage(
+        &self,
+        control: &[Vec<f64>],
+        deviations: &[f64],
+        limit: f64,
+    ) -> Vec<bool> {
         let mut flagged = vec![false; self.mass.len()];
         let mut total = vec![[0.0_f64; 2]; self.mass.len()];
         for column in control {
@@ -929,8 +941,14 @@ impl SplitPanel {
                 }
             }
         }
+        let mut block = deviations.to_vec();
+        for units in &self.network.edge_units {
+            if units[1] != NONE {
+                block[units[0] as usize] += deviations[units[1] as usize];
+            }
+        }
         for (u, x) in total.iter().enumerate() {
-            flagged[u] = x[0].abs().max(x[1]) > limit;
+            flagged[u] = x[0].abs().max(x[1]) + block[u] > limit;
         }
         for units in &self.network.edge_units {
             if units[1] != NONE {
@@ -1147,12 +1165,21 @@ impl SplitPanel {
         };
         let keep = |x: Each| x.iter().any(|&x| x > PAIR_NOISE * PAIR_NOISE);
         let evaluation = self.evaluation(input, &products);
+        // The pairs of flagged units are not in the estimate.
+        let dropped = |e: u32| evaluation.dropped_edge(e as usize);
         let mut noisy: Vec<(u32, u32, Each)> =
             evaluation.map_search(self.frame.len(), |k, scratch| {
+                let pair = self.frame[k];
+                if dropped(pair.i) || dropped(pair.l) {
+                    return Ok(None);
+                }
                 let x = square(evaluation.exceptional(k, scratch, true)?[1]);
-                Ok(keep(x).then_some((self.frame[k].i, self.frame[k].l, x)))
+                Ok(keep(x).then_some((pair.i, pair.l, x)))
             })?;
         noisy.extend(evaluation.map_search(self.network.contrasts, |e, _| {
+            if dropped(e as u32) {
+                return Ok(None);
+            }
             let x = square(evaluation.own(e, Some(1.0))[1]);
             Ok(keep(x).then_some((e as u32, e as u32, x)))
         })?);
@@ -1567,7 +1594,8 @@ impl SplitPanel {
     }
 
     /// The variance estimates. `separable[t]` is sum_{u,v} C_uv^2 a_u a_v over all pairs, the
-    /// diagonal included, with a the products of `leave_out_products`.
+    /// diagonal included, with a the products of `leave_out_products` and zero for the units
+    /// that `controls` flags.
     pub fn evaluate(
         &self,
         input: PanelOutcome<'_>,
@@ -1826,6 +1854,16 @@ impl Evaluation<'_> {
         &x[..if x[1] == NONE { 1 } else { 2 }]
     }
 
+    /// Unit `u` is flagged: it enters with its bound and no pair products.
+    fn dropped(&self, u: usize) -> bool {
+        self.input.controls.is_some_and(|c| c.flagged[u])
+    }
+
+    /// A unit of edge `e` is flagged (the two of a two-match worker share their flag).
+    fn dropped_edge(&self, e: usize) -> bool {
+        self.units(e).iter().any(|&u| self.dropped(u as usize))
+    }
+
     fn square(&self, u: u32) -> f64 {
         let y = self.input.outcome[u as usize];
         y * y
@@ -2012,10 +2050,16 @@ impl Evaluation<'_> {
         }))
     }
 
+    /// A unit whose products the fitted controls influence too much enters with its bound
+    /// alone: every product of a pair that holds it, and every correction of its own first term,
+    /// is left out of the pair term, as `separable` leaves out its leave-out products.
     fn run(&self, separable: Each) -> Result<[TargetVariance; TARGETS]> {
         let panel = self.panel;
         let single: [&[f64]; TARGETS] = core::array::from_fn(|t| self.products.first(t));
         let [diagonal] = sum_each(0..panel.movers, |u| {
+            if self.dropped(u) {
+                return [[0.0; TARGETS]];
+            }
             let c = self.leftover(Listing::diagonal(u));
             [core::array::from_fn(|t| c[t] * single[t][u] * single[t][u])]
         });
@@ -2045,12 +2089,17 @@ impl Evaluation<'_> {
             if panel.supports().one(e) {
                 return [[0.0; TARGETS], fallback, fallback, [0.0; TARGETS]];
             }
-            [first, [0.0; TARGETS], fallback, self.dependence(e)]
+            let h = if self.dropped(u) {
+                [0.0; TARGETS]
+            } else {
+                self.dependence(e)
+            };
+            [first, [0.0; TARGETS], fallback, h]
         });
         // The contrasts are units with two predictions for the firm variance.
         let [firm_h_term] = sum_each(0..contrasts, |e| {
             let mut h = [0.0; TARGETS];
-            if !panel.supports().one(e) {
+            if !panel.supports().one(e) && !self.dropped(self.units(e)[0] as usize) {
                 h[FIRM] = self.dependence(e)[FIRM];
             }
             [h]
@@ -2060,11 +2109,18 @@ impl Evaluation<'_> {
         // With the variance of the sampling of these pairs: (1 - p) / p^2 x^2 at probability p.
         let [corrections, sampling, entries] =
             self.sum_search(panel.frame.len(), |k, scratch| {
+                let pair = panel.frame[k];
+                if self.dropped_edge(pair.i as usize) || self.dropped_edge(pair.l as usize) {
+                    return Ok([[0.0; TARGETS]; 3]);
+                }
                 let [value, noise] = self.exceptional(k, scratch, false)?;
                 let share = f64::from(panel.frame[k].missed);
                 Ok([value, value.map(|x| share * x * x), noise.map(|x| x * x)])
             })?;
         let [own, own_noise] = sum_each(0..contrasts, |e| {
+            if self.dropped_edge(e) {
+                return [[0.0; TARGETS]; 2];
+            }
             let [value, noise] = self.own(e, None);
             [value, noise.map(|x| x * x)]
         });
@@ -2208,6 +2264,9 @@ impl Evaluation<'_> {
             let mut sum = [[0.0; 2]; TARGETS];
             self.support(e, s, |first, unit, weight| {
                 let pair = self.panel.listing().block(first, (e, 0), unit);
+                if self.dropped(pair.v as usize) {
+                    return;
+                }
                 let c = self.kernel(pair);
                 for (t, sum) in sum.iter_mut().enumerate() {
                     let scale = weight * self.products.first(t)[pair.v as usize];
@@ -2607,7 +2666,8 @@ impl Evaluation<'_> {
                 core::cmp::Ordering::Equal => {
                     let m = mine[x].0 as usize;
                     let (p, q) = (mine[x].1, theirs[y].1);
-                    if p & 1 != q & 1 {
+                    // A flagged unit m has its bound in place of the first term these correct.
+                    if p & 1 != q & 1 && !self.dropped_edge(m) {
                         let f = panel.mass[self.units(m)[0] as usize];
                         // A contrast is a unit with two predictions for the firm variance only.
                         let targets = if panel.network.is_contrast(m) {
@@ -2784,7 +2844,7 @@ impl Evaluation<'_> {
             core::array::from_fn(|k| g[k] - diagonal[k] * y[u as usize])
         };
         let mut out = [[0.0; TARGETS]; 5];
-        for &u in group {
+        for &u in group.iter().filter(|&&u| !self.dropped(u as usize)) {
             let a = single[0][u as usize];
             out[4] = add(out[4], diagonal.map(|d| d * d * a * a));
         }
@@ -2803,7 +2863,9 @@ impl Evaluation<'_> {
                     } else {
                         (g[k] * g[k]).max(h[k] * h[k])
                     };
-                out[3][k] = -2.0 * c[k] * c[k] * single[0][p as usize] * single[0][q as usize];
+                if !self.dropped(p as usize) && !self.dropped(q as usize) {
+                    out[3][k] = -2.0 * c[k] * c[k] * single[0][p as usize] * single[0][q as usize];
+                }
             }
             if let [Some((_, Some(f))), Some((_, Some(g)))] =
                 [p, q].map(|u| self.control(u as usize))
@@ -2827,18 +2889,24 @@ impl Evaluation<'_> {
         }
         // The estimate q of a third record's variance holds e_i e_l with the coefficient
         // 2 / ((t - 1)(t - 2)); over the t - 2 other records, and doubled as in the pair sum, this
-        // adds 4 / (t - 1) to the coefficient of the product of the variances of i and l. Every
-        // leave-out product of a record uses all the others, so a pair has no product of two of
-        // them: with fewer than four records, or without products made for the pair, it takes
-        // none, which leaves the estimate too large in mean.
-        let coefficient = 1.0 + 4.0 / (t - 1.0);
+        // adds 4 / (t - 1) to the coefficient of the product of the variances of i and l. A
+        // flagged record has its bound in place of q, and adds nothing. Every leave-out product of
+        // a record uses all the others, so a pair has no product of two of them: with fewer than
+        // four records, or without products made for the pair, it takes none, which leaves the
+        // estimate too large in mean.
+        let kept = group.iter().filter(|&&u| !self.dropped(u as usize)).count();
+        let coefficient = if kept == size {
+            1.0 + 4.0 / (t - 1.0)
+        } else {
+            1.0 + 4.0 * (kept as f64 - 2.0) / ((t - 1.0) * (t - 2.0))
+        };
         let reroute = self.panel.options.reroute && size >= 4;
         let mut pair = 0.0;
         for &u in group {
             let u = u as usize;
             for &v in group {
                 let (v, yv) = (v as usize, y[v as usize]);
-                if v == u {
+                if v == u || self.dropped(u) || self.dropped(v) {
                     continue;
                 }
                 let product = if reroute {

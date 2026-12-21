@@ -35,6 +35,9 @@ struct Draw {
     /// Loads of the remainders, their separable sums, and the covariance of the leading score
     /// with the remainder: estimate and bound.
     leading: Vec<(Vec<f64>, [f64; 7])>,
+    /// With controls: units flagged for the leverage of the controls, the numbers whose squares
+    /// replace their parts, and the terms with these flags.
+    flagged: Option<(Vec<bool>, [Vec<f64>; 4], [[f64; 7]; 4])>,
 }
 
 fn with_sum(x: [Vec<f64>; 3]) -> [Vec<f64>; 4] {
@@ -101,6 +104,12 @@ impl Fixture {
                 }
                 row
             });
+            let flagged = (name == "controls").then(|| {
+                let flags = lines.next().unwrap().iter().map(|&x| x > 0.5).collect();
+                let bound = with_sum([0; 3].map(|_| lines.next().unwrap()));
+                let rows = [0; 4].map(|_| lines.next().unwrap().try_into().unwrap());
+                (flags, bound, rows)
+            });
             draws.push(Draw {
                 outcome,
                 left_out,
@@ -108,6 +117,7 @@ impl Fixture {
                 within,
                 expected,
                 leading,
+                flagged,
             });
         }
         Self {
@@ -166,40 +176,48 @@ fn exact_entries_reproduce_the_dense_reference() {
         let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
         panel.set_exact(|u, v| x.exact(u, v));
         for draw in &x.draws {
-            let out = panel
-                .evaluate(
-                    PanelOutcome {
-                        outcome: &draw.outcome,
-                        load: slices(&draw.load),
-                        ratio: slices(&x.ratio),
-                        left_out: &draw.left_out,
-                        maker_inverse: &x.maker_inverse,
-                        records: x.records,
-                        controls: (name == "controls").then(|| ControlOutcome {
-                            within: slices(&draw.within),
-                            flagged: &none,
-                            bound: slices(&draw.within),
-                        }),
-                        leading: None,
-                    },
-                    [0, 1, 2, 3].map(|t| draw.expected[t][0]),
-                )
-                .unwrap();
-            for (t, (got, want)) in out.iter().zip(&draw.expected).enumerate() {
-                let scale = want[1].abs() + want[2].abs() + want[3].abs() + want[4].abs();
-                let found = [
-                    got.first_split,
-                    got.first_single,
-                    got.first_contrast,
-                    got.pair,
-                    got.variance,
-                    got.fallback,
-                ];
-                for (k, (a, b)) in found.iter().zip(&want[1..]).enumerate() {
-                    assert!(
-                        close(*a, *b, scale),
-                        "{name} target {t} term {k}: {a} against {b} (scale {scale})"
-                    );
+            // With controls also with units flagged: their parts are 4 F^2 and they have no pairs.
+            let cases = std::iter::once((&none, &draw.within, &draw.expected)).chain(
+                draw.flagged
+                    .as_ref()
+                    .map(|(flags, bound, rows)| (flags, bound, rows)),
+            );
+            for (flagged, bound, expected) in cases {
+                let out = panel
+                    .evaluate(
+                        PanelOutcome {
+                            outcome: &draw.outcome,
+                            load: slices(&draw.load),
+                            ratio: slices(&x.ratio),
+                            left_out: &draw.left_out,
+                            maker_inverse: &x.maker_inverse,
+                            records: x.records,
+                            controls: (name == "controls").then(|| ControlOutcome {
+                                within: slices(&draw.within),
+                                flagged,
+                                bound: slices(bound),
+                            }),
+                            leading: None,
+                        },
+                        [0, 1, 2, 3].map(|t| expected[t][0]),
+                    )
+                    .unwrap();
+                for (t, (got, want)) in out.iter().zip(expected).enumerate() {
+                    let scale = want[1].abs() + want[2].abs() + want[3].abs() + want[4].abs();
+                    let found = [
+                        got.first_split,
+                        got.first_single,
+                        got.first_contrast,
+                        got.pair,
+                        got.variance,
+                        got.fallback,
+                    ];
+                    for (k, (a, b)) in found.iter().zip(&want[1..]).enumerate() {
+                        assert!(
+                            close(*a, *b, scale),
+                            "{name} target {t} term {k}: {a} against {b} (scale {scale})"
+                        );
+                    }
                 }
             }
         }
@@ -609,6 +627,7 @@ struct Inputs {
     weight_within: [Vec<f64>; 4],
     weight_bound: [Vec<f64>; 4],
     control: Vec<Vec<f64>>,
+    deviations: Vec<f64>,
 }
 
 impl Inputs {
@@ -640,6 +659,7 @@ impl Inputs {
             weight_within: four(&self.weight_within),
             weight_bound: four(&self.weight_bound),
             control: self.control.iter().map(|x| apply(x)).collect(),
+            deviations: apply(&self.deviations),
         }
     }
 }
@@ -722,6 +742,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
             weight_within: four(&zero, 0.01, &mut noise),
             weight_bound: four(&zero, 0.01, &mut noise),
             control: (0..3).map(|_| noise(&[], 0.2)).collect(),
+            deviations: noise(&[], 0.04).iter().map(|x| x + 0.02).collect(),
         };
         // Flags as the pass sets them: the two records of a stayer with two share theirs.
         let mut flagged: Vec<bool> = (0..n).map(|_| controls && rng.next() < 0.1).collect();
@@ -782,7 +803,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
                         separable,
                     )
                     .unwrap();
-                let flags = panel.control_leverage(&inputs.control, 0.05);
+                let flags = panel.control_leverage(&inputs.control, &inputs.deviations, 0.05);
                 (terms, leading, flags)
             };
             let (want, want_leading, want_flags) = run(&base);
@@ -939,4 +960,54 @@ fn a_contrast_with_one_prediction_keeps_the_bound() {
     }
     let truth = square - point * point;
     assert!(estimate >= truth, "{estimate} against {truth}");
+}
+
+/// A flagged unit enters with its bound alone. With every unit flagged and no leave-out products
+/// in the separable sum, the pair term has nothing left and the estimate is the sum of the bounds,
+/// with and without products made for pairs.
+#[test]
+fn a_flagged_unit_has_no_pair_products() {
+    let x = Fixture::read("controls");
+    let all = vec![true; x.mass.len()];
+    let draw = &x.draws[0];
+    for reroute in [false, true] {
+        let network = Network::new(x.units()).unwrap();
+        let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+        let options = PanelOptions {
+            pairs: usize::MAX >> 1,
+            reroute,
+            ..PanelOptions::default()
+        };
+        let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+        panel.set_exact(|u, v| x.exact(u, v));
+        let out = panel
+            .evaluate(
+                PanelOutcome {
+                    outcome: &draw.outcome,
+                    load: slices(&draw.load),
+                    ratio: slices(&x.ratio),
+                    left_out: &draw.left_out,
+                    maker_inverse: &x.maker_inverse,
+                    records: x.records,
+                    controls: Some(ControlOutcome {
+                        within: slices(&draw.within),
+                        flagged: &all,
+                        bound: slices(&draw.load),
+                    }),
+                    leading: None,
+                },
+                [0.0; 4],
+            )
+            .unwrap();
+        for (t, out) in out.iter().enumerate() {
+            let bounds: f64 = draw.load[t].iter().map(|f| 4.0 * f * f).sum();
+            assert_eq!(out.pair, 0.0, "reroute {reroute} target {t}");
+            let first = out.first_split + out.first_single + out.first_contrast;
+            assert!((first - bounds).abs() <= 1e-12 * bounds, "target {t}");
+            assert!(
+                (out.fallback - bounds).abs() <= 1e-12 * bounds,
+                "target {t}"
+            );
+        }
+    }
 }
