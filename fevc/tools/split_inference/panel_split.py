@@ -1038,6 +1038,9 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
             dc = alone_cell
             joined = np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max()
             ga, gb = 4.0 * (sa * cy[a]) ** 2, 4.0 * (sb * cy[b]) ** 2
+            # With within-match terms only the two complete squares are nonnegative.
+            if wi is not None:
+                joined = joined | (wi[a] != 0) | (wi[b] != 0)
             cons += float(np.sum(np.where(joined, ga + gb, np.maximum(ga, gb)) * (dc / kappa) ** 2))
             if wi is not None:
                 cons += float(np.sum(8.0 * dc * (cy[a] * wi[a] / ka + cy[b] * wi[b] / kb)

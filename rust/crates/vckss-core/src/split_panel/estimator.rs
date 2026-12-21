@@ -2238,11 +2238,13 @@ impl Evaluation<'_> {
         // The part of the records' deviations from their match means needs no bound: the
         // contrast residual over k_x has the error of match x.
         let mut within_match = [[0.0; TARGETS]; 2];
+        let mut deviations = [false; TARGETS];
         if let [Some((wa, fa)), Some((wb, fb))] = own.map(|u| self.control(u)) {
             if let (Some(fa), Some(fb)) = (fa, fb) {
                 let both = add(fa, fb);
                 return Ok([both, both, NONE_ADDED, NONE_ADDED]);
             }
+            deviations = core::array::from_fn(|t| wa[t] != 0.0 || wb[t] != 0.0);
             for (k, mean) in [(r1 + r2) / 2.0, alone].into_iter().enumerate() {
                 for (x, w) in [wa, wb].iter().enumerate() {
                     let residual = if x == 0 { mean } else { -mean } * mass[x].sqrt();
@@ -2253,18 +2255,23 @@ impl Evaluation<'_> {
                 }
             }
         }
-        let fallback: Each = core::array::from_fn(|t| {
-            within_match[1][t]
-                + if self.level[t] {
-                    bound(0, t) + bound(1, t)
-                } else {
-                    bound(0, t).max(bound(1, t))
-                }
-        });
+        let squares = |complete: bool| -> Each {
+            core::array::from_fn(|t| {
+                within_match[1][t]
+                    + if self.level[t] || complete {
+                        bound(0, t) + bound(1, t)
+                    } else {
+                        bound(0, t).max(bound(1, t))
+                    }
+            })
+        };
+        // With within-match deviations the fallback is the two matches' complete squares: the
+        // larger square alone with both matches' cross terms can be negative.
+        let fallback: Each = core::array::from_fn(|t| squares(deviations[t])[t]);
         if sup.one(e) {
             // With a within-worker entry the two matches are single units, each with its own
             // squared residual.
-            return Ok([fallback, fallback, NONE_ADDED, NONE_ADDED]);
+            return Ok([squares(false), fallback, NONE_ADDED, NONE_ADDED]);
         }
         let side: [Vec<SupportUnit>; 2] = [0, 1].map(|s| {
             let mut list = Vec::with_capacity(32);
@@ -2983,7 +2990,9 @@ impl LeadingSums<'_> {
         let square = alone * alone;
         let first = if one { square } else { 0.0 };
         let mut out = Self::pair(metric, g, [g[0][1], g[1][1]], (first, square));
-        if LEADING_LEVEL[t] {
+        // With within-match deviations the bound is the sum of the two matches' complete outer
+        // products, positive semidefinite by construction.
+        if LEADING_LEVEL[t] || parts.iter().any(|x| x.1 != [0.0; 2]) {
             out.bound = unit_bound(&g, square);
         }
         // Deviations within the matches: the contrast residual has the error of either mean.

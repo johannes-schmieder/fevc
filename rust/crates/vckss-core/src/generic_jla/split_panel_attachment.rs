@@ -823,8 +823,18 @@ pub(super) fn run(
     let mut report = panel.report(input, mean, error)?;
     // The last replacement is a sum of squares over the units, so a variance that is still
     // not positive is zero: every leave-out product vanishes. There is then nothing to
-    // estimate a standard error from, and a zero must not be reported as one.
-    if (0..TARGETS).any(|t| report.covariance[t * TARGETS + t] <= 0.0) {
+    // estimate a standard error from, and a zero must not be reported as one. A negative
+    // bound is a failure of the pass, not of the data.
+    let unusable: Vec<usize> = (0..TARGETS)
+        .filter(|&t| report.covariance[t * TARGETS + t] <= 0.0)
+        .collect();
+    if unusable.iter().any(|&t| report.terms[t].fallback < 0.0) {
+        return Err(BackendError::invariant(
+            "split_sample_variance",
+            "the last-resort bound of a split-sample variance is negative",
+        ));
+    }
+    if !unusable.is_empty() {
         return Err(BackendError::new(
             ErrorCode::JlaConstraintFailed,
             "split_sample_variance",

@@ -1381,3 +1381,128 @@ fn the_leading_variance_with_a_control_has_the_adjusted_weights() {
     assert!((3.5..6.5).contains(&selected), "{selected} {recentring}");
     assert!((0.3..1.7).contains(&recentring), "{selected} {recentring}");
 }
+
+/// Match deletion with the movers' records in the deletion units `deletion`.
+fn by_match(p: &Panel, deletion: Vec<u64>) -> PreparedExactStayerHybrid {
+    let (movers, stayers) = p.records.split_at(p.mover_records);
+    let mover = InputColumns {
+        worker: movers.iter().map(|x| x.worker as u64 + 1).collect(),
+        firm: movers.iter().map(|x| x.firm as u64 + 1).collect(),
+        deletion,
+        outcome: movers.iter().map(|x| x.outcome).collect(),
+        frequency: vec![1; movers.len()],
+        target_weight: vec![1.0; movers.len()],
+        controls: controls(movers, true),
+    };
+    let stayer = StayerAugmentationInput {
+        firm: stayers.iter().map(|x| x.firm as u64 + 1).collect(),
+        worker: stayers
+            .iter()
+            .map(|x| (x.worker - p.mover_workers) as u64 + 1)
+            .collect(),
+        outcome: stayers.iter().map(|x| x.outcome).collect(),
+        frequency: vec![1; stayers.len()],
+        target_weight: vec![1.0; stayers.len()],
+        controls: controls(stayers, true),
+    };
+    let problem = CanonicalInput::from_validated(mover.validate().unwrap())
+        .unwrap()
+        .compress(&vec![true; movers.len()])
+        .unwrap();
+    prepare_exact_stayer_hybrid(&problem, stayer).unwrap()
+}
+
+/// The last fallback is a sum of complete squares. Two workers with two records at each of two
+/// firms and a stayer with two records, a control whose within-match deviations carry the
+/// outcomes' and a perturbed first entry: the bound that keeps the larger of the two matches'
+/// squares and both within-match terms is negative here, and the pass then stopped as if the
+/// outcome had no variation left.
+#[test]
+fn the_fallback_with_a_control_is_not_negative() {
+    let z = [2.001, 0.0, 0.0, -2.0, 2.0, 0.0, 0.0, -2.0, 1.0, 1.0];
+    let y = [9.0, 1.0, -1.0, -9.0, -1.0, 7.0, -7.0, 1.0, 1.0, -1.0];
+    let p = Panel {
+        records: (0..10)
+            .map(|i| Record {
+                worker: i / 4,
+                firm: if i < 8 { (i / 2) % 2 } else { 0 },
+                outcome: y[i],
+                control: z[i],
+            })
+            .collect(),
+        mover_records: 8,
+        mover_workers: 2,
+        stayers: 1,
+    };
+    let deletion = (0..8).map(|i| i / 2 + 1).collect();
+    let hybrid = by_match(&p, deletion);
+    for q1 in [false, true] {
+        let request = Request {
+            q1,
+            ..Request::new(Centering::Mean)
+        };
+        let result = run_match(&hybrid, request);
+        let report = result.component_inference.unwrap().split_panel.unwrap();
+        for t in 0..4 {
+            assert!(
+                report.terms[t].fallback >= 0.0,
+                "{q1} {t}: {:?}",
+                report.terms[t]
+            );
+            assert!(
+                report.covariance[5 * t] > 0.0,
+                "{q1} {t}: {:?}",
+                report.terms[t]
+            );
+        }
+    }
+}
+
+/// On random small panels with a control the last fallback of every target is not negative:
+/// the panel of `the_fallback_with_a_control_is_not_negative` with its outcomes and control
+/// perturbed by different amounts, and its stayer at either firm with two or three records.
+#[test]
+fn the_fallback_with_a_control_is_never_negative() {
+    let z = [2.0, 0.0, 0.0, -2.0, 2.0, 0.0, 0.0, -2.0];
+    let y = [9.0, 1.0, -1.0, -9.0, -1.0, 7.0, -7.0, 1.0];
+    for seed in 0..48 {
+        let mut rng = Rng(9_000 + seed);
+        let scale = [0.001, 0.01, 0.1, 1.0][seed as usize % 4];
+        let mut records: Vec<Record> = (0..8)
+            .map(|i| Record {
+                worker: i / 4,
+                firm: (i / 2) % 2,
+                outcome: y[i] + scale * rng.normal(),
+                control: z[i] + scale * rng.normal(),
+            })
+            .collect();
+        let firm = rng.below(2);
+        for _ in 0..2 + rng.below(2) {
+            records.push(Record {
+                worker: 2,
+                firm,
+                outcome: rng.normal(),
+                control: rng.normal(),
+            });
+        }
+        let p = Panel {
+            records,
+            mover_records: 8,
+            mover_workers: 2,
+            stayers: 1,
+        };
+        let hybrid = by_match(&p, (0..8).map(|i| i / 2 + 1).collect());
+        for q1 in [false, true] {
+            let request = Request {
+                q1,
+                ..Request::new(Centering::Mean)
+            };
+            let result = run_match(&hybrid, request);
+            let report = result.component_inference.unwrap().split_panel.unwrap();
+            for t in 0..4 {
+                let x = &report.terms[t];
+                assert!(x.fallback >= 0.0, "{seed} {q1} {t}: {x:?}");
+            }
+        }
+    }
+}
