@@ -3901,6 +3901,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
     memset(&repeat, 0, sizeof(repeat));
     memset(&leading, 0, sizeof(leading));
     memset(&split, 0, sizeof(split));
+    memset(&split_solves, 0, sizeof(split_solves));
 
     if ((base_argc != 10 && base_argc != 11) ||
         vckss_parse_u64(argv[1], &generation) != 0 || generation == 0 ||

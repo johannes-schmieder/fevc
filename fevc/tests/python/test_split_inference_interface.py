@@ -131,6 +131,22 @@ def test_shim_gives_fit_5_its_own_validation():
     assert "return matrix split_panel_design = " in rust_api
 
 
+def test_component_result_zeroes_every_receipt_before_any_branch():
+    # MSVC builds with /W4 /WX: a receipt filled only on some variance
+    # sources and read on others is C4701 unless it is zeroed up front.
+    import re
+
+    shim = read("rust/stata_backend/cshim/stata_entry.c")
+    start = shim.index("static int vckss_componentresult(")
+    body = shim[start:shim.index("\n}\n", start)]
+    head = body[: body.index("    if ((base_argc != 10")]
+    receipts = re.findall(r"^    (Vckss\w+V\d+) (\w+);$", head, re.M)
+    assert ("VckssSplitPanelSolvesV1", "split_solves") in receipts
+    zeroed = set(re.findall(r"^    memset\(&(\w+), 0, sizeof\(\1\)\);$", head, re.M))
+    unfilled = {name for _, name in receipts} - {"receipt", "receipt5", "units"}
+    assert unfilled <= zeroed, sorted(unfilled - zeroed)
+
+
 def test_stata_front_end_routes_and_posts_split():
     route = read("fevc/fevc__component_model_route.ado")
     assert '"none", "auto", "split", "model", "highrank", "q1"' in route
