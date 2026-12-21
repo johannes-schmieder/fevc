@@ -137,27 +137,30 @@ assert `"`test_sort_state'"'==`"`caller_sort'"'
 * The calls of the route loop: engine(auto), automatic batches and
 * preconditioner(auto) or preconditioner(cmg). Under the default the same
 * calls carry standard errors. inference(auto), named so that the switch
-* above does not apply, must return the point estimates and split-sample
-* standard errors, also where few probes leave the solver a capacity below
-* the width of the pass's calls. A plugin without them gives
-* repeat-measurement standard errors or the reason it has none.
+* above does not apply, must return the point estimates and either standard
+* errors or the reason it has none. inference(split) must return
+* split-sample standard errors, also where few probes leave the solver a
+* capacity below the width of the pass's calls. A plugin without them gives
+* the reason.
 capture quietly fevc_rust probe
 local native_split = _rc==0
 if `native_split' local native_split = r(component_split_api)==3
-foreach route in auto cmg {
-    capture noisily fevc y, worker(worker) firm(firm) deletion(match) ///
-        backend(rust) rng(counter_v1) algorithm(jla) engine(auto) ///
-        preconditioner(`route') batch(auto) probes(9) seed(81227) ///
-        tolerance(1e-10) mcse(conditional) inference(auto) nodisplay
-    assert _rc==0
-    confirm matrix e(kss)
-    if `native_split' {
-        confirm matrix e(component_inference)
-        assert "`e(inference_model)'"=="split_sample"
-        assert "`e(inference_auto_reason)'"=="" & "`e(inference_split_reason)'"==""
+foreach inference in auto split {
+    foreach route in auto cmg {
+        capture noisily fevc y, worker(worker) firm(firm) deletion(match) ///
+            backend(rust) rng(counter_v1) algorithm(jla) engine(auto) ///
+            preconditioner(`route') batch(auto) probes(9) seed(81227) ///
+            tolerance(1e-10) mcse(conditional) inference(`inference') nodisplay
+        assert _rc==0
+        confirm matrix e(kss)
+        if `native_split' & "`inference'"=="split" {
+            confirm matrix e(component_inference)
+            assert "`e(inference_model)'"=="split_sample"
+            assert "`e(inference_auto_reason)'"=="" & "`e(inference_split_reason)'"==""
+        }
+        else if "`e(inference_variance_fit)'"!="" confirm matrix e(component_inference)
+        else assert `"`e(inference_auto_reason)'"'!=""
     }
-    else if "`e(inference_variance_fit)'"!="" confirm matrix e(component_inference)
-    else assert `"`e(inference_auto_reason)'`e(inference_split_reason)'"'!=""
 }
 global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 display "PASS test_rust_point_routes_full_cmg.do"

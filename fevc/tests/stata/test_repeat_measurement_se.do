@@ -7,7 +7,8 @@
 * term); the command simulates that term, so standard errors agree to its
 * Monte Carlo error. Every fevc call names inference(); the calls that take
 * the lead-share rule name inference(model), the request for this method, or
-* inference(auto) with inferencemodel(repeat_measurement), which selects it.
+* inference(auto), the default, which is this method, with
+* inferencemodel(repeat_measurement).
 version 15.0
 clear all
 set more off
@@ -1059,7 +1060,7 @@ quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
 matrix explicit = e(inference_intervals)
 local explicit_status "`e(status)'"
 assert "`e(inference_request)'"=="auto"
-assert "`e(inference_split_reason)'"=="inferencemodel(repeat_measurement) was specified"
+assert "`e(inference_split_reason)'"==""
 quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(mata) ///
     algorithm(exact) inference(model) nodisplay
 assert "`e(inference_request)'"=="model" & "`e(inference_split_reason)'"==""

@@ -137,10 +137,16 @@ def test_stata_front_end_routes_and_posts_split():
     assert 'local se_split = ("`inference\'"=="split")' in route
     assert 'local se_auto = inlist("`inference\'","auto","split","model")' in route
     assert "if `se_split' local inferencemodel split_sample" in route
-    # inference(auto) takes the same reasons and, where none applies and the
-    # plugin carries them, the same model name; the request travels apart
-    # from the method.
-    assert 'local split_auto = ("`inference\'"=="auto")' in route
+    # inference(auto) is the repeat-measurement method. Only under the test
+    # switch FEVC_DEFAULT_INFERENCE=split_first does it take the same reasons
+    # and, where none applies and the plugin carries them, the same model
+    # name; the request travels apart from the method.
+    assert 'local split_auto = ("`inference\'"=="auto" & `split_first\')' in route
+    switch = route[route.index("local split_first = (") :]
+    switch = switch[: switch.index(")\n") + 1]
+    assert '"`default_environment\'"=="split_first"' in switch
+    assert '"`default_global\'"=="split_first"' in switch
+    assert route.count("local split_first") == 1
     assert "if `se_split' | (`split_auto' & \"`split_skip'\"==\"\") {" in route
     resolved = route[route.index("if `split_auto' & \"`split_skip'\"==\"\" & `residual_native' {") :]
     resolved = resolved[: resolved.index("}")]
@@ -273,6 +279,17 @@ def test_stata_front_end_routes_and_posts_split():
     assert "{cmd:inference(model)}{col 40}repeat-measurement standard errors\n" in help_text
     assert "{it:Split-sample standard errors in detail.}" in help_text
     assert "(development)" not in help_text and "in development" not in help_text
+    # The default is the repeat-measurement method of 0.6.1; split-sample
+    # standard errors are asked for by name.
+    help_words = _words("fevc/fevc.sthlp")
+    assert (
+        "The default, {cmd:inference(auto)}, computes "
+        "{help fevc##model:repeat-measurement standard errors}, as in release 0.6.1"
+    ) in help_words
+    assert (
+        "{help fevc##split:Split-sample standard errors} are new and optional: "
+        "{cmd:inference(split)} asks for them"
+    ) in help_words
     assert (ROOT / "fevc/tests/stata/test_split_inference.do").is_file()
 
 
@@ -406,6 +423,9 @@ def test_returns_of_the_split_post_are_documented():
     assert "development" not in qualification
 
     help_words = _words("fevc/fevc.sthlp")
+    # The split reason belongs to the test switch's routing and is not a
+    # result of the help file.
+    assert "e(inference_split_reason)" not in help_words
     for sentence in (
         "{cmd:e(inference)} is {cmd:split}, {cmd:e(inference_variance_fit)} and "
         "{cmd:e(inference_model)} are {cmd:split_sample}",
@@ -416,8 +436,6 @@ def test_returns_of_the_split_post_are_documented():
         "After {cmd:inference(auto)}, {cmd:inference(split)} and {cmd:inference(model)}, "
         "{cmd:e(inference_request)} holds {cmd:auto}, {cmd:split} or {cmd:model} and "
         "{cmd:e(inference_auto)} is 1",
-        "{cmd:e(inference_split_reason)} says in one line why {cmd:inference(auto)} did not "
-        "use split-sample standard errors",
         "{cmd:e(inference_support_status)} and {cmd:e(inference_qualification)} state what "
         "the method rests on",
     ):

@@ -1,9 +1,11 @@
 * A memory_gib() budget with memorycheck(error) under which the point estimate
 * and the repeat-measurement standard errors fit and the split-sample pass does
 * not (a movers-only panel with many pairs per mover). The plugin refuses the
-* pass by its forecast. inference(auto) reports repeat-measurement standard
-* errors and inference(split) point estimates, each with a reason that names
+* pass by its forecast. inference(split) reports point estimates and, under
+* the test switch FEVC_DEFAULT_INFERENCE=split_first, inference(auto)
+* repeat-measurement standard errors, each with a reason that names
 * memory_gib(), and neither prints the failure block of the stopped attempt.
+* Without the switch inference(auto) is inference(model), which fits.
 version 15.0
 clear all
 set more off
@@ -42,10 +44,16 @@ local model = e(memory_forecast_bytes)
 local budget = 1.2*max(`point',`model')/1024^3
 local limited memory_gib(`budget') memorycheck(error)
 
+quietly fevc `request' inference(auto) `limited'
+assert "`e(inference_variance_fit)'"=="repeat_measurement"
+assert "`e(inference_split_reason)'"=="" & "`e(inference_auto_reason)'"==""
+
 tempfile shown
+global FEVC_DEFAULT_INFERENCE "split_first"
 quietly log using `"`shown'"', text replace name(_split_memory)
 fevc `request' inference(auto) `limited'
 quietly log close _split_memory
+macro drop FEVC_DEFAULT_INFERENCE
 assert "`e(inference_variance_fit)'"=="repeat_measurement"
 assert "`e(inference_split_reason)'"=="split-sample standard errors need more memory than memory_gib() allows"
 assert "`e(inference_auto_reason)'"==""

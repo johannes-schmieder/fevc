@@ -6,7 +6,8 @@
 * directions and the intervals, a panel of two firm groups joined by few
 * movers where a component gets the q = 1 interval, estat inference, and the
 * line that says what replaced a variance estimate that is not positive.
-* inference(auto), the default, reports the same numbers, element by element,
+* Under the test switch FEVC_DEFAULT_INFERENCE=split_first, which this file
+* sets, inference(auto) reports the same numbers, element by element,
 * wherever they are carried. Every request inference(split) cannot carry
 * (weights, backend(mata), targetweight(),
 * deletionid(), algorithm(auto), algorithm(exact), rng(stata),
@@ -17,7 +18,7 @@
 * a request that the native preflight moves to Mata after the route chose
 * them. An inferenceseed() outside its range stops every mode
 * with standard errors, also where the request falls back to point estimates
-* (project() under the default), and inference(split) needs an even
+* (project() under inference(auto)), and inference(split) needs an even
 * inferencedraws() of at least 4. Under deletion(observation) it reports
 * them on a two-year panel, where every mover match has one observation, in
 * agreement with deletion(match) on the same records, and on a sample with a
@@ -36,7 +37,7 @@ if `"`pkgroot'"'=="" local pkgroot `"`c(pwd)'/fevc"'
 adopath ++ `"`pkgroot'"'
 if `"`plugindir'"'!="" adopath ++ `"`plugindir'"'
 local caller_setting "$FEVC_DEFAULT_INFERENCE"
-global FEVC_DEFAULT_INFERENCE ""
+global FEVC_DEFAULT_INFERENCE "split_first"
 
 local native 0
 capture quietly fevc_rust probe

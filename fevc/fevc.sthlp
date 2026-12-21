@@ -250,10 +250,9 @@ By default the command also reports a
 {help fevc##se:confidence interval for each of the four components}, with a
 standard error where the estimate is close to normal, and posts their
 covariance as {cmd:e(V)} when all four are. The standard errors are
-split-sample ones where the request carries them and repeat-measurement
-ones otherwise; a line under the table says which. They rest on assumptions
-that the point estimates do not need; read
-{help fevc##se:what the two methods are} and
+repeat-measurement ones; {cmd:inference(split)} asks for split-sample ones
+instead. They rest on assumptions that the point estimates do not need;
+read {help fevc##se:what the two methods are} and
 {help fevc##assumptions:what they assume} before reporting them.
 {cmd:inference(none)} gives point estimates only.
 
@@ -364,10 +363,8 @@ the lead share, the two largest eigenvalues of the target, KSS's Lindeberg
 statistic (the largest squared weight of one deletion unit in the leading
 direction), the effective rank and whether the search for the direction
 converged; then the method and its assumptions, and the warnings that
-apply. It names the method and the request, and after
-{cmd:inference(auto)} with repeat-measurement standard errors it repeats
-why the split-sample ones were not used. After split-sample standard errors
-it also shows the parts of every variance estimate. After a fit without
+apply. It names the method and the request. After split-sample standard
+errors it also shows the parts of every variance estimate. After a fit without
 standard errors it says why there are none.
 {help fevc##postestimation_example:Example 8} shows the three detailed
 displays.
@@ -426,32 +423,21 @@ controls are not silently dropped. See the
 {bf:Standard errors and intervals (the default).} {cmd:fevc} reports a
 confidence interval for each of the four components and, where an estimate
 is close to normal, its standard error. The default, {cmd:inference(auto)},
-computes the standard errors by one of two methods: it reports
-{help fevc##split:split-sample standard errors} whenever the request
-carries them, and {help fevc##model:repeat-measurement standard errors}
-otherwise. The output says which, and why. With split-sample standard
-errors the first line under the table of the components names them. When
-the default reports repeat-measurement standard errors, that line says so
-and gives the reason, for example
-
-{p 8 10 2}{txt}Repeat-measurement standard errors: split-sample standard
-errors, the default, do not support weights.{p_end}
-
-{pstd}
-{cmd:estat inference} names the method and the request,
-{cmd:e(inference_model)} is {cmd:split_sample} or {cmd:repeat_measurement},
-and {cmd:e(inference_split_reason)} holds the reason. With either method
-the command decides, component by component, between the normal interval
-and the q = 1 interval described below. When every component receives a
-normal interval, the covariance of the components is posted as
-{cmd:e(V)}, so {cmd:lincom} and {cmd:test} work. Where the request carries
-neither method, the default returns point estimates with a one-line reason.
-It never changes the backend, algorithm or solver route you selected. If
-the calculation that carries split-sample standard errors stops, the
-command says so and runs once more with repeat-measurement standard errors;
-if that calculation stops as well, it runs once more without standard
-errors, so that the point estimates are always returned.
-{cmd:inference(none)} turns the standard errors off.
+computes {help fevc##model:repeat-measurement standard errors}, as in
+release 0.6.1, and decides, component by component, between the normal
+interval and the q = 1 interval described below. When every component
+receives a normal interval, the covariance of the components is posted as
+{cmd:e(V)}, so {cmd:lincom} and {cmd:test} work. The default does this
+whenever the request can carry it and otherwise returns point estimates
+with a one-line reason; it never changes the backend, algorithm or solver
+route you selected, and if the calculation that carries the standard
+errors stops, the command runs once more without them so that the point
+estimates are always returned. {cmd:inference(none)} turns them off.
+{cmd:inference(model)} names the same method and gives the same results.
+{help fevc##split:Split-sample standard errors} are new and optional:
+{cmd:inference(split)} asks for them. {cmd:estat inference}
+names the method and the request, and {cmd:e(inference_model)} is
+{cmd:repeat_measurement} or {cmd:split_sample}.
 
 {pstd}
 {it:The two methods.} Split-sample standard errors are those of Kline,
@@ -480,9 +466,9 @@ identity of the components, and they are available on every route listed
 under {help fevc##availability:Where it is available}.
 
 {pstd}
-{it:Requests that split-sample standard errors do not carry.} They are
-available on the native backend with {cmd:algorithm(jla)} (the default;
-not {cmd:algorithm(auto)} or {cmd:algorithm(exact)}), with
+{it:When} {cmd:inference(split)} {it:carries them.} Split-sample standard
+errors are available on the native backend with {cmd:algorithm(jla)} (the
+default; not {cmd:algorithm(auto)} or {cmd:algorithm(exact)}), with
 {cmd:stayers(both)} or {cmd:stayers(movers)}, and without weights,
 {cmd:targetweight()}, {cmd:deletionid()} or {cmd:project()};
 {cmd:rng(stata)} and {cmd:engine(compressed)} do not carry them either.
@@ -499,39 +485,31 @@ observations of one stayer), and otherwise only up to the noise of the
 random projections, as with real two-year data in which a stayer's wage
 repeats and no control varies over time. The draws are used in pairs and the numerical error is
 measured across the pairs, so {cmd:inferencedraws()} must be even and at
-least 4. Without the native plugin, or with one built before them, there
-are none. For each of these requests the default reports
-repeat-measurement standard errors where
-{help fevc##availability:they are available}, and point estimates with a
-reason where they are not. Two further cases are found only when the
+least 4; another value stops the command with return code 198. Without
+the native plugin, or with one built before them, there are none. For
+any request that does not carry them, {cmd:inference(split)} returns the
+point estimates with a one-line reason; it never reports another kind of
+standard error in their place. Two further cases are found only when the
 calculation starts, so the command first prints the error of the attempt
-that stopped and then runs once more with repeat-measurement standard
-errors. One is a request that the native backend hands to the Mata
-backend: {cmd:probeorder()} or {cmd:wallseconds()} with
-{cmd:stayers(both)} and {cmd:preconditioner(diagonal)},
-{cmd:preconditioner(cmg)} or a {cmd:batch()} width. The other is a
-{cmd:memory_gib()} budget: the split-sample calculation needs more memory
-than the repeat-measurement one and can stop under a budget that the
-other runs under. When {cmd:memorycheck(error)} refuses it by its
-forecast, a note replaces the error and the reason says that
-split-sample standard errors need more memory than {cmd:memory_gib()}
-allows; {cmd:inference(split)} then returns point estimates with that
-reason.
+that stopped and then runs once more without standard errors. One is a
+request that the native backend hands to the Mata backend:
+{cmd:probeorder()} or {cmd:wallseconds()} with {cmd:stayers(both)} and
+{cmd:preconditioner(diagonal)}, {cmd:preconditioner(cmg)} or a
+{cmd:batch()} width. The other is a {cmd:memory_gib()} budget: the
+split-sample calculation needs more memory than the repeat-measurement one
+and can stop under a budget that the other runs under. When
+{cmd:memorycheck(error)} refuses it by its forecast, a note replaces the
+error and the reason says that the standard errors need more memory than
+{cmd:memory_gib()} allows.
 
 {pstd}
-{it:Asking for a method by name.} {cmd:inference(split)} reports
-split-sample standard errors. For a request that does not carry them, and
-when their calculation stops, it returns the point estimates with a
-one-line reason; it never reports another kind of standard error in their
-place. An {cmd:inferencedraws()} that is odd or below 4 stops it with
-return code 198. {cmd:inference(model)} reports repeat-measurement
-standard errors in the same way: these, or point estimates with a reason.
-It is the method that {cmd:inference(auto)} always used in the released
-versions 0.6.0 and 0.6.1. {cmd:inferencemodel(repeat_measurement)} names
-the variance model of that method: with {cmd:inference(auto)} it selects
-the method, with {cmd:inference(model)}, {cmd:inference(highrank)} and
-{cmd:inference(q1)} it may be omitted, and it cannot be combined with
-{cmd:inference(split)}: the command stops with return code 198.
+{it:The other requests.} {cmd:inference(model)} reports
+repeat-measurement standard errors in the same way as the default: these,
+or point estimates with a reason. {cmd:inferencemodel(repeat_measurement)}
+names the variance model of that method: with {cmd:inference(auto)},
+{cmd:inference(model)}, {cmd:inference(highrank)} and {cmd:inference(q1)}
+it may be omitted, and it cannot be combined with {cmd:inference(split)}:
+the command stops with return code 198.
 {cmd:inference(highrank)} and {cmd:inference(q1)} use the
 repeat-measurement method but fix the interval instead of choosing it
 component by component (see below), and they are strict: the command stops
@@ -780,24 +758,22 @@ the automatic executor for attachments in place of the point-only one, and a
 request without controls and without stayers runs on the generic engine
 rather than the compressed one. These compute the same estimates; the generic
 engine is the one every request with stayers or controls already uses. A
-failure that can come from the standard errors is followed by one more run:
-under {cmd:inference(auto)} with repeat-measurement standard errors if the
-run that stopped carried split-sample ones, and otherwise without standard
-errors. The command prints a note before each such run, and
-{cmd:e(inference_split_reason)} and {cmd:e(inference_auto_reason)} record
-why. Option, variable and sample errors that the command finds before the
-calculation starts are reported once. An error raised inside the
-calculation counts as one that can come from the standard errors, whatever
-its cause (a sample without movers, or {cmd:maxiter()} reached), so each of
-these runs prints it: up to three times under the default and once under
-{cmd:inference(none)}.
+failure that can come from the standard errors is followed by one more run
+without them. The command prints a note before that run, and
+{cmd:e(inference_auto_reason)} records why. Option, variable and sample
+errors that the command finds before the calculation starts are reported
+once. An error raised inside the calculation counts as one that can come
+from the standard errors, whatever its cause (a sample without movers, or
+{cmd:maxiter()} reached), so both runs print it: twice under the default
+and once under {cmd:inference(none)}.
 
 {pstd}
 {it:Settings.} {cmd:inferencedraws()} sets the number of pseudo-noise draws
 (default 8); each draw costs four linear solves (six with split-sample
 standard errors), and four more for the
 leading directions. Split-sample standard errors need an even number of at
-least 4; with another number the default reports repeat-measurement ones.
+least 4; with another number {cmd:inference(split)} stops with return code
+198.
 {cmd:inferenceseed()} sets the seed of the draws. Both
 are separate from the point-estimation probes set by {cmd:probes()}, and the
 numerical MCSE does not cover them. The
@@ -1148,10 +1124,11 @@ firm variance and of the covariance (the share, a ratio of two estimates,
 exceeds 100% here), which receive the q = 1 interval. It also shows the
 leading eigenvalues, KSS's Lindeberg statistic, the effective ranks and the
 method with its assumptions. The plain command, without
-{cmd:inference(model)}, reports split-sample standard errors on these data
-where the native plugin is installed; they are larger, and their lead
-shares and intervals differ. {cmd:estat inference} then also lists the
-parts of every variance estimate.
+{cmd:inference(model)}, gives the same results. {cmd:inference(split)}
+reports split-sample standard errors on these data where the native plugin
+is installed; they are larger, and their lead shares and intervals differ.
+{cmd:estat inference} then also lists the parts of every variance
+estimate.
 
 {cmd}{...}
         preserve
@@ -1274,9 +1251,7 @@ method of the standard errors, {cmd:split_sample} or
 {cmd:e(inference_request)} holds {cmd:auto}, {cmd:split} or {cmd:model}
 and {cmd:e(inference_auto)} is 1;
 {cmd:e(inference_auto_reason)} is empty when standard errors were computed
-and otherwise says why they were not. {cmd:e(inference_split_reason)} says
-in one line why {cmd:inference(auto)} did not use split-sample standard
-errors; it is empty when it used them and after every other request.
+and otherwise says why they were not.
 The next paragraph describes the results with split-sample standard
 errors. With repeat-measurement standard errors
 {cmd:e(status)} is {cmd:FEVC_REPEAT_MEASUREMENT_SE}
@@ -1313,7 +1288,7 @@ for the complete record.
 {pstd}
 {bf:Results with split-sample standard errors.} With
 {help fevc##split:split-sample standard errors}, after
-{cmd:inference(auto)} or {cmd:inference(split)}, {cmd:e(inference)} is
+{cmd:inference(split)}, {cmd:e(inference)} is
 {cmd:split}, {cmd:e(inference_variance_fit)} and {cmd:e(inference_model)}
 are {cmd:split_sample}, and {cmd:e(status)} is {cmd:FEVC_SPLIT_SAMPLE_SE}
 ({cmd:FEVC_SPLIT_SAMPLE_SE_PARTIAL} when a component variance is withheld),

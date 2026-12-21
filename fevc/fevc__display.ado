@@ -396,9 +396,11 @@ program define _fevc_display_intervals
     di as txt "{hline 78}"
 end
 
-// inference(auto) reports split-sample standard errors where the request
-// carries them. One line says why a fit has repeat-measurement ones in their
-// place; a fit that was asked for them, or that has none, shows nothing.
+// Under the test switch FEVC_DEFAULT_INFERENCE=split_first, inference(auto)
+// reports split-sample standard errors where the request carries them
+// (fevc__component_model_route). One line says why a fit has
+// repeat-measurement ones in their place; a fit that was asked for them, or
+// that has none, shows nothing.
 // While the command runs the reason is in the route's global, afterwards in
 // e(inference_split_reason).
 program define _fevc_display_split_reason

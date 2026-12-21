@@ -1,9 +1,11 @@
 * Replay: fevc typed alone after an estimate redisplays the table and the notes
 * under it from e() and leaves every e() result unchanged; without fevc
 * estimates it is error 301, as for estat. Cases: point estimates only,
-* inference(model), the default with split-sample standard errors (where the
-* plugin carries them), the default with repeat-measurement ones and a
-* reason, and inference(split) that returned point estimates with a reason.
+* inference(model), the default (repeat-measurement standard errors),
+* inference(split) with split-sample standard errors (where the plugin
+* carries them), inference(auto) under the test switch split_first with
+* repeat-measurement ones and a reason, and inference(split) that returned
+* point estimates with a reason.
 version 15.0
 clear all
 set more off
@@ -104,14 +106,22 @@ assert "`e(inference_variance_fit)'"==""
 _replay_case `request' inference(model)
 assert "`e(inference_variance_fit)'"=="repeat_measurement"
 macro drop FEVC_DEFAULT_INFERENCE
-* The default; split-sample standard errors where the plugin carries them.
+* The default: repeat-measurement standard errors, no reason.
 _replay_case `request'
-if `native_split' assert "`e(inference_variance_fit)'"=="split_sample"
-else assert "`e(inference_variance_fit)'"=="repeat_measurement"
-* The default with repeat-measurement standard errors and the reason.
-_replay_case `request' rng(stata)
+assert "`e(inference_variance_fit)'"=="repeat_measurement"
+assert `"`e(inference_split_reason)'"'==""
+* Split-sample standard errors where the plugin carries them.
+if `native_split' {
+    _replay_case `request' inference(split)
+    assert "`e(inference_variance_fit)'"=="split_sample"
+}
+* inference(auto) under split_first with repeat-measurement standard errors
+* and the reason.
+global FEVC_DEFAULT_INFERENCE "split_first"
+_replay_case `request' inference(auto) rng(stata)
 assert "`e(inference_variance_fit)'"=="repeat_measurement"
 assert `"`e(inference_split_reason)'"'!=""
+macro drop FEVC_DEFAULT_INFERENCE
 * inference(split) where it cannot be carried: point estimates and the reason.
 _replay_case `request' inference(split) rng(stata)
 assert "`e(inference_variance_fit)'"==""

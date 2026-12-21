@@ -142,16 +142,18 @@ foreach backend in mata rust {
 * The movers-only sample of the rust_generic route (48 rows, observation
 * deletion, engine(generic) with preconditioner(cmg)). Under the default the same
 * calls carry standard errors. inference(auto), named so that the switch
-* above does not apply, must return the point estimates and either standard
-* errors or the reason it has none; it must not stop.
-foreach route in generic full {
-    local opts backend(rust) rng(counter_v1) algorithm(jla) engine(`route') preconditioner(cmg) batch(auto) probes(33) probeorder(original_order)
-    if "`route'"=="full" local opts backend(rust) rng(counter_v1) algorithm(jla) engine(auto) preconditioner(auto) batch(auto) probes(33) probeorder(original_order)
-    capture noisily fevc y, worker(worker) firm(firm) deletion(observation) stayers(movers) `opts' tolerance(1e-10) inference(auto) nodisplay
-    assert _rc==0
-    confirm matrix e(kss)
-    if "`e(inference_variance_fit)'"!="" confirm matrix e(component_inference)
-    else assert `"`e(inference_auto_reason)'`e(inference_split_reason)'"'!=""
+* above does not apply, and inference(split) must return the point estimates
+* and either standard errors or the reason they have none; neither may stop.
+foreach inference in auto split {
+    foreach route in generic full {
+        local opts backend(rust) rng(counter_v1) algorithm(jla) engine(`route') preconditioner(cmg) batch(auto) probes(33) probeorder(original_order)
+        if "`route'"=="full" local opts backend(rust) rng(counter_v1) algorithm(jla) engine(auto) preconditioner(auto) batch(auto) probes(33) probeorder(original_order)
+        capture noisily fevc y, worker(worker) firm(firm) deletion(observation) stayers(movers) `opts' tolerance(1e-10) inference(`inference') nodisplay
+        assert _rc==0
+        confirm matrix e(kss)
+        if "`e(inference_variance_fit)'"!="" confirm matrix e(component_inference)
+        else assert `"`e(inference_auto_reason)'"'!=""
+    }
 }
 global FEVC_DEFAULT_INFERENCE "`caller_inference_default'"
 display "STAYER_OPTION_SYMMETRY_PASS"

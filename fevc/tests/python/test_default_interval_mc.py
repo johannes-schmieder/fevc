@@ -551,8 +551,8 @@ def test_the_task_do_file_puts_a_second_control_in_the_model():
 
 def test_the_task_do_file_runs_the_method_the_harness_was_registered_for():
     # The confirmations were registered when the plain command reported repeat-measurement standard
-    # errors. The plain command may now report split-sample ones, so every task whose options name
-    # no inference() names the method, whether the options are "none" or tuning options alone.
+    # errors. Every task whose options name no inference() names the method, whether the options are
+    # "none" or tuning options alone, so that the harness does not depend on the default.
     text = (TOOL / 'mc_task.do').read_text()
     rule = ('if !regexm(lower("`options\'"),"(^| )infer(e|en|enc|ence)?\\(") '
             'local options "`options\' inference(model)"')

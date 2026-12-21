@@ -312,8 +312,9 @@ program define _fevc_estat_inference
             `"`e(inference_auto_reason)'"' ".{p_end}"
     }
     else if e(inference_auto)==1 & `"`e(inference_auto_reason)'"'!="" {
-        // inference(auto) tried split-sample standard errors first; both
-        // reasons are shown, in that order.
+        // inference(auto) under the test switch split_first tried
+        // split-sample standard errors first; both reasons are shown, in
+        // that order. Otherwise there is one.
         local reason `"`e(inference_auto_reason)'"'
         if `"`e(inference_split_reason)'"'!="" {
             local reason `"`e(inference_split_reason)'; repeat-measurement standard errors: `reason'"'

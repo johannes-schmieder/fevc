@@ -3,10 +3,10 @@
 *! Implements the Kline-Saggio-Solvsten estimator with a source-only Mata
 *! backend and an optional Rust backend. This file validates requests,
 *! prepares the sample, dispatches computation, and posts checked results.
-*! Standard errors and one interval per component (normal or q = 1)
-*! accompany the point estimates by default (inference(auto)): split-sample
-*! standard errors where the request carries them, repeat-measurement ones
-*! otherwise. inference(none) gives point estimates only.
+*! Repeat-measurement standard errors and one interval per component (normal
+*! or q = 1) accompany the point estimates by default (inference(auto));
+*! inference(split) asks for split-sample standard errors and
+*! inference(none) gives point estimates only.
 *! Block projections require an explicit request.
 
 program define fevc, eclass
@@ -81,12 +81,13 @@ program define fevc, eclass
         local command_rc = _rc
     }
     if `command_rc' & `command_rc'!=1 & "$VCKSS_SE_SPLIT_ATTACHED"=="1" {
-        // inference(auto) carried split-sample standard errors and the
-        // attempt failed. inference(auto) reports repeat-measurement standard
-        // errors wherever the split-sample ones cannot be carried, so run
-        // once more with those when the failure can come from the standard
-        // errors, by the test of the block below. The route records the
-        // reason. The phase flag is dropped so that the block below judges
+        // inference(auto) carried split-sample standard errors, which it
+        // does only under the test switch FEVC_DEFAULT_INFERENCE=split_first
+        // (fevc__component_model_route), and the attempt failed. There it
+        // reports repeat-measurement standard errors wherever the
+        // split-sample ones cannot be carried, so run once more with those
+        // when the failure can come from the standard errors, by the test of
+        // the block below. The route records the reason. The phase flag is dropped so that the block below judges
         // the second attempt by its own failure.
         local se_failure `"`e(withholding_status)'"'
         local se_induced = ("$VCKSS_SE_PHASE"=="1")
@@ -270,8 +271,8 @@ program define _fevc_command, eclass
     if !`command_rc' & "$VCKSS_SE_AUTO"=="1" {
         ereturn scalar inference_auto = 1
         ereturn local inference_auto_reason "$VCKSS_SE_AUTO_REASON"
-        // The request (auto, split or model) and, when inference(auto) did
-        // not use split-sample standard errors, the reason.
+        // The request (auto, split or model) and, when inference(auto) under
+        // split_first did not use split-sample standard errors, the reason.
         ereturn local inference_request "$VCKSS_SE_REQUEST"
         ereturn local inference_split_reason "$VCKSS_SE_SPLIT_REASON"
     }
@@ -9619,9 +9620,9 @@ end
 // would compute another variance. Called where the Mata route begins, this
 // stops the attempt before the Mata preparation and estimator RNG, with a
 // status that names inference: the public entry point then runs once more,
-// with repeat-measurement standard errors under inference(auto) and without
-// standard errors under inference(split). Kept out of the estimator program
-// to respect Stata's compiled-program size limit.
+// without standard errors under inference(split) and with repeat-measurement
+// ones under inference(auto) with split_first. Kept out of the estimator
+// program to respect Stata's compiled-program size limit.
 program define _fevc_split_backend_guard, eclass
     version 15.0
     if "$VCKSS_SE_MODEL"!="split_sample" exit

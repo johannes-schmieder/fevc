@@ -45,7 +45,7 @@ program define fevc__failure_guidance, rclass
     }
     else if "`failure_status'" == "INFERENCE_SPLIT_BACKEND_UNAVAILABLE" {
         local reason "Split-sample standard errors exist on the native backend only, and backend(auto) selected Mata for this request."
-        local suggestion "No action is needed: the command runs once more by itself, with repeat-measurement standard errors under inference(auto) and without standard errors under inference(split). inference(model) asks for the repeat-measurement ones directly."
+        local suggestion "No action is needed: the command runs once more by itself without standard errors under inference(split); inference(auto), the default, reports repeat-measurement standard errors, which the Mata backend carries."
     }
     else if "`failure_status'" == "INFERENCE_SPLIT_UNITS" {
         local reason "Split-sample standard errors under deletion(observation) need every mover match to have one observation."

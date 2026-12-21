@@ -1,18 +1,24 @@
-* The command's own default, inference(auto): standard errors and one interval
-* per component, by one of two methods. Split-sample standard errors where the
-* request carries them (natively, match deletion, no weights, targetweight(),
-* deletionid() or project(), an even inferencedraws() of at least 4 and no
-* inferencemodel()); repeat-measurement standard errors otherwise, with the
-* reason in e(inference_split_reason) and exactly the numbers of
-* inference(model), which names that method. An attempt with split-sample
-* standard errors that stops is followed by one with repeat-measurement
-* ones, and that by one without standard errors; inference(split) goes
-* straight to the last. The switch FEVC_DEFAULT_INFERENCE keeps an earlier
-* default for suites written before this one: none (point estimates) or model
-* (repeat-measurement standard errors). The checks name inference(auto), so
-* they run under either switch; a process started with the switch in its
-* environment cannot see the plain default, and the final line says whether it
-* was checked.
+* The command's own default, inference(auto): repeat-measurement standard
+* errors and one interval per component, exactly the numbers of
+* inference(model), with no reason about split-sample standard errors, as in
+* 0.6.1. inference(split) asks for split-sample standard errors strictly.
+*
+* The test switch FEVC_DEFAULT_INFERENCE=split_first turns on the routing of
+* December 18, 2026, which is kept behind it so that the default can be
+* switched in one place: inference(auto) then reports split-sample standard
+* errors where the request carries them (natively, match deletion, no
+* weights, targetweight(), deletionid() or project(), an even
+* inferencedraws() of at least 4 and no inferencemodel()) and
+* repeat-measurement standard errors otherwise, with the reason in
+* e(inference_split_reason) and exactly the numbers of inference(model). An
+* attempt with split-sample standard errors that stops is followed by one
+* with repeat-measurement ones, and that by one without standard errors;
+* inference(split) goes straight to the last. Most of this file checks that
+* routing. The switch values none (point estimates) and model change only an
+* omitted inference(). The checks name inference(auto), so they run under
+* either of those; a process started with none or model in its environment
+* cannot see the plain default, and the final line says whether it was
+* checked.
 version 15.0
 clear all
 set more off
@@ -25,7 +31,7 @@ local caller_setting "$FEVC_DEFAULT_INFERENCE"
 local environment = lower(strtrim(`"`: environment FEVC_DEFAULT_INFERENCE'"'))
 
 * What the installed plugin carries: the repeat-measurement method, and the
-* split-sample standard errors that inference(auto) prefers.
+* split-sample standard errors that inference(auto) prefers under split_first.
 local native 0
 local native_split 0
 capture quietly fevc_rust probe
@@ -131,7 +137,31 @@ foreach backend in mata rust {
     }
 }
 
-* --- inference(auto) ---------------------------------------------------------------
+* --- inference(auto) without split_first ---------------------------------------------
+* The default of the package: inference(model), number for number, with the
+* request recorded as auto and no reason about split-sample standard errors,
+* on requests that split-sample standard errors carry and on one they do not.
+foreach options in "" "deletion(observation)" "[fw=fw]" {
+    local weight ""
+    local rest "`options'"
+    if substr("`options'",1,1)=="[" {
+        local weight "`options'"
+        local rest ""
+    }
+    quietly fevc log_wage x1 `weight', `request' `rest' inference(model)
+    _same_save
+    quietly fevc log_wage x1 `weight', `request' `rest' inference(auto)
+    _same_check
+    assert "`e(inference_request)'"=="auto" & e(inference_auto)==1
+    assert "`e(inference_split_reason)'"=="" & "`e(inference_auto_reason)'"==""
+    assert "`e(inference_model)'"=="repeat_measurement"
+    assert "`e(inference_variance_fit)'"=="repeat_measurement"
+    capture confirm matrix e(split_panel)
+    assert _rc
+}
+
+* --- inference(auto) under split_first ----------------------------------------------
+global FEVC_DEFAULT_INFERENCE "split_first"
 * One interval per component, of either method.
 program define _interval_check
     tempname table b
@@ -439,7 +469,8 @@ if `native_split' {
 }
 
 * --- the plain command -------------------------------------------------------------
-* Without the switch it is inference(auto), number for number.
+* Under split_first it is inference(auto) under split_first, number for
+* number; without the switch it is inference(auto), which is inference(model).
 local plain "switched_off"
 if !inlist("`environment'","none","model") {
     quietly fevc log_wage x1, `request' inference(auto)
@@ -450,6 +481,15 @@ if !inlist("`environment'","none","model") {
     assert "`e(inference_request)'"=="auto" & e(inference_auto)==1
     assert "`e(inference_split_reason)'"=="`auto_reason'"
     if `native_split' _auto_split_check
+    global FEVC_DEFAULT_INFERENCE ""
+    quietly fevc log_wage x1, `request' inference(model)
+    _same_save
+    quietly fevc log_wage x1, `request'
+    _same_check
+    assert "`e(inference_request)'"=="auto" & e(inference_auto)==1
+    assert "`e(inference_split_reason)'"==""
+    assert "`e(inference_variance_fit)'"=="repeat_measurement"
+    global FEVC_DEFAULT_INFERENCE "split_first"
     local plain "checked"
 }
 * inference(none) by name is the point-only request whatever the default.
@@ -461,7 +501,6 @@ capture confirm scalar e(inference_auto)
 assert _rc
 macro drop DI_SAME_STATUS DI_SAME_MODEL
 
-global FEVC_DEFAULT_INFERENCE "`caller_setting'"
 if `native_split' {
     * A two-year panel with one observation per worker and year: every mover
     * match has one observation, and inference(auto) reports split-sample
@@ -483,4 +522,5 @@ if `native_split' {
     _globals_clean
     restore
 }
+global FEVC_DEFAULT_INFERENCE "`caller_setting'"
 display "PASS test_default_inference.do default=`plain' native=`native' split=`native_split'"

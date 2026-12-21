@@ -19,7 +19,8 @@ program define fevc__residual_se_post, eclass
         exit
     }
     // Split-sample standard errors from the native pass, under
-    // inference(split) or inference(auto).
+    // inference(split) (or inference(auto) under the test switch
+    // FEVC_DEFAULT_INFERENCE=split_first).
     if "`1'"=="split" {
         _fevc_split_se_post `2' `3'
         exit

@@ -146,8 +146,20 @@ matrix drop `help_details'
 assert e(N) == 440
 quietly _datasignature
 assert `"`r(datasignature)'"' == `"`caller_signature'"'
-// The help says that the default reports split-sample standard errors on
-// these data where the native plugin carries them, and that they are larger.
+// The help says that the plain command gives the results of Example 8;
+// inference(auto) is named so that the switch above does not apply.
+preserve
+quietly fevc, simulate_data(ex4) clear
+quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(auto) nodisplay
+assert "`e(inference_model)'" == "repeat_measurement"
+tempname help_default
+matrix `help_default' = e(component_inference)
+assert mreldif(`help_default', `help_model') == 0
+matrix drop `help_default'
+restore
+// The help says that inference(split) reports split-sample standard errors
+// on these data where the native plugin carries them, and that they are
+// larger.
 local help_split 0
 capture quietly fevc_rust probe
 if !_rc {
@@ -156,9 +168,8 @@ if !_rc {
 if `help_split' {
     preserve
     quietly fevc, simulate_data(ex4) clear
-    quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(auto) nodisplay
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(split) nodisplay
     assert "`e(inference_model)'" == "split_sample"
-    assert "`e(inference_split_reason)'" == ""
     forvalues target = 1/4 {
         assert el(e(component_inference),`target',2) > el(`help_model',`target',2)
     }

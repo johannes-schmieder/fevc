@@ -52,11 +52,8 @@ foreach inference of local requests {
 macro drop FEVC_DEFAULT_INFERENCE
 quietly fevc `request' preconditioner(cmg)
 assert "`e(inference_auto_reason)'"==""
-if `native_split' {
-    assert "`e(inference_variance_fit)'"=="split_sample"
-    assert "`e(inference_split_reason)'"==""
-}
-else assert "`e(inference_variance_fit)'"=="repeat_measurement"
+assert "`e(inference_variance_fit)'"=="repeat_measurement"
+assert "`e(inference_split_reason)'"==""
 * Point estimates only keep the full-CMG executor and its receipt.
 quietly fevc `request' inference(none) preconditioner(cmg)
 confirm matrix e(full_cmg_receipt)
