@@ -25,6 +25,14 @@ prediction, on these units, with two changes to the first term only:
 Pair products are KSS's: every unit with a prediction has an unbiased leave-out product
 y_i (y_i - p_i), also the units of a two-unit worker, so the pair term needs no new rule.
 
+A record of a stayer with three or more records takes, in place of the two predictions of one
+split of the other records, the mean of the residuals and of their product over every split of
+the others into groups of ceil(m/2) and floor(m/2) records (StayerSplits): the estimate does not
+depend on the order of the records. Its leave-out residual is then the one from the mean of all
+the others, which every pair of records of one stayer shares, so these pairs take no leave-out
+product (with products made for a pair, see estimate's reroute). rule "kss" keeps the single
+split of the plan.
+
 With controls (record_design, record_terms, the shift and within arguments of estimate) the
 outcomes enter net of the fitted controls and of their mean, and the loads of the first term are
 the record loads of fevc's own point estimate, which vary within a match. The expectation bound
@@ -38,6 +46,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from itertools import combinations
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -46,8 +55,8 @@ from . import match_bounds as MB
 from .reference import SplitSupport, ctilde, pinv_sym, target_kernel, variance_estimate
 
 __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_design",
-           "record_terms", "efron_stein_bound", "Plan", "build_plan", "pair_cases_fast", "estimate", "true_variance",
-           "second_order_terms", "COMPONENTS"]
+           "record_terms", "efron_stein_bound", "StayerSplits", "Plan", "build_plan", "pair_cases_fast",
+           "residuals", "estimate", "true_variance", "second_order_terms", "COMPONENTS"]
 
 COMPONENTS = ("firm", "sorting", "worker", "sum")
 ZERO_TOL = 1e-10          # a within-pair coefficient below this share of max |C| is zero
@@ -277,6 +286,75 @@ class Plan:
     case: np.ndarray = field(default=None)
     use2: np.ndarray = field(default=None)
     set_sizes: np.ndarray = field(default=None)
+    stayers: "StayerSplits" = field(default=None)
+
+
+class StayerSplits:
+    """Every balanced split of the other records of each record of a stayer with three or more.
+
+    A record u with m others has the C(m, ceil(m/2)) splits into a group G1 of ceil(m/2) and a
+    group G2 of floor(m/2) records; rows R1, R2 hold the means of the two groups as predictions.
+    The record's residual is the mean over the splits of y_u - R1 y (that of R2 is the same),
+    its product the mean of (y_u - R1 y)(y_u - R2 y), and its share of the corrected kernel C~
+    the mean of 2 sum C_ui C_ul (R1_i R2_l + R2_i R1_l) over the splits.
+    """
+
+    def __init__(self, groups, n):
+        owner, rows = [], ([], [])
+        self.groups = [np.asarray(g, dtype=np.int64) for g in groups]
+        for g in self.groups:
+            for u in g:
+                others = g[g != u]
+                m = len(others)
+                for first in combinations(range(m), (m + 1) // 2):
+                    mask = np.zeros(m, bool)
+                    mask[list(first)] = True
+                    for row, members in zip(rows, (others[mask], others[~mask])):
+                        x = np.zeros(n)
+                        x[members] = 1.0 / len(members)
+                        row.append(x)
+                    owner.append(int(u))
+        self.owner = np.array(owner, dtype=np.int64)
+        self.R1 = np.array(rows[0]).reshape(-1, n)
+        self.R2 = np.array(rows[1]).reshape(-1, n)
+        self.count = np.bincount(self.owner, minlength=n).astype(float)
+        self.same = np.zeros((n, n), bool)
+        for g in self.groups:
+            self.same[np.ix_(g, g)] = True
+        np.fill_diagonal(self.same, False)
+
+    def terms(self, y):
+        """Mean residual d and mean residual product q of every record (zero elsewhere)."""
+        e1 = y[self.owner] - self.R1 @ y
+        e2 = y[self.owner] - self.R2 @ y
+        n, count = len(y), np.maximum(self.count, 1.0)
+        return (np.bincount(self.owner, weights=e1, minlength=n) / count,
+                np.bincount(self.owner, weights=e1 * e2, minlength=n) / count)
+
+    def ctilde(self, C):
+        """The records' share of C~ = C**2 + 2 (H1'H2 + H2'H1), H_s = C * P_s, mean over splits."""
+        weight = (1.0 / self.count[self.owner])[:, None]
+        A1, A2 = C[self.owner] * self.R1, C[self.owner] * self.R2
+        return 2.0 * (A1.T @ (weight * A2) + A2.T @ (weight * A1))
+
+    def pair_products(self, y):
+        """(i, l, product) for ordered pairs of records of a stayer with four or more: the mean over
+        ordered pairs j != j' of the other records R of (y_i - y_j)(y_i - y_j') times
+        y_l (y_l - mean of R), unbiased for the product of the two error variances."""
+        out = []
+        for g in self.groups:
+            if len(g) < 4:
+                continue
+            for i in g:
+                for l in g:
+                    if i == l:
+                        continue
+                    rest = g[(g != i) & (g != l)]
+                    diff = y[i] - y[rest]
+                    r = len(rest)
+                    q = (diff.sum() ** 2 - np.sum(diff**2)) / (r * (r - 1))
+                    out.append((int(i), int(l), q * y[l] * (y[l] - y[rest].mean())))
+        return out
 
 
 def build_plan(units: Units, X: np.ndarray, P: np.ndarray, tol: float = 1e-8, kmax: int = 6,
@@ -343,10 +421,12 @@ def build_plan(units: Units, X: np.ndarray, P: np.ndarray, tol: float = 1e-8, km
                         used.update((u1, u2))
         return sets
 
+    stayers = []
     for w in range(W):
         us = np.flatnonzero(units.worker == w)
         if not units.mover[us[0]]:
             if len(us) >= 3:
+                stayers.append(us)
                 for i, u in enumerate(us):
                     others = np.delete(us, i)
                     g1, g2 = others[0::2], others[1::2]
@@ -450,6 +530,7 @@ def build_plan(units: Units, X: np.ndarray, P: np.ndarray, tol: float = 1e-8, km
         P1[b] = PI1[c] / kb[c]
         P1[b, a] = -ka[c] / kb[c]
     plan = Plan(P1, P2, kind, cls, cell_a, cell_b, ka, kb, PI1, PI2, two)
+    plan.stayers = StayerSplits(stayers, n)
     plan.set_sizes = np.array(sizes, dtype=float).reshape(-1, 2)
     # Certificates: unbiased, no own weight, disjoint supports, contrast free of the units.
     S1, S2 = P1 != 0, P2 != 0
@@ -761,6 +842,19 @@ class _Products:
         return np.bincount(g, weights=c * (d1 @ y) * (d2 @ y) * y[v] * (r @ y), minlength=size)
 
 
+def residuals(y, plan: Plan, rule: str = "max"):
+    """Residuals e1, e2 of the two predictions of every unit and the split product, for one
+    outcome row: for a record of a stayer with three or more records the means over its splits
+    (StayerSplits), except under rule "kss"."""
+    e1, e2 = y - plan.P1 @ y, y - plan.P2 @ y
+    split = e1 * e2
+    if rule != "kss" and plan.stayers is not None and len(plan.stayers.owner):
+        d, q = plan.stayers.terms(y)
+        sr = plan.stayers.count > 0
+        e1[sr], e2[sr], split[sr] = d[sr], d[sr], q[sr]
+    return e1, e2, split
+
+
 def least_upper(A, B):
     """(A + B + |A - B|) / 2: the upper bound of two symmetric 2 x 2 matrices with least trace.
     A, B: (3, m) arrays of entries 11, 12, 22."""
@@ -819,7 +913,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     changes: the pair term of the firm variance in wage changes (class Changes, built for the same
     C). It holds the dependence terms of the cells, whose own corrections are then left out.
     reroute: products made for the pair (class Reroute) in place of the rules for pairs without
-    an unbiased product.
+    an unbiased product, and for two records of a stayer with four or more records
+    (StayerSplits.pair_products).
     lead: unit weights w of a leading direction, with C the kernel of the remainder. Adds
     s11 = Var(w'y) and s12 = Cov(w'y, y'Cy): a unit with two predictions enters with its residual
     product, a cell with the bound (A + B + |A - B|)/2 on the two branches as 2 x 2 matrices, the
@@ -835,7 +930,14 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     sample_center = isinstance(center, str) and center == "sample"
     P1, P2, case, use2 = plan.P1, plan.P2, plan.case, plan.use2
     sup_like = type("S", (), {"P1": P1, "P2": P2})
-    Ct = ctilde(C, sup_like)
+    stayers = plan.stayers if rule != "kss" and plan.stayers is not None and len(plan.stayers.owner) else None
+    if stayers is not None:
+        # The records' splits enter C~ as their mean.
+        own = stayers.count > 0
+        Ct = ctilde(C, type("S", (), {"P1": np.where(own[:, None], 0.0, P1),
+                                      "P2": np.where(own[:, None], 0.0, P2)})) + stayers.ctilde(C)
+    else:
+        Ct = ctilde(C, sup_like)
     neg = Ct < 0
     isE = plan.kind == "E"
     isN = plan.kind == "N"
@@ -901,6 +1003,9 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                 cell_own.add(options, coefs, g)
         pair_own.finish()
         cell_own.finish()
+    if stayers is not None:
+        # Two records of one stayer share every other record in their leave-out products.
+        Ct_pub = Ct_pub * ~stayers.same
     exact_share = len(direct["bid"]) / max(len(direct["bid"]) + int(np.sum(kk < 0)) + len(kk), 1)
     out = {k: np.zeros(R) for k in ("estimate", "first_E", "first_N", "first_D", "pair",
                                     "branch_a_share", "first_D_raw", "first_D_unbiased_only",
@@ -913,8 +1018,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         if load_shift is not None:
             cy = cy + load_shift[r]
         wi = None if within is None else within[r]
-        e1, e2 = y - P1 @ y, y - P2 @ y
-        a1, a2, split = y * e1, y * e2, e1 * e2
+        e1, e2, split = residuals(y, plan, rule)
+        a1, a2 = y * e1, y * e2
         cen = np.sqrt(mass) * float(np.sqrt(mass) @ y / mass.sum()) if sample_center else center
         sq = (y - cen) ** 2
         lo = np.where(use2, a2[:, None], a1[:, None])
@@ -927,6 +1032,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
             pair_u += float((dd1 * dd2) @ (coef @ a1))
         if pair_own is not None:
             pair_u += pair_own.total(y, 1)[0]
+            if stayers is not None:
+                pair_u += 2.0 * sum(Ct[i, l] * x for i, l, x in stayers.pair_products(y))
         pair = pair_u + pair_a
         if pair_changes is not None:
             pair = float(pair_changes[r])

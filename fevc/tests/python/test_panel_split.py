@@ -122,6 +122,73 @@ def test_conservative_in_expectation_gaussian(panel):
         assert est.mean() + 3.0 * mcse >= V
 
 
+def _stayer_groups(plan):
+    return [g for g in plan.stayers.groups if len(g) >= 3]
+
+
+def test_stayer_records_take_the_mean_over_all_balanced_splits(panel):
+    # The residual is the one from the mean of the other m records, the product the unbiased
+    # estimate d^2 - S / (m (m - 1)) of the record's variance, and C~ between two records of one
+    # stayer C^2 (1 + 4 / (n - 1)).
+    plan, rng = panel["plan"], np.random.RandomState(12)
+    groups = _stayer_groups(plan)
+    assert {3, 4, 6} <= {len(g) for g in groups}
+    y = rng.standard_normal(panel["units"].n)
+    e1, e2, split = PS.residuals(y, plan)
+    C = panel["kernels"]["worker"]
+    for g in groups:
+        for u in g:
+            others = y[g[g != u]]
+            m = len(others)
+            d = y[u] - others.mean()
+            assert np.isclose(e1[u], d) and np.isclose(e2[u], d)
+            assert np.isclose(split[u], d**2 - np.sum((others - others.mean()) ** 2) / (m * (m - 1)))
+    share = plan.stayers.ctilde(C)
+    for g in groups:
+        i, l = g[0], g[1]
+        assert np.isclose(C[i, l] ** 2 + share[i, l], C[i, l] ** 2 * (1 + 4 / (len(g) - 1)), rtol=1e-10)
+
+
+def test_the_order_of_a_stayers_records_changes_nothing(panel):
+    # A stayer's records are interchangeable in the design: permuting their outcomes changes no
+    # term of the estimate.
+    plan, units, rng = panel["plan"], panel["units"], np.random.RandomState(13)
+    Y = panel["mu"] + np.sqrt(panel["v"]) * rng.standard_normal((2, units.n))
+    order = np.arange(units.n)
+    for w in np.unique(units.worker[~units.mover]):
+        g = np.flatnonzero(units.worker == w)
+        order[g] = rng.permutation(g)
+    zero = np.zeros(units.n)
+    for k in PS.COMPONENTS:
+        C = panel["kernels"][k]
+        base = PS.estimate(Y, C, plan, zero, units.mass)
+        moved = PS.estimate(Y[:, order], C, plan, zero, units.mass)
+        for key in ("estimate", "first_E", "pair", "conservative"):
+            assert np.allclose(moved[key], base[key], rtol=1e-10, atol=1e-14), (k, key)
+
+
+def test_stayer_pair_products_are_unbiased():
+    # Exact expectation over three-point errors (mean zero, unequal variances, skewed) of the
+    # product for two records of a stayer with four and with five records.
+    from itertools import product
+    support = np.array([-1.0, 0.5, 2.0])
+    prob = np.array([0.5, 0.3, 0.2])
+    mean = support @ prob
+    support = support - mean
+    var = (support**2) @ prob
+    for size in (4, 5):
+        scale = np.linspace(0.5, 1.5, size)
+        splits = PS.StayerSplits([np.arange(size)], size)
+        total = {}
+        for draw in product(range(3), repeat=size):
+            weight = np.prod(prob[list(draw)])
+            y = 3.0 + scale * support[list(draw)]
+            for i, l, x in splits.pair_products(y):
+                total[i, l] = total.get((i, l), 0.0) + weight * x
+        for (i, l), value in total.items():
+            assert np.isclose(value, scale[i] ** 2 * scale[l] ** 2 * var**2, rtol=1e-10), (size, i, l)
+
+
 # --------------------------------------------------------------------------------------------
 # Controls
 # --------------------------------------------------------------------------------------------

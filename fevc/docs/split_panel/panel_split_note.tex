@@ -172,7 +172,8 @@ $\alpha_{w(i)}+\psi_{j(i)}$; it ends in another unit of the same worker. Edge-di
 disjoint sets of units. (In the scaled coordinates the weights carry the factors $\sqrt{f}$.)
 \begin{itemize}
 \item \textbf{Stayer, three or more records.} The other records, split into two groups, are two
-predictions. No graph is needed.
+predictions. No graph is needed. The estimator averages over every such split into halves
+(Section~\ref{sec:tight}), so it does not depend on the order of the records.
 \item \textbf{Mover, three or more matches.} Unit $i$ has two predictions when two edge-disjoint
 paths lead from its firm to its worker without unit $i$. Three matches alone do not guarantee
 this.
@@ -519,10 +520,29 @@ contrast, $k^2=f_af_b/(f_a+f_b)$, $\hat s^2$ the mean of $\tilde\tau_w$ and $\ha
 difference of firm effects, both averages over the workers with two predictions. The choice depends on
 the outcomes only through these two averages; their effect on the bound is neglected.
 
-\paragraph{Stayers.} For records $i,l$ of a stayer with four or more records, the other records
-are split into two groups with means $\bar y_1,\bar y_2$ and joint mean $\bar y_{12}$, and
-$(y_i-\bar y_1)(y_i-\bar y_2)\,y_l(y_l-\bar y_{12})$ is unbiased for $\sigma_i^2\sigma_l^2$ by the
-same argument.
+\paragraph{Stayers.} A stayer's records reach the estimator in an order, and \fevc{} sorts them by
+wage. Predictions from fixed positions in that order then depend on the outcomes, and the product of
+the two residuals is no longer unbiased. Record $k$ of a stayer with $n\ge3$ records therefore takes
+the mean over every split of its $m=n-1$ other records into groups of $\lceil m/2\rceil$ and
+$\lfloor m/2\rfloor$. With $\bar y_{-k}$ and $S_{-k}$ the mean and the centred sum of squares of the
+other records, the mean residual is $d_k=y_k-\bar y_{-k}$ and the mean product of the two residuals is
+\[
+ q_k=d_k^2-\frac{S_{-k}}{m(m-1)}=\frac1{m(m-1)}\sum_{j\ne j'}(y_k-y_j)(y_k-y_{j'}),
+\]
+the sum over ordered pairs of other records. Neither depends on the order of the records, and $q_k$
+is unbiased for $\sigma_k^2$ when the records are independent with a common mean. $q_k$ replaces the
+product of the two residuals in the first term, $d_k$ every residual that enters linearly, and
+$y_kd_k$ the leave-out product. In $q_k$ the product $\varepsilon_i\varepsilon_l$ of two other records has
+the coefficient $2/((n-1)(n-2))$, so over the $n-2$ records other than $i$ and $l$ the corrected
+coefficient of the pair is $\tilde C_{il}=C_{il}^2\,(1+4/(n-1))$. The leave-out products of two
+records of one stayer share all the other records. With $R$ the other $r=n-2$ records, of mean
+$\bar y_R$ and centred sum of squares $S_R$, the product
+\[
+ \Bigl((y_i-\bar y_R)^2-\frac{S_R}{r(r-1)}\Bigr)\,y_l(y_l-\bar y_R)
+\]
+is unbiased for $\sigma_i^2\sigma_l^2$ for four or more records and any skewness: the first factor
+holds no square of an error of $R$. With three records the pair takes no product, which raises the
+estimate.
 
 \paragraph{A rule that was not adopted.} $\tilde\tau_w$ is a product of two residuals and is often
 negative, so the maximum in \eqref{eq:rule} adds noise for every worker whose two loads differ.

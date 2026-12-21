@@ -128,7 +128,7 @@ def main():
             for part in (0, 1):
                 for k in primitive:
                     lines.append(" ".join(f"{x:.17g}" for x in terms[k][part]))
-            a = y * (y - plan.P1 @ y)
+            a = y * PS.residuals(y, plan)[0]
             for k in ("worker", "firm", "sorting", "sum"):
                 C = kernels[k]
                 load, within = terms[k]

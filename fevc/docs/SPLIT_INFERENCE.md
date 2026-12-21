@@ -156,8 +156,10 @@ entries, and names the components where it exceeds 5 per cent of the standard er
 | Checks of the identifiers the layers share | `fevc/tests/python/test_split_inference_interface.py` |
 
 **Rules beyond the note's reference estimator.** Pairs of matches that use each other in their
-predictions get predictions made for the pair; stayers with four or more records get unbiased
-products for every pair of records; a two-match worker may use either of its two contrast
+predictions get predictions made for the pair; a record of a stayer with three or more records takes
+the mean of its residual product over every split of the other records into two halves, which does not
+depend on the order of the records; stayers with four or more records get unbiased products for every
+pair of records; a two-match worker may use either of its two contrast
 predictions in a pair. The firm variance takes the contrast of a two-match worker as one unit with
 KSS's pair rules, as in their first-difference design. A unit with one prediction, and the bound on
 every unit, use the residual from the fit without the unit, or the contrast itself where its expected
@@ -203,7 +205,8 @@ with return code 198.
 **Checks.** With exact entries the native terms equal the dense reference to 1e-8 on four panels
 (one with year dummies and tenure), and so does the covariance of the leading score with the
 remainder on three. The products made for a pair and the stayer products are unbiased in
-simulation with skewed errors and unequal variances. `inference(auto)`, `none`, `highrank` and `q1`
+simulation with skewed errors and unequal variances, and permuting the records of every stayer changes
+no number of the pass. `inference(auto)`, `none`, `highrank` and `q1`
 are bitwise unchanged against the package before this work (every stored matrix and scalar except
 elapsed times and the capability flag; one example, match and observation deletion, with and without
 year dummies; repeated for commit 9d46a065 on December 18: 16 calls, 226,265 of 226,416 stored values
@@ -276,7 +279,7 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 | # | Finding | Size on realistic panels | State |
 |---|---|---|---|
 | 1 | With controls, the leave-out variance of the leading score in the q = 1 interval had the weights without the control adjustment (the default's has them) | 0.94 to 1.02 of the true variance; a constructed case gave 0.99 against 5 and coverage of 80 in 120 draws | fixed, d4d2b510 |
-| 2 | A stayer's records reach the pass sorted by wage, and the two predictions of a record are the means of alternate records | mean variance estimate over true variance higher by 0.043 (worker variance), 0.010 to 0.015 (covariance), 0.084 to 0.090 (sum); none for the firm variance | open |
+| 2 | A stayer's records reach the pass sorted by wage, and the two predictions of a record are the means of alternate records | mean variance estimate over true variance higher by 0.043 (worker variance), 0.010 to 0.015 (covariance), 0.084 to 0.090 (sum); none for the firm variance | fixed: the mean over every balanced split, which does not depend on the order (see below) |
 | 3 | The point estimate fits the controls jointly; the standard error has the loads of the estimate with the fitted controls held fixed | none in two periods; six years with a trend of 0.30: the variance described is 0.90 (worker variance) and 0.93 (sum) of the joint estimate's, and the split-sample estimate stays above both; the default has the same loads | open |
 | 4 | The check of the controls' leverage on the predictions ignores the controls' variation within a match, and a unit that fails it keeps its overlap corrections | largest full leverage 0.0004 to 0.0016 against the limit 0.05 | open |
 | 5 | The smaller of two squares for a contrast with one prediction is chosen from averages that contain the contrast's own outcome through other contrasts' predictions | none above about 100 pooled contrasts | open |
@@ -288,8 +291,46 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 
 No finding lowers a standard error on the realistic panels; 2 and 8 raise the variance estimate by a few per
 cent. The coverage results of campaigns 5 and 6 are those of the versions they ran. A build of a4606a04 with
-MSVC also failed on a receipt that one branch could read unset (fixed, 4b32aff3). The six fixes change
+MSVC also failed on a receipt that one branch could read unset (fixed, 4b32aff3). The fixes change
 nothing without `inference(split)`; each has a test that fails on the code before it.
+
+**Finding 2, the fix.** A record k of a stayer with n >= 3 records no longer takes the means of alternate
+records as its two predictions. With m = n - 1 other records of mean x and centred sum of squares S, it
+takes their mean over every split of the others into groups of ceil(m/2) and floor(m/2) records: the
+residual d = y_k - x wherever one residual enters linearly (and y_k d as the leave-out product), and
+q = d^2 - S / (m (m - 1)) in place of the product of the two residuals. q is unbiased for the record's
+error variance when the records are independent with a common mean, and neither depends on the order of
+the records, so the sort by wage in `fevc.ado` no longer matters. Two records of one stayer share every
+other record in their leave-out products: their pair coefficient becomes C^2 (1 + 4 / (n - 1)), and the
+product of their variances is ((y_i - x_R)^2 - S_R / (r (r - 1))) y_l (y_l - x_R) over the other r = n - 2
+records, unbiased for any skewness, with four or more records and zero (a larger estimate) with three.
+The same rule gives the stayer's part of the q = 1 interval and of the check of the controls' leverage.
+The dense reference averages over the splits by enumeration. On the 400 draws of each of the four
+six-year panels of the check (1,494 workers with normal, two-point and uniform errors, and 2,973 workers
+with normal errors), the mean variance estimate over the true variance, with the records in a fixed order
+and sorted by wage:
+
+| Panel | Component | Before, fixed | Before, by wage | After, fixed | After, by wage |
+|---|---|---|---|---|---|
+| 1,494 workers, normal | worker variance | 1.834 | 1.877 | 1.834 | 1.833 |
+| | covariance | 1.687 | 1.697 | 1.687 | 1.684 |
+| | sum | 1.328 | 1.418 | 1.327 | 1.327 |
+| 1,494 workers, two-point | worker variance | 1.813 | 1.852 | 1.814 | 1.813 |
+| | covariance | 1.566 | 1.578 | 1.566 | 1.565 |
+| | sum | 1.312 | 1.393 | 1.312 | 1.312 |
+| 1,494 workers, uniform | worker variance | 1.833 | 1.878 | 1.833 | 1.832 |
+| | covariance | 1.667 | 1.679 | 1.667 | 1.665 |
+| | sum | 1.315 | 1.411 | 1.316 | 1.315 |
+| 2,973 workers, normal | worker variance | 1.771 | 1.813 | 1.771 | 1.771 |
+| | covariance | 1.993 | 2.007 | 1.993 | 1.992 |
+| | sum | 1.326 | 1.410 | 1.326 | 1.326 |
+
+The firm variance has no stayer terms and does not change. After the fix the two orders give the same mean,
+at the old fixed-order value (the paired difference from it is at most 0.0006). They are not identical draw
+by draw: the pseudo-noise draws of the pair sum are addressed by record, so the order
+moves them, by at most 0.31 of the reported numerical error in 30 draws of the first panel. With exact
+entries the pass gives the same numbers to 1e-11 in either order (`the_order_of_a_stayers_records_changes_nothing`
+in `rust/crates/vckss-core/tests/split_panel.rs`).
 
 ### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
 

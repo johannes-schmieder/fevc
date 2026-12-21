@@ -911,13 +911,21 @@ impl SplitPanel {
                 total[units[0] as usize][0] += scale * r1 * r2;
                 total[units[0] as usize][1] += scale * (r1 * r1).max(r2 * r2);
             }
+            // A stayer's record uses the product q of its residuals and the residual d; their
+            // largest square over all splits of the other records is at most the largest
+            // squared difference from one of them.
             for &(first, end) in &self.stayers {
                 let group = &self.stayer_units[first as usize..end as usize];
-                for (k, &u) in group.iter().enumerate() {
-                    let (p1, p2) = stayer_predictions(group, k, column);
-                    let (e1, e2) = (column[u as usize] - p1, column[u as usize] - p2);
-                    total[u as usize][0] += e1 * e2;
-                    total[u as usize][1] += (e1 * e1).max(e2 * e2);
+                let (mean, square) = stayer_moments(group, column);
+                for &u in group {
+                    let x = column[u as usize];
+                    let (_, q) = stayer_record(group.len(), x - mean, square);
+                    let largest = group
+                        .iter()
+                        .map(|&v| (x - column[v as usize]).powi(2))
+                        .fold(0.0, f64::max);
+                    total[u as usize][0] += q;
+                    total[u as usize][1] += largest;
                 }
             }
         }
@@ -1349,11 +1357,13 @@ impl SplitPanel {
         }
         for &(first, end) in &self.stayers {
             let group = &self.stayer_units[first as usize..end as usize];
-            for (k, &u) in group.iter().enumerate() {
-                let (p1, p2) = stayer_predictions(group, k, y);
-                single[0][u as usize] = y[u as usize] * (y[u as usize] - p1);
-                single[1][u as usize] = y[u as usize] * (y[u as usize] - p2);
-                first_residual[u as usize] = y[u as usize] - p1;
+            let (mean, square) = stayer_moments(group, y);
+            for &u in group {
+                let u = u as usize;
+                let (d, _) = stayer_record(group.len(), y[u] - mean, square);
+                single[0][u] = y[u] * d;
+                single[1][u] = y[u] * d;
+                first_residual[u] = d;
             }
         }
         let mut firm = single[0].clone();
@@ -1608,61 +1618,48 @@ impl SplitPanel {
     }
 }
 
-/// Means of the two groups of the other records of a stayer (the other record for both when
-/// there is only one).
-fn stayer_predictions(group: &[u32], k: usize, y: &[f64]) -> (f64, f64) {
-    let (mut sum, mut count) = ([0.0; 2], [0_u32; 2]);
-    for (position, &v) in group.iter().enumerate() {
-        if position != k {
-            let s = stayer_side(position, k);
-            sum[s] += y[v as usize];
-            count[s] += 1;
-        }
-    }
-    let first = sum[0] / f64::from(count[0]);
-    (
-        first,
-        if count[1] == 0 {
-            first
-        } else {
-            sum[1] / f64::from(count[1])
-        },
-    )
+/// Mean and centred sum of squares of the records of a stayer.
+fn stayer_moments(group: &[u32], y: &[f64]) -> (f64, f64) {
+    let mean = group.iter().map(|&v| y[v as usize]).sum::<f64>() / group.len() as f64;
+    let square = group.iter().map(|&v| (y[v as usize] - mean).powi(2)).sum();
+    (mean, square)
 }
 
-/// Unbiased product of the error variances of records `i` and `l` of a stayer with at least four
-/// records: the residuals of `i` from the means of two groups of the remaining records, times
-/// the leave-out product of `l` with the mean of all of them. `sums` are the sums of the
-/// records at even and at odd positions.
-fn stayer_product(
-    value: impl Fn(usize) -> f64,
-    size: usize,
-    sums: [f64; 2],
-    i: usize,
-    l: usize,
-) -> f64 {
-    let (mut sum, mut count) = ([0.0; 2], [0.0; 2]);
-    if size < 6 {
-        for (rank, k) in (0..size).filter(|&k| k != i && k != l).enumerate() {
-            sum[rank % 2] += value(k);
-            count[rank % 2] += 1.0;
-        }
-    } else {
-        sum = sums;
-        count = [size.div_ceil(2) as f64, (size / 2) as f64];
-        for k in [i, l] {
-            sum[k % 2] -= value(k);
-            count[k % 2] -= 1.0;
-        }
+/// Residual d and residual product q of a record of a stayer with `size` records, from the
+/// record's deviation `z` from the stayer mean and the stayer's centred sum of squares.
+///
+/// With m = size - 1 other records of mean x and centred sum of squares S, d = y - x and
+/// q = d^2 - S / (m (m - 1)) = sum over ordered pairs j != j' of the others of
+/// (y - y_j)(y - y_j') / (m (m - 1)). q is the mean of the product of the residuals from the
+/// means of two disjoint groups over every split of the others into groups of ceil(m/2) and
+/// floor(m/2) records, and d the mean of either residual. Neither depends on the order of the
+/// records, and q is unbiased for the record's error variance when the records are independent
+/// with a common mean. q needs three records; with two, d is the difference of the two.
+fn stayer_record(size: usize, z: f64, square: f64) -> (f64, f64) {
+    let (n, m) = (size as f64, (size - 1) as f64);
+    let d = z * n / m;
+    if size < 3 {
+        return (d, d * d);
     }
-    let [a, b] = [0, 1].map(|g| value(i) - sum[g] / count[g]);
-    let rest = (sum[0] + sum[1]) / (count[0] + count[1]);
-    a * b * value(l) * (value(l) - rest)
+    let others = (square - z * z * n / m).max(0.0);
+    (d, d * d - others / (m * (m - 1.0)))
 }
 
-/// Group (0 or 1) of the record at `position` in the predictions of record `k`.
-fn stayer_side(position: usize, k: usize) -> usize {
-    (position - usize::from(position > k)) % 2
+/// Product for records i and l of a stayer with at least four records whose expectation is the
+/// product of their error variances, for independent records with a common mean and any
+/// skewness: with R the other r = size - 2 records, of mean x and centred sum of squares S,
+/// ((y_i - x)^2 - S / (r (r - 1))) y_l (y_l - x). The first factor is the estimate q of the
+/// variance of i from R alone; it holds no square of an error of R, and none of its products
+/// of two errors of R has a mean other than zero against the second factor. Arguments are
+/// the deviation of i from the stayer mean, the outcome and the deviation of l, and the
+/// stayer's centred sum of squares.
+fn stayer_product(size: usize, zi: f64, (yl, zl): (f64, f64), square: f64) -> f64 {
+    let r = (size - 2) as f64;
+    // The stayer mean less the mean of R.
+    let shift = (zi + zl) / r;
+    let rest = (square - zi * zi - zl * zl - (zi + zl) * shift).max(0.0);
+    let a = zi + shift;
+    (a * a - rest / (r * (r - 1.0))) * yl * (zl + shift)
 }
 
 /// The firm variance. Its kernel sees a two-match worker only through the contrast of the two
@@ -2789,47 +2786,39 @@ impl Evaluation<'_> {
             }
             return out;
         }
-        for (k, &u) in group.iter().enumerate() {
-            let (p1, p2) = stayer_predictions(group, k, y);
-            let (e1, e2) = (y[u as usize] - p1, y[u as usize] - p2);
-            let square = load(u).map(|g| 4.0 * g * g);
+        let (mean, square) = stayer_moments(group, y);
+        for &u in group {
+            let first = load(u).map(|g| 4.0 * g * g);
             if let Some((_, Some(bound))) = self.control(u as usize) {
                 out[0] = add(out[0], bound);
                 out[2] = add(out[2], bound);
                 continue;
             }
-            out[0] = add(out[0], square.map(|x| x * e1 * e2));
+            let (_, q) = stayer_record(size, y[u as usize] - mean, square);
+            out[0] = add(out[0], first.map(|x| x * q));
             let alone = self.input.left_out[u as usize];
-            out[2] = add(out[2], square.map(|x| x * alone * alone));
+            out[2] = add(out[2], first.map(|x| x * alone * alone));
         }
-        let count = [size / 2, (size - 1) / 2].map(|x| x as f64);
+        // The estimate q of a third record's variance holds e_i e_l with the coefficient
+        // 2 / ((t - 1)(t - 2)); over the t - 2 other records, and doubled as in the pair sum, this
+        // adds 4 / (t - 1) to the coefficient of the product of the variances of i and l. Every
+        // leave-out product of a record uses all the others, so a pair has no product of two of
+        // them: with fewer than four records, or without products made for the pair, it takes
+        // none, which leaves the estimate too large in mean.
+        let coefficient = 1.0 + 4.0 / (t - 1.0);
         let reroute = self.panel.options.reroute && size >= 4;
-        let value = |k: usize| y[group[k] as usize];
-        let mut sums = [0.0; 2];
-        for k in 0..size {
-            sums[k % 2] += value(k);
-        }
         let mut pair = 0.0;
-        for i in 0..size {
-            for l in 0..size {
-                if l == i {
+        for &u in group {
+            let u = u as usize;
+            for &v in group {
+                let (v, yv) = (v as usize, y[v as usize]);
+                if v == u {
                     continue;
                 }
-                let opposite = (0..size)
-                    .filter(|&m| m != i && m != l && stayer_side(i, m) != stayer_side(l, m))
-                    .count() as f64;
-                let coefficient = 1.0 + 2.0 * opposite / (count[0] * count[1]);
-                let (u, v) = (group[i] as usize, group[l] as usize);
-                // The prediction of each record that avoids the other.
-                let (a, b) = (1 - stayer_side(l, i), 1 - stayer_side(i, l));
-                let used = |k: usize, s: usize, z: usize| z != k && stayer_side(z, k) == s;
-                let shared = (0..size).any(|z| used(i, a, z) && used(l, b, z));
                 let product = if reroute {
-                    stayer_product(value, size, sums, i, l)
-                } else if shared {
-                    0.0
+                    stayer_product(size, y[u] - mean, (yv, yv - mean), square)
                 } else {
-                    single[a][u] * single[b][v]
+                    0.0
                 };
                 pair += coefficient * product - single[0][u] * single[0][v];
             }
@@ -2924,29 +2913,38 @@ impl LeadingSums<'_> {
         let (r1, r2) = (self.products.residual[0][e], self.products.residual[1][e]);
         let alone = root * self.products.alone[e];
         let split = if self.panel.supports().one(e) {
-            (alone, alone)
+            residuals(alone, alone)
         } else {
-            (root * r1, root * r2)
+            residuals(root * r1, root * r2)
         };
         self.record(leading, t, u, split, alone)
     }
 
-    /// One unit with the scaled residuals of its two predictions and the one of the bound.
+    /// One unit with the product and the sum of the scaled residuals of its two predictions, and
+    /// the residual of the bound. The estimate is bilinear in the two residuals: for a unit
+    /// with residuals r1 and r2 the outer product of g r1 + w and g r2 + w.
     fn record(
         &self,
         leading: &Leading<'_>,
         t: usize,
         u: usize,
-        (r1, r2): (f64, f64),
+        (product, sum): (f64, f64),
         alone: f64,
     ) -> LeadingSum {
         let (g, w, flagged) = self.vectors(leading, t, u);
-        let [x, y, z] = match flagged {
-            Some(f) => [f; 3],
-            None => [r1, r2, alone].map(|r| [g[0] * r + w[0], g[1] * r + w[1]]),
+        let z = match flagged {
+            Some(f) => f,
+            None => [g[0] * alone + w[0], g[1] * alone + w[1]],
+        };
+        let estimate = match flagged {
+            Some(f) => [f[0] * f[0], f[0] * f[1]],
+            None => [
+                g[0] * g[0] * product + g[0] * w[0] * sum + w[0] * w[0],
+                g[0] * g[1] * product + 0.5 * (g[0] * w[1] + g[1] * w[0]) * sum + w[0] * w[1],
+            ],
         };
         LeadingSum {
-            estimate: [x[0] * y[0], 0.5 * (x[0] * y[1] + x[1] * y[0])],
+            estimate,
             excess: 0.0,
             bound: [z[0] * z[0], z[0] * z[1], z[1] * z[1]],
         }
@@ -2992,7 +2990,7 @@ impl LeadingSums<'_> {
             // The two matches are single units, each with its own squared residual.
             let [a, b] = [(0, 1.0), (1, -1.0)].map(|(x, sign)| {
                 let r = sign * root[x] * alone;
-                self.record(leading, t, own[x], (r, r), r)
+                self.record(leading, t, own[x], residuals(r, r), r)
             });
             return LeadingSum {
                 estimate: [0, 1].map(|k| a.estimate[k] + b.estimate[k]),
@@ -3053,11 +3051,11 @@ impl LeadingSums<'_> {
             }
         }
         let mut out = LeadingSum::default();
-        for (k, &u) in group.iter().enumerate() {
-            let (p1, p2) = stayer_predictions(group, k, y);
-            let value = y[u as usize];
+        let (mean, square) = stayer_moments(group, y);
+        for &u in group {
+            let (d, q) = stayer_record(group.len(), y[u as usize] - mean, square);
             let alone = self.input.left_out[u as usize];
-            let x = self.record(leading, t, u as usize, (value - p1, value - p2), alone);
+            let x = self.record(leading, t, u as usize, (q, 2.0 * d), alone);
             for k in 0..2 {
                 out.estimate[k] += x.estimate[k];
             }
@@ -3067,6 +3065,11 @@ impl LeadingSums<'_> {
         }
         out
     }
+}
+
+/// Product and sum of two residuals, which `LeadingSums::record` takes.
+fn residuals(r1: f64, r2: f64) -> (f64, f64) {
+    (r1 * r2, r1 + r2)
 }
 
 /// The two units one by one, each with the same squared residual of its mean.
@@ -3512,35 +3515,88 @@ mod tests {
         }
     }
 
+    /// The residual and the product of a stayer's record are the means of e_1 and of e_1 e_2
+    /// over every split of the other records into two groups of ceil(m/2) and floor(m/2).
+    #[test]
+    fn stayer_residuals_are_their_means_over_the_balanced_splits() {
+        let mut rng = Rng(17);
+        for size in 3..=7_usize {
+            let y: Vec<f64> = (0..size).map(|_| 3.0 + rng.error()).collect();
+            let group: Vec<u32> = (0..size as u32).collect();
+            let (mean, square) = stayer_moments(&group, &y);
+            for k in 0..size {
+                let others: Vec<usize> = (0..size).filter(|&j| j != k).collect();
+                let m = others.len();
+                let (mut residual, mut product, mut splits) = ([0.0; 2], 0.0, 0.0);
+                for subset in 0_u32..1 << m {
+                    if subset.count_ones() as usize != m.div_ceil(2) {
+                        continue;
+                    }
+                    let (mut sum, mut count) = ([0.0; 2], [0.0; 2]);
+                    for (position, &j) in others.iter().enumerate() {
+                        let g = usize::from(subset & (1 << position) == 0);
+                        sum[g] += y[j];
+                        count[g] += 1.0;
+                    }
+                    let [e1, e2] = [0, 1].map(|g| y[k] - sum[g] / count[g]);
+                    residual = [residual[0] + e1, residual[1] + e2];
+                    product += e1 * e2;
+                    splits += 1.0;
+                }
+                let (d, q) = stayer_record(size, y[k] - mean, square);
+                for r in residual {
+                    assert!((d - r / splits).abs() < 1e-12, "{size} {k}");
+                }
+                assert!((q - product / splits).abs() < 1e-12, "{size} {k}");
+            }
+        }
+    }
+
+    /// q of a record is unbiased for its error variance, and the product of a pair for the
+    /// product of the two variances, with skewed errors of unequal variances around a common
+    /// mean.
     #[test]
     fn stayer_products_are_unbiased() {
         let scale = [0.4, 1.0, 0.7, 1.3, 0.5, 0.9, 1.1];
         let mut rng = Rng(3);
-        for size in 4..=7 {
-            for (i, l) in [(0, 1), (2, 0), (1, 3), (size - 1, 2)] {
-                if i == l {
+        let within = |sum: f64, square: f64, n: f64, want: f64, what: &str| {
+            let mean = sum / n;
+            let error = ((square / n - mean * mean) / n).sqrt();
+            assert!((mean - want).abs() < 4.5 * error, "{what}: {mean} {want}");
+        };
+        for size in 3..=7 {
+            let group: Vec<u32> = (0..size as u32).collect();
+            let pairs = [(0, 1), (2, 0), (1, 3), (size - 1, 2)];
+            let draws = 200_000;
+            let mut records = vec![(0.0, 0.0); size];
+            let mut products = vec![(0.0, 0.0); pairs.len()];
+            for _ in 0..draws {
+                let y: Vec<f64> = (0..size).map(|k| 2.0 + scale[k] * rng.error()).collect();
+                let (mean, square) = stayer_moments(&group, &y);
+                for (k, sum) in records.iter_mut().enumerate() {
+                    let (_, q) = stayer_record(size, y[k] - mean, square);
+                    *sum = (sum.0 + q, sum.1 + q * q);
+                }
+                if size < 4 {
                     continue;
                 }
-                let draws = 200_000;
-                let (mut sum, mut square) = (0.0, 0.0);
-                for _ in 0..draws {
-                    let y: Vec<f64> = (0..size).map(|k| 2.0 + scale[k] * rng.error()).collect();
-                    let mut sums = [0.0; 2];
-                    for (k, y) in y.iter().enumerate() {
-                        sums[k % 2] += y;
+                for (&(i, l), sum) in pairs.iter().zip(&mut products) {
+                    if i == l {
+                        continue;
                     }
-                    let value = stayer_product(|k| y[k], size, sums, i, l);
-                    sum += value;
-                    square += value * value;
+                    let value = stayer_product(size, y[i] - mean, (y[l], y[l] - mean), square);
+                    *sum = (sum.0 + value, sum.1 + value * value);
                 }
-                let n = f64::from(draws);
-                let mean = sum / n;
-                let error = ((square / n - mean * mean) / n).sqrt();
-                let want = (scale[i] * scale[l]).powi(2);
-                assert!(
-                    (mean - want).abs() < 4.5 * error,
-                    "{size} {i} {l}: {mean} {want}"
-                );
+            }
+            let n = f64::from(draws);
+            for (k, sum) in records.iter().enumerate() {
+                within(sum.0, sum.1, n, scale[k].powi(2), &format!("{size} {k}"));
+            }
+            for (&(i, l), sum) in pairs.iter().zip(&products) {
+                if size >= 4 && i != l {
+                    let want = (scale[i] * scale[l]).powi(2);
+                    within(sum.0, sum.1, n, want, &format!("{size} {i} {l}"));
+                }
             }
         }
     }

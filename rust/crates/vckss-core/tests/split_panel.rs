@@ -580,3 +580,274 @@ fn the_leading_covariance_matches_the_dense_reference() {
         }
     }
 }
+
+/// Uniform numbers in [0, 1).
+struct Uniform(u64);
+
+impl Uniform {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+}
+
+/// Per-unit inputs of one evaluation that the test permutes within each stayer. The ratios, the
+/// leave-out factors and the leading modes are the same on every record of a stayer.
+#[derive(Clone)]
+struct Inputs {
+    outcome: Vec<f64>,
+    left_out: Vec<f64>,
+    load: [Vec<f64>; 4],
+    within: [Vec<f64>; 4],
+    bound: [Vec<f64>; 4],
+    flagged: Vec<bool>,
+    remainder: [Vec<f64>; 4],
+    weight: [Vec<f64>; 4],
+    weight_within: [Vec<f64>; 4],
+    weight_bound: [Vec<f64>; 4],
+    control: Vec<Vec<f64>>,
+}
+
+impl Inputs {
+    fn permuted(&self, stayers: &[Vec<usize>], order: &[Vec<usize>]) -> Self {
+        let apply = |x: &[f64]| {
+            let mut y = x.to_vec();
+            for (group, order) in stayers.iter().zip(order) {
+                for (k, &u) in group.iter().enumerate() {
+                    y[u] = x[group[order[k]]];
+                }
+            }
+            y
+        };
+        let four = |x: &[Vec<f64>; 4]| [0, 1, 2, 3].map(|t| apply(&x[t]));
+        let flags: Vec<f64> = self
+            .flagged
+            .iter()
+            .map(|&x| f64::from(u8::from(x)))
+            .collect();
+        Self {
+            outcome: apply(&self.outcome),
+            left_out: apply(&self.left_out),
+            load: four(&self.load),
+            within: four(&self.within),
+            bound: four(&self.bound),
+            flagged: apply(&flags).iter().map(|&x| x > 0.5).collect(),
+            remainder: four(&self.remainder),
+            weight: four(&self.weight),
+            weight_within: four(&self.weight_within),
+            weight_bound: four(&self.weight_bound),
+            control: self.control.iter().map(|x| apply(x)).collect(),
+        }
+    }
+}
+
+/// Permuting the records of every stayer, outcomes and every input of a record with them, leaves
+/// every number of the pass where it was: the estimate and its terms, with and without controls
+/// and products made for pairs, the covariance with a leading score, and the units the controls
+/// flag. A stayer's records are interchangeable in the design, so nothing may depend on the
+/// order in which they reach the pass.
+#[test]
+fn the_order_of_a_stayers_records_changes_nothing() {
+    let mut rng = Uniform(29);
+    for (name, controls) in [("medium", false), ("controls", true)] {
+        let mut x = Fixture::read(name);
+        // A stayer with seven records besides those of the fixture, of two to six.
+        let first = x.mass.len();
+        let worker = x.workers as u32;
+        for _ in 0..7 {
+            x.worker.push(worker);
+            x.firm.push(0);
+            x.mass.push(1.0);
+            for t in 0..4 {
+                let value = x.ratio[t][first - 1];
+                x.ratio[t].push(value);
+            }
+            x.maker_inverse.push(x.maker_inverse[first - 1]);
+        }
+        x.workers += 1;
+        x.records += 7.0;
+        let n = x.mass.len();
+        let mut stayers: Vec<Vec<usize>> = Vec::new();
+        for u in x.movers..n {
+            match stayers.last_mut() {
+                Some(group) if x.worker[group[0]] == x.worker[u] => group.push(u),
+                _ => stayers.push(vec![u]),
+            }
+        }
+        let sizes: Vec<usize> = stayers.iter().map(Vec::len).collect();
+        for size in 2..=7 {
+            assert!(
+                sizes.contains(&size),
+                "{name}: no stayer with {size} records"
+            );
+        }
+        // Leading modes, constant on the records of a stayer, and their ratios.
+        let constant = |rng: &mut Uniform| -> Vec<f64> {
+            let mut v: Vec<f64> = (0..n).map(|_| rng.next() - 0.5).collect();
+            for group in &stayers {
+                let value = v[group[0]];
+                for &u in group {
+                    v[u] = value;
+                }
+            }
+            v
+        };
+        let mode: [Vec<f64>; 4] = [0; 4].map(|_| constant(&mut rng));
+        let mode_ratio: [Vec<f64>; 4] =
+            [0; 4].map(|_| constant(&mut rng).iter().map(|r| 0.1 * r).collect());
+        let value = [0.3, 0.2, -0.1, 0.4];
+        let draw = &x.draws[0];
+        let mut noise = |base: &[f64], scale: f64| -> Vec<f64> {
+            (0..n)
+                .map(|u| base.get(u).copied().unwrap_or(0.0) + scale * (rng.next() - 0.5))
+                .collect()
+        };
+        let four =
+            |base: &[Vec<f64>; 4], scale: f64, noise: &mut dyn FnMut(&[f64], f64) -> Vec<f64>| {
+                [0, 1, 2, 3].map(|t| noise(&base[t], scale))
+            };
+        let zero: [Vec<f64>; 4] = Default::default();
+        let base = Inputs {
+            outcome: noise(&draw.outcome, 0.3),
+            left_out: noise(&draw.left_out, 0.3),
+            load: four(&draw.load, 0.01, &mut noise),
+            within: four(&zero, if controls { 0.01 } else { 0.0 }, &mut noise),
+            bound: four(&zero, 0.01, &mut noise),
+            flagged: Vec::new(),
+            remainder: four(&draw.load, 0.01, &mut noise),
+            weight: four(&zero, 0.1, &mut noise),
+            weight_within: four(&zero, 0.01, &mut noise),
+            weight_bound: four(&zero, 0.01, &mut noise),
+            control: (0..3).map(|_| noise(&[], 0.2)).collect(),
+        };
+        // Flags as the pass sets them: the two records of a stayer with two share theirs.
+        let mut flagged: Vec<bool> = (0..n).map(|_| controls && rng.next() < 0.1).collect();
+        for group in stayers.iter().filter(|group| group.len() == 2) {
+            let either = flagged[group[0]] || flagged[group[1]];
+            (flagged[group[0]], flagged[group[1]]) = (either, either);
+        }
+        let base = Inputs { flagged, ..base };
+        for reroute in [false, true] {
+            let network = Network::new(PanelUnits {
+                workers: x.workers,
+                ..x.units()
+            })
+            .unwrap();
+            let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+            let options = PanelOptions {
+                pairs: usize::MAX >> 1,
+                reroute,
+                ..PanelOptions::default()
+            };
+            let units = PanelUnits {
+                workers: x.workers,
+                ..x.units()
+            };
+            let mut panel = SplitPanel::with_predictions(units, network, paths, options).unwrap();
+            panel.set_exact(|u, v| x.exact(u, v));
+            let separable = [0, 1, 2, 3].map(|t| draw.expected[t][0]);
+            let run = |inputs: &Inputs| {
+                let input = PanelOutcome {
+                    outcome: &inputs.outcome,
+                    load: slices(&inputs.load),
+                    ratio: slices(&x.ratio),
+                    left_out: &inputs.left_out,
+                    maker_inverse: &x.maker_inverse,
+                    records: x.records,
+                    controls: controls.then(|| ControlOutcome {
+                        within: slices(&inputs.within),
+                        flagged: &inputs.flagged,
+                        bound: slices(&inputs.bound),
+                    }),
+                    leading: None,
+                };
+                let terms = panel.evaluate(input, separable).unwrap();
+                let leading = panel
+                    .leading_covariance(
+                        PanelOutcome {
+                            load: slices(&inputs.remainder),
+                            ratio: slices(&mode_ratio),
+                            leading: Some(Leading {
+                                value,
+                                mode: slices(&mode),
+                                weight: slices(&inputs.weight),
+                                within: controls.then(|| slices(&inputs.weight_within)),
+                                bound: controls.then(|| slices(&inputs.weight_bound)),
+                            }),
+                            ..input
+                        },
+                        separable,
+                    )
+                    .unwrap();
+                let flags = panel.control_leverage(&inputs.control, 0.05);
+                (terms, leading, flags)
+            };
+            let (want, want_leading, want_flags) = run(&base);
+            for _ in 0..4 {
+                let order: Vec<Vec<usize>> = stayers
+                    .iter()
+                    .map(|group| {
+                        let mut order: Vec<usize> = (0..group.len()).collect();
+                        for k in (1..order.len()).rev() {
+                            order.swap(k, (rng.next() * (k + 1) as f64) as usize);
+                        }
+                        order
+                    })
+                    .collect();
+                let (got, got_leading, got_flags) = run(&base.permuted(&stayers, &order));
+                for t in 0..4 {
+                    let (a, b) = (&got[t], &want[t]);
+                    let scale = b.first_split.abs()
+                        + b.first_single.abs()
+                        + b.first_contrast.abs()
+                        + b.pair.abs()
+                        + b.fallback.abs();
+                    let pairs = [
+                        (a.variance, b.variance),
+                        (a.first_split, b.first_split),
+                        (a.first_single, b.first_single),
+                        (a.first_contrast, b.first_contrast),
+                        (a.pair, b.pair),
+                        (a.fallback, b.fallback),
+                        (a.sampling_error, b.sampling_error),
+                        (a.entry_error, b.entry_error),
+                    ];
+                    for (k, (a, b)) in pairs.into_iter().enumerate() {
+                        assert!(
+                            (a - b).abs() <= 1e-11 * scale,
+                            "{name} reroute {reroute} target {t} term {k}: {a} against {b}"
+                        );
+                    }
+                    let (a, b) = (&got_leading[t], &want_leading[t]);
+                    let scale = b
+                        .estimate
+                        .iter()
+                        .chain(&b.bound)
+                        .map(|x| x.abs())
+                        .sum::<f64>()
+                        + b.first.abs()
+                        + b.pair.abs();
+                    let pairs = (0..3)
+                        .flat_map(|k| [(a.estimate[k], b.estimate[k]), (a.bound[k], b.bound[k])])
+                        .chain([(a.first, b.first), (a.pair, b.pair)]);
+                    for (k, (a, b)) in pairs.enumerate() {
+                        assert!(
+                            (a - b).abs() <= 1e-11 * scale,
+                            "{name} reroute {reroute} leading target {t} entry {k}: {a} against {b}"
+                        );
+                    }
+                }
+                // The flags move with the records.
+                let back = Inputs {
+                    flagged: want_flags.clone(),
+                    ..base.clone()
+                }
+                .permuted(&stayers, &order);
+                assert_eq!(got_flags, back.flagged, "{name}: flags");
+            }
+        }
+    }
+}
