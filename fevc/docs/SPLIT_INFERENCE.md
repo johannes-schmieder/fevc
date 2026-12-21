@@ -238,6 +238,136 @@ panels of 1,500 and 3,000 workers with the extreme errors. Split's lowest values
 the default there, but it is not immune. On the two-year panel of 30,000 workers with the same errors both
 methods cover 0.955 or more.
 
+### Campaign 5: the benchmarks on the code of this branch (SCC, December 19 and 20, 2026)
+
+Campaign 5 repeats the benchmarks of campaign 4 (next section) on commit b1d0ac8f and adds observation
+deletion, the routing of the default and the thread count. Limits, designs, draws, seeds, calls and expected
+files were frozen in a task manifest (sha256 `df8060a6...05febc8`) before the main run. A smoke stage and a
+development stage on draws that earlier campaigns had used ran first and were read, not judged. In the main
+run all 5,821 calls completed and all 6,199 expected files are present. **The verdict is "criterion not
+met": 23 of 26 criteria hold and three are missed** (one limit on numerical noise, two on memory). The
+harness, the protocol, the manifest, the receipt and the tables are kept outside the repository, in the
+worktree's `.local/bench-20261219/`; the simulated rows stay in the private SCC folder.
+
+| Criterion | Limit | Result |
+|---|---|---|
+| Coverage of the reported interval with known truth: four designs, L1 and L2 also under observation deletion, 2,000 new draws | every component at least 0.92, mean at least 0.94, every draw completed, mean variance estimate not more than two simulation standard errors below the variance of the estimates | met in all six cells (0.965 to 1.000; means 0.983 to 0.996) |
+| Numerical noise: 10 seeds on the two-year sample (match and observation deletion) and the 1996-2001 panel | at most 3 per cent of the standard error, every component | met under match deletion on both samples (0.3 to 2.2 per cent); **missed** under observation deletion on the two-year sample for the covariance (3.3 per cent; the other three 0.4 to 0.9) |
+| Time against the repeat-measurement standard errors, thirteen inputs | at most 1.2 | met (1.10 to 1.17) |
+| Memory against the repeat-measurement standard errors, thirteen inputs | at most 1.5 | **missed** on two of the five largest synthetic graphs (1.53, 1.54); 1.38 to 1.48 on the other eight; 1.09 to 1.14 on the Veneto inputs |
+| `inference(auto)` against `inference(split)`; with frequency weights, `inference(auto)` against `inference(model)` | bit for bit, with the method and the reason stored | met (100 and 68 stored numbers) |
+| `nativethreads(4)` against `nativethreads(28)` | relative difference at most 1e-8 | met (largest 4.3e-10 over 107 stored numbers) |
+
+One deviation is recorded in the protocol: the manifest was frozen twice. The first build job ran all
+twenty test targets, which passed, and then refused on a miscount of their result lines in the build
+script; no `fevc` call had run. The script's check was corrected and the manifest frozen again with
+identical criteria.
+
+**Coverage with known truth** (nominal 0.95). L1 and L2 are KSS's Section 9.5 design on the two older-worker
+networks (leave-one-out and leave-two-out), draws 2101 to 2900; `panel6` is the 1996-2001 network with
+fitted effects and unequal normal errors, draws 401 to 600, and `panel6t` the same with errors drawn from the
+panel's standardized residuals, draws 501 to 700. No version had been run on any of these draws. The repeat-measurement rows are for
+comparison and carry no criterion. Each cell lists worker variance, firm variance, covariance, sum.
+
+| Design | Draws | Standard errors | Coverage of the reported interval | Mean SE over the SD of the estimates |
+|---|---:|---|---|---|
+| L1 | 800 | split | 0.989, 0.998, 0.999, 1.000 | 1.26, 1.36, 1.15, 2.22 |
+| | | split, observation deletion | 0.986, 0.996, 0.998, 1.000 | 1.26, 1.36, 1.15, 2.21 |
+| | | repeat-measurement | 0.971, 0.960, 0.973, 0.995 | 1.01, 1.01, 0.99, 1.37 |
+| L2 | 800 | split | 0.974, 0.979, 0.979, 0.999 | 0.91, 1.05, 0.91, 1.73 |
+| | | split, observation deletion | 0.971, 0.985, 0.976, 0.999 | 0.91, 1.06, 0.90, 1.73 |
+| | | repeat-measurement | 0.969, 0.983, 0.976, 0.990 | 0.79, 0.92, 0.79, 1.27 |
+| `panel6` | 200 | split | 1.000, 0.965, 0.995, 0.995 | 1.33, 1.15, 1.43, 1.45 |
+| | | repeat-measurement | 0.950, 0.940, 0.930, 0.945 | 1.00, 0.96, 0.97, 1.06 |
+| `panel6t` | 200 | split | 0.995, 0.990, 1.000, 0.995 | 1.48, 1.27, 1.55, 1.56 |
+| | | repeat-measurement | 0.955, 0.960, 0.940, 0.980 | 1.11, 1.05, 1.04, 1.19 |
+
+On L1 and L2 both methods report the worker variance and the covariance with the q = 1 interval (share of
+draws 1.00), so the interval there is longer than the standard error alone suggests (split's median length
+on L2 is 1.05 and 1.11 times 3.92 SDs). On L2 the repeat-measurement method's mean variance estimate lies
+5.6 (worker variance) and 4.6 (covariance) simulation standard errors below the variance of the estimates,
+and four of its 800 draws have no standard error of the firm variance; split's lies 0.8 and 0.4 below, within
+the limit. Split under observation deletion differs from split under match deletion by at most 0.006 in
+coverage and 0.01 in these ratios.
+
+**Numerical noise** (SD of the standard error over 10 seeds, relative to its mean, in per cent; in
+parentheses the mean standard error relative to the repeat-measurement one).
+
+| Sample | Standard errors | Worker variance | Firm variance | Covariance | Sum |
+|---|---|---:|---:|---:|---:|
+| Two-year sample | split | 0.9 (1.52) | 0.3 (1.20) | 2.2 (1.54) | 0.3 (1.20) |
+| | split, observation deletion | 0.9 | 0.5 | **3.3** | 0.4 |
+| | repeat-measurement | 0.2 | 0.3 | 0.7 | 0.1 |
+| 1996-2001 panel | split | 0.5 (1.50) | 0.4 (1.38) | 1.7 (1.64) | 0.5 (1.21) |
+| | repeat-measurement | 0.2 | 0.2 | 0.5 | 0.1 |
+
+The command's own report of the numerical error of the covariance's standard error is 2.4 per cent under
+both deletion rules. Ten seeds estimate an SD to about a quarter of its size, so the two rules are not told
+apart by this run; the limit is missed under observation deletion all the same.
+
+**Time and memory** (the command in Stata, 28 threads; median time and largest peak memory over three
+repetitions, two for the graphs of 6.4 million rows; the last input is the two-year sample under
+observation deletion).
+
+| Input | Point estimate (s) | Repeat-measurement / point | Split / point | Split / repeat-measurement | Peak GiB, split and repeat-measurement | Memory ratio |
+|---|---:|---:|---:|---:|---|---:|
+| degree5_well_mixed, 1.6 million rows | 204 | 2.06 | 2.27 | 1.10 | 11.5, 8.3 | 1.38 |
+| degree5_segmented, 1.6 million | 211 | 1.66 | 1.90 | 1.14 | 11.8, 8.5 | 1.39 |
+| degree4_bottleneck, 1.6 million | 80 | 1.58 | 1.76 | 1.11 | 10.5, 7.3 | 1.44 |
+| mixed_well_mixed, 1.6 million | 184 | 1.89 | 2.14 | 1.14 | 11.3, 7.9 | 1.44 |
+| mixed_segmented, 1.6 million | 172 | 1.54 | 1.76 | 1.14 | 11.4, 7.7 | 1.48 |
+| Two-year sample | 135 | 1.30 | 1.51 | 1.17 | 10.8, 9.9 | 1.09 |
+| 1996-2001 panel | 339 | 1.27 | 1.47 | 1.16 | 20.5, 17.9 | 1.14 |
+| degree5_well_mixed, 6.4 million | 829 | 2.12 | 2.41 | 1.14 | 40.2, 28.7 | 1.40 |
+| degree5_segmented, 6.4 million | 918 | 1.75 | 2.01 | 1.15 | 40.8, 28.6 | 1.43 |
+| degree4_bottleneck, 6.4 million | 596 | 1.67 | 1.88 | 1.12 | 38.7, 26.6 | 1.46 |
+| mixed_well_mixed, 6.4 million | 741 | 1.97 | 2.25 | 1.14 | 41.2, 26.7 | **1.54** |
+| mixed_segmented, 6.4 million | 753 | 1.69 | 1.97 | 1.17 | 40.7, 26.7 | **1.53** |
+| Two-year sample, observation deletion | 80 | 1.37 | 1.54 | 1.12 | 10.5, 9.6 | 1.10 |
+
+Campaign 4 missed the memory limit on three of these graphs (1.51, 1.57, 1.58). Not storing the pair list
+lowered the ratios, but not below the limit on the two largest graphs of the mixed kind, in which every
+record belongs to a mover.
+
+**Routing and thread count.** `inference(auto)` stores the method `split_sample`, no reason, and the same
+numbers as `inference(split)` bit for bit. With frequency weights it stores `repeat_measurement`, a reason
+that names the weights, and the same numbers as `inference(model)` bit for bit. Between 4 and 28 threads the
+largest relative differences are 5.1e-14 in the point estimates (the leverage values' dependence on the
+batch width on the direct solver, which 0.6.1 has too), 2.8e-11 in the intervals and 4.3e-10 in the
+split-sample quantities; the counts of exact rows, exact solves and sampled pairs are equal.
+
+**KSS's Table IV samples** (descriptive, no criterion; match deletion, `inferencedraws(256)`, means over
+three seeds on the four large samples and over ten on the two older-worker ones). Split relative to the
+repeat-measurement method, for worker variance, firm variance, covariance and sum; the length is that of the
+reported interval and equals the ratio of standard errors where both intervals are normal.
+
+| Sample | Standard error | Length of the reported interval |
+|---|---|---|
+| All workers, leave-one-out | 1.51, 1.19, 1.53, 1.20 | the same |
+| All workers, leave-two-out | 1.33, 1.11, 1.35, 1.10 | the same |
+| Younger, leave-one-out | 1.74, 1.15, 1.56, 1.32 | the same |
+| Younger, leave-two-out | 1.33, 0.85, 1.17, 1.17 | 1.33, 1.28, 2.35, 1.17 |
+| Older, leave-one-out | 1.31, 1.30, 1.24, 1.19 | 1.20, 1.11, 1.32, 1.19 |
+| Older, leave-two-out | 0.65, 1.19, 0.65, 1.08 | 0.88, 1.01, 0.87, 1.08 |
+
+The longest interval relative to the repeat-measurement one is the covariance's on the younger
+leave-two-out sample (2.35 times): both methods report the q = 1 interval there, and split's own estimate of
+the variance of the leading score (0.073) is larger than the leave-out one (0.039) and than the
+repeat-measurement method's (0.050). On the older leave-two-out sample the leave-out variance of the
+leading score is the larger one and is used, and split's intervals for the worker variance and the
+covariance are shorter than the repeat-measurement ones. On the older leave-one-out sample split's standard
+errors of the firm variance and the covariance still change with the seed by 4.3 and 5.6 per cent
+(repeat-measurement: 2.0 and 1.6); on the older leave-two-out sample by 2.7 and 2.0 (5.1 and 1.1).
+
+**What campaign 5 does not show.** As in campaign 4, the repeat-measurement intervals cover in every design
+too (lowest 0.930, for the covariance on `panel6`), so no confirmation design has split covering where the
+repeat-measurement method does not. Split is conservative: its standard errors are 1.15 to 1.55 true SDs
+for the two variances and the covariance on L1 and the six-year designs, and 1.45 to 2.22 for the sum on
+all four; on L2 its standard errors of the worker variance and the covariance are 0.91 true SDs and the
+coverage comes from the q = 1 interval. Every design has independent errors across matches and across a
+stayer's years. Observation deletion is confirmed on two-year designs only, where the command carries it.
+Time and memory were measured at 28 threads only.
+
 ### The paper's benchmarks (SCC, 28 threads for times, 16 for draws)
 
 Results of campaign 4 (December 18, 2026) for the version of commit 9d46a065. Its limits and criteria

@@ -469,8 +469,8 @@ does not let the method split enter through a bound, so these standard
 errors are usually larger than the repeat-measurement ones, most so on
 sparse networks and for the worker variance and the covariance. Each of
 the four variances is bounded on its own, and {cmd:e(V)} is the matrix
-described {help fevc##split_V:below}. On large data the command takes 5
-to 15 per cent longer with them than with repeat-measurement standard
+described {help fevc##split_V:below}. On large data the command takes 10
+to 17 per cent longer with them than with repeat-measurement standard
 errors, and it can need up to about one and a half times the memory on
 networks where every record is a mover's.
 Repeat-measurement standard errors fit a model of the error variances for

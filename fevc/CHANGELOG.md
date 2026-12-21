@@ -99,12 +99,14 @@ repeat-measurement standard errors and says why.
 - Split-sample standard errors are usually larger than repeat-measurement
   ones, each of the four variances is bounded on its own, and `e(V)` does
   not satisfy the adding-up identity of the components (`help
-  fevc##split_V`). The command takes 5 to 15 per cent longer with them on
+  fevc##split_V`). The command takes 10 to 17 per cent longer with them on
   large data and can need up to about one and a half times the memory on
   networks where every record is a mover's: in the benchmark of December
-  18, 2026 the limit of 1.5 times was missed on three of ten synthetic
-  graphs (1.51, 1.57, 1.58), and the two Veneto inputs needed 1.12 and 1.15
-  times. [docs/SPLIT_INFERENCE.md](docs/SPLIT_INFERENCE.md) records the
+  20, 2026 the limit of 1.5 times was missed on two of ten synthetic
+  graphs (1.53, 1.54), and the Veneto inputs needed 1.09 to 1.14 times.
+  In the same benchmark the standard error of the covariance under
+  observation deletion changed with the seed by 3.3 per cent on the
+  two-year Veneto sample, above the limit of 3. [docs/SPLIT_INFERENCE.md](docs/SPLIT_INFERENCE.md) records the
   method's evidence and limits.
 - New stored results: `e(inference_request)` (`auto`, `split` or `model`
   after those requests; it was set after `inference(split)` only) and

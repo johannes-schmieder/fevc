@@ -18,15 +18,16 @@ in [docs/DECISIONS.md](docs/DECISIONS.md), entries of December 18 and 19):
      observation, as on the two-year Veneto sample; elsewhere the default reports repeat-measurement standard
      errors with the reason.
   3. Memory: the pair list is no longer stored, which lowers the forecast (1.15 against 1.49 GB at about one
-     million records, 4.18 against 5.42 GB at about five million). Whether the limit of 1.5 is now met on the
-     graphs of movers only is for campaign 5.
+     million records, 4.18 against 5.42 GB at about five million). Campaign 5 still misses the limit of 1.5
+     on two of the five largest graphs of movers only (1.53 and 1.54; campaign 4: 1.51, 1.57, 1.58 on three).
   4. The small older-worker samples: every solve of the pass is accepted by the complete residual of the
      model operator, and a failed solve for an exact row costs that row only, with tests of that fallback.
      The q = 1 interval takes as the variance of the leading score the larger of the pass's own estimate and
      the leave-out one, as the default does; on draws used in development this raised coverage on the
      leave-two-out design (0.940, 0.985, 0.950 to 0.975, 0.995, 0.980) and brought the intervals on the real
-     sample from 0.57 to 0.76 of the default's to 0.86 to 1.01. Seed noise and coverage with these rules are
-     for campaign 5.
+     sample from 0.57 to 0.76 of the default's to 0.86 to 1.01. In campaign 5 split covers on 800 new draws
+     of each older-worker design (0.974 to 1.000). On the real older leave-one-out sample its standard errors
+     of the firm variance and the covariance still change with the seed, by 4.3 and 5.6 per cent.
   5. Plugins and release checks are as below: no Windows or release plugin, and `run_checks.py` still stops
      on this Mac because the tracked macOS plugin does not load.
 - **Also changed.** Split-sample standard errors no longer depend on `nativethreads()` or the memory budget
@@ -43,9 +44,25 @@ in [docs/DECISIONS.md](docs/DECISIONS.md), entries of December 18 and 19):
   commit the full Stata suite passes under the old default and, with `run_all.do full default`, under the
   new one. `inference(none)` and `inference(model)` are unchanged bit for bit against the commit before each
   change.
-- **Campaign 5** (SCC, limits and manifest frozen before its first run) repeats coverage, seed noise, time
-  and memory on the code of this commit and adds observation deletion, the routing of the default and the
-  thread count. Its results are added here when it has run.
+- **Campaign 5** (SCC, December 19 and 20; commit b1d0ac8f; limits and task manifest frozen before the main
+  run; tables in the record, [docs/SPLIT_INFERENCE.md](docs/SPLIT_INFERENCE.md)). All 5,821 calls completed.
+  **Its verdict is "criterion not met": 23 of 26 criteria hold, three are missed.**
+  - Met: coverage on 2,000 new draws in all six cells, including L1 and L2 under observation deletion
+    (reported intervals cover 0.965 to 1.000); seed noise under match deletion on the two-year sample and
+    the 1996-2001 panel (0.3 to 2.2 per cent, limit 3); time on all thirteen inputs (1.10 to 1.17 times the
+    repeat-measurement method's, limit 1.2); `inference(auto)` equal to `inference(split)` bit for bit, and
+    with weights to `inference(model)`; 4 against 28 threads (largest relative difference 4.3e-10).
+  - Missed: seed noise of the covariance's standard error under observation deletion on the two-year
+    sample (3.3 per cent; 2.2 under match deletion); memory on two graphs of 6.4 million rows (1.53 and
+    1.54 times, limit 1.5; the Veneto inputs need 1.09 to 1.14).
+  - How conservative: split's standard errors are 1.15 to 1.55 true SDs for the two variances and the
+    covariance on L1 and the two six-year designs and 1.45 to 2.22 for the sum; the repeat-measurement
+    method's are 0.96 to 1.11 and 1.06 to 1.37 there, and its intervals cover too (lowest 0.930). On the
+    real samples split's standard errors are 1.1 to 1.7 times the repeat-measurement ones, except three
+    values of 0.65 to 0.85 on the leave-two-out samples of younger and older workers; the longest interval
+    relative to the repeat-measurement one is 2.35 times (covariance, younger workers, leave-two-out).
+  - Not shown: a design in which split covers and the repeat-measurement method does not; errors that are
+    dependent across matches or across a stayer's years; observation deletion beyond two-year panels.
 
 Status (December 18):
 - **Native estimator and command.** `inference(split)` (development) reports all four components on
