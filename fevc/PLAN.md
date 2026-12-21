@@ -18,28 +18,36 @@ Status (December 21, after the outside review; the owner's statements of Decembe
   cent. Fixed and pushed (4b32aff3 to ca99d861): the control-adjusted leave-out variance of the leading
   score, the last-resort bound with controls, the residuals behind `e(V)`, two guards of the exact rows and
   the pair list, no q = 1 interval from a search that stopped at its cap, and an MSVC compile error.
-- **Fixed since** (8981cb54, ca407334, db8c40c1). A stayer's records enter as the mean over every balanced
-  split of the others, which does not depend on their order; the smaller square of a contrast with one
-  prediction is chosen from averages that leave the contrast's users out; the controls' leverage is checked
-  on a unit's whole block, and a unit that fails the check has its bound and no pair products.
-- **Open from the review.** The loads of the jointly fitted estimate; a check that the leading direction is
-  the leading one (shared with the default); the bias and the reported numerical error of the projected
-  entries, which on small panels come from the point estimate's projected leverages; the off-diagonal
-  entries of `e(V)`; a cap on the length of first paths; a stayer's ratio.
+- **Fixed since** (8981cb54, ca407334, db8c40c1, 3bd57a77, 6a118def). A stayer's records enter as the mean
+  over every balanced split of the others, which does not depend on their order; the smaller square of a
+  contrast with one prediction is chosen from averages that leave the contrast's users out; the controls'
+  leverage is checked on a unit's whole block, and a unit that fails the check has its bound and no pair
+  products; with jointly fitted controls the standard error has the loads of the joint estimate (three more
+  solves; the q = 1 remainder too); `e(V)` has the reported variances on its diagonal and adds up.
+- **Open from the review.** A check that the leading direction is the leading one (shared with the
+  default); the bias and the reported numerical error of the projected entries, which on small panels come
+  from the point estimate's projected leverages; a cap on the length of first paths; a stayer's ratio.
 - **Decided by the owner** (December 21, second entry in [docs/DECISIONS.md](docs/DECISIONS.md)). Stayers:
   the bound is the default, independence across a stayer's records an option. Controls: the joint fit stays
   the default, the fixed offset an option, and the standard error gets the joint estimate's loads. `e(V)` is
   repaired, not withheld. The test of many linear restrictions is implemented.
-- **Next, in this order.** The joint loads and `e(V)`; the stayer bound and the imputed ("connected at
-  random") standard error, in the dense reference first, with the measured cost of the bound reported to
-  the owner before the default is switched; the projected leverages on small panels and split-sample
-  standard errors under `algorithm(exact)`; the restriction test.
+- **Measured in the dense reference** (20 simulated cells, two and six years, independent, serially
+  correlated, match-correlated and heteroskedastic errors; development runs). The stayer bound holds in
+  every cell. Its standard error is 1.35 to 1.99 times the present one for the worker variance, 1.84 to 3.21
+  times for the sum, 1.11 to 1.33 times for the covariance, and equal for the firm variance. Under
+  dependence within a match the present method's intervals for the sum cover the estimator's mean in 82 to
+  90 per cent of draws; no standard error repairs the bias of the worker variance and of the sum there.
+  KSS's restriction test rejects 0.6 to 4.2 per cent at a nominal 5 per cent on 16 panels of 10 to 196
+  restrictions.
+- **Next, in this order.** The stayer bound as the default, with the option, and the imputed ("connected
+  at random") standard error beside it; the projected leverages on small panels and split-sample standard
+  errors under `algorithm(exact)`; the restriction test.
 - **After the fixes.** A second outside review; a table that traces the gaps of 14 and 17 per cent to KSS's
   code on the leave-two-out samples; a newly registered campaign on the final code, since campaigns 5 and
   6 describe the versions they ran; then the default, the plugins and the memo.
-- **Checks at db8c40c1.** 1,220 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (659 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean. Not run: a native Stata run
-  of the split path (no plugin is built from this commit) and an MSVC build.
+- **Checks at 6a118def.** 1,224 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (663 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
+  path passes on a development plugin built from the same sources. Not run: an MSVC build.
 
 Status (December 21, after campaign 6; the owner's decision of December 20: "a version that we can release
 where the new is an option, but not yet the default"; decisions with their evidence are in
