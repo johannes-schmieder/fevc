@@ -5545,13 +5545,15 @@ fn split_sample_standard_errors_carry_observation_units() {
         );
         assert!(report.counts[4] <= 4 * units.independent_units + 7);
         // Two fits and four kernel images per draw, three influences, the
-        // solves for exact rows of the kernel, the offset pass and the
-        // leading directions.
+        // solves for exact rows of the kernel, the offset pass, three for
+        // the loads of the joint estimate beside it, and the leading
+        // directions.
         assert_eq!(
             u64::from(receipt.v4.solver_columns),
             u64::from(PROBES)
                 + 2 * u64::from(noise.draws)
                 + 3
+                + if with_control { 3 } else { 0 }
                 + report.counts[4]
                 + noise.offset_pass_solves
                 + u64::from(leading_solves)

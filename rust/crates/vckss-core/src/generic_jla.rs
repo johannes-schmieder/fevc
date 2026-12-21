@@ -1419,11 +1419,15 @@ fn run_generic_jla_with_execution_interrupt(
     } else {
         ModelSolverRoute::Cmg
     };
-    // The split-sample pass solves two systems more per draw than the model-based one. They do
-    // not enter the choice of the solver, so that both passes give the same point estimates.
+    // The split-sample pass solves two systems more per draw than the model-based one, and three
+    // more for the loads of the joint estimate beside an offset pass. They do not enter the
+    // choice of the solver, so that both passes give the same point estimates.
     let planned_rhs = match component_inference {
         Some(prepared) if prepared.split_sample => {
-            planned_rhs + (prepared.options.probes / 2) as usize
+            let joint = offset_pass_requested(component_inference, options, controls);
+            planned_rhs
+                + (prepared.options.probes / 2) as usize
+                + if joint { PRIMITIVE_TARGETS } else { 0 }
         }
         _ => planned_rhs,
     };
@@ -3080,6 +3084,7 @@ fn run_generic_jla_with_execution_interrupt(
             Some(counter_plan),
         ) => Some(match prepared.inference_unit {
             ComponentInferenceUnit::Observation => 'rows: {
+                let joint = (diagonal, maker_inverse);
                 // With an offset pass every row quantity is the fixed-offset
                 // one and the controls leave the row geometry.
                 let offset_coefficients;
@@ -3149,6 +3154,18 @@ fn run_generic_jla_with_execution_interrupt(
                         diagonal,
                         interrupt,
                     )?;
+                    if let (Some(_), Some(left_out)) = (&offset_y, split_left_out.as_mut()) {
+                        left_out.set_joint_fit(split_joint_fit(
+                            problem,
+                            &record.plan,
+                            None,
+                            &working_y,
+                            &residual,
+                            &deleted_adjusted,
+                            (joint.0, &pooled_component::by_record(record, joint.1)),
+                            interrupt,
+                        )?);
+                    }
                     let mut result = run_component_inference_attachment(
                         problem,
                         prepared,
@@ -3224,6 +3241,7 @@ fn run_generic_jla_with_execution_interrupt(
                         "grouped component inference lost its match plan",
                     )
                 })?;
+                let joint = (diagonal, maker_inverse);
                 // With an offset pass, every unit quantity below is the
                 // fixed-offset one; otherwise it is the run's own.
                 let offset_coefficients;
@@ -3289,6 +3307,18 @@ fn run_generic_jla_with_execution_interrupt(
                         diagonal,
                         interrupt,
                     )?;
+                }
+                if let (Some(_), Some(left_out)) = (&offset_y, split_left_out.as_mut()) {
+                    left_out.set_joint_fit(split_joint_fit(
+                        problem,
+                        match_plan,
+                        pooled_plan.as_ref(),
+                        &working_y,
+                        &residual,
+                        &deleted_adjusted,
+                        (joint.0, joint.1.as_slice()),
+                        interrupt,
+                    )?);
                 }
                 run_component_inference_attachment(
                     problem,
@@ -6916,6 +6946,46 @@ fn collapse_match_component_data(
         deleted_adjusted: collapsed_adjusted,
         mass,
         target_diagonal: diagonal,
+    })
+}
+
+/// The joint point estimate's correction outcome and ratios by unit, for the loads of the
+/// split pass, which runs on the offset pass when the controls are fitted jointly. `diagonal`
+/// is by stored row and `maker_inverse` by unit, both of the joint fit.
+#[allow(clippy::too_many_arguments)]
+fn split_joint_fit(
+    problem: &CompressedProblem,
+    plan: &MatchPlan,
+    mixed: Option<&pooled_component::Plan>,
+    working_y: &[f64],
+    residual: &[f64],
+    deleted_adjusted: &[f64],
+    (diagonal, maker_inverse): (&[Vec<f64>; PRIMITIVE_TARGETS], &[f64]),
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<split_panel_attachment::JointFit> {
+    let mut data = collapse_match_component_data(
+        problem,
+        plan,
+        working_y,
+        residual,
+        deleted_adjusted,
+        diagonal,
+        interrupt,
+    )?;
+    if let Some(mixed) = mixed {
+        pooled_component::append_data(
+            mixed,
+            &mut data,
+            working_y,
+            residual,
+            maker_inverse,
+            diagonal,
+            interrupt,
+        )?;
+    }
+    Ok(split_panel_attachment::JointFit {
+        ratio: target_ratios(&data.target_diagonal, maker_inverse)?,
+        outcome: data.outcome,
     })
 }
 

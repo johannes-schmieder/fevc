@@ -1247,6 +1247,9 @@ program define fevc_rust, rclass
                 inlist("$VCKSS_SE_MODEL","repeat_measurement","split_sample") & ///
                 `generic_controls'>0 & `native_nuisance'==1 {
                 local componentprobes = `componentprobes'+2*`leverage_rhs'
+                // Beside it the split-sample pass solves three systems for
+                // the loads of the joint estimate.
+                if "$VCKSS_SE_MODEL"=="split_sample" local componentprobes = `componentprobes'+3
             }
             // Leading directions are planned at the cap of their search:
             // four searches, four remainder influences, and four remainder

@@ -248,6 +248,7 @@ struct Request {
     nuisance: NuisanceMode,
     q1: bool,
     seed: u64,
+    probes: u32,
 }
 
 impl Request {
@@ -257,6 +258,7 @@ impl Request {
             nuisance: NuisanceMode::Joint,
             q1: false,
             seed: 1_000,
+            probes: POINT_PROBES,
         }
     }
 
@@ -266,7 +268,7 @@ impl Request {
                 centering: self.centering,
                 deletion,
                 nuisance: self.nuisance,
-                probes: POINT_PROBES,
+                probes: self.probes,
                 seed: 8_675_309,
                 memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
                 ..GenericJlaOptions::default()
@@ -513,6 +515,20 @@ fn assert_routes_agree(label: &str, p: &Panel, control: bool, request: Request) 
     assert_eq!(mr.counts[3], p.stayers as u64, "{label}: stayers");
     assert!(mr.counts[4] >= 8, "{label}: exact rows {:?}", mr.counts);
     assert_eq!(mc.solve_receipts.len(), oc.solve_receipts.len(), "{label}");
+    if !request.q1 {
+        // Six solves per draw, three for the loads, the solves for exact rows, and with a control
+        // the offset pass and three for the loads of the joint estimate. The plan of the
+        // command holds all but those for exact rows.
+        let offset = 2 * POINT_PROBES as usize + 3;
+        let own = 6 * DRAWS as usize + 3 + if control { offset } else { 0 };
+        assert_eq!(
+            mc.solve_receipts.len(),
+            own + mr.counts[4] as usize,
+            "{label}"
+        );
+        let point = 3 * POINT_PROBES as usize + 1 + usize::from(control);
+        assert_eq!(m.receipt.execution.planned_rhs, point + own, "{label}");
+    }
     assert_eq!(
         (mc.counter_atoms, mc.counter_words),
         (oc.counter_atoms, oc.counter_words),
@@ -1536,5 +1552,63 @@ fn an_outcome_of_zero_keeps_its_residual_in_the_correlations() {
     let (zero, small) = (correlations(0.0), correlations(1e-9));
     for (a, b) in zero.iter().zip(&small) {
         assert!((a - b).abs() < 1e-6, "{zero:?} {small:?}");
+    }
+}
+
+/// Three movers between firms A and B and two stayers at A, two records each, the control
+/// z = (1, -1, 2, -2, -3, 3, 1, -1, 1, -1) and the outcome d z plus errors. With standard normal
+/// errors the jointly fitted firm-variance estimate has variance 0.080752 + 0.40400331 d^2. The
+/// loads of the estimate with the fitted controls held fixed do not depend on d, and with them the
+/// standard error stayed at 0.347 while d went from 0 to 10 and the estimate from -0.25 to -10.3.
+/// Under `nuisance(fixedoffset)` that is the estimate, and neither it nor its variance moves.
+#[test]
+fn the_variance_of_the_joint_estimate_moves_with_the_fitted_controls() {
+    let z = [1.0, -1.0, 2.0, -2.0, -3.0, 3.0, 1.0, -1.0, 1.0, -1.0];
+    let e = [0.8, -0.3, 1.03, 0.15, -0.1, 1.34, -0.44, 0.39, 0.5, 1.8];
+    let found = |nuisance: NuisanceMode, d: f64| {
+        let p = Panel {
+            records: (0..10)
+                .map(|i| Record {
+                    worker: i / 2,
+                    firm: if i < 6 { i % 2 } else { 0 },
+                    outcome: d * z[i] + e[i],
+                    control: z[i],
+                })
+                .collect(),
+            mover_records: 6,
+            mover_workers: 3,
+            stayers: 2,
+        };
+        let request = Request {
+            nuisance,
+            q1: true,
+            probes: 4_000,
+            ..Request::new(Centering::Mean)
+        };
+        let result = run_match(&match_route(&p, true), request);
+        let inference = result.component_inference.unwrap();
+        let firm = inference.split_panel.unwrap().terms[1];
+        // The control has too much leverage on every unit, so each enters with its bound.
+        assert_eq!(firm.pair, 0.0);
+        assert_eq!(firm.variance.to_bits(), firm.fallback.to_bits());
+        let remainder = inference.split_leading.unwrap().q1[1].remainder_variance;
+        (result.corrected.firm, firm.variance, remainder)
+    };
+    let mut last = [0.0; 2];
+    for d in [0.0, 1.0, 3.0, 10.0] {
+        let (_, variance, remainder) = found(NuisanceMode::Joint, d);
+        let truth = 0.080752 + 0.40400331 * d * d;
+        assert!(variance > truth, "d = {d}: {variance} against {truth}");
+        assert!(
+            variance > last[0] && remainder > last[1],
+            "d = {d}: {remainder}"
+        );
+        last = [variance, remainder];
+    }
+    // The dense reference gives 4 sum_i F_i^2 = 302.9 at d = 10 with exact entries.
+    assert!((200.0..450.0).contains(&last[0]), "{last:?}");
+    let [a, b] = [0.0, 10.0].map(|d| found(NuisanceMode::FixedOffset, d));
+    for (a, b) in [(a.0, b.0), (a.1, b.1), (a.2, b.2)] {
+        assert!((a - b).abs() <= 1e-9 * a.abs(), "{a} {b}");
     }
 }

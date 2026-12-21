@@ -26,8 +26,8 @@ two-period prototype described in the rest of this file is separate code.
 **How it runs.** Before the first projection the command builds, from the mobility network alone,
 two disjoint prediction sets for every match and a list of unit pairs. The point estimate's own
 leverage and target projections then supply the kernel entries of these pairs, in two halves, so
-that a product of two entries stays unbiased. What the pass adds is three solves for the loads, six
-per pseudo-noise draw (the model-based pass needs four; the firm variance has its own pseudo-noise
+that a product of two entries stays unbiased. What the pass adds is three solves for the loads (three more
+where the point estimate fits controls jointly), six per pseudo-noise draw (the model-based pass needs four; the firm variance has its own pseudo-noise
 here), four for each unit with an exact row of the kernel (8 to 40 units, and three to seven solves for
 the centering of these rows), and the search for the leading directions with its remainder solves.
 
@@ -163,10 +163,11 @@ pair of records; a two-match worker may use either of its two contrast
 predictions in a pair. The firm variance takes the contrast of a two-match worker as one unit with
 KSS's pair rules, as in their first-difference design. A unit with one prediction, and the bound on
 every unit, use the residual from the fit without the unit, or the contrast itself where its expected
-square is smaller, judged from averages over the contrasts whose predictions do not use it. With controls the loads are those of the fixed-offset estimate (in small
-panels with five or six controls its variance is within 1 per cent of the joint estimate's with
-year dummies and within 4 per cent with tenure), and a unit on whose products the fitted controls
-have a leverage above 0.05 (on its residuals or on its records' deviations from their match mean)
+square is smaller, judged from averages over the contrasts whose predictions do not use it. With controls the loads are those of the point estimate that is
+reported: of the joint estimate under the default `nuisance(joint)` (see finding 3 below), of the
+fixed-offset estimate under `nuisance(fixedoffset)`. The kernel of the pair term is the two-way one in
+both cases (in the panels of the note the variance this describes is 0.996 to 1.000 times the joint
+estimate's). A unit on whose products the fitted controls have a leverage above 0.05 (on its residuals or on its records' deviations from their match mean)
 takes the squared load-weighted leave-out residual and has no pair products. A variance estimate that is not positive is replaced by its first term, then by the bound
 with one squared residual per unit.
 
@@ -280,7 +281,7 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 |---|---|---|---|
 | 1 | With controls, the leave-out variance of the leading score in the q = 1 interval had the weights without the control adjustment (the default's has them) | 0.94 to 1.02 of the true variance; a constructed case gave 0.99 against 5 and coverage of 80 in 120 draws | fixed, d4d2b510 |
 | 2 | A stayer's records reach the pass sorted by wage, and the two predictions of a record are the means of alternate records | mean variance estimate over true variance higher by 0.043 (worker variance), 0.010 to 0.015 (covariance), 0.084 to 0.090 (sum); none for the firm variance | fixed, 8981cb54: the mean over every balanced split, which does not depend on the order (see below) |
-| 3 | The point estimate fits the controls jointly; the standard error has the loads of the estimate with the fitted controls held fixed | none in two periods; six years with a trend of 0.30: the variance described is 0.90 (worker variance) and 0.93 (sum) of the joint estimate's, and the split-sample estimate stays above both; the default has the same loads | open |
+| 3 | The point estimate fits the controls jointly; the standard error has the loads of the estimate with the fitted controls held fixed | none in two periods; six years with a trend of 0.30: the variance described is 0.90 (worker variance) and 0.93 (sum) of the joint estimate's, and the split-sample estimate stays above both; the default has the same loads | fixed for split (this commit): the loads of the joint estimate (see below); the default is unchanged and its help says so |
 | 4 | The check of the controls' leverage on the predictions ignores the controls' variation within a match, and a unit that fails it keeps its overlap corrections | largest full leverage 0.0004 to 0.0016 against the limit 0.05 | fixed, db8c40c1 (see below) |
 | 5 | The smaller of two squares for a contrast with one prediction is chosen from averages that contain the contrast's own outcome through other contrasts' predictions | none above about 100 pooled contrasts | fixed, ca407334: averages over the contrasts that do not use it (see below) |
 | 6 | With controls the last-resort bound of a two-match worker could be negative, reported as "no variation left" | needs controls and a path taken in 1 of 1,600 draws without them | fixed, 70a2b870 |
@@ -362,6 +363,52 @@ flagged; on the realistic panels of the check the largest full leverage is 0.001
 The dense reference had no check and no flagged units; it now takes the flags and bounds as inputs, drops
 the rows and columns of a flagged unit from the kernel of the pair term and gives it 4 F^2, and the fixture
 with controls compares both on flagged units of every kind.
+
+**Finding 3, the fix.** Under `nuisance(joint)` the pass now uses the loads of the joint estimate. With
+R y the wage net of the fitted controls, M_J the residual maker of the joint fit, e its residuals, c the
+centring of the correction outcome and D_J the ratios of the joint correction, the joint estimate's loads are
+C_J y = R'B_0 R y - (1/2) c(D_J e) - (1/2) M_J D_J c(y), with B_0 the two-way plug-in matrix. The
+fixed-offset loads the pass used have the two-way ratios D in place of D_J and c(R y) in place of c(y), and
+keep a mean-zero term of the control fit. The term along the fitted controls, -(1/2) M_J D_J c(Z delta-hat),
+is of first order. The ratios matter as well where the controls have leverage: in the reviewer's case the
+two-way ratios give 4 per cent of the slope of the firm variance's true variance in d^2. The correction costs three
+solves, one per primitive target. The remainder of the q = 1 interval, which is the estimate less the
+recentred leading square, gets the same correction. The joint ratios enter as one number per
+unit, for the sum of its records: exact for units of one record; with year dummies that vary within a match
+the largest error is 1.5 per cent of the largest load on two small panels (centred outcome), and on a dense six-year panel of 1,800
+records the variance the loads describe is 0.9999 to 1.0005 times the joint estimate's (0.76 to 0.92 with the
+fixed-offset loads). The pair term keeps the two-way kernel. Under `nuisance(fixedoffset)`, and without
+controls, every number is the same to the bit.
+
+In the reviewer's case (three AB movers, two stayers, one control, y = d z plus standard normal errors) the pass flags
+every unit for the control's leverage, so its estimate is the bound. Its exact expectation over the true variance
+0.080752 + 0.40400331 d^2 of the firm variance is 33.1, 8.8, 4.6 and 4.0 for d = 0, 1, 3 and 10; with the
+fixed-offset loads it is 11.8, 1.96, 0.26 and 0.02. On simulated panels (300 draws each; the design of the
+checks), the mean variance estimate over the variance of the joint estimates across the draws, with bootstrap
+standard errors for the last column:
+
+| Panel | Component | Before | After | After over before |
+|---|---|---|---|---|
+| six years, trend 0.30 | worker variance | 1.34 | 1.50 | 1.114 (0.002) |
+|  | firm variance | 1.22 | 1.23 | 1.007 (0.001) |
+|  | covariance | 1.42 | 1.47 | 1.030 (0.001) |
+|  | sum | 1.39 | 1.56 | 1.122 (0.001) |
+| two years, year effect 0.30 | worker variance | 1.52 | 1.56 | 1.023 (0.000) |
+|  | firm variance | 1.14 | 1.14 | 1.002 (0.001) |
+|  | covariance | 1.58 | 1.61 | 1.017 (0.001) |
+|  | sum | 1.13 | 1.14 | 1.015 (0.000) |
+| six years, trend 0.03 | worker variance | 1.49 | 1.49 | 1.001 (0.000) |
+|  | firm variance | 1.21 | 1.21 | 1.000 (0.000) |
+|  | covariance | 1.44 | 1.44 | 1.001 (0.000) |
+|  | sum | 1.50 | 1.50 | 1.001 (0.000) |
+| six years, trend 0.03 and age | worker variance | 1.43 | 1.58 | 1.109 (0.002) |
+|  | firm variance | 1.21 | 1.21 | 1.000 (0.000) |
+|  | covariance | 1.44 | 1.45 | 1.002 (0.000) |
+|  | sum | 1.46 | 1.66 | 1.141 (0.002) |
+
+Both columns divide by the same simulated variance, whose error gives either a standard error of about 0.1. The six-year
+panels have 2,000 workers and 60 firms, the two-period panel 4,000 and 80; the controls are year dummies, in
+the last panel also a square in age with a coefficient of -0.30.
 
 ### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
 
@@ -1908,8 +1955,9 @@ sixth control):
 - the Efron-Stein bound gives SE over true SD 1.48 to 2.63;
 - the loads matter when the control index is large. fevc's joint estimate keeps the index in the
   outcome of its correction, and its variance is 1.00 to 1.02 times the two-way variance for a
-  year trend of 0.03, 1.00 to 1.32 for 0.10 and 1.08 to 1.99 for 0.30. fevc's current standard
-  errors describe the fixed-offset estimate (limit 1 in `INFERENCE.md`). With the loads of the
+  year trend of 0.03, 1.00 to 1.32 for 0.10 and 1.08 to 1.99 for 0.30. The
+  repeat-measurement standard errors describe the fixed-offset estimate (limit 1 in `INFERENCE.md`);
+  the split-sample ones have the loads of the joint estimate. With the loads of the
   two-way kernel the mean of the estimate falls to 1.05 V and coverage to 0.925.
 
 Code: `fevc_kernel`, `record_design`, `record_terms`, `efron_stein_bound` and the `shift` and

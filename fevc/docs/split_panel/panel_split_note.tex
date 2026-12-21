@@ -439,9 +439,23 @@ per record ($m_i/\sqrt{f_i}$). This is the control term of \fevc{}'s current sta
 \item \textbf{The joint fit.} \fevc{}'s default estimate fits the controls in every leave-out
 fit and keeps the control index $z_r'\delta$ in the outcome of the correction. Against the
 fixed-offset estimate this changes the weights of the correction, and it adds a term to the loads
-that grows with the variation of the index. \fevc{}'s current standard errors describe the
-fixed-offset estimate and leave both out; the record loads include them.
+that grows with the variation of the index. \fevc{}'s repeat-measurement standard errors describe
+the fixed-offset estimate and leave both out; the record loads include them, and so does the native
+version of the estimator of this note.
 \end{itemize}
+\noindent The native version forms the record loads from two-way solves. Let $R=I-ZH'$, so that
+$Ry=y-Z\hat\delta$, $M^{\rm f}=MR$, $B$ the two-way plug-in matrix per record, $\kappa$ the centring
+of the correction outcome, and $\Delta$ the block-diagonal matrix of the
+$B^{\rm f}_{ii}(M^{\rm f}_{ii})^{-1}$. Then
+\[
+ \hat g^{\rm f}=R'BRy-\tfrac12\,\kappa(\Delta\hat e)-\tfrac12\,M^{\rm f}\Delta'\kappa(y) .
+\]
+The loads of the fixed-offset estimate have $\kappa(Ry)$ in place of $\kappa(y)$, the two-way ratios
+in place of $\Delta$, and $R'\kappa(\Delta\hat e)$ in place of $\kappa(\Delta\hat e)$. The first two
+differences are the terms of the last item; the third has mean zero. Each target needs one more solve, for
+the residual maker. The native version takes $\Delta$ as one ratio per unit, on the sum of its records.
+This is exact for units of one record and where the controls are constant within a unit; with year
+dummies in two small panels it leaves an error of at most 1.5 per cent of the largest load.
 For the firm variance the two terms of the maximum in \eqref{eq:rule} are no longer equal once
 the loads are shifted, so the two-unit rule is conservative there as well.
 

@@ -53,6 +53,11 @@ plugins `inference(split)` returns point estimates and says why.
   4: the draws are used in pairs, and one pair gives no estimate of the
   numerical error. `inference(split)` stops with return code 198
   otherwise.
+- With controls, split-sample standard errors describe the estimate that is
+  reported: under `nuisance(joint)`, the default, the jointly fitted one,
+  under `nuisance(fixedoffset)` the fixed-offset one. The
+  repeat-measurement standard errors remain those of the fixed-offset
+  estimate (`help fevc##assumptions`, condition 4).
 - The split-sample pass accepts each of its solves by the complete residual
   of the model operator, and a solve for an exact row of the kernel that
   fails costs that row only; `e(split_panel_design)` has four more columns

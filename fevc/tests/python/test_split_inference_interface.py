@@ -544,6 +544,14 @@ def test_help_counts_six_solves_per_draw_under_split():
     # 4*draws simulations in the shared receipt; six solves per draw.
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "`receipt'[1,22]==1.5*`simulations'+3+`split_offset'+" in fetch
+    # Three more for the loads of the joint estimate, in every count of the pass's solves.
+    assert "3*(`split_offset'>0)+`leading_solves'+`split_exact' &" in fetch
+    shim = read("rust/stata_backend/cshim/stata_entry.c")
+    assert "(noise.offset_pass_solves > 0u ? 3u : 0u) + leading_solves ||" in shim
+    post = read("fevc/fevc__residual_se_post.ado")
+    assert "ereturn scalar inference_offset_pass_solves = e(inference_offset_pass_solves)-3" in post
+    plan = read("fevc/fevc_rust.ado")
+    assert 'if "$VCKSS_SE_MODEL"=="split_sample" local componentprobes = `componentprobes\'+3' in plan
     help_words = _words("fevc/fevc.sthlp")
     assert "each draw costs four linear solves (six with split-sample standard errors)" in help_words
     assert "in every mode:" not in help_words

@@ -218,6 +218,84 @@ def one_prediction():
     (OUT / "one_prediction.txt").write_text("\n".join(lines) + "\n")
 
 
+def joint_loads():
+    """joint_loads.txt: the inputs from which the native pass forms the loads with controls and
+    the loads it must form, for the fixed-offset and the joint estimate. Three cases: the outside
+    review's case of finding 3 (three AB movers and two stayers at A, two records each, one
+    control) with and without centring, and the panel with year dummies and tenure whose controls
+    vary across the records of a match. All by unit: the unit's mass, worker and firm; per control
+    its unit sums, those net of the two-way effects and the sums of products of its deviations
+    from the unit mean with those of the outcome net of the fitted controls and with the leave-out
+    residuals of the joint fit; the inverse of Z'M_0 Z; the sums of these residuals; the outcome
+    net of the fitted controls u, the joint estimate's correction outcome and its residuals; per
+    primitive target the two-way loads of u, the two-way ratios and the joint ratios; and per
+    reported target the unit loads, within terms and bounds of either estimate."""
+    w0 = np.array([0, 0, 1, 1, 2, 2, 3, 3, 4, 4])
+    f0 = np.array([0, 1, 0, 1, 0, 1, 0, 0, 0, 0])
+    z0 = np.array([1, -1, 2, -2, -3, 3, 1, -1, 1, -1.0])[:, None]
+    y0 = 3.0 * z0[:, 0] + np.array([0.8, -0.3, 1.03, 0.15, -0.1, 1.34, -0.44, 0.39, 0.5, 1.8])
+    w, f, year, rng = PD.synthetic_panel_years(2, 110, 16)
+    T = int(year.max()) + 1
+    Z = np.zeros((len(w), T - 1))
+    Z[np.arange(len(w)), np.maximum(year - 1, 0)] = year > 0
+    key = w.astype(np.int64) * (int(f.max()) + 1) + f
+    began = np.full(int(key.max()) + 1, T)
+    np.minimum.at(began, key, year)
+    Z = np.column_stack([Z, year - began[key]])
+    psi = 0.15 * rng.standard_normal(int(f.max()) + 1)
+    alpha = 0.30 * rng.standard_normal(int(w.max()) + 1)
+    y = alpha[w] + psi[f] + Z @ (0.3 * np.arange(1, Z.shape[1] + 1)) + 0.2 * rng.standard_normal(len(w))
+    cases = [(w0, f0, z0, y0, True), (w0, f0, z0, y0, False), (w, f, Z, y, True)]
+    primitive = ("worker", "firm", "sorting")
+    lines = [str(len(cases))]
+    row = lambda x: " ".join(f"{v:.17g}" for v in x)
+    for w, f, Z, y, center in cases:
+        units = PS.collapse(w, f)
+        X, targets, _, P = PS.design(w, f, units)
+        rec = PS.record_design(w, f, units, Z, targets, "joint", center=center)
+        fo = PS.record_design(w, f, units, Z, targets, "fixedoffset", center=center)
+        E, member, N, n, q = rec.E, rec.E != 0, len(w), units.n, Z.shape[1]
+        root = np.sqrt(units.mass)
+        cen = (lambda x: x - x.mean()) if center else (lambda x: x)
+        cen_u = (lambda x: x - root * (root @ x) / units.mass.sum()) if center else (lambda x: x)
+        Xr = rec.X0
+        M0 = np.eye(N) - Xr @ pinv_sym(Xr.T @ Xr) @ Xr.T
+        zc = cen(y)
+        u = cen(zc - Z @ (rec.H.T @ y))
+        e = M0 @ u
+        left = rec.R @ y
+        dev = lambda x: x - (E.T @ x / root)[units.rec_unit]       # deviation from the unit mean
+        sinv = pinv_sym(X.T @ X)
+        Mu = np.eye(n) - P
+        rJ = PS.joint_ratios(rec, units)
+        lines.append(f"{n} {q} {int(center)}")
+        for x in (units.mass, units.worker, units.firm):
+            lines.append(row(x))
+        for k in range(q):
+            lines.append(row(E.T @ Z[:, k]))
+            lines.append(row(E.T @ (M0 @ Z[:, k])))
+            lines.append(row(dev(Z[:, k]) * dev(u) @ member))
+            lines.append(row(dev(Z[:, k]) * left @ member))
+        lines.append(row(np.linalg.inv(rec.ZMZ).ravel()))
+        lines.append(row(E.T @ left))
+        uu, eu = E.T @ u, E.T @ e
+        for x in (uu, E.T @ zc, eu):
+            lines.append(row(x))
+        for k in primitive:
+            Bu = X @ sinv @ targets[k] @ sinv @ X.T
+            r0 = np.diag(Bu) / (1.0 - np.diag(P))
+            g0 = Bu @ uu - 0.5 * cen_u(r0 * eu) - 0.5 * Mu @ (r0 * uu)
+            for x in (g0, r0, rJ[k]):
+                lines.append(row(x))
+        for kind in ("fixedoffset", "joint"):
+            for k in (*primitive, "sum"):
+                L = y @ fo.kernels[k] if kind == "fixedoffset" else PS.joint_loads(y, rec, k, rJ[k], center)[0]
+                for x in (E.T @ L, L * dev(u) @ member, L * left @ member):
+                    lines.append(row(x))
+    (OUT / "joint_loads.txt").write_text("\n".join(lines) + "\n")
+
+
 if __name__ == "__main__":
     main()
     one_prediction()
+    joint_loads()

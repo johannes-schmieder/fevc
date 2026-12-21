@@ -542,5 +542,9 @@ program define _fevc_split_se_post, eclass
             4*e(inference_draws)
         if e(inference_q1_components)>0 ereturn local status "FEVC_SPLIT_SAMPLE_Q1"
     }
+    // Beside an offset pass three solves give the loads of the joint estimate.
+    if e(inference_offset_pass_solves)>0 {
+        ereturn scalar inference_offset_pass_solves = e(inference_offset_pass_solves)-3
+    }
     fevc__residual_se_post regime_clear
 end

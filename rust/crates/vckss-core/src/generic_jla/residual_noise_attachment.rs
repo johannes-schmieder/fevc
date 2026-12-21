@@ -501,6 +501,12 @@ pub(super) fn peak_bytes(
         checked_sum(&[
             split_plan_allowance(problem, prepared)?,
             checked_product(&[units, 24, 8], "split-sample unit state")?,
+            // The joint fit's outcome and ratios, and what they add to the loads.
+            if offset_pass {
+                checked_product(&[units, 20, 8], "split-sample joint loads")?
+            } else {
+                0
+            },
         ])?
     } else {
         0

@@ -4356,9 +4356,11 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 noise.offset_pass_solves % 2u != 0u ||
                 receipt.solver_columns !=
                     (uint64_t)base->probes + 2u * (uint64_t)noise.draws + 3u +
-                        split.counts[4] + noise.offset_pass_solves + leading_solves ||
+                        split.counts[4] + noise.offset_pass_solves +
+                        (noise.offset_pass_solves > 0u ? 3u : 0u) + leading_solves ||
                 /* Two solves more per draw than fit 4: the firm variance
-                 * has pseudo-noise of its own. The solves for exact rows
+                 * has pseudo-noise of its own. Three more give the loads of
+                 * the joint estimate where an offset pass ran. The solves for exact rows
                  * of the kernel are counted in the report. */
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||

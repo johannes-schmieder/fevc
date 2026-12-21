@@ -399,3 +399,85 @@ def test_efron_stein_bound_is_the_replacement_square_and_covers_the_variance(con
         V = 4 * (CJ @ mu) @ c["Om"] @ (CJ @ mu) + 2 * np.sum((CJ @ c["Om"]) * (CJ @ c["Om"]).T)
         U = PS.efron_stein_bound(Y, CJ, rec, ru)
         assert U.mean() - 3.0 * U.std(ddof=1) / np.sqrt(len(U)) >= V
+
+
+def _finding_three():
+    """The outside review's case of finding 3: three AB movers and two stayers at A, two records
+    each, one control; every unit is one record."""
+    w = np.array([0, 0, 1, 1, 2, 2, 3, 3, 4, 4])
+    f = np.array([0, 1, 0, 1, 0, 1, 0, 0, 0, 0])
+    z = np.array([1, -1, 2, -2, -3, 3, 1, -1, 1, -1.0])
+    units = PS.collapse(w, f)
+    targets = PS.design(w, f, units)[1]
+    return w, f, z, units, targets
+
+
+@pytest.mark.parametrize("center", [True, False])
+def test_joint_loads_are_the_joint_kernel_on_units_of_one_record(center):
+    # With one record per unit the loads from the two-way objects and one joint ratio per unit
+    # are those of fevc's joint kernel, built with the controls in every deleted fit; the loads
+    # of the fixed-offset estimate are not.
+    w, f, z, units, targets = _finding_three()
+    rec = PS.record_design(w, f, units, z[:, None], targets, "joint", center=center)
+    fo = PS.record_design(w, f, units, z[:, None], targets, "fixedoffset", center=center)
+    ratio = PS.joint_ratios(rec, units)
+    Y = 2.0 + 3.0 * z + np.random.RandomState(15).standard_normal((3, len(w)))
+    for k in PS.COMPONENTS:
+        exact = Y @ rec.kernels[k]
+        scale = np.abs(exact).max()
+        assert np.abs(PS.joint_loads(Y, rec, k, ratio[k], center) - exact).max() < 1e-10 * scale, k
+        assert np.abs(Y @ fo.kernels[k] - exact).max() > 0.3 * scale, k
+
+
+def test_joint_loads_with_controls_that_vary_within_a_match(controls):
+    # Year dummies vary across the records of a match, and one ratio per unit describes the
+    # correction of the unit sum alone: the loads are within 2 per cent of the joint kernel's and
+    # have its sum of squares within 1 per cent. The fixed-offset loads lack the part along the
+    # fitted controls.
+    c = controls
+    units = c["units"]
+    rec = PS.record_design(c["w"], c["f"], units, c["Z"], c["targets"])
+    fo = PS.record_design(c["w"], c["f"], units, c["Z"], c["targets"], "fixedoffset")
+    ratio = PS.joint_ratios(rec, units)
+    mu = c["mu0"] + 7.0 + c["Z"] @ (3.0 * c["delta"])
+    for k in PS.COMPONENTS:
+        exact = rec.kernels[k] @ mu
+        mine = PS.joint_loads(mu, rec, k, ratio[k])[0]
+        scale = np.abs(exact).max()
+        assert np.abs(mine - exact).max() < 0.02 * scale, k
+        assert abs(mine @ mine / (exact @ exact) - 1.0) < 0.01, k
+        assert np.abs(fo.kernels[k] @ mu - exact).max() > 0.2 * scale, k
+
+
+def test_the_bound_of_the_joint_estimate_moves_with_the_fitted_controls():
+    # The case of finding 3 with y = d z + standard normal errors: the joint firm-variance
+    # estimate has variance 0.080752 + 0.40400331 d^2. The native pass flags every unit of this
+    # case for the controls' leverage, so its estimate is 4 sum_i F_i^2 with F_i the unit's load
+    # times its leave-out residual. Its exact expectation is at least the variance of every
+    # component for d = 0, 1, 3, 10 with the joint loads; with the fixed-offset loads, which do
+    # not depend on d, it falls short for large d.
+    w, f, z, units, targets = _finding_three()
+    rec = PS.record_design(w, f, units, z[:, None], targets, "joint")
+    fo = PS.record_design(w, f, units, z[:, None], targets, "fixedoffset")
+    ratio = PS.joint_ratios(rec, units)
+
+    def expected_bound(A, mu):
+        # E[(a'y)^2 (b'y)^2] for y ~ N(mu, I), a and b the rows of A and of the leave-out map.
+        B = rec.R
+        al, be = A @ mu, B @ mu
+        aa, bb, ab = np.sum(A * A, 1), np.sum(B * B, 1), np.sum(A * B, 1)
+        return 4.0 * np.sum(al**2 * be**2 + al**2 * bb + be**2 * aa + 4 * al * be * ab + aa * bb + 2 * ab**2)
+
+    CJ = rec.kernels["firm"]
+    for d, truth in ((0.0, 0.080752), (10.0, 0.080752 + 0.40400331 * 100)):
+        assert np.isclose(2 * np.sum(CJ**2) + 4 * np.sum((CJ @ (d * z)) ** 2), truth, rtol=1e-6)
+    for k in PS.COMPONENTS:
+        CJ = rec.kernels[k]
+        # The loads as the pass forms them are linear in y: their matrix, row by row.
+        loads = PS.joint_loads(np.eye(len(w)), rec, k, ratio[k]).T
+        assert np.abs(loads - CJ).max() < 1e-10 * np.abs(CJ).max()
+        for d in (0.0, 1.0, 3.0, 10.0):
+            mu = d * z
+            V = 2 * np.sum(CJ**2) + 4 * np.sum((CJ @ mu) ** 2)
+            assert expected_bound(loads, mu) >= V, (k, d)
+        assert expected_bound(fo.kernels[k], 10.0 * z) < 0.1 * V, k

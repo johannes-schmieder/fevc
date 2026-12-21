@@ -639,7 +639,8 @@ three plus four per draw for the standard errors (35 with the default
 pieces (the search, at most 40 solves per component, then four plus four
 per draw). {cmd:inference(highrank)} runs the search as well, so that it
 can report the lead shares. The split-sample pass uses six solves per draw
-where these modes use four (three plus six per draw, 51 with the default),
+where these modes use four (three plus six per draw, 51 with the default,
+and three more with controls under {cmd:nuisance(joint)}),
 four more for each unit whose part it computes exactly, and up to seven
 for the centering of the outcome in these parts (none under
 {cmd:centering(none)}). With controls under the default
@@ -655,9 +656,8 @@ stage that costs about as much as the point estimates.
 {pstd}
 {it:What they assume.} The intervals need more than the point estimates do.
 Conditions 1 and 3 apply to both methods. Conditions 2 and 5 concern the
-fitted model of the repeat-measurement method. Condition 4 is written for
-that method; with controls the split-sample pass also works with the
-estimate formed after subtracting the fitted control index:
+fitted model of the repeat-measurement method. Condition 4 concerns
+controls and says what holds for either method:
 
 {phang2}1. Deletion units are independent. Under match deletion each stayer
 observation is its own unit, as in the point correction for stayers. The
@@ -684,7 +684,12 @@ term that this adds is not covered. It matters when the control index is
 as large as the worker and firm effects, or when a control moves with an
 effect that differs strongly between parts of the network; there
 {cmd:nuisance(fixedoffset)} is the request whose standard error is the one
-computed (the inference guide gives the formulas and the simulations).{p_end}
+computed (the inference guide gives the formulas and the simulations).
+Split-sample standard errors do not leave that term out: under
+{cmd:nuisance(joint)} they are those of the jointly fitted estimate, to
+first order, and under {cmd:nuisance(fixedoffset)} those of the
+fixed-offset one. They need every unit to have little weight in the fit of
+the controls; a unit that has more enters with a larger bound.{p_end}
 {phang2}5. The errors are not negligible next to the outcome's explained
 variation. Where they are, the fitted model can lack a positive scale;
 {cmd:inference(model)} then returns point estimates and says so.{p_end}
