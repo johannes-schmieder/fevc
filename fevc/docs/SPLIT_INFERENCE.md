@@ -351,9 +351,14 @@ reported interval and equals the ratio of standard errors where both intervals a
 | Older, leave-two-out | 0.65, 1.19, 0.65, 1.08 | 0.88, 1.01, 0.87, 1.08 |
 
 The longest interval relative to the repeat-measurement one is the covariance's on the younger
-leave-two-out sample (2.35 times): both methods report the q = 1 interval there, and split's own estimate of
-the variance of the leading score (0.073) is larger than the leave-out one (0.039) and than the
-repeat-measurement method's (0.050). On the older leave-two-out sample the leave-out variance of the
+leave-two-out sample (2.35 times). Both methods report the q = 1 interval there, with a lead share of 0.16.
+Split's q = 1 interval is 2.1 times as long as its own normal interval would be (the repeat-measurement
+one 1.05 times), and nearly all of that comes from the variance of the remainder in the q = 1 reference,
+4.8e-7 against 7.0e-8 for the repeat-measurement method and four times the variance behind split's own
+standard error. Why the remainder's variance is that large on this sample is not diagnosed. The variance of
+the leading score matters little here (0.073, split's own estimate, against a leave-out estimate of 0.039
+and the repeat-measurement method's 0.050), so the rule of December 19 for that variance does not change
+this interval. On the older leave-two-out sample the leave-out variance of the
 leading score is the larger one and is used, and split's intervals for the worker variance and the
 covariance are shorter than the repeat-measurement ones. On the older leave-one-out sample split's standard
 errors of the firm variance and the covariance still change with the seed by 4.3 and 5.6 per cent
