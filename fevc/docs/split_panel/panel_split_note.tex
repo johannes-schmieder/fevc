@@ -565,13 +565,23 @@ $C_{2,ab}\ne0$ for the covariance as well, and $\hat\Lambda$ then applies to it.
 corrections are those of the kernel $C_2$. The 12 entry is biased, with either sign, for units with
 one prediction.
 
-If the estimate of $\Sigma$ is not positive definite, $\sum_i\hat G_i\hat G_i'(y_i-\hat y_{i,1})^2$ is used,
+The variance of $\hat b$ in the matrix used is KSS's leave-out estimate $\widehat{\Var}(\hat b)$
+wherever it is positive and gives a positive definite matrix with the 12 and 22 entries of the
+estimate of $\Sigma$. It is unbiased, so the matrix used keeps an expectation of at least $\Sigma$
+wherever the estimate has one. Where the leave-out estimate cannot be used, the matrix is the estimate
+of $\Sigma$, and if that is not positive definite it is $\sum_i\hat G_i\hat G_i'(y_i-\hat y_{i,1})^2$,
 with unadjusted loads, every unit by itself and no pair term (for a worker with $C_{2,ab}=0$ the
-bound on its two units with the squared contrast residual). It is positive semidefinite for every
-outcome, and conditioning on the other units shows that its expectation is at least $\Sigma$. The
-11 entry of the matrix used, estimate or bound, is the larger of its own value and the leave-out
-estimate $\widehat{\Var}(\hat b)$, as in the repeat-measurement pass: both rest on the few units that
-carry the direction, and raising a diagonal entry keeps the matrix positive definite. The
+bound on its two units with the squared contrast residual). This bound is positive semidefinite for
+every outcome, and conditioning on the other units shows that its expectation is at least $\Sigma$.
+In both of these cases the 11 entry is raised to the leave-out estimate where that is larger, which
+keeps a positive definite matrix positive definite. Both estimates of the variance of $\hat b$ rest
+on the few units that carry the direction, the split-sample one on products of two of their
+residuals. On 1{,}600 draws of KSS's design on the two older-worker networks (the draws of the
+benchmark of December 20, 2026, recomputed from its stored pieces) the reported intervals of the
+worker variance, the firm variance and the covariance cover 0.969 to 0.996 with the leave-out
+estimate, 0.930 to 0.999 with the split-sample 11 entry alone, and 0.974 to 0.999 with the larger
+of the two, the rule until then; with the leave-out estimate the intervals of the worker variance
+and the covariance are 8 to 13 per cent shorter than with the larger of the two. The
 interval is KSS's: the range of $\lambda b^2+\theta_2$ over the ellipse of $\hat\Sigma$ with the
 Andrews--Mikusheva critical value at the estimated curvature. Coverage need not rise with
 $\hat\Sigma$, but a fixed matrix above $\Sigma$ keeps at least the nominal coverage for normal
