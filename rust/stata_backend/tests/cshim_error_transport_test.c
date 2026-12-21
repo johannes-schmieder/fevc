@@ -1084,15 +1084,23 @@ static void test_leading_variance_floor(void)
     assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 0);
     assert(solves == 40u);
     assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 0);
-    /* The split-sample record that kept its own estimate below the floor. */
+    /* The split-sample record with the leave-out estimate below its own
+     * estimate; the repeat-measurement record never goes below its fit. */
+    leading.target[2].leading_variance = 0.125;
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 0);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 2);
+    leading.target[2].leading_variance = 0.25;
+    /* The split-sample record that kept its own estimate below the
+     * leave-out one. */
     leading.target[0].leading_variance = 0.25;
     assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 2);
     assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 0);
     /* A variance above both. */
     leading.target[0].leading_variance = 0.75;
     assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 2);
-    /* Below the method's own estimate under either method. */
+    /* A variance that is neither estimate. */
     leading.target[0].leading_variance = 0.125;
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 2);
     assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 2);
 }
 

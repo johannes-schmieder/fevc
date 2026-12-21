@@ -1254,14 +1254,14 @@ fn the_memory_forecast_holds_the_plan_of_the_pass() {
     }
 }
 
-/// The q = 1 reference takes the larger of the pass's own estimate of the variance of the leading
-/// score and the leave-out estimate. On the panel of seed 20,261,218 the leave-out estimate is the
-/// larger for the worker variance, the firm variance and the covariance; the variance used is it
-/// exactly, and the pass still reports its own estimate. On the panel of seed 20,261,217 it binds
-/// for no target.
+/// The q = 1 reference takes the leave-out estimate of the variance of the leading score where it
+/// is usable, above the pass's own estimate as well as below it, and the pass still reports its
+/// own estimate. On the panel of seed 20,261,218 the leave-out estimate is the larger for the
+/// worker variance, the firm variance and the covariance, and on the panel of seed 20,261,217
+/// for no target; on both panels it is positive and is the variance used for every target.
 #[test]
-fn the_leave_out_variance_floors_the_variance_of_the_leading_score() {
-    for (seed, binding) in [
+fn the_leave_out_variance_is_the_variance_of_the_leading_score() {
+    for (seed, larger) in [
         (20_261_218, [true, true, true, false]),
         (20_261_217, [false; 4]),
     ] {
@@ -1274,24 +1274,21 @@ fn the_leave_out_variance_floors_the_variance_of_the_leading_score() {
                 q.leading_variance_correction,
             );
             assert_eq!(
-                q.leading_variance.to_bits(),
-                fitted.max(leave_out).to_bits(),
-                "{seed} {t}"
-            );
-            assert_eq!(
                 leave_out > fitted,
-                binding[t],
+                larger[t],
                 "{seed} {t}: {fitted:e} {leave_out:e}"
             );
-            if binding[t] {
-                assert_eq!(
-                    q.status,
-                    vckss_core::component_inference::ComponentQ1Status::Computed
-                );
-                assert!(
-                    q.standardized_determinant > 0.0 && q.confidence_lower < q.confidence_upper
-                );
-            }
+            assert!(leave_out > 0.0 && fitted > 0.0, "{seed} {t}");
+            assert_eq!(
+                q.leading_variance.to_bits(),
+                leave_out.to_bits(),
+                "{seed} {t}: {fitted:e} {leave_out:e}"
+            );
+            assert_eq!(
+                q.status,
+                vckss_core::component_inference::ComponentQ1Status::Computed
+            );
+            assert!(q.standardized_determinant > 0.0 && q.confidence_lower < q.confidence_upper);
         }
     }
 }

@@ -1457,14 +1457,17 @@ struct LeadingSelection {
     fitted: f64,
 }
 
-/// The split-sample estimate when it is positive definite, else its bound, with the variance
-/// of the leading score raised to the leave-out estimate where that is larger (`f64::max`, so
-/// a leave-out value that is not a number is ignored). Both estimates of the score's variance
-/// rest on the few units that carry the direction: the split-sample one on products of two of
-/// their residuals, the leave-out one on their leave-out products, and either can be far too
-/// small or negative where the other is not. The repeat-measurement pass takes the larger of
-/// its fit and the leave-out estimate for the same reason. Raising a diagonal entry keeps a
-/// positive definite matrix positive definite.
+/// The variance of the leading score is KSS's leave-out estimate (the entry of their eq. 55
+/// that recentres the leading square) wherever it is positive and, with the split-sample
+/// estimate's covariance and remainder variance, gives a positive definite matrix. Where it does
+/// not, the matrix is the split-sample estimate when that is positive definite, else its bound,
+/// with the variance of the score raised to the leave-out estimate where that is larger
+/// (`f64::max`, so a leave-out value that is not a number is ignored). Both estimates of the
+/// score's variance rest on the few units that carry the direction, the split-sample one on
+/// products of two of their residuals; on the designs with known truth the leave-out one alone
+/// covers at the nominal level with the shorter interval (docs/DECISIONS.md, December 20, 2026).
+/// `fitted` stays the pass's own value: the 11 entry of the estimate, or of the bound where the
+/// estimate is not positive definite.
 fn leading_covariance(
     x: &crate::split_panel::LeadingCovariance,
     leave_out: f64,
@@ -1477,7 +1480,12 @@ fn leading_covariance(
     } else {
         x.bound
     };
-    let covariance = [fitted.max(leave_out), cross, remaining];
+    let with_leave_out = [leave_out, x.estimate[1], x.estimate[2]];
+    let covariance = if definite(with_leave_out) {
+        with_leave_out
+    } else {
+        [fitted.max(leave_out), cross, remaining]
+    };
     let [leading, _, remaining] = covariance;
     let status = if leading.is_nan() || leading <= 0.0 || remaining.is_nan() || remaining <= 0.0 {
         ComponentQ1Status::NonpositiveVariance
@@ -1500,12 +1508,13 @@ mod tests {
     use crate::model_operator::CanonicalModelData;
     use crate::model_solver::{ModelRoutingOptions, ModelSolverRoute};
 
-    /// The leave-out estimate is a floor on the variance of the leading score: a floor below the
-    /// estimate leaves the triple as it is, one above raises the 11 entry and the determinant,
-    /// the bound replaces an indefinite estimate before the floor, a fitted value that is not
-    /// positive is raised, and a leave-out value that is not a number is ignored.
+    /// The leave-out estimate is the variance of the leading score wherever it is positive and
+    /// gives a positive definite matrix with the estimate's other two entries, below the
+    /// estimate as well as above it. Where it does not, the triple is the estimate, or its bound
+    /// for an indefinite estimate, raised to the leave-out value where that is larger; a value
+    /// that is not positive or not a number changes nothing.
     #[test]
-    fn the_leave_out_variance_is_a_floor_on_the_leading_variance() {
+    fn the_leave_out_variance_is_the_leading_variance_where_it_is_usable() {
         let tolerance = 1e-9;
         let of = |estimate: [f64; 3], bound: [f64; 3]| crate::split_panel::LeadingCovariance {
             estimate,
@@ -1514,39 +1523,54 @@ mod tests {
             pair: 0.0,
         };
         let bits = |x: [f64; 3]| x.map(f64::to_bits);
+        // Below the estimate: taken, and the pass's own value is still reported.
         let x = of([0.5, 0.2, 0.4], [0.9, 0.1, 0.8]);
         let low = leading_covariance(&x, 0.3, tolerance);
         assert_eq!(low.status, ComponentQ1Status::Computed);
-        assert_eq!(bits(low.covariance), bits(x.estimate));
+        assert_eq!(bits(low.covariance), bits([0.3, 0.2, 0.4]));
         assert_eq!(low.fitted.to_bits(), 0.5_f64.to_bits());
-        // A matrix whose determinant is just above the tolerance gets a larger one.
+        // Above the estimate: taken, and the determinant grows.
         let x = of([0.1, 0.19, 0.4], [0.9, 0.1, 0.8]);
         let raised = leading_covariance(&x, 0.2, tolerance);
         assert_eq!(raised.status, ComponentQ1Status::Computed);
         assert_eq!(bits(raised.covariance), bits([0.2, 0.19, 0.4]));
         assert_eq!(raised.fitted, 0.1);
         assert!(standardized_determinant(raised.covariance) > standardized_determinant(x.estimate));
-        // An indefinite estimate gives way to the bound, which is then raised.
+        // Below the estimate but indefinite with its other entries: the estimate stays.
+        let x = of([0.5, 0.4, 0.4], [0.9, 0.1, 0.8]);
+        let kept = leading_covariance(&x, 0.3, tolerance);
+        assert_eq!(kept.status, ComponentQ1Status::Computed);
+        assert_eq!(bits(kept.covariance), bits(x.estimate));
+        // An estimate whose own variance of the score is not positive keeps its covariance and
+        // its remainder variance with a usable leave-out value; the bound is not needed.
+        let x = of([-0.1, 0.0, 0.4], [-0.05, 0.0, 0.8]);
+        let rescued = leading_covariance(&x, 0.2, tolerance);
+        assert_eq!(rescued.status, ComponentQ1Status::Computed);
+        assert_eq!(bits(rescued.covariance), bits([0.2, 0.0, 0.4]));
+        assert_eq!(rescued.fitted, -0.05);
+        assert_eq!(
+            leading_covariance(&x, -0.2, tolerance).status,
+            ComponentQ1Status::NonpositiveVariance
+        );
+        // An estimate that stays indefinite with the leave-out value gives way to the bound,
+        // which is then raised.
         let x = of([0.1, 0.5, 0.4], [0.3, 0.1, 0.8]);
         let bound = leading_covariance(&x, 0.6, tolerance);
         assert_eq!(bound.status, ComponentQ1Status::Computed);
         assert_eq!(bits(bound.covariance), bits([0.6, 0.1, 0.8]));
         assert_eq!(bound.fitted, 0.3);
-        // A bound whose variance of the score is not positive, raised by a positive floor.
-        let x = of([-0.1, 0.0, 0.4], [-0.05, 0.0, 0.8]);
-        let positive = leading_covariance(&x, 0.2, tolerance);
-        assert_eq!(positive.status, ComponentQ1Status::Computed);
-        assert_eq!(bits(positive.covariance), bits([0.2, 0.0, 0.8]));
-        assert_eq!(positive.fitted, -0.05);
-        assert_eq!(
-            leading_covariance(&x, -0.2, tolerance).status,
-            ComponentQ1Status::NonpositiveVariance
-        );
-        // A leave-out value that is not a number changes nothing.
+        // So does one whose remainder variance is not positive.
+        let x = of([0.5, 0.0, -0.1], [0.3, 0.1, 0.8]);
+        let bound = leading_covariance(&x, 0.2, tolerance);
+        assert_eq!(bits(bound.covariance), bits([0.3, 0.1, 0.8]));
+        assert_eq!(bound.fitted, 0.3);
+        // A leave-out value that is not positive or not a number changes nothing.
         let x = of([0.5, 0.2, 0.4], [0.9, 0.1, 0.8]);
-        let ignored = leading_covariance(&x, f64::NAN, tolerance);
-        assert_eq!(bits(ignored.covariance), bits(x.estimate));
-        assert_eq!(ignored.status, ComponentQ1Status::Computed);
+        for unusable in [f64::NAN, 0.0, -0.3] {
+            let ignored = leading_covariance(&x, unusable, tolerance);
+            assert_eq!(bits(ignored.covariance), bits(x.estimate));
+            assert_eq!(ignored.status, ComponentQ1Status::Computed);
+        }
     }
 
     /// The tally holds the columns that the direct solver's own check would refuse and the

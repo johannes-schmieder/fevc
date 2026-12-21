@@ -3793,11 +3793,14 @@ static int vckss_check_leading(const VckssRepeatMeasurementLeadingV1 *leading,
              * cross terms of either sign; the engine reports a
              * non-positive leading variance as a status. */
             (!controls && lead->leading_variance_fitted <= 0.0) ||
-            lead->leading_variance < lead->leading_variance_fitted ||
-            /* Both methods take the larger of their own estimate of the
-             * score's variance and the leave-out one. */
-            (split && lead->leading_variance !=
-                fmax(lead->leading_variance_fitted, lead->leading_variance_leave_out)) ||
+            /* Repeat-measurement: the larger of the fit and the leave-out
+             * estimate of the score's variance. Split-sample: the leave-out
+             * estimate, or where that is not usable the larger of the pass's
+             * own estimate and the leave-out one. */
+            (!split && lead->leading_variance < lead->leading_variance_fitted) ||
+            (split && lead->leading_variance != lead->leading_variance_leave_out &&
+                lead->leading_variance !=
+                    fmax(lead->leading_variance_fitted, lead->leading_variance_leave_out)) ||
             !isfinite(lead->remainder_estimate) ||
             !isfinite(lead->leading_remainder_covariance) ||
             !isfinite(lead->remainder_variance) ||
