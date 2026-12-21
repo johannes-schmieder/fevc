@@ -535,27 +535,44 @@ fn engine(
     )
 }
 
-/// Fails once, at a chosen point of one solver call for exact rows. The checkpoints named
-/// `split_panel_exact` are counted: the first comes before the right-hand sides of the
-/// centering, every other one directly before a solver call. `inside` names a checkpoint within
-/// the call so counted, and the failure comes at its first occurrence after the call began;
-/// without it the failure comes at the counted checkpoint itself.
+/// Fails once in each of the chosen solver calls for exact rows, at a chosen point. The
+/// checkpoints named `split_panel_exact` are counted: the first comes before the right-hand sides
+/// of the centering, every other one directly before a solver call. `inside` names a checkpoint
+/// within the call so counted, and the failure comes at its first occurrence after the call
+/// began; without it the failure comes at the counted checkpoint itself. The calls are those of
+/// `at`, and with `onward` every call from the first of them on.
 struct FailAt {
     code: ErrorCode,
-    call: usize,
+    at: Vec<usize>,
+    onward: bool,
     inside: Option<&'static str>,
     calls: usize,
+    failed: usize,
     fired: bool,
 }
 
 impl FailAt {
     fn new(code: ErrorCode, call: usize, inside: Option<&'static str>) -> Self {
+        Self::at(code, &[call], inside)
+    }
+
+    fn at(code: ErrorCode, at: &[usize], inside: Option<&'static str>) -> Self {
         Self {
             code,
-            call,
+            at: at.to_vec(),
+            onward: false,
             inside,
             calls: 0,
+            failed: 0,
             fired: false,
+        }
+    }
+
+    /// A failure that a solve of the same columns, alone or in narrower calls, meets again.
+    fn onward(code: ErrorCode, call: usize, inside: Option<&'static str>) -> Self {
+        Self {
+            onward: true,
+            ..Self::new(code, call, inside)
         }
     }
 }
@@ -569,7 +586,9 @@ impl InterruptCheck for FailAt {
             None => phase == "split_panel_exact",
             Some(label) => phase == label,
         };
-        if here && self.calls == self.call && !self.fired {
+        let chosen = self.at.contains(&self.calls) || (self.onward && self.calls >= self.at[0]);
+        if here && chosen && self.failed < self.calls {
+            self.failed = self.calls;
             self.fired = true;
             return Err(BackendError::new(self.code, phase, "injected failure"));
         }
@@ -577,9 +596,10 @@ impl InterruptCheck for FailAt {
     }
 }
 
-/// A solver call for exact rows that fails as an uncertified or unconverged solve does not end
-/// the pass: the units of that call and of all later ones keep their projected entries, and the
-/// engine still reconciles the solver's count of its work with the receipts of the pass.
+/// A solve for exact rows that fails as an uncertified or unconverged solve does not end the
+/// pass: when the columns of the failed call fail again alone, the units of that call and of all
+/// later ones keep their projected entries, and the engine still reconciles the solver's count of
+/// its work with the receipts of the pass.
 #[test]
 fn failed_solves_for_exact_rows_leave_projected_entries() {
     const FEW: u32 = 8;
@@ -665,7 +685,7 @@ fn failed_solves_for_exact_rows_leave_projected_entries() {
                 if call == 1 && point.is_some() {
                     continue;
                 }
-                let mut fail = FailAt::new(code, call, point);
+                let mut fail = FailAt::onward(code, call, point);
                 let x = engine(&hybrid, 1_000, (FEW, WIDTH), direct, &mut fail)
                     .unwrap_or_else(|e| panic!("direct {direct} call {call} {point:?}: {e:?}"));
                 assert!(fail.fired, "direct {direct} call {call} {point:?}");
@@ -713,15 +733,22 @@ fn exact_rows_with_calls_narrower_than_a_unit() {
     // By width: the calls of a complete run, then a call whose failure leaves no unit with
     // rows and one whose failure leaves the first unit with them.
     //  2: the centering takes checkpoints 1 to 3, the first two unit vectors call 4, their six
-    //     images calls 5 to 7; the first unit's last image is in call 6.
+    //     images calls 5 to 7; the first unit's last image is in call 6. When call 6 fails, its
+    //     two columns are solved again alone in calls 7 and 8.
     //  1: the centering takes checkpoints 1 to 4, the first unit vector call 5, its images
     //     calls 6 to 8, the second unit vector call 9.
-    for (width, calls, none, one) in [(2, 3 + 5 * 4 + 3, 6, 7), (1, 4 + 11 * 4, 8, 9)] {
+    let widths: [(usize, usize, &[usize], &[usize]); 2] = [
+        (2, 3 + 5 * 4 + 3, &[6, 7], &[6, 8]),
+        (1, 4 + 11 * 4, &[8], &[9]),
+    ];
+    for (width, calls, none, one) in widths {
         for direct in [false, true] {
-            let units = |call: usize| {
-                let mut fail = FailAt::new(ErrorCode::PcgMaxIterations, call, None);
-                let x = engine(&hybrid, 1_000, (FEW, width), direct, &mut fail)
-                    .unwrap_or_else(|e| panic!("width {width} direct {direct} call {call}: {e:?}"));
+            let units = |call: &[usize]| {
+                let mut fail = FailAt::at(ErrorCode::PcgMaxIterations, call, None);
+                let x =
+                    engine(&hybrid, 1_000, (FEW, width), direct, &mut fail).unwrap_or_else(|e| {
+                        panic!("width {width} direct {direct} call {call:?}: {e:?}")
+                    });
                 let inference = x.component_inference.unwrap();
                 let report = inference.split_panel.unwrap();
                 assert_eq!(
@@ -730,9 +757,54 @@ fn exact_rows_with_calls_narrower_than_a_unit() {
                 );
                 (fail.calls, report.solves.exact_units, report.counts[4])
             };
-            assert_eq!(units(0), (calls, 11, 3 + 4 * 11), "width {width}");
+            assert_eq!(units(&[0]), (calls, 11, 3 + 4 * 11), "width {width}");
+            if width > 1 {
+                // A call that fails once loses nothing: its columns pass alone.
+                assert_eq!(units(&[none[0]]).1, 11, "width {width} direct {direct}");
+            }
             assert_eq!(units(none).1, 0, "width {width} direct {direct}");
             assert_eq!(units(one).1, 1, "width {width} direct {direct}");
+        }
+    }
+}
+
+/// The units with exact rows do not depend on the width of the solver calls. The unit vector of
+/// the sixth unit fails wherever it is solved: in the call of its chunk and alone. With calls of
+/// one, two and eight columns the first five units have their rows, and the report is the same.
+#[test]
+fn the_units_with_exact_rows_do_not_depend_on_the_width_of_the_calls() {
+    const FEW: u32 = 8;
+    let hybrid = prepare(&panel(20_261_217));
+    // The calls that solve the sixth unit vector (`exact_rows_with_calls_narrower_than_a_unit`).
+    //  1: checkpoints 1 to 4 for the centering, then four calls per unit: call 25.
+    //  2: checkpoints 1 to 3, then a unit-vector call and three image calls per chunk of two:
+    //     call 12 for the third chunk, whose units are solved again alone in calls 13 and 14.
+    //  8: checkpoints 1 and 2, then call 3 for the first chunk, solved again alone in calls 4 to 9.
+    let widths: [(usize, &[usize]); 3] = [(1, &[25]), (2, &[12, 14]), (8, &[3, 9])];
+    for direct in [false, true] {
+        let mut found = Vec::new();
+        for (width, calls) in widths {
+            let mut fail = FailAt::at(ErrorCode::PcgMaxIterations, calls, None);
+            let x = engine(&hybrid, 1_000, (FEW, width), direct, &mut fail)
+                .unwrap_or_else(|e| panic!("width {width} direct {direct}: {e:?}"));
+            assert_eq!(fail.failed, *calls.last().unwrap(), "width {width}");
+            let report = x.component_inference.unwrap().split_panel.unwrap();
+            assert_eq!(
+                report.solves.exact_units, 5,
+                "width {width} direct {direct}"
+            );
+            found.push(format!(
+                "{:?}",
+                (
+                    report.covariance,
+                    report.terms,
+                    report.separable,
+                    report.numerical_error
+                )
+            ));
+        }
+        for x in &found {
+            assert_eq!(x, &found[0], "direct {direct}");
         }
     }
 }
@@ -977,11 +1049,12 @@ fn separable_pair_sum_matches_the_dense_kernels() {
 #[test]
 fn separable_pair_sum_of_a_chunk_cut_short_matches_the_dense_kernels() {
     // Checkpoint 8 opens the image call of the fifth unit of the first chunk (`units_before`
-    // in failed_solves_for_exact_rows_leave_projected_entries).
-    separable_pair_sum_against_the_dense_kernels(Some((8, 4)));
+    // in failed_solves_for_exact_rows_leave_projected_entries), and checkpoint 9 the solve of
+    // its first image alone.
+    separable_pair_sum_against_the_dense_kernels(Some((&[8, 9], 4)));
 }
 
-fn separable_pair_sum_against_the_dense_kernels(cut: Option<(usize, u64)>) {
+fn separable_pair_sum_against_the_dense_kernels(cut: Option<(&[usize], u64)>) {
     let started = std::time::Instant::now();
     let p = panel(20_261_217);
     let hybrid = prepare(&p);
@@ -996,7 +1069,7 @@ fn separable_pair_sum_against_the_dense_kernels(cut: Option<(usize, u64)>) {
         let x = match cut {
             None => run(&hybrid, seed),
             Some((call, units)) => {
-                let mut fail = FailAt::new(ErrorCode::PcgMaxIterations, call, None);
+                let mut fail = FailAt::at(ErrorCode::PcgMaxIterations, call, None);
                 let x = engine(&hybrid, seed, (DRAWS, WIDTH), false, &mut fail)
                     .unwrap()
                     .component_inference

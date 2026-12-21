@@ -75,7 +75,9 @@ which solves the pass accepts.
   the iteration limit is reached (`PcgMaxIterations`), or the iteration stagnates or breaks down
   (`PcgStagnation`, `PcgCurvatureBreakdown`, `PcgPreconditionerBreakdown`), that unit and every unit after
   it have no exact row: they stay in the draws with their projected entries, the units solved before keep
-  their rows, and the command goes on. Any other error, and any failure of another solve of the pass (loads,
+  their rows, and the command goes on. A call of several columns that fails so is first solved again one
+  column at a time, and the unit of the first column that fails alone is the one that ends the rows, so
+  the units with exact rows do not depend on the width of the calls. Any other error, and any failure of another solve of the pass (loads,
   pseudo-noise, the leading directions and their remainders), stops the attempt. A caught iteration-limit
   failure first runs its 10,000 iterations; these solves have no cap of their own.
 

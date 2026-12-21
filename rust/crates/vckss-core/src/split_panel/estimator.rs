@@ -258,6 +258,19 @@ fn entries<T: Clone + Default + Send>(listed: usize) -> Result<Vec<T>> {
     zeroed(listed, "kernel entries of the listed pairs")
 }
 
+/// Support positions of one side, which `users` packs with the side into 32 bits. More are
+/// refused before any memory is asked for.
+fn support_positions(lengths: [usize; 2]) -> Result<()> {
+    if lengths.iter().any(|&n| n > 1 << 31) {
+        return Err(BackendError::new(
+            ErrorCode::ResourceLimit,
+            "split_panel",
+            "too many support positions",
+        ));
+    }
+    Ok(())
+}
+
 /// Everything that depends on the network only, and the kernel entries collected for it.
 #[derive(Debug)]
 pub struct SplitPanel {
@@ -674,6 +687,7 @@ impl SplitPanel {
                 "the predictions do not match the network",
             ));
         }
+        support_positions(paths.edges.each_ref().map(Vec::len))?;
         let contrasts = network.contrasts;
         let sup = |paths| Supports {
             paths,
@@ -3080,6 +3094,18 @@ fn least_upper(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A position k of side s is packed as 2k + s in 32 bits: 2^31 positions on a side fit, one
+    /// more would alias the first and is refused with the error of too many listed pairs.
+    #[test]
+    fn support_positions_that_would_alias_are_refused() {
+        assert!(support_positions([1 << 31, 1 << 31]).is_ok());
+        for lengths in [[(1 << 31) + 1, 0], [0, (1 << 31) + 1]] {
+            let error = support_positions(lengths).unwrap_err();
+            assert_eq!(error.code, ErrorCode::ResourceLimit);
+        }
+        assert_eq!(((((1_u64 << 31) - 1) << 1) | 1) as u32, u32::MAX);
+    }
 
     struct Rng(u64);
 

@@ -527,8 +527,8 @@ pub(super) fn run(
     // These rows are a refinement. The matches that need them most bridge weakly joined parts of
     // the network, and the solution for such a unit vector is large against its right-hand side:
     // the residual can then stay above the solver's gate, or the iteration can fail to reach its
-    // target. The units of a solver call that fails so stay in the draws and keep their
-    // projected entries, and no further rows are asked for.
+    // target. The unit of a column that fails so, alone, and the units after it stay in the
+    // draws and keep their projected entries, and no further rows are asked for.
     let center = if centered && !wanted.is_empty() {
         let found = Center::new(
             problem,
@@ -1091,8 +1091,11 @@ impl Center {
     }
 }
 
-/// Solves in calls of at most `width` columns and returns the solutions of the calls before the
-/// first that fails, with its error. The solver certifies or rejects a call as a whole. An
+/// Solves in calls of at most `width` columns and returns the solutions of the columns before the
+/// first that fails, with its error. The solver certifies or rejects a call as a whole, and a
+/// column can fail in a wider call that it passes alone, so the columns of a call that fails as
+/// `uncertified` describes are solved again one at a time: the columns kept are then the same
+/// for every width. An
 /// accepted call is on the solver's own count of its work and a failed one is not: the direct
 /// solver puts its count back, and on the other routes a call is one physical batch, since
 /// `width` is at most the planned width of the pass. The receipts and `counted` therefore hold
@@ -1109,17 +1112,16 @@ fn solve_certified(
     interrupt: &mut dyn InterruptCheck,
 ) -> (Vec<ModelSolve>, Result<()>) {
     let mut out = Vec::with_capacity(rhs.len());
-    for call in rhs.chunks(width.max(1)) {
+    let mut call = |call: &[(Vec<f64>, Vec<f64>, Vec<f64>)],
+                    out: &mut Vec<ModelSolve>,
+                    interrupt: &mut dyn InterruptCheck|
+     -> Result<()> {
         let columns = call.len();
         let worker: Vec<f64> = call.iter().flat_map(|x| x.0.iter().copied()).collect();
         let firm: Vec<f64> = call.iter().flat_map(|x| x.1.iter().copied()).collect();
         let found = interrupt
             .checkpoint("split_panel_exact")
-            .and_then(|()| deferred.solve(solver, &worker, &firm, columns, columns, interrupt));
-        let found = match found {
-            Ok(found) => found,
-            Err(error) => return (out, Err(error)),
-        };
+            .and_then(|()| deferred.solve(solver, &worker, &firm, columns, columns, interrupt))?;
         for solution in &found.solution {
             receipts.push(component_solve_receipt(
                 ComponentInferenceSolvePhase::Influence,
@@ -1129,6 +1131,20 @@ fn solve_certified(
         }
         *counted += columns as u64;
         out.extend(found.solution);
+        Ok(())
+    };
+    for columns in rhs.chunks(width.max(1)) {
+        match call(columns, &mut out, interrupt) {
+            Ok(()) => {}
+            Err(error) if columns.len() > 1 && uncertified(&error) => {
+                for column in columns.chunks(1) {
+                    if let Err(error) = call(column, &mut out, interrupt) {
+                        return (out, Err(error));
+                    }
+                }
+            }
+            Err(error) => return (out, Err(error)),
+        }
     }
     (out, Ok(()))
 }
@@ -1146,8 +1162,8 @@ struct ExactRow {
 /// these units.
 ///
 /// Returns the number of units of `some`, from the first, that have their rows, and their rows.
-/// It is below the length of `some` when a solver call failed as `uncertified` describes: the
-/// units of that call and those after it are left as they were.
+/// It is below the length of `some` when a solve failed as `uncertified` describes: the unit of
+/// the column that failed and those after it are left as they were.
 #[allow(clippy::too_many_arguments)]
 fn exact_rows(
     problem: &CompressedProblem,
@@ -1183,14 +1199,18 @@ fn exact_rows(
         (receipts, &mut counted, deferred),
         interrupt,
     );
-    if let Err(error) = failed {
-        panel.count_exact_solves(counted);
-        return if uncertified(&error) {
-            Ok(none)
-        } else {
-            Err(error)
-        };
+    match failed {
+        Err(error) if !uncertified(&error) => {
+            panel.count_exact_solves(counted);
+            return Err(error);
+        }
+        _ if fit.is_empty() => {
+            panel.count_exact_solves(counted);
+            return Ok(none);
+        }
+        _ => {}
     }
+    let some = &some[..fit.len()];
     let rhs = fit
         .iter()
         .flat_map(|fit| (0..PRIMITIVE_TARGETS).map(move |target| (fit, target)))
