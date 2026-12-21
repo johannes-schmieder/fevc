@@ -436,6 +436,12 @@ mod tests {
             operation_status: 0,
             display_status: 0,
         };
+        // The display callback writes to the capture through this pointer. The test reads it
+        // through the same pointer, one short borrow at a time: a reference to `capture` held
+        // across a callback would let an optimized build keep the vector it saw before.
+        let context: *mut Capture = &mut capture;
+        // SAFETY: `capture` outlives the reporter, and no callback runs while a borrow lives.
+        let seen = || unsafe { &*context };
         let mut reporter = Reporter {
             options: VckssProgressOptionsV1 {
                 struct_size: 32,
@@ -443,7 +449,7 @@ mod tests {
                 level: 1,
                 reserved: 0,
                 display: Some(display),
-                context: (&mut capture as *mut Capture).cast(),
+                context: context.cast(),
             },
             progress: &progress,
             start: Instant::now(),
@@ -457,25 +463,25 @@ mod tests {
             progress::advance(progress::LEVERAGE, 200, 4500);
             reporter.drain_at(3200, false);
             assert_eq!(
-                &capture.events.last().unwrap().values[..5],
+                &seen().events.last().unwrap().values[..5],
                 &[200, 4500, 0, 4500, 0]
             );
             // Coalescing both counters must print one consistent pair.
             progress::advance(progress::LEVERAGE, 4500, 4500);
             progress::advance(progress::TARGETS, 640, 4500);
             reporter.drain_at(4200, false);
-            assert_eq!(capture.events.len(), 3);
+            assert_eq!(seen().events.len(), 3);
             assert_eq!(
-                &capture.events.last().unwrap().values[..4],
+                &seen().events.last().unwrap().values[..4],
                 &[4500, 4500, 640, 4500]
             );
-            assert_ne!(capture.events.last().unwrap().values[4], 0);
+            assert_ne!(seen().events.last().unwrap().values[4], 0);
             progress::advance(progress::TARGETS, 4500, 4500);
             reporter.drain_at(4300, false); // Completion bypasses periodic throttle.
             progress::stage(progress::VALIDATION);
             reporter.drain_at(4500, true);
         });
-        assert_eq!(capture.elapsed, [1700, 3200, 4200, 4300, 4500]);
-        assert_eq!(capture.events.last().unwrap().kind, progress::VALIDATION);
+        assert_eq!(seen().elapsed, [1700, 3200, 4200, 4300, 4500]);
+        assert_eq!(seen().events.last().unwrap().kind, progress::VALIDATION);
     }
 }
