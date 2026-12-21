@@ -1,7 +1,7 @@
 # Using fevc
 
 `fevc` estimates leave-out bias-corrected variance components in linear
-worker–firm fixed-effects models. This guide describes version `0.6.1`.
+worker–firm fixed-effects models. This guide describes version `0.7.0`.
 Start with [installation](../INSTALLATION.md) and `help fevc`.
 
 Requires Stata 15 or newer (through Stata 19).

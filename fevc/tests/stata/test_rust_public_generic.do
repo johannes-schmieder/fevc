@@ -52,7 +52,7 @@ assert `"`e(preconditioner_selected)'"' == "DIAGONAL"
 assert `"`e(rng_requested)'"' == "counter_v1"
 assert `"`e(rng_selected)'"' == "counter_v1"
 assert `"`e(status)'"' == "KSS_POINT_ESTIMATES_ONLY"
-assert `"`e(version)'"' == "0.6.1"
+assert `"`e(version)'"' == "0.7.0"
 assert strpos(`"`e(cmdline)'"',"algorithm(jla)") > 0
 assert strpos(`"`e(cmdline)'"',"backend(rust)") > 0
 // Explicit public batches now use planned V6 on supported builds. The

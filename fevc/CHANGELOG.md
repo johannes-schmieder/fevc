@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-21
 
 On the branch `claude/fevc-split-inference`. No version, plugin or release
 is attached to these changes. The default, `inference(auto)`, is unchanged
