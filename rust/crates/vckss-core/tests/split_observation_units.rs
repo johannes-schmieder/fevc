@@ -1314,3 +1314,70 @@ fn the_report_does_not_depend_on_the_solver_capacity() {
         );
     }
 }
+
+/// The leading score with a fitted control has the control-adjusted weights. Take `k` AB movers,
+/// `k` BC movers and `3k` stayers of two records, half at A and half at C, every match one
+/// record; let `w` be `(+1, -1) / sqrt(4k)` on the movers' records and `u` be `(+1, -1) /
+/// sqrt(6k)` on the stayers' pairs, the control `z = sqrt(4k) (2w + u)`, the AB movers' means
+/// `(+2, -2)` and all other means zero, with standard normal errors. The leading firm direction
+/// is `w`; fitting `z` turns its score weights into `w - 2u`, whose variance is 5, while the
+/// leave-out variance with `w` itself has expectation 1. The variance of the score that the q = 1
+/// interval uses is near 5, and the leave-out value that recentres the leading square stays near
+/// 1.
+#[test]
+fn the_leading_variance_with_a_control_has_the_adjusted_weights() {
+    let k = 16;
+    let mut rng = Rng(67_321);
+    let (mut selected, mut recentring) = (Vec::new(), Vec::new());
+    for _ in 0..8 {
+        let mut p = Panel {
+            records: Vec::new(),
+            mover_records: 4 * k,
+            mover_workers: 2 * k,
+            stayers: 3 * k,
+        };
+        for worker in 0..5 * k {
+            let (a, b) = if worker < k {
+                (0, 1)
+            } else if worker < 2 * k {
+                (1, 2)
+            } else if worker < 2 * k + 3 * k / 2 {
+                (0, 0)
+            } else {
+                (2, 2)
+            };
+            let mut own: Vec<Record> = [(a, 1.0), (b, -1.0)]
+                .into_iter()
+                .map(|(firm, sign)| Record {
+                    worker,
+                    firm,
+                    control: if worker < 2 * k {
+                        2.0 * sign
+                    } else {
+                        sign * (2.0_f64 / 3.0).sqrt()
+                    },
+                    outcome: if worker < k { 2.0 * sign } else { 0.0 } + rng.normal(),
+                })
+                .collect();
+            own.sort_by(|x, y| x.firm.cmp(&y.firm).then(x.outcome.total_cmp(&y.outcome)));
+            p.records.extend(own);
+        }
+        let request = Request {
+            q1: true,
+            ..Request::new(Centering::Mean)
+        };
+        let result = run_match(&match_route(&p, true), request);
+        let firm = result
+            .component_inference
+            .unwrap()
+            .split_leading
+            .unwrap()
+            .q1[1];
+        selected.push(firm.leading_variance);
+        recentring.push(firm.leading_variance_correction);
+    }
+    let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+    let (selected, recentring) = (mean(&selected), mean(&recentring));
+    assert!((3.5..6.5).contains(&selected), "{selected} {recentring}");
+    assert!((0.3..1.7).contains(&recentring), "{selected} {recentring}");
+}

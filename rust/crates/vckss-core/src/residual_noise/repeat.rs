@@ -477,6 +477,16 @@ impl<'a> RepeatControl<'a> {
         }
         Ok(self.score_parts(mode, variance, proxy).0)
     }
+
+    /// Leave-out variance of the leading score, as `finish_repeat_q1_target`
+    /// forms it: the starred direction, not `mode`, carries the score's
+    /// first-order variance once the controls are fitted.
+    pub fn score_leave_out_variance(&self, mode: &[f64], proxy: &[f64]) -> Result<f64> {
+        if mode.len() != self.rows || proxy.len() != self.rows {
+            return Err(invalid("leading-score inputs have the wrong length"));
+        }
+        Ok(self.score_parts(mode, proxy, proxy).1)
+    }
 }
 
 /// The linear block of the control term in the high-rank covariance,

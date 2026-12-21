@@ -3765,7 +3765,9 @@ static int vckss_store_result_matrix(
  * fitted variance of the score may then have either sign. split: the
  * split-sample record uses as the leading variance exactly the larger of its
  * own estimate and the leave-out one, and has a positive remainder variance
- * for every computed target. */
+ * for every computed target. With controls that leave-out estimate is formed
+ * with the control-adjusted direction and is not the recentring value the
+ * record carries, so the identity is checked only without them. */
 static int vckss_check_leading(const VckssRepeatMeasurementLeadingV1 *leading,
     uint64_t generation, uint64_t probes, int controls, int split, uint64_t *solves)
 {
@@ -3798,7 +3800,7 @@ static int vckss_check_leading(const VckssRepeatMeasurementLeadingV1 *leading,
              * estimate, or where that is not usable the larger of the pass's
              * own estimate and the leave-out one. */
             (!split && lead->leading_variance < lead->leading_variance_fitted) ||
-            (split && lead->leading_variance != lead->leading_variance_leave_out &&
+            (split && !controls && lead->leading_variance != lead->leading_variance_leave_out &&
                 lead->leading_variance !=
                     fmax(lead->leading_variance_fitted, lead->leading_variance_leave_out)) ||
             !isfinite(lead->remainder_estimate) ||

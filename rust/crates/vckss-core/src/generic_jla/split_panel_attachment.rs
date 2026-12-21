@@ -18,7 +18,7 @@ use crate::component_inference::{
     ComponentQ1TargetResult, ComponentSpectrumDiagnostics,
 };
 use crate::residual_noise::{
-    center_units, ControlAdjustment, Diagnostic, NoiseMoments, ResidualCovariance,
+    center_units, ControlAdjustment, Diagnostic, NoiseMoments, RepeatControl, ResidualCovariance,
 };
 use crate::split_panel::estimator::PanelSolves;
 use crate::split_panel::{
@@ -835,6 +835,7 @@ pub(super) fn run(
     report.seconds.solves = solves;
     let split_leading = match leading {
         Some(state) => Some(finish_leading(
+            score_leave_out(&state, control, (residual, maker_inverse, proxy), interrupt)?,
             prepared,
             &panel,
             PanelOutcome {
@@ -1307,6 +1308,7 @@ fn exact_rows(
 /// When that estimate is not positive definite, the bound with one squared residual per unit
 /// takes its place.
 fn finish_leading(
+    score_leave_out: [f64; TARGETS],
     prepared: &ComponentExecution<'_>,
     panel: &SplitPanel,
     input: PanelOutcome<'_>,
@@ -1355,12 +1357,7 @@ fn finish_leading(
     for t in 0..TARGETS {
         let found = &state.direction[t];
         let x = &covariance[t];
-        // With controls the same leave-out variance recentres the leading square.
-        let selected = leading_covariance(
-            x,
-            state.leading_leave_out[t],
-            prepared.options.psd_tolerance,
-        );
+        let selected = leading_covariance(x, score_leave_out[t], prepared.options.psd_tolerance);
         fitted[t] = selected.fitted;
         let (status, chosen) = (selected.status, selected.covariance);
         let [leading, cross, remaining] = chosen;
@@ -1444,6 +1441,27 @@ fn finish_leading(
     })
 }
 
+/// The leave-out estimate of the variance of every leading score. With fitted controls the score
+/// is `mode'(y - Z delta)`, whose first-order variance has the control-adjusted direction and
+/// its within-unit part, as on the repeat-measurement route; the leave-out variance with `mode`
+/// itself still recentres the leading square.
+fn score_leave_out(
+    state: &LeadingState,
+    control: Option<&ControlAdjustment>,
+    (residual, maker_inverse, proxy): (&[f64], &[f64], &[f64]),
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<[f64; TARGETS]> {
+    let Some(control) = control else {
+        return Ok(state.leading_leave_out);
+    };
+    let parts = RepeatControl::new(control, residual, maker_inverse, interrupt)?;
+    let mut out = [0.0; TARGETS];
+    for (t, out) in out.iter_mut().enumerate() {
+        *out = parts.score_leave_out_variance(&state.direction[t].mode, proxy)?;
+    }
+    Ok(out)
+}
+
 fn standardized_determinant([a, b, c]: [f64; 3]) -> f64 {
     1.0 - b * b / (a * c)
 }
@@ -1458,7 +1476,8 @@ struct LeadingSelection {
 }
 
 /// The variance of the leading score is KSS's leave-out estimate (the 11 entry of the covariance
-/// estimate of their Section 6.2, which also recentres the leading square) wherever it is
+/// estimate of their Section 6.2, which without controls also recentres the leading square;
+/// see `score_leave_out`) wherever it is
 /// positive and, with the split-sample estimate's covariance and remainder variance, gives a
 /// positive definite matrix. Where it does not, the matrix is the split-sample estimate when
 /// that is positive definite, else its bound, with the variance of the score raised to the
