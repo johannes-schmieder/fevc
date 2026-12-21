@@ -567,8 +567,13 @@ one prediction.
 
 The variance of $\hat b$ in the matrix used is KSS's leave-out estimate $\widehat{\Var}(\hat b)$
 wherever it is positive and gives a positive definite matrix with the 12 and 22 entries of the
-estimate of $\Sigma$. It is unbiased, so the matrix used keeps an expectation of at least $\Sigma$
-wherever the estimate has one. Where the leave-out estimate cannot be used, the matrix is the estimate
+estimate of $\Sigma$. When every unit has two predictions this is the 11 entry of KSS's own estimate
+(their Section~6.2); for a unit with one prediction KSS's supplement (Section~3) puts the centred square into
+that entry as well, and the unbiased leave-out estimate is kept here. The matrix so formed is not ordered above
+$\Sigma$ in expectation in general: the excess of the other two entries has an off-diagonal part where a unit
+has one prediction, and which matrix is used depends on the data. The rule rests on KSS's consistency argument
+where it coincides with theirs and on the simulations otherwise. Where the leave-out estimate cannot be used,
+the matrix is the estimate
 of $\Sigma$, and if that is not positive definite it is $\sum_i\hat G_i\hat G_i'(y_i-\hat y_{i,1})^2$,
 with unadjusted loads, every unit by itself and no pair term (for a worker with $C_{2,ab}=0$ the
 bound on its two units with the squared contrast residual). This bound is positive semidefinite for

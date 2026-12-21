@@ -100,7 +100,8 @@ about 1 per cent.
 
 **The variance of the leading score.** The q = 1 interval uses as the variance of the leading score
 the leave-out estimate that recentres the leading square, which is the 11 entry of KSS's own covariance
-estimate (their Section 6.2), wherever it is positive and gives a positive definite matrix with the pass's
+estimate (their Section 6.2; for observations without a second prediction their supplement uses the centred
+square there, and the leave-out estimate is kept here), wherever it is positive and gives a positive definite matrix with the pass's
 estimates of the covariance and of the remainder's variance. Where it does not, the matrix is the pass's
 estimate, or its bound if that is not positive definite, with the variance of the score raised to the
 leave-out estimate where that is larger. Both estimates of the score's variance rest on the few units that

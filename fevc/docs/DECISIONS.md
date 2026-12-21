@@ -953,3 +953,15 @@ be dropped (`e4cb403a`).
 5. The draws of item 2 have been used for this choice. The rule is
    confirmed, or not, by campaign 6 on draws that no version has been run
    on; campaign 5's coverage results are those of the rule of December 19.
+6. What the rule is not (outside review of December 20, checked against
+   the paper): for observations without a second prediction KSS's
+   supplement (Section 3) puts the centred square into the 11 entry as
+   well, which keeps their whole matrix conservative; this rule keeps the
+   unbiased leave-out estimate for every unit, so it is KSS's entry only
+   where every unit has two predictions. The matrix used is not ordered
+   above the true one in expectation in general (the other two entries
+   have an off-diagonal excess where a unit has one prediction, and the
+   choice between matrices depends on the data); a first wording of the
+   method note that claimed such an ordering was withdrawn. The rule rests
+   on KSS's consistency argument where it coincides with theirs and on
+   simulation otherwise.
