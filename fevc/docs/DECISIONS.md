@@ -965,3 +965,22 @@ be dropped (`e4cb403a`).
    method note that claimed such an ordering was withdrawn. The rule rests
    on KSS's consistency argument where it coincides with theirs and on
    simulation otherwise.
+7. Campaign 6 (December 20 and 21, build `38b955f9`; recorded in
+   [SPLIT_INFERENCE.md](SPLIT_INFERENCE.md)) ran the rule on 2,000 draws
+   that no version had been run on and met every coverage criterion: the
+   reported intervals of the worker variance, the firm variance and the
+   covariance cover 0.985, 0.990 and 0.998 on the leave-one-out and 0.954,
+   0.969 and 0.963 on the leave-two-out design, the latter at a median
+   length of 1.00, 1.40 and 1.03 times 3.92 true standard deviations (the
+   rule of December 19 on campaign 5's draws: 0.974, 0.979 and 0.979 at
+   1.05, 1.56 and 1.11). The worker variance's 0.954 is 0.015 below the
+   offline recomputation of item 2. The campaign's verdict is all the same
+   "criterion not met", 25 of 26: one of its 17 cells that compare the
+   candidate's stored numbers with campaign 5's records digit by digit
+   differs, for the repeat-measurement method, in the 13th digit of one
+   standard error. The two campaigns ran that sample on processors of
+   different generations, and on the older one the candidate's build
+   reproduces campaign 5's records in every stored result. The rule itself
+   is not involved; the cell was the registered condition for carrying
+   campaign 5's results on numerical noise, time and memory, which now
+   rest on a compatibility review recorded with the campaign.

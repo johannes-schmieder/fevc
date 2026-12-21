@@ -4,8 +4,8 @@ Owner's goal (December 16): the split-sample SEs become the default of `fevc`, a
 the model-based SEs, for any two-way panel and all four components. The default changes only on the
 owner's decision after the paper's benchmarks.
 
-Status (December 20, after the owner's decision of that day: "a version that we can release where the new
-is an option, but not yet the default"; decisions with their evidence are in
+Status (December 21, after campaign 6; the owner's decision of December 20: "a version that we can release
+where the new is an option, but not yet the default"; decisions with their evidence are in
 [docs/DECISIONS.md](docs/DECISIONS.md), three entries of December 20):
 - **The candidate.** `inference(auto)`, the default, reports the repeat-measurement standard errors of
   0.6.1 again, with the numbers of `inference(model)` bit for bit (3bd70cfd). `inference(split)` is a strict
@@ -35,15 +35,26 @@ is an option, but not yet the default"; decisions with their evidence are in
   in the two-year and by 3 and 7 per cent in the six-year panel, so neither method's interval contains the
   truth; around the estimator's own mean split covers 0.985 or more for the worker variance and 0.905 to 0.975
   for the sum, repeat-measurement 0.895 to 0.940 and 0.815 to 0.920.
-- **Campaign 6** (SCC; source 38b955f9; manifest `c0b189b0...76d5` frozen before its first job; harness in
-  `.local/bench-20261221/`): coverage of the candidate on 2,000 draws that no version has been run on, the
-  default against `inference(model)`, 4 against 28 threads, and a new identity check that the candidate's
-  standard errors equal campaign 5's on the real samples, through which campaign 5's results on seed noise,
-  time and memory carry over with its three misses. The smoke stage met 21 of 21 checks; the main run was
-  submitted on December 20. Its results are added here when it has run.
+- **Campaign 6** (SCC, December 20 and 21; source 38b955f9; manifest `c0b189b0...76d5` frozen before its
+  first job; harness, receipt and tables in `.local/bench-20261221/`; recorded in
+  [docs/SPLIT_INFERENCE.md](docs/SPLIT_INFERENCE.md)). All 5,683 calls ran and all 5,952 files are present.
+  **Verdict "criterion not met": 25 of 26.** Met: coverage of the candidate on 2,000 draws that no version
+  had been run on, in all six cells (0.954 to 1.000 by design and component, means 0.971 to 0.994; on the
+  older leave-two-out design 0.954, 0.969 and 0.963 for the three components with the q = 1 interval, whose
+  normal intervals would cover 0.89 to 0.91); a call without `inference()` against `inference(model)`, bit
+  for bit; 4 against 28 threads; and 16 of 17 identity cells against campaign 5's records of 79 real-sample
+  calls. Missed: one identity cell. With repeat-measurement standard errors on the older leave-one-out
+  sample, one of ten seeds stores a standard error of the sum that differs from campaign 5's in the 13th
+  digit. The two campaigns ran that sample on processors of different generations; a diagnostic job with
+  the candidate's build on the older generation reproduces campaign 5's records of all ten seeds in every
+  stored result. All 41 calls with split-sample standard errors are equal in every judged digit. The cell was
+  the registered condition for carrying campaign 5's results on seed noise, time and memory (with their
+  three misses) to the candidate; they now rest on a compatibility review recorded with the campaign, and
+  whether that suffices or the two parts are rerun on the candidate is the owner's decision.
 - **Memo for the authors of KSS** (untracked, `.local/memo-20261220/split_vs_kss.pdf`): what the
   implementation keeps and changes relative to the paper and its Table IV code, the head-to-head numbers, the
-  scope. One outside review round is applied (prompt, response and the edit script are in its `review/`).
+  scope. One outside review round is applied (prompt, response and the edit script are in its `review/`),
+  and campaign 6's results are in it (December 21).
 - **Checks at 38b955f9.** 1,213 Python tests, the CMG assembly check and the parity check pass; Rust core and
   plugin-interface suites pass (776 tests) with `cargo fmt` and `clippy` clean in both workspaces; the full
   Stata suite passes with and without `default` with a development plugin (a clone of this commit). One

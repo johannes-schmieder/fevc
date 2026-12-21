@@ -18,7 +18,8 @@ without controls. They are an option; the default, `inference(auto)`, stays the 
 standard errors of 0.6.1 ([DECISIONS.md](DECISIONS.md), December 20, 2026). From December 18 to 20 the
 default on this branch reported them wherever the request carried them; that routing is kept behind the
 test switch `FEVC_DEFAULT_INFERENCE=split_first`. The benchmark campaigns below ran `inference(split)`
-by name; campaign 5 also checked that routing. The distributed plugins predate the method. The method is in
+by name; campaign 5 also checked that routing, and campaign 6 the present default. The distributed
+plugins predate the method. The method is in
 [split_panel/panel_split_note.tex](split_panel/panel_split_note.tex) (Sections 2 to 8). The
 two-period prototype described in the rest of this file is separate code.
 
@@ -114,7 +115,9 @@ the worker variance and the covariance are 8 to 13 per cent shorter than with th
 younger leave-two-out sample the earlier rule had replaced the whole matrix by the bound; with the
 leave-out estimate the reported interval of the firm variance is 0.80 and that of the covariance 0.47
 times as long, and the firm variance's interval, .0211 to .0235, is next to KSS's published q = 1 interval,
-.0209 to .0234 (development evidence; see [DECISIONS.md](DECISIONS.md), December 20, 2026).
+.0209 to .0234 (development evidence; see [DECISIONS.md](DECISIONS.md), December 20, 2026). Campaign 6
+then ran the rule on 2,000 draws that no version had been run on and met every coverage criterion (0.954 to
+1.000; below).
 
 In the benchmark program (direct solver, 8 threads), on eight weakly joined synthetic networks of 54,000
 workers and 4,200 firms on which no exact row was certified before these rules, 25 to 31 units now have exact
@@ -248,6 +251,158 @@ panels of 1,500 and 3,000 workers with the extreme errors. Split's lowest values
 (0.917 and 0.940, with standard errors of 0.94 and 0.96 true SDs on the two smallest): it degrades less than
 the default there, but it is not immune. On the two-year panel of 30,000 workers with the same errors both
 methods cover 0.955 or more.
+
+### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
+
+Campaign 6 runs commit 38b955f9: `inference(split)` as an option, the repeat-measurement method as the
+default, and the leave-out variance of the leading score in the q = 1 interval of split-sample standard
+errors. It judges coverage on 2,000 draws that no version had been run on, a call without `inference()`
+against `inference(model)`, and 4 against 28 threads, with campaign 5's limits. It adds one check: on the
+real samples (79 calls that campaign 5 also ran) the candidate must store the same point estimates,
+standard errors, normal intervals and split-sample quantities as campaign 5's build, in every digit. That
+identity was the registered condition under which campaign 5's results on numerical noise, time and memory
+would carry to the candidate; the two parts were not rerun. The task manifest (sha256 `c0b189b0...76d5`)
+was frozen before the first job, and a smoke stage met 21 of 21 checks before the main run. In the main run
+all 5,683 calls ran, all 5,952 expected files are present, and the scheduler reports exit status 0 for all
+269 tasks. **The verdict is "criterion not met": 25 of 26 criteria hold and one identity cell is missed.**
+The harness, the protocol, the manifest, the receipt and the tables are kept outside the repository, in the
+worktree's `.local/bench-20261221/`; the simulated rows stay in the private SCC folder.
+
+| Criterion | Limit | Result |
+|---|---|---|
+| Coverage of the reported interval with known truth: four designs, L1 and L2 also under observation deletion, 2,000 new draws | every component at least 0.92, mean at least 0.94, every draw completed, mean variance estimate not more than two simulation standard errors below the variance of the estimates | met in all six cells (0.954 to 1.000; means 0.971 to 0.994) |
+| A call without `inference()` against `inference(model)` | bit for bit, method `repeat_measurement`, no reason stored | met (68 stored numbers) |
+| `inference(split)` with `nativethreads(4)` against `nativethreads(28)` | relative difference at most 1e-8 | met (largest 4.3e-10 over 107 stored numbers) |
+| Identity with campaign 5's records: the six Table IV samples, the two-year sample and the 1996-2001 panel; 17 cells of sample and method, 79 calls | every entry of `e(kss)` and `e(split_panel)` and the estimate, standard error and normal bounds of `e(inference_intervals)` stored with the same 17 digits | met in 16 cells; **missed** in one (repeat-measurement standard errors on the older leave-one-out sample, one of ten seeds) |
+
+**Coverage with known truth** (nominal 0.95). The designs are campaign 5's; the draws are new: 3101 to
+3900 for L1 and L2, 601 to 800 for `panel6`, 701 to 900 for `panel6t`. The repeat-measurement rows are for
+comparison and carry no criterion. Each cell lists worker variance, firm variance, covariance, sum.
+
+| Design | Draws | Standard errors | Coverage of the reported interval | Mean SE over the SD of the estimates |
+|---|---:|---|---|---|
+| L1 | 800 | split | 0.985, 0.990, 0.998, 1.000 | 1.25, 1.39, 1.15, 2.25 |
+| | | split, observation deletion | 0.985, 0.993, 0.998, 1.000 | 1.25, 1.39, 1.15, 2.25 |
+| | | repeat-measurement | 0.973, 0.961, 0.983, 0.990 | 1.00, 1.01, 0.99, 1.37 |
+| L2 | 800 | split | 0.954, 0.969, 0.963, 1.000 | 0.96, 1.00, 0.93, 1.79 |
+| | | split, observation deletion | 0.955, 0.979, 0.963, 0.999 | 0.96, 1.02, 0.93, 1.79 |
+| | | repeat-measurement | 0.959, 0.981, 0.970, 0.989 | 0.83, 0.88, 0.81, 1.31 |
+| `panel6` | 200 | split | 0.995, 0.975, 1.000, 1.000 | 1.40, 1.13, 1.57, 1.30 |
+| | | repeat-measurement | 0.975, 0.940, 0.945, 0.955 | 1.06, 0.95, 1.06, 0.95 |
+| `panel6t` | 200 | split | 0.985, 0.995, 0.995, 0.995 | 1.37, 1.20, 1.56, 1.41 |
+| | | repeat-measurement | 0.935, 0.945, 0.960, 0.965 | 1.03, 0.99, 1.04, 1.08 |
+
+Every split-sample call returned all four standard errors. One repeat-measurement call on L1 returned none
+for the firm variance and the covariance (`FEVC_REPEAT_MEASUREMENT_SE_PARTIAL`) and two on L2 none for the
+firm variance; they count as not covering.
+
+On L1 and L2 the worker variance and the covariance have the q = 1 interval in at least 99.5 per cent of
+split's draws and the firm variance in 31 and 95 per cent; on the panel designs every split-sample interval
+is normal. The variance of the leading score was the leave-out estimate in every q = 1 interval on L1 and in
+all but 1, 16 and 5 of the 800, 757 and 800 q = 1 intervals on L2 (worker variance, firm variance,
+covariance); in 1, 15 and 5 of these the bound replaced the matrix, and the leave-out estimate was positive
+in every q = 1 interval. On L2 split's normal intervals alone would cover 0.905, 0.909 and 0.887; the reported
+intervals cover 0.954, 0.969 and 0.963 at a median length of 1.00, 1.40 and 1.03 times 3.92 SDs. With the
+earlier rule, on campaign 5's draws, they covered 0.974, 0.979 and 0.979 at 1.05, 1.56 and 1.11. The offline
+recomputation of the leave-out rule on campaign 5's draws had given 0.969, 0.978 and 0.973, so on new draws
+the worker variance's coverage is 0.015 lower than the recomputation.
+
+On L2 the repeat-measurement method's mean variance estimate again lies below the variance of the
+estimates, by 5.4 simulation standard errors for the worker variance and for the covariance (5.6 and 4.6 in
+campaign 5); split's lies 0.6 above and 0.0. Both methods report q = 1 intervals there, and draw by draw
+split's reported interval is as long as the repeat-measurement one (median ratio 0.99, 1.02 and 1.00 for
+worker variance, firm variance and covariance). On L1 the median ratio is 1.04, 1.27 and 1.24, on the panel
+designs 1.20 to 1.50, and for the sum 1.30 to 1.62 on all four (descriptive; computed from the stored records
+by `.local/c6-analysis-20261221/extra.py`).
+
+**The default and the thread count.** A call without `inference()` stores the method
+`repeat_measurement`, no reason, and the numbers of `inference(model)` bit for bit. Between 4 and 28 threads
+the largest relative differences under `inference(split)` are 5.1e-14 in the point estimates, 1.9e-11 in the
+intervals and 4.3e-10 in the split-sample quantities; the counts of exact rows, exact solves and sampled
+pairs are equal.
+
+**The identity with campaign 5's records, and the cell that missed.** All 41 calls with split-sample
+standard errors (nine cells) and 37 of the 38 calls with repeat-measurement standard errors store the judged
+entries with the same digits as campaign 5's records. The one call that differs is `inference(model)` on the
+older leave-one-out sample with seed 27000009: the standard error of the sum is 0.00026878288110666573
+against 0.00026878288110647973 in campaign 5, a relative difference of 6.9e-13, and its two normal bounds
+differ in the last two digits. The split-sample call with the same seed on the same sample is equal in all
+its judged entries.
+
+The difference comes from the processor, not from the build. Campaign 5 ran this sample on a node of the
+Sandy Bridge generation, which has no AVX2 or FMA instructions, and campaign 6 on a Cascade Lake node. Over
+the eight samples of the check the pattern is exact: where campaign 5's node had AVX2 (four samples), every
+stored entry of the repeat-measurement calls equals campaign 5's, the unjudged ones included; where it was
+Sandy Bridge or Ivy Bridge (the other four), unjudged q = 1 quantities of those calls differ, and in this one
+call a difference reaches a judged entry. A diagnostic job outside the campaign (SCC job 9347238, December
+21) ran campaign 6's build with the ten repeat-measurement calls of this sample on a Sandy Bridge node: all
+222 entries compared per call (everything stored except times, peak memory, the command line and the
+identities of manifest and build) equal campaign 5's records for all ten seeds, seed 27000009 included,
+and 108 to 120 per call differ from campaign 6's own records. The criterion compared digits without fixing
+the processor generation; equality in every digit across processor generations is not a property the
+package claims (the estimator contract asks for equivalent statistical results). The fault is in the
+criterion's design, and the candidate's standard errors are campaign 5's on the same processor.
+
+Under the protocol the miss stands, and with it campaign 5's results on numerical noise, time and memory
+do not carry to the candidate through campaign 6. The compatibility review below carries them by the
+repository's general rule; whether that suffices or the two parts are rerun on the candidate is the owner's
+decision.
+
+**Compatibility review for campaign 5's noise, time and memory results** (December 21, 2026; the
+repository's rule for reusing evidence on a later source).
+- *Sources.* From b1d0ac8f (campaign 5's build, plugin sha256 `6a4633e7...`) to 38b955f9 (campaign 6's
+  build, plugin sha256 `e279aacf...`); both built on SCC from an archive of the commit.
+- *Changed production paths.* `rust/crates/vckss-core/src/generic_jla/split_panel_attachment.rs` (the
+  variance of the leading score in the q = 1 matrix: a choice among three scalars that the pass has already
+  computed), `rust/stata_backend/cshim/stata_entry.c` (the check of that scalar at the boundary), and the
+  ado files that route `inference()` (`fevc.ado`, `fevc__component_model_route.ado`, display, `estat` and
+  the help). No solver, projection, sampling or accumulation code changed.
+- *Affected surface.* Which interval a split-sample call reports where q = 1 applies, and what a call
+  without `inference()` runs. The standard errors, what is solved and what is stored during the pass are
+  not affected.
+- *Checked.* Campaign 6's identity cells: on 41 split-sample calls (six Table IV samples, the two-year
+  sample under both deletion rules, the 1996-2001 panel) every entry of `e(kss)` and `e(split_panel)` and
+  every estimate, standard error and normal bound equals campaign 5's record; so do 37 of 38
+  repeat-measurement calls, and the 38th differs by 6.9e-13 for the reason diagnosed above.
+- *Claims reused.* Campaign 5's numerical noise of the split-sample standard errors (0.3 to 2.2 per cent
+  under match deletion; 3.3 per cent for the covariance under observation deletion, a missed limit), its
+  time against the repeat-measurement method (1.10 to 1.17) and its peak memory (1.09 to 1.14 on the Veneto
+  inputs, 1.38 to 1.54 on the synthetic graphs, two missed limits), as results for the split-sample pass of
+  the candidate.
+- *Limitations.* Time and memory were not measured on the candidate's binary, and noise over ten seeds was
+  not recomputed with it. The q = 1 interval's own dependence on the seed was not a criterion of campaign 5
+  and is not measured under the new rule. A default call now runs the repeat-measurement pass, whose time
+  and memory are campaign 5's repeat-measurement arm.
+
+**KSS's Table IV samples** (descriptive, no criterion; the calls of campaign 5: match deletion,
+`inferencedraws(256)`, three seeds on the four large samples and ten on the two older-worker ones). Split
+relative to the repeat-measurement method, for worker variance, firm variance, covariance and sum.
+
+| Sample | Standard error | Length of the reported interval | In campaign 5 |
+|---|---|---|---|
+| All workers, leave-one-out | 1.51, 1.19, 1.53, 1.20 | the same | the same |
+| All workers, leave-two-out | 1.33, 1.11, 1.35, 1.10 | the same | the same |
+| Younger, leave-one-out | 1.74, 1.15, 1.56, 1.32 | the same | the same |
+| Younger, leave-two-out | 1.33, 0.85, 1.17, 1.17 | 1.33, 1.02, 1.11, 1.17 | 1.33, 1.28, 2.35, 1.17 |
+| Older, leave-one-out | 1.31, 1.30, 1.24, 1.19 | 1.14, 1.11, 1.26, 1.19 | 1.20, 1.11, 1.32, 1.19 |
+| Older, leave-two-out | 0.65, 1.19, 0.65, 1.08 | 0.88, 1.01, 0.87, 1.08 | 0.88, 1.01, 0.87, 1.08 |
+
+The standard errors are campaign 5's. On the younger leave-two-out sample the earlier rule had replaced the
+whole q = 1 matrix by its bound in every seed; with the leave-out variance (0.039) the matrix is definite,
+the firm variance's reported interval is [0.02106, 0.02348] in place of [0.02074, 0.02378], beside KSS's
+published [0.0209, 0.0234], and the covariance's lead share is 0.09, below the 0.10 at which the q = 1
+interval is reported, so its interval is normal and 1.11 in place of 2.35 times the repeat-measurement one. On the older leave-one-out sample the intervals of
+the worker variance and the covariance are 5 per cent shorter than in campaign 5. On the younger
+leave-one-out sample the leave-out estimate is negative (-0.0020) and the matrix is, as in campaign 5, the
+bound; every reported interval there is normal (lead share 0.00), so this does not show in what is
+reported. The older leave-two-out sample is unchanged: the leave-out estimate was already the larger one.
+
+**What campaign 6 does not show.** The repeat-measurement intervals cover in every design too (lowest
+0.935, for the worker variance on `panel6t`), so no confirmation design has split covering where the
+repeat-measurement method does not. Every design has independent errors across matches and across a
+stayer's years; the development simulation with serial correlation is recorded in `PLAN.md`. Numerical
+noise, time and memory were not measured on the candidate. Observation deletion is confirmed on two-year
+designs only.
 
 ### Campaign 5: the benchmarks on the code of this branch (SCC, December 19 and 20, 2026)
 
