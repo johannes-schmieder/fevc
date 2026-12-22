@@ -131,8 +131,28 @@ Status (December 21, after the second outside review; development measurements, 
   variance of the sum averages 1.1 to 1.9 times the truth where the default bound has 3.9 to 12.9 times,
   and is withheld in 6 to 30 per cent of draws on small six-year panels (a donor average that is not
   positive). No estimate changes without the option; about 0.1 to 0.3 per cent more work with it.
-- **Next, in this order.** `inference(split)` under `algorithm(exact)` and `auto`, and the
-  q = 1 interval for the sum where its lead share is large (in work). Then a
+- **Done since, ninth part** (5ea6d8c9, d7f30456). `algorithm(exact)` and `algorithm(auto)` now work with
+  `inference(split)`: one native call gives the dense estimator's point estimates (equal to
+  `inference(none)` to the bit) and the split pass's standard errors with exact geometry (equal to those
+  under `algorithm(jla)` to the bit); above 10,000 deletion units the standard errors use projected
+  ratios with their numerical error. An explicit `exact_limit(500)` is now told from the default. With
+  controls and split standard errors the sum gets the q = 1 interval by its lead share, as the other
+  components do: on an 800-record two-period panel with age squared (development runs) the q = 1 interval
+  never covered less than 96.4 per cent, where the normal interval missed 5.2 per cent on one side in one
+  cell and covered 94.8; under the default options both cover 98 per cent or more. The rule fires in 96
+  to 100 per cent of draws on that panel, 23 to 29 on one of 2,500 records, and never on six years or
+  with a year dummy alone; `e(V)` is then not posted. Without controls nothing changes for the sum.
+- **Found, open.** (1) The standard errors depend on the labels of workers and firms, through the
+  choice among equally short predictions: with exact geometry the standard error of the firm variance
+  has a standard deviation of 13 to 40 per cent over random relabellings on panels of 121 to 449
+  coefficients and 1.6 on one of 1,039; with projections 14 per cent at 6,000 workers and 300 firms on
+  two years, 4 at 20,000 workers, against about 2 from the seed. Every labelling gives a valid estimate;
+  the reported numerical error does not contain this noise. The texts are being corrected, and averaging
+  over several choices of prediction sets is being measured. (2) `inference(split)` with its defaults
+  stops on a panel with very long stayers (40 stayers of 320 records) through a rounding tolerance;
+  being fixed. (3) `algorithm(auto) engine(generic)` stops with return code 498 on small panels, also
+  without standard errors; whether it predates the branch is being checked.
+- **Next, in this order.** Those fixes and texts (in work). Then a
   third outside review and a newly registered campaign
   that includes skewed and light-tailed errors and designs with many controls, before any decision on the
   default.
@@ -154,8 +174,8 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at e33a4375.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (719 tests) and the plugin crate's (131), with `cargo fmt` and `clippy` clean, and the C shim's own
+- **Checks at d7f30456.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (720 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path and of `fevc_test` pass on a development plugin built
   from the commit. Not run: the full Stata suite, an MSVC build.
 
