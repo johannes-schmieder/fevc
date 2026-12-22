@@ -180,13 +180,18 @@ estimate; 1 not positive, replaced by its first term; 2 replaced by the
 bound; under `stayernoise(bound)` the rule looks at each of the three less
 `stayers`, the movers' part, so a replaced variance is never below
 `stayers`, and `variance` can be positive where `replaced` is not zero),
-`numerical_error` (of the pair sum: its pseudo-noise draws, the
-sampled pairs of units and their projected kernel entries), `stayers` (the
+`numerical_error` (the numerical standard error of the reported variance
+from the random projections, the pseudo-noise draws and the sampled pairs;
+above a tenth of the reported variance, which is 5 per cent of the standard
+error, a line under the table names the component), `stayers` (the
 sum of the stayers' squares under `stayernoise(bound)`, a fourth part of the
 first term and part of the bound; zero under `stayernoise(independent)`),
-and `share_variance`, `share_replaced` and `share_score`, the variance, its
+`share_variance`, `share_replaced` and `share_score`, the variance, its
 replacement code and the variance of the leading score with independent
-records of the stayers and the rule of `twomatch(symmetric)`. The lead share
+records of the stayers and the rule of `twomatch(symmetric)`, and
+`pair_error` (the part of the numerical error that comes from the pair sum:
+its draws, the sampled pairs of units and their projected kernel entries;
+`numerical_error` holds it unless the variance was replaced). The lead share
 and the test for a replaced estimate use these three under any
 `stayernoise()` and `twomatch()`; under `independent` with `symmetric` they are
 the reported ones. `e(stayernoise)` is `bound` or `independent` and
@@ -198,7 +203,9 @@ posted without split-sample standard errors. Also in
 `leverage_seconds`, `target_seconds`, `solve_seconds`, `evaluate_seconds`,
 `exact_solves`, `exact_units` (the units whose rows of the kernel were
 solved for), `deferred_solves`, `deferred_residual`, `accurate_residual`,
-`flagged_solves` and `control_share`. `flagged_solves` counts the solves for
+`flagged_solves`, `control_share` and `replicate_solves` (the solves for the
+numerical error of the first term, three for each of eight groups of
+projections left out). `flagged_solves` counts the solves for
 the bounds of units on whose products the fitted controls have a large
 leverage: 3 under `nuisance(joint)` with centring where a unit is flagged,
 otherwise 0. `control_share` is, over all directions of the controls, the

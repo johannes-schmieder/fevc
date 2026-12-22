@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==6 local native 1
+    if r(component_split_api)==7 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -179,9 +179,12 @@ program define _split_check
     matrix `ci' = e(component_inference)
     matrix `panel' = e(split_panel)
     matrix `design' = e(split_panel_design)
-    assert rowsof(`panel')==4 & colsof(`panel')==12
+    assert rowsof(`panel')==4 & colsof(`panel')==13
     assert "`e(stayernoise)'"=="bound"
-    assert rowsof(`design')==1 & colsof(`design')==21
+    assert rowsof(`design')==1 & colsof(`design')==22
+    * Three solves for each of eight groups of projections left out, for the
+    * numerical error of the first term.
+    assert `design'[1,22]==24
     * Solves for the bounds of flagged units, and the largest share of a control
     * direction in one match or stayer: none without controls.
     assert inlist(`design'[1,20],0,3) & inrange(`design'[1,21],0,1)
@@ -190,7 +193,10 @@ program define _split_check
     forvalues t = 1/4 {
         assert `ci'[`t',2]>0 & !missing(`ci'[`t',2])
         assert inlist(`panel'[`t',7],0,1,2)
-        assert `panel'[`t',8]>=0
+        * The error of the whole estimate holds that of the pair sum, unless the
+        * estimate was replaced, and always more.
+        assert `panel'[`t',8]>0 & `panel'[`t',13]>=0
+        if `panel'[`t',7]==0 assert `panel'[`t',8]>`panel'[`t',13]
         assert `ci'[`t',3]<`ci'[`t',1] & `ci'[`t',1]<`ci'[`t',4]
     }
     _split_regime_check
@@ -403,7 +409,7 @@ if `native' {
             matrix `both' = e(split_panel)
             matrix `table_both' = e(inference_intervals)
             forvalues t = 1/4 {
-                foreach column in 2 3 5 6 8 9 11 {
+                foreach column in 2 3 5 6 9 11 13 {
                     assert `single'[`t',`column']==`both'[`t',`column']
                 }
                 assert reldif(`single'[`t',10],`both'[`t',10])<1e-10

@@ -865,17 +865,18 @@ program define fevc_rust, rclass
         // Split-sample standard errors (KSS 2020) send their own report:
         // per component the estimate, the three parts of its first term,
         // the pair sum, the fallback bound, whether a nonpositive estimate
-        // was replaced, and the Monte Carlo error of the pair sum; the sum
-        // of the stayers' squares where every stayer is one block; and the
+        // was replaced, and the numerical error of the reported variance; the
+        // sum of the stayers' squares where every stayer is one block; the
         // variance, its replacement and the variance of the leading score
-        // with independent records, from which the lead shares are formed.
+        // with independent records, from which the lead shares are formed;
+        // and the numerical error of the pair sum alone.
         // Then the design of the pair frame and the timings of the pass.
         capture confirm scalar __vckss_sp_draws
         if !_rc {
             tempname split_panel split_design
-            matrix `split_panel' = J(4,12,.)
+            matrix `split_panel' = J(4,13,.)
             forvalues row = 1/4 {
-                forvalues column = 1/12 {
+                forvalues column = 1/13 {
                     matrix `split_panel'[`row',`column'] = scalar(__vckss_sp_`row'_`column')
                     capture scalar drop __vckss_sp_`row'_`column'
                 }
@@ -884,9 +885,9 @@ program define fevc_rust, rclass
                 worker_firm_covariance total_variance
             matrix colnames `split_panel' = variance first_split first_single ///
                 first_contrast pair fallback replaced numerical_error     ///
-                stayers share_variance share_replaced share_score
-            matrix `split_design' = J(1,21,.)
-            forvalues column = 1/21 {
+                stayers share_variance share_replaced share_score pair_error
+            matrix `split_design' = J(1,22,.)
+            forvalues column = 1/22 {
                 matrix `split_design'[1,`column'] = scalar(__vckss_sp_d_`column')
                 capture scalar drop __vckss_sp_d_`column'
             }
@@ -896,7 +897,7 @@ program define fevc_rust, rclass
                 one_prediction stayers plan_seconds leverage_seconds ///
                 target_seconds solve_seconds evaluate_seconds exact_solves ///
                 exact_units deferred_solves deferred_residual accurate_residual ///
-                flagged_solves control_share
+                flagged_solves control_share replicate_solves
             return scalar split_draws = scalar(__vckss_sp_draws)
             return scalar split_offset_solves = scalar(__vckss_sp_offset_solves)
             return scalar split_blocks = scalar(__vckss_sp_blocks)

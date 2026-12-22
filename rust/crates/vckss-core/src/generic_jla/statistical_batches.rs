@@ -12,6 +12,14 @@ pub(super) struct ObservationAddress {
     active: bool,
 }
 
+impl ObservationAddress {
+    /// The sign of a leverage projection on the first observation of the row.
+    pub(super) fn first_sign(&self, rng: CounterRng, probe: u64) -> i8 {
+        let domain = ProbeDomain::Leverage;
+        rademacher_copy(rng, domain, probe, self.entity, self.copy_offset)
+    }
+}
+
 pub(super) fn observation_addresses(
     problem: &CompressedProblem,
     classes: &[ObservationClass],

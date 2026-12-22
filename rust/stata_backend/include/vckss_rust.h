@@ -1074,9 +1074,12 @@ typedef struct VckssRepeatMeasurementLeadingV1 {
 
 /* Split-sample standard errors (KSS 2020), one reported target: the
  * estimate, the parts of its first term, the separable pair sum, the
- * fallback bound, the Monte Carlo error of the pair sum, and whether a
+ * fallback bound, the numerical standard error of the reported variance
+ * from every random projection and draw, and whether a
  * nonpositive estimate was replaced (0 no, 1 by its first term, 2 by the
- * fallback). stayers: with every stayer as one block the sum of the
+ * fallback). pair_error: the numerical standard error of the pair sum alone,
+ * part of numerical_error where the estimate was not replaced. stayers:
+ * with every stayer as one block the sum of the
  * stayers' squares, a fourth part of the first term. share_variance,
  * share_replaced and share_score: the reported variance, what replaced it
  * and the variance of the leading score with independent records of the
@@ -1095,6 +1098,7 @@ typedef struct VckssSplitPanelTargetV1 {
     double stayers;
     double share_variance;
     double share_score;
+    double pair_error;
 } VckssSplitPanelTargetV1;
 
 /* Report of split-sample standard errors for worker variance, firm
@@ -1111,7 +1115,8 @@ typedef struct VckssSplitPanelTargetV1 {
  * the fitted controls have a large leverage, 0 or 3. control_share: the
  * largest share of the variation of a direction of the controls, net of the
  * worker and firm effects, that one mover's match or one stayer holds, 0
- * without controls. */
+ * without controls. replicate_solves: solves for the numerical error of the
+ * first term, three for each group of projections left out. */
 typedef struct VckssSplitPanelReportV1 {
     uint32_t struct_size;
     uint32_t schema_version;
@@ -1130,6 +1135,8 @@ typedef struct VckssSplitPanelReportV1 {
     uint32_t two_match_squares;
     uint32_t flagged_solves;
     double control_share;
+    uint32_t replicate_solves;
+    uint32_t reserved;
 } VckssSplitPanelReportV1;
 
 /* Solves of the split-sample pass. exact_units: units whose rows of the

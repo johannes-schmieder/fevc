@@ -140,8 +140,23 @@ rejections (residuals of 2e-9 to 6e-9) are of the kind the certificate now accep
 the synthetic networks and not yet measured on these networks. `rust/crates/vckss-core/tests/split_panel_attachment.rs`
 injects solver failures into the exact-row solves of a 96-worker panel and checks which units keep their rows.
 
-The command reports the numerical error of the pair sum from its draws, the sampled pairs and the projected
-entries, and names the components where it exceeds 5 per cent of the standard error.
+**The reported numerical error.** `numerical_error` in `e(split_panel)` is the numerical standard error of the
+reported variance estimate from every random input of the pass; that of the standard error is half as large in
+relative terms. It has two parts. `pair_error` is the error of the pair sum: the spread over the pairs of
+pseudo-noise draws, the sampled pairs of units and the projected entries of these pairs. The other part is that of
+the first term, whose loads and leave-out residuals rest on the point estimate's projected leave-out ratios. The
+pass keeps the sums behind the diagonal entries of every mover unit for eight groups of consecutive projections,
+evaluates the first term again without each group, and takes the jackknife spread. The loads are linear in the
+ratios, so a replicate takes three solves (24 in all, `replicate_solves`), with or without controls. The two parts are
+added as if they were independent. A variance that was replaced holds no pair sum, and its error is the second part
+alone. Held at their values in the replicates are the choice of the units with exact rows, the flags of the
+controls, the effect of the ratios on the pair sum and on the corrections of a two-match worker's branches, the
+stayers' own ratios, and, for matches within which a control varies, the change of the correction across the
+match sum. The noise of the joint fit's target diagonals is taken to be that of the two-way ones, which come from
+the same projections. The error of the q = 1 interval's further inputs is not reported. The estimates themselves are
+the same bits as before. The command names the components where the numerical error exceeds 5 per cent of the
+standard error: a standard error off by 5 per cent moves the coverage of a 95 per cent interval by about one point.
+Measurements are under finding 12 of the second outside review, below.
 
 | Piece | Path |
 |---|---|
@@ -382,7 +397,7 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 | 5 | The smaller of two squares for a contrast with one prediction is chosen from averages that contain the contrast's own outcome through other contrasts' predictions | none above about 100 pooled contrasts | fixed, ca407334: averages over the contrasts that do not use it (see below) |
 | 6 | With controls the last-resort bound of a two-match worker could be negative, reported as "no variation left" | needs controls and a path taken in 1 of 1,600 draws without them | fixed, 70a2b870 |
 | 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; a check of the eigenvalue itself: open, shared with the default |
-| 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | open |
+| 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | the reported error: fixed (finding 12 of the second outside review, below); the bias: open |
 | 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; `e(V)`: fixed 6a118def, its off-diagonal entries are calibrated to the reported variance of the sum (see below) |
 | 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; the ratio: fixed with `stayernoise()`, every record keeps its own; the paths open |
 
@@ -549,7 +564,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 9 | The bound of a flagged unit is none with fitted controls, and the flag depended on the basis of the controls | within 1.2 per cent for the joint estimate; with 20 to 50 dummies the old flag caught 14 to 96 per cent of the units and about doubled the standard error | the flag: fixed, 5dab32b6; the bound: fixed for the joint estimate (see below), a documented limit under `nuisance(fixedoffset)` |
 | 10 | The choice of the smaller square for a contrast with one prediction sees the contrast's own outcome through the fitted controls (22 and 2 per cent of the truth in an example) | no detectable effect | fixed: the choice is made at the coefficients of the fit without the contrast's worker (see below) |
 | 11 | An imputed standard error misses higher moments | a design idea, not in the package | sensitivity check at most |
-| 12 | The reported numerical error can be zero while the standard error varies by the seed | 2,684 units at 200 projections: the standard error moves 9 to 15 per cent by seed, and the reported error is 5 to 15 per cent of that | open |
+| 12 | The reported numerical error can be zero while the standard error varies by the seed | 2,684 units at 200 projections: the standard error moves 9 to 15 per cent by seed, and the reported error is 5 to 15 per cent of that | fixed: the reported error covers the first term too (see below) |
 | 13 | Projected ratios in the restriction statistic break its invariances | an offset of at most 0.005 standard deviations | open with the restriction test |
 | 14 | The draft of the stayer bound overwrote its groups of stayers when products were made for pairs | a bug of the draft | not in 5dab32b6; a regression test there |
 | 15 | The balanced stayer splits are right for three or more records | | confirmed |
@@ -711,6 +726,45 @@ implemented; the help file states the limit. The joint leave-out residual in pla
 gives 2.07 in the example, but C_gg would still be missing, so it is no proof. On the realistic panels of the check the literal square moves the standard error by up to
 0.15 per cent with year dummies or age squared, and by 3 and 7 to 17 per cent with about 50 dummies on sparse panels, where the
 estimate is 2.5 to 5.9 times the variance.
+
+**Finding 12, the fix.** The reported numerical error is now that of the whole variance estimate (see "The reported
+numerical error" above). In the reviewer's example, two movers between two firms and one stayer, all movers' units
+have exact rows, so the pair sum has no noise; the reported error was zero in every run. It is now 0.18 of the
+variance estimate on average, and the spread over 200 seeds is 0.19.
+
+*Development runs* (native pass, one draw of the outcomes on each fixed panel, 8 pseudo-noise draws, 120 seeds for
+the projections, the pseudo-noise and the sample of pairs; no registered protocol). The first four columns are the
+spread of the variance estimate over the seeds in per cent of the estimate, for the worker variance, the firm
+variance, the covariance and the sum. The next are the mean reported error over that spread, first for the pair sum
+alone, which was the number reported before, and then for the whole. With 120 seeds a spread has a sampling error
+of 6 per cent.
+
+| Panel (mover matches; stayers) | Projections | Spread, per cent | Pair sum alone | Whole estimate |
+|---|---|---|---|---|
+| six years, the panel of the check (770; 319) | 50 | 38, 77, 79, 7 | 0.13, 0.03, 0.05, 0.89 | 0.78, 0.74, 0.74, 1.20 |
+| | 200 | 11, 24, 25, 3 | 0.16, 0.05, 0.07, 0.67 | 1.15, 1.12, 1.10, 1.11 |
+| | 800 | 6, 11, 12, 1 | 0.21, 0.10, 0.14, 0.65 | 1.02, 1.14, 1.07, 1.10 |
+| same, year dummies | 200 | 11, 24, 23, 3 | 0.15, 0.05, 0.07, 0.63 | 1.10, 1.01, 1.05, 0.97 |
+| same, a control by record | 200 | 11, 23, 22, 3 | 0.15, 0.05, 0.07, 0.65 | 1.07, 1.00, 1.04, 0.99 |
+| same, `nuisance(fixedoffset)` | 200 | 11, 24, 25, 3 | 0.16, 0.05, 0.07, 0.68 | 1.09, 1.03, 1.06, 0.99 |
+| six years, a control by record (1,767; 742) | 200 | 2, 2, 2, 1 | 0.63, 0.62, 0.58, 0.68 | 1.13, 1.09, 0.91, 1.09 |
+| two periods (2,160; 1,894) | 50 | 5, 3, 4, 3 | 0.23, 0.69, 0.76, 0.25 | 1.11, 1.12, 1.05, 1.20 |
+| | 200 | 2, 2, 5, 1 | 0.35, 0.89, 0.73, 0.25 | 0.95, 1.02, 0.81, 0.95 |
+| | 800 | 1, 2, 4, 1 | 0.56, 0.97, 0.81, 0.38 | 0.94, 1.00, 0.83, 0.98 |
+| two periods, 400 workers | 200 | 6, 5, 7, 3 | 0.10, 0.33, 0.33, 0.15 | 1.01, 1.10, 1.05, 1.01 |
+| same, a control by record | 200 | 6, 5, 7, 3 | 0.10, 0.32, 0.32, 0.16 | 1.00, 1.01, 0.96, 1.01 |
+
+At 200 projections every ratio is between 0.8 and 1.25, the target set before the runs. The covariance on the
+two-period panel, 0.81 to 0.83 at 200 and 800 projections, is the lowest; there the noise is that of the pair sum. At 50
+projections the error is too small on the six-year panel, 0.74 to 0.78 on average, because the distribution over the
+seeds has a long right tail. The number of groups was chosen on three panels at 200 projections. The coefficient of
+variation of the reported error over the seeds, for the first three components of the six-year panel, is 0.91 to 1.09
+with two groups, 0.63 to 0.73 with four, 0.47 to 0.53 with eight and 0.46 to 0.51 with sixteen; on the other two panels it
+falls from about 0.45 to 0.3, 0.25 and 0.2. The mean hardly depends on it. Eight groups take 24 solves.
+
+*Cost.* On a simulated six-year panel of 1.06 million records, 16 threads, medians of three interleaved runs on a machine with other
+load, the whole call takes 11.4 seconds before the change and 12.5 after, and 21.4 and 22.8 with year
+dummies; peak memory is the same (3.8 and 4.5 GB). The sums by group are 160 bytes for every mover unit.
 
 ### Review of the stayer bound (December 21, 2026)
 

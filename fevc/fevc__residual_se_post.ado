@@ -463,11 +463,12 @@ program define _fevc_split_se_post, eclass
     ereturn local inference "split"
     ereturn scalar inference_draws = `draws'
     ereturn scalar inference_simulations = 4*`draws'
-    // Less the solves for exact rows of the kernel and for the bounds of
-    // flagged units.
+    // Less the solves for exact rows of the kernel, for the bounds of
+    // flagged units and for the numerical error of the first term.
     local exact = 0
     capture confirm matrix __fevc_split_design
-    if !_rc local exact = __fevc_split_design[1,15]+__fevc_split_design[1,20]
+    if !_rc local exact = __fevc_split_design[1,15]+__fevc_split_design[1,20]+ ///
+        __fevc_split_design[1,22]
     // And less those for stayers as blocks, one per control.
     if "$VCKSS_SE_STAYERNOISE"=="bound" local exact = `exact'+e(controls_count)
     ereturn scalar inference_offset_pass_solves = ///

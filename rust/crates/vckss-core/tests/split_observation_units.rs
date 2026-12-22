@@ -525,14 +525,12 @@ fn assert_routes_agree(label: &str, p: &Panel, control: bool, request: Request) 
     if !request.q1 {
         // Six solves per draw, three for the loads, the solves for exact rows, and with a control
         // the offset pass and three for the loads of the joint estimate. The plan of the
-        // command holds all but those for exact rows.
+        // command holds all but those for exact rows and for the numerical error.
         let offset = 2 * POINT_PROBES as usize + 3;
         let own = 6 * DRAWS as usize + 3 + if control { offset } else { 0 };
-        assert_eq!(
-            mc.solve_receipts.len(),
-            own + mr.counts[4] as usize + mr.flagged_solves as usize,
-            "{label}"
-        );
+        let besides = u64::from(mr.flagged_solves + mr.replicate_solves) + mr.counts[4];
+        assert_eq!(mr.replicate_solves, 24, "{label}");
+        assert_eq!(mc.solve_receipts.len(), own + besides as usize, "{label}");
         let point = 3 * POINT_PROBES as usize + 1 + usize::from(control);
         assert_eq!(m.receipt.execution.planned_rhs, point + own, "{label}");
     }

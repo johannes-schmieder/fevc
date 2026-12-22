@@ -645,7 +645,7 @@ fn failed_solves_for_exact_rows_leave_projected_entries() {
             let report = inference.split_panel.as_ref().unwrap();
             assert_eq!(
                 inference.solve_receipts.len() as u64,
-                6 * u64::from(FEW) + 3 + report.counts[4]
+                6 * u64::from(FEW) + 3 + report.counts[4] + u64::from(report.replicate_solves)
             );
             assert_eq!(report.solves.deferred_columns, 0);
             assert_eq!(
@@ -767,7 +767,7 @@ fn exact_rows_with_calls_narrower_than_a_unit() {
                 let report = inference.split_panel.unwrap();
                 assert_eq!(
                     inference.solve_receipts.len() as u64,
-                    6 * u64::from(FEW) + 3 + report.counts[4]
+                    6 * u64::from(FEW) + 3 + report.counts[4] + u64::from(report.replicate_solves)
                 );
                 (fail.calls, report.solves.exact_units, report.counts[4])
             };
@@ -2042,6 +2042,19 @@ fn engine_problem(
     problem: &CompressedProblem,
     stayers: Option<&ExactStayerHybridPlan>,
     seed: u64,
+    size: (u32, u32),
+    rules: (bool, bool),
+    estimate: (NuisanceMode, Centering),
+) -> GenericJlaResult {
+    engine_seeds(problem, stayers, (8_675_309, seed), size, rules, estimate)
+}
+
+/// The same with a seed of the point estimate's projections and one of the pseudo-noise and the
+/// sample of pairs.
+fn engine_seeds(
+    problem: &CompressedProblem,
+    stayers: Option<&ExactStayerHybridPlan>,
+    (projections, seed): (u64, u64),
     (draws, probes): (u32, u32),
     (blocks, squares): (bool, bool),
     (nuisance, centering): (NuisanceMode, Centering),
@@ -2052,7 +2065,7 @@ fn engine_problem(
             deletion: DeletionMode::Match,
             nuisance,
             probes,
-            seed: 8_675_309,
+            seed: projections,
             memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
             ..GenericJlaOptions::default()
         },
@@ -2084,6 +2097,114 @@ fn engine_problem(
         &mut NeverInterrupt,
     )
     .unwrap()
+}
+
+/// The reported numerical error against the spread of the variance estimates over 60 seeds of the
+/// projections, the pseudo-noise and the sample of pairs: without controls, and with one that varies
+/// within matches under either nuisance rule. The spread has a sampling error of 9 per cent, and one
+/// report seven degrees of freedom for the first term, so the mean report is asked to be within a
+/// factor of 1.6. The error of the pair sum alone falls short of half the spread for the worker variance.
+#[test]
+fn the_numerical_error_is_the_spread_over_the_seeds() {
+    const RUNS: u64 = 60;
+    for (control, nuisance) in [
+        (false, NuisanceMode::Joint),
+        (true, NuisanceMode::Joint),
+        (true, NuisanceMode::FixedOffset),
+    ] {
+        let hybrid = prepare_with(&panel(20_261_217), control);
+        let reports: Vec<_> = (0..RUNS)
+            .map(|k| {
+                engine_seeds(
+                    &hybrid.problem,
+                    Some(&hybrid.plan),
+                    (1_000_003 * (k + 1), 5_000 + k),
+                    (8, 200),
+                    (true, true),
+                    (nuisance, Centering::Mean),
+                )
+                .component_inference
+                .unwrap()
+                .split_panel
+                .unwrap()
+            })
+            .collect();
+        for t in 0..4 {
+            let mean = |x: &dyn Fn(usize) -> f64| (0..reports.len()).map(x).sum::<f64>() / 60.0;
+            let variance = |k: usize| reports[k].covariance[5 * t];
+            let center = mean(&variance);
+            let spread = (mean(&|k| (variance(k) - center).powi(2)) * 60.0 / 59.0).sqrt();
+            let reported = mean(&|k| reports[k].numerical_error[t]) / spread;
+            let pair = mean(&|k| reports[k].pair_error[t]) / spread;
+            eprintln!(
+                "control {control} {nuisance:?} target {t}: spread {:.3} of the variance, reported \
+                 {reported:.2} of it, pair sum {pair:.2}",
+                spread / center
+            );
+            assert!((0.625..1.6).contains(&reported), "target {t}: {reported}");
+            assert!(t != 0 || pair < 0.5, "{pair}");
+        }
+        // Three solves for each of eight groups.
+        assert!(reports.iter().all(|x| x.replicate_solves == 24));
+    }
+}
+
+/// The outside review's two movers between two firms and one stayer: the four movers' units have exact
+/// rows, so nothing of the pair sum is random and its error is zero, while the standard error of
+/// the firm variance moves by 9 per cent with the seed of the projections.
+#[test]
+fn a_panel_without_noise_in_its_pair_sum_reports_that_of_its_ratios() {
+    let mover = InputColumns {
+        worker: vec![1, 1, 2, 2],
+        firm: vec![1, 2, 1, 2],
+        deletion: vec![1, 2, 3, 4],
+        outcome: vec![11.0, 0.0, 10.0, 0.0],
+        frequency: vec![1; 4],
+        target_weight: vec![1.0; 4],
+        controls: Vec::new(),
+    };
+    let stayer = StayerAugmentationInput {
+        worker: vec![1, 1],
+        firm: vec![1, 1],
+        outcome: vec![0.0, 0.0],
+        frequency: vec![1; 2],
+        target_weight: vec![1.0; 2],
+        controls: Vec::new(),
+    };
+    let problem = CanonicalInput::from_validated(mover.validate().unwrap())
+        .unwrap()
+        .compress(&[true; 4])
+        .unwrap();
+    let hybrid = prepare_exact_stayer_hybrid(&problem, stayer).unwrap();
+    let found: Vec<[f64; 3]> = (1..=200)
+        .map(|seed| {
+            let report = engine_seeds(
+                &hybrid.problem,
+                Some(&hybrid.plan),
+                (seed, 1_000),
+                (8, 200),
+                (false, false),
+                (NuisanceMode::Joint, Centering::None),
+            )
+            .component_inference
+            .unwrap()
+            .split_panel
+            .unwrap();
+            assert_eq!(report.solves.exact_units, 4);
+            [
+                report.covariance[5],
+                report.numerical_error[1],
+                report.pair_error[1],
+            ]
+        })
+        .collect();
+    assert!(found.iter().all(|x| x[2] == 0.0 && x[1] > 0.0));
+    let mean = |x: &dyn Fn(&[f64; 3]) -> f64| found.iter().map(x).sum::<f64>() / 200.0;
+    let center = mean(&|x| x[0]);
+    let spread = (mean(&|x| (x[0] - center).powi(2)) * 200.0 / 199.0).sqrt();
+    let reported = mean(&|x| x[1]);
+    eprintln!("spread {} reported {}", spread / center, reported / center);
+    assert!((0.7..1.4).contains(&(reported / spread)));
 }
 
 /// The rule for the two matches of a two-match worker changes their first term for the worker
@@ -2118,7 +2239,7 @@ fn the_rule_for_two_matches_changes_their_own_first_term_alone() {
                     assert_eq!(x.to_bits(), y.to_bits(), "{label} target {t}: {x:e} {y:e}")
                 };
                 same(old.separable[t], new.separable[t]);
-                same(old.numerical_error[t], new.numerical_error[t]);
+                same(old.pair_error[t], new.pair_error[t]);
                 same(a.first_split, b.first_split);
                 same(a.first_single, b.first_single);
                 same(a.stayers, b.stayers);

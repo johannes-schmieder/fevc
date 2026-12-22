@@ -4972,14 +4972,14 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
 
     let mut report = VckssSplitPanelReportV1::default();
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
         0,
         "{}",
         unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
     );
     assert_eq!(
         (report.struct_size, report.schema_version, report.generation),
-        (640, 4, generation)
+        (680, 5, generation)
     );
     assert_eq!((report.stayer_blocks, report.stayer_solves), (0, 0));
     assert_eq!((report.two_match_squares, report.flagged_solves), (0, 0));
@@ -4993,8 +4993,10 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     );
     assert_eq!(
         u64::from(receipt.v4.solver_columns),
-        6 * 8 + 3 + report.counts[4]
+        6 * 8 + 3 + report.counts[4] + u64::from(report.replicate_solves)
     );
+    // Three for each of eight groups of projections left out.
+    assert_eq!((report.replicate_solves, report.reserved), (24, 0));
     for target in 0..4 {
         let terms = &report.target[target];
         assert_eq!(targets[2 * target], report.covariance[5 * target]);
@@ -5003,7 +5005,9 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             (terms.share_variance, terms.share_replaced),
             (report.covariance[5 * target], terms.replaced)
         );
-        assert!(terms.numerical_error >= 0.0 && terms.fallback.is_finite());
+        assert!(terms.numerical_error > 0.0 && terms.fallback.is_finite());
+        assert!(terms.pair_error >= 0.0);
+        assert!(terms.replaced > 0 || terms.numerical_error >= terms.pair_error);
         let expected = match terms.replaced {
             0 => terms.variance,
             1 => terms.first_split + terms.first_single + terms.first_contrast,
@@ -5148,13 +5152,18 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     assert_eq!(leading.direction_solves, steps);
     assert_eq!((leading.influence_solves, leading.kernel_solves), (4, 32));
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
         0
     );
     assert_eq!(
         u64::from(receipt.v4.solver_columns),
         u64::from(
-            6 * 8 + 3 + leading.direction_solves + leading.influence_solves + leading.kernel_solves
+            6 * 8
+                + 3
+                + leading.direction_solves
+                + leading.influence_solves
+                + leading.kernel_solves
+                + report.replicate_solves
         ) + report.counts[4]
     );
     for target in &leading.target {
@@ -5183,7 +5192,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     );
     assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(
@@ -5216,7 +5225,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             "{message}"
         );
         assert_ne!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
             0
         );
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
@@ -5534,7 +5543,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         );
         let mut report = VckssSplitPanelReportV1::default();
         assert_eq!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
             0,
             "{}",
             last_error()
@@ -5561,7 +5570,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         assert_eq!((noise.working_floor, noise.signal_truncation), (0.0, 0.0));
         assert_eq!(
             (report.struct_size, report.schema_version, report.generation),
-            (640, 4, generation)
+            (680, 5, generation)
         );
         assert_eq!(report.stayer_blocks, u32::from(blocks));
         assert_eq!(report.two_match_squares, u32::from(squares));
@@ -5592,7 +5601,7 @@ fn split_sample_standard_errors_carry_observation_units() {
                 + 2 * u64::from(noise.draws)
                 + 3
                 + if with_control { 3 } else { 0 }
-                + u64::from(report.stayer_solves + report.flagged_solves)
+                + u64::from(report.stayer_solves + report.flagged_solves + report.replicate_solves)
                 + report.counts[4]
                 + noise.offset_pass_solves
                 + u64::from(leading_solves)
@@ -5615,7 +5624,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         for target in 0..4 {
             let terms = &report.target[target];
             assert!(terms.variance.is_finite() && terms.fallback.is_finite());
-            assert!(terms.numerical_error >= 0.0);
+            assert!(terms.numerical_error > 0.0 && terms.pair_error >= 0.0);
             assert!(terms.replaced <= 2 && terms.share_replaced <= 2);
             assert!(terms.share_variance > 0.0);
             // The stayers' squares: none with independent records, and with blocks a part of

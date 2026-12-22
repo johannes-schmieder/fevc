@@ -10,6 +10,7 @@ pub mod estimator;
 pub mod network;
 mod pairs;
 pub mod predictions;
+mod replicates;
 
 pub use estimator::{
     ControlOutcome, Leading, LeadingCovariance, PanelBytes, PanelOptions, PanelOutcome,
@@ -18,3 +19,4 @@ pub use estimator::{
 pub use network::{Network, PanelUnits, NONE};
 pub use pairs::FrameSize;
 pub use predictions::{predictions, PredictionOptions};
+pub use replicates::Without;

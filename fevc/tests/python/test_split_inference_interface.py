@@ -11,6 +11,7 @@ They do not run Stata.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -34,8 +35,8 @@ def test_capability_bit_and_source_code_agree_across_layers():
     assert "__vckss_rust_comp_split_api" in shim
     assert "VCKSS_CORE_SPLIT_SE_V1_READY == UINT64_C(1048576)" in abi
     assert "VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE == 5u" in abi
-    assert "sizeof(VckssSplitPanelReportV1) == 640" in abi
-    assert "sizeof(VckssSplitPanelTargetV1) == 88" in abi
+    assert "sizeof(VckssSplitPanelReportV1) == 680" in abi
+    assert "sizeof(VckssSplitPanelTargetV1) == 96" in abi
     rust_api = read("fevc/fevc_rust.ado")
     assert "comp_split_api" in rust_api
     assert "return scalar component_split_api" in rust_api
@@ -142,8 +143,8 @@ def test_receipts_report_the_split_source_before_the_repeat_flag():
 def test_report_export_layout():
     v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
     assert 'pub extern "C" fn vckss_rust_engine_split_panel_report_v1(' in v5
-    assert "const _: [(); 88] = [(); size_of::<VckssSplitPanelTargetV1>()];" in v5
-    assert "const _: [(); 640] = [(); size_of::<VckssSplitPanelReportV1>()];" in v5
+    assert "const _: [(); 96] = [(); size_of::<VckssSplitPanelTargetV1>()];" in v5
+    assert "const _: [(); 680] = [(); size_of::<VckssSplitPanelReportV1>()];" in v5
     header = read("rust/stata_backend/include/vckss_rust.h")
     assert "} VckssSplitPanelReportV1;" in header
     assert "int32_t vckss_rust_engine_split_panel_report_v1(" in header
@@ -160,21 +161,37 @@ def test_report_export_layout():
     shim = read("rust/stata_backend/cshim/stata_entry.c")
     assert "vckss_rust_engine_split_panel_solves_v1(" in shim
     assert "split-sample solves did not reconcile" in shim
-    assert "const double design[21] = {" in shim and "index < 21u" in shim
+    assert "const double design[22] = {" in shim and "index < 22u" in shim
+    assert "const double values[13] = {" in shim and "index < 13u" in shim
     # 4: stayers as blocks, their part of the variance and the inputs of the shares.
     # 5: the rule for two-match workers. 6: the solves for the bounds of flagged units and the
-    # largest share of a control direction in one block.
-    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 6u : 0u" in shim
+    # largest share of a control direction in one block. 7: the numerical error of the whole
+    # estimate, that of the pair sum beside it, and the solves for the rest.
+    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 7u : 0u" in shim
     transport = read("rust/stata_backend/tests/cshim_error_transport_test.c")
-    assert "saved_component_split_api == 6" in transport
+    assert "saved_component_split_api == 7" in transport
     fetch = read("fevc/fevc__rust_component_fetch.ado")
-    assert "colsof(__fevc_split_design)==21" in fetch
-    assert "forvalues column = 1/21 {" in fetch
-    assert "matrix `split_design' = J(1,21,.)" in read("fevc/fevc_rust.ado")
+    assert "colsof(__fevc_split_design)==22" in fetch
+    assert "forvalues column = 1/22 {" in fetch
+    assert "matrix `split_panel' = J(4,13,.)" in read("fevc/fevc_rust.ado")
+    assert "matrix `split_design' = J(1,22,.)" in read("fevc/fevc_rust.ado")
+    solves = re.compile(
+        r"__fevc_split_design\[1,15\]\+__fevc_split_design\[1,20\]\+ ///\s*"
+        r"__fevc_split_design\[1,22\]"
+    )
     for file in ("fevc/fevc__rust_component_fetch.ado", "fevc/fevc__residual_se_post.ado"):
-        assert "__fevc_split_design[1,15]+__fevc_split_design[1,20]" in read(file)
+        assert solves.search(read(file))
     display = read("fevc/fevc__display.ado")
     assert "if `design'[1,21]>0.10 & !missing(`design'[1,21]) {" in display
+    assert "if `panel'[`row',8]>0.10*`shown' {" in display
+    assert _column_names("split_panel")[7:] == [
+        "numerical_error",
+        "stayers",
+        "share_variance",
+        "share_replaced",
+        "share_score",
+        "pair_error",
+    ]
     assert _column_names("split_design")[15:] == [
         "exact_units",
         "deferred_solves",
@@ -182,6 +199,7 @@ def test_report_export_layout():
         "accurate_residual",
         "flagged_solves",
         "control_share",
+        "replicate_solves",
     ]
     assert "fn split_sample_standard_errors_carry_observation_units()" in tests
 
@@ -263,7 +281,7 @@ def test_stata_front_end_routes_and_posts_split():
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
-    assert "(`se_split' & r(component_split_api)!=6)" in route
+    assert "(`se_split' & r(component_split_api)!=7)" in route
     # Every reason names the option; algorithm(auto) is resolved after the route.
     for reason in (
         '"need the native backend"',
@@ -455,7 +473,7 @@ def test_split_carries_the_leading_directions_and_the_rule_of_auto():
     assert "no leading direction is computed" not in post
     help_text = read("fevc/fevc.sthlp")
     assert "No leading" not in help_text
-    assert "pseudo-noise draws, the pairs of units it samples and the projected kernel" in help_text
+    assert "random projections of the point estimate, on pseudo-noise draws and on a" in help_text
     test = read("fevc/tests/stata/test_split_inference.do")
     assert "program define _split_regime_check" in test
     assert "assert e(inference_q1_components)>=1" in test
@@ -566,7 +584,7 @@ def test_returns_of_the_split_post_are_documented():
 def test_columns_of_the_split_report_are_documented():
     panel = _column_names("split_panel")
     design = _column_names("split_design")
-    assert len(panel) == 12 and len(design) == 21
+    assert len(panel) == 13 and len(design) == 22
     help_text = read("fevc/fevc.sthlp")
     returns = read("fevc/docs/FAILURES_AND_RETURNS.md")
     for name in panel:

@@ -393,9 +393,9 @@ fn split_sample_standard_errors_need_two_pairs_of_draws() {
             .sampling_error
             .hypot(report.terms[t].entry_error);
         assert!(
-            report.numerical_error[t] > other,
+            report.pair_error[t] > other,
             "component {t}: {} against {other}",
-            report.numerical_error[t]
+            report.pair_error[t]
         );
     }
 }

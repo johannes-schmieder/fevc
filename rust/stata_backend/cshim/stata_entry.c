@@ -936,8 +936,11 @@ static int vckss_probe(void)
              * 5: a request can take each match of a two-match worker with
              * its own square, and the report names the rule.
              * 6: the report gives the solves for the bounds of flagged units
-             * and the largest share of a control direction in one block. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 6u : 0u)) != 0 ||
+             * and the largest share of a control direction in one block.
+             * 7: the numerical error is that of the whole variance estimate,
+             * and the report gives the part of the pair sum and the solves
+             * for the other part. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 7u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -4383,23 +4386,27 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 receipt.solver_columns !=
                     (uint64_t)base->probes + 2u * (uint64_t)noise.draws + 3u +
                         split.counts[4] + split.stayer_solves + split.flagged_solves +
-                        noise.offset_pass_solves +
+                        split.replicate_solves + noise.offset_pass_solves +
                         (noise.offset_pass_solves > 0u ? 3u : 0u) + leading_solves ||
                 /* Two solves more per draw than fit 4: the firm variance
                  * has pseudo-noise of its own. Three more give the loads of
                  * the joint estimate where an offset pass ran. The solves for exact rows
-                 * of the kernel, for stayers as blocks and for the bounds of flagged
-                 * units, which need an offset pass, are counted in the report. */
+                 * of the kernel, for stayers as blocks, for the bounds of flagged
+                 * units, which need an offset pass, and for the numerical error of
+                 * the first term, three for each of at most eight groups of
+                 * projections, are counted in the report. */
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
-                split.struct_size != sizeof(split) || split.schema_version != 4u ||
+                split.struct_size != sizeof(split) || split.schema_version != 5u ||
                 split.generation != generation ||
                 split.stayer_blocks > 1u ||
                 split.two_match_squares > 1u ||
                 (split.flagged_solves != 0u &&
                     (split.flagged_solves != 3u || noise.offset_pass_solves == 0u)) ||
                 !(split.control_share >= 0.0 && split.control_share <= 1.0) ||
+                split.replicate_solves > 24u || split.replicate_solves % 3u != 0u ||
+                split.reserved != 0u ||
                 (split.stayer_blocks == 0u && split.stayer_solves != 0u) ||
                 split.counts[0] == 0u || split.counts[0] > units.independent_units ||
                 split.counts[4] > 4u * units.independent_units + 7u) {
@@ -4445,7 +4452,11 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 if (!isfinite(terms->variance) || !isfinite(terms->first_split) ||
                     !isfinite(terms->first_single) || !isfinite(terms->first_contrast) ||
                     !isfinite(terms->pair) || !isfinite(terms->fallback) ||
-                    !isfinite(terms->numerical_error) || terms->numerical_error < 0.0 ||
+                    !isfinite(terms->numerical_error) || !isfinite(terms->pair_error) ||
+                    terms->pair_error < 0.0 ||
+                    /* The estimate holds the pair sum; what replaces it does not. */
+                    terms->numerical_error <
+                        (terms->replaced == 0u ? (1.0 - 1e-12) * terms->pair_error : 0.0) ||
                     terms->replaced > 2u || terms->share_replaced > 2u ||
                     !isfinite(terms->stayers) || terms->stayers < 0.0 ||
                     !isfinite(terms->share_variance) || !isfinite(terms->share_score) ||
@@ -4559,18 +4570,20 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
         }
         if (receipt5.variance_fit == 5u) {
             /* Per target: variance, first_split, first_single, first_contrast,
-             * pair, fallback, replaced, numerical_error. Design: frame direct,
+             * pair, fallback, replaced, numerical_error, stayers, the three
+             * inputs of the share, pair_error. Design: frame direct,
              * shared, sampled direct, sampled shared, listed pairs, the four
              * first counts, the five timings, the solves for exact rows of
              * the kernel, the units with such rows, and the solver columns
              * of the pass accepted with the direct solver's verdict deferred
              * with their largest direct and model-operator residuals, the
-             * solves for the bounds of flagged units, and the largest share
-             * of a control direction in one block. */
+             * solves for the bounds of flagged units, the largest share
+             * of a control direction in one block, and the solves for the
+             * numerical error of the first term. */
             char name[32];
             unsigned int index;
             unsigned int target_index;
-            const double design[21] = {
+            const double design[22] = {
                 (double)split.frame_direct, (double)split.frame_shared,
                 (double)split.frame_sampled_direct, (double)split.frame_sampled_shared,
                 (double)split.listed_pairs, (double)split.counts[0],
@@ -4579,7 +4592,8 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 split.seconds[4], (double)split.counts[4],
                 (double)split_solves.exact_units, (double)split_solves.deferred_columns,
                 split_solves.deferred_residual, split_solves.accurate_residual,
-                (double)split.flagged_solves, split.control_share
+                (double)split.flagged_solves, split.control_share,
+                (double)split.replicate_solves
             };
             if ((status = vckss_save_leading(&leading)) != 0) return status;
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
@@ -4589,18 +4603,19 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 (status = vckss_save_u64("__vckss_sp_block_solves", split.stayer_solves)) != 0) return status;
             for (target_index = 0; target_index < 4u; ++target_index) {
                 const VckssSplitPanelTargetV1 *terms = &split.target[target_index];
-                const double values[12] = {
+                const double values[13] = {
                     terms->variance, terms->first_split, terms->first_single,
                     terms->first_contrast, terms->pair, terms->fallback,
                     (double)terms->replaced, terms->numerical_error, terms->stayers,
-                    terms->share_variance, (double)terms->share_replaced, terms->share_score
+                    terms->share_variance, (double)terms->share_replaced, terms->share_score,
+                    terms->pair_error
                 };
-                for (index = 0; index < 12u; ++index) {
+                for (index = 0; index < 13u; ++index) {
                     snprintf(name, sizeof(name), "__vckss_sp_%u_%u", target_index + 1u, index + 1u);
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
                 }
             }
-            for (index = 0; index < 21u; ++index) {
+            for (index = 0; index < 22u; ++index) {
                 snprintf(name, sizeof(name), "__vckss_sp_d_%u", index + 1u);
                 if ((status = vckss_save_double(name, design[index])) != 0) return status;
             }

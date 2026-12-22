@@ -29,6 +29,7 @@ mod split_panel_attachment;
 mod split_panel_blocks;
 #[cfg(test)]
 mod split_panel_loads_tests;
+mod split_panel_replicates;
 mod split_panel_stayers;
 mod statistical_batches;
 pub use numerical::{NumericalMcResult, NumericalReplayRhs, NumericalRhsPhase};
@@ -5741,6 +5742,7 @@ fn match_leverage_moments(
                 plan,
                 &solved.solution,
                 (first, options.probes as usize),
+                |column, group| atoms[column * groups + group] as f64,
             )?;
         }
         statistical_batches::match_moments(
@@ -6143,6 +6145,14 @@ fn observation_and_match_leverage_moments(
                 plan,
                 &solved.solution,
                 (first_probe, options.probes as usize),
+                |column, unit| {
+                    if match_plan.is_some() {
+                        match_atoms[column * plan.rows.len() + unit] as f64
+                    } else {
+                        let row = &addresses[plan.rows[unit][0]];
+                        f64::from(row.first_sign(rng, (first_probe + column) as u64))
+                    }
+                },
             )?;
         }
         if let (Some(plan), Some(moments)) = (match_plan, match_moments.as_mut()) {
@@ -7038,6 +7048,8 @@ fn split_joint_fit(
     }
     Ok(split_panel_attachment::JointFit {
         ratio,
+        diagonal: data.target_diagonal,
+        maker_inverse: maker_inverse.to_vec(),
         outcome: data.outcome,
         blocks,
     })

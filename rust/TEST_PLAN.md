@@ -52,8 +52,19 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 6. `fevc/tests/stata/test_split_inference.do` checks
-the 21 columns of `e(split_panel_design)`.
+`component_split_api` 7. `fevc/tests/stata/test_split_inference.do` checks
+the 22 columns of `e(split_panel_design)`.
+
+Numerical error of the split-sample estimate. In
+`tests/split_panel_attachment.rs`,
+`the_numerical_error_is_the_spread_over_the_seeds` compares the mean reported
+error with the spread of the variance estimates over 60 seeds, without and
+with a control under either nuisance rule, and
+`a_panel_without_noise_in_its_pair_sum_reports_that_of_its_ratios` takes the
+outside review's panel of two movers and one stayer. The sums by group of
+projections have a unit test in `split_panel/replicates.rs`. The tests of
+thread counts, batch widths and solver capacity compare the whole report and
+so the new number.
 
 Loads beside jointly fitted controls. `generic_jla/split_panel_loads_tests.rs`
 runs the engine again with a unit's outcomes moved and compares the change of

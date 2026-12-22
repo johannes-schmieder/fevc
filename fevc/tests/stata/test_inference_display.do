@@ -35,7 +35,7 @@ if !_rc {
 local native_split 0
 if `native' {
     quietly fevc_rust probe
-    if r(component_split_api)==6 local native_split 1
+    if r(component_split_api)==7 local native_split 1
 }
 global DISP_FILE `"`c(tmpdir)'/fevc_inference_display_test.log"'
 
@@ -333,6 +333,22 @@ foreach route of local routes {
         _disp_width
         _disp_has 1 "Method: split-sample;"
         _disp_has 1 "Request: inference(split): q = 1 interval when the lead share exceeds 10%"
+        * One line where the numerical error of a standard error is above 5
+        * per cent, as with few projections, and none otherwise.
+        foreach set in few many {
+            local request = cond("`set'"=="few","probes(20)","probes(2000) inferencedraws(64)")
+            _disp_log fevc log_wage, `common' `request' inference(split)
+            _disp_width
+            tempname own
+            matrix `own' = e(split_panel)
+            local above 0
+            forvalues t = 1/4 {
+                assert `own'[`t',7]==0
+                if `own'[`t',8]>.1*`own'[`t',1] local above 1
+            }
+            assert `above'==("`set'"=="few")
+            _disp_has `above' "Numerical error, in per cent of the normal-form standard error"
+        }
         * One line where one worker holds most of what identifies a control,
         * and none where every worker holds little.
         tempvar own even

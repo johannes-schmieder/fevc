@@ -799,19 +799,26 @@ program define _fevc_display_split_notes
             }
         }
         // Numerical error of a standard error, half that of its square in
-        // relative terms, where a user should know of it.
+        // relative terms, where a user should know of it: above 5 per cent,
+        // where another seed can move the coverage of a 95 per cent
+        // interval by about one point. The error is that of the reported
+        // variance, also where that is the first term or the bound.
         local noisy ""
         forvalues row = 1/4 {
-            if `panel'[`row',7]==0 & `panel'[`row',8]>0.10*`panel'[`row',1] {
+            local shown = cond(`panel'[`row',7]==0,`panel'[`row',1],    ///
+                cond(`panel'[`row',7]==1,`panel'[`row',2]+              ///
+                `panel'[`row',3]+`panel'[`row',4]+`panel'[`row',9],     ///
+                `panel'[`row',6]))
+            if `panel'[`row',8]>0.10*`shown' {
                 local name : word `row' of "worker variance" "firm variance" ///
                     "covariance" "sum"
-                local share : display %3.0f 50*`panel'[`row',8]/`panel'[`row',1]
+                local share : display %3.0f 50*`panel'[`row',8]/`shown'
                 local noisy `"`noisy'`=cond(`"`noisy'"'=="","",", ")'`name' `=strtrim("`share'")'"'
             }
         }
         if `"`noisy'"'!="" di as txt "{p 0 2 2}Numerical error, in per cent of " ///
             `"the normal-form standard error: `noisy'. Larger "'              ///
-            "inferencedraws() and probes() reduce it.{p_end}"
+            "probes() and inferencedraws() reduce it.{p_end}"
     }
     // A match or a stayer that holds much of what identifies a control moves
     // the leave-out products of all movers together: the variance estimate is

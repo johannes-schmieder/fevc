@@ -113,6 +113,19 @@ plugins `inference(split)` returns point estimates and says why.
   estimate can be too small. No number changes. `e(split_panel_design)` has
   two more columns, `flagged_solves` and `control_share`, and the plugin
   interface moves to `component_split_api` 6.
+- The numerical error of split-sample standard errors now covers every random
+  input of the variance estimate. It covered the pair sum alone; on a
+  simulated six-year panel of 2,684 units at 200 projections that was 5 to
+  16 per cent of what the seed moves the estimates of the worker variance, the
+  firm variance and the covariance by. The first term is now evaluated again
+  without each of eight groups of projections, at 24 linear solves. On eight
+  simulated panels the mean reported error at 200 projections is 0.8 to 1.2
+  times the spread over 120 seeds for all four components. No estimate
+  changes. The line under the table that names components with a numerical
+  error above 5 per cent of the standard error appears more often on small
+  panels. `e(split_panel)` has the new column `pair_error`, the part of the
+  pair sum, `e(split_panel_design)` the new column `replicate_solves`, and the
+  plugin interface moves to `component_split_api` 7.
 - `stayernoise()` can change the kind of interval, though seldom, and the
   help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement

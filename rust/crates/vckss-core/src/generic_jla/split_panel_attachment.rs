@@ -174,11 +174,18 @@ pub(super) fn record_leverage(
     plan: &MatchPlan,
     solution: &[ModelSolve],
     (first, probes): (usize, usize),
+    // Of a projection of the batch on a mover's unit: the sum of its signs over the unit's records.
+    atom: impl Fn(usize, usize) -> f64 + Sync,
 ) -> Result<()> {
-    panel.record_leverage(
-        (first, solution.len(), probes),
-        unit_value(problem, plan, |column| &solution[column].coefficients),
-    )
+    let batch = (first, solution.len(), probes);
+    let value = unit_value(problem, plan, |column| &solution[column].coefficients);
+    panel.record_leverage(batch, &value)?;
+    panel.record_groups(batch, |column, unit| {
+        let prediction = value(column, unit);
+        let own = atom(column, unit) / (plan.physical_count[unit] as f64).sqrt();
+        [prediction, own - prediction]
+    });
+    Ok(())
 }
 
 pub(super) fn record_target(
@@ -201,8 +208,8 @@ pub(super) fn record_target(
 /// and for each control the sum of products with its deviations from the unit mean. And the
 /// leverage of the fitted controls on the deviations of a unit's records from their mean.
 pub(super) struct LeftOut {
-    sum: Vec<f64>,
-    within: Vec<f64>,
+    pub(super) sum: Vec<f64>,
+    pub(super) within: Vec<f64>,
     deviations: Vec<f64>,
     /// For every two-match worker whose contrast has one prediction, the deviations of the
     /// controls of its records from the match means, record by record, scaled by the root of the
@@ -212,7 +219,7 @@ pub(super) struct LeftOut {
     share: f64,
     /// Present when the point estimate fits the controls jointly (`nuisance(joint)`); without it
     /// the estimate is the two-way estimate of the outcome net of the fitted controls.
-    joint: Option<JointFit>,
+    pub(super) joint: Option<JointFit>,
 }
 
 /// The joint point estimate's own correction outcome and ratios, by unit. The pass works on the
@@ -223,11 +230,19 @@ pub(super) struct JointFit {
     pub(super) outcome: Vec<f64>,
     pub(super) ratio: [Vec<f64>; PRIMITIVE_TARGETS],
     pub(super) blocks: Option<BlockParts>,
+    /// The joint fit's target diagonals and leave-out factors of all units, those of `blocks`
+    /// along their sums; for the numerical error alone.
+    pub(super) diagonal: [Vec<f64>; PRIMITIVE_TARGETS],
+    pub(super) maker_inverse: Vec<f64>,
 }
 
 impl LeftOut {
     pub(super) fn set_joint_fit(&mut self, fit: JointFit) {
         self.joint = Some(fit);
+    }
+
+    pub(super) fn residuals(&self) -> (&[f64], &[f64]) {
+        (&self.sum, &self.within)
     }
 }
 
@@ -537,10 +552,11 @@ thread_local! {
 /// The fixed-offset estimate is a form in the outcomes net of the fitted controls, so a record's
 /// load is its unit's load less the residualized controls times their fit to all loads; no solve
 /// is needed. With `joint` the loads are those of the joint estimate: `joint` adds its unit part
-/// to the unit loads and its score to the fit (`joint_shift`).
-fn control_loads(
+/// to the unit loads and its score to the fit (`joint_shift`). `left_out` holds `LeftOut`'s sums and
+/// products with the deviations.
+pub(super) fn control_loads(
     control: &ControlAdjustment,
-    left_out: &LeftOut,
+    left_out: (&[f64], &[f64]),
     influence: [&[f64]; TARGETS],
     joint: Option<&JointShift>,
 ) -> Result<ControlLoads> {
@@ -550,7 +566,7 @@ fn control_loads(
         within: core::array::from_fn(|_| vec![0.0; units]),
         bound: core::array::from_fn(|_| vec![0.0; units]),
     };
-    for target in 0..TARGETS {
+    let of_target = |target: usize, [load, within, bound]: [&mut Vec<f64>; 3]| -> Result<()> {
         let mut score: Vec<f64> = (0..q)
             .map(|k| {
                 component_prediction_inner(
@@ -563,12 +579,12 @@ fn control_loads(
             for (score, extra) in score.iter_mut().zip(&joint.score[target]) {
                 *score += extra;
             }
-            for (unit, extra) in out.unit[target].iter_mut().zip(&joint.unit[target]) {
-                *unit += extra;
+            for (load, extra) in load.iter_mut().zip(&joint.unit[target]) {
+                *load += extra;
             }
             for block in &joint.blocks {
-                out.within[target][block.unit] += block.within[target];
-                out.bound[target][block.unit] += block.bound[target];
+                within[block.unit] += block.within[target];
+                bound[block.unit] += block.bound[target];
             }
         }
         for k in 0..q {
@@ -576,15 +592,24 @@ fn control_loads(
                 .map(|j| control.precision[k * q + j] * score[j])
                 .sum();
             for unit in 0..units {
-                out.unit[target][unit] -= fit * control.residualized[k * units + unit];
-                out.within[target][unit] -= fit * control.within[k * units + unit];
-                out.bound[target][unit] -= fit * left_out.within[k * units + unit];
+                load[unit] -= fit * control.residualized[k * units + unit];
+                within[unit] -= fit * control.within[k * units + unit];
+                bound[unit] -= fit * left_out.1[k * units + unit];
             }
         }
         for unit in 0..units {
-            out.bound[target][unit] += out.unit[target][unit] * left_out.sum[unit];
+            bound[unit] += load[unit] * left_out.0[unit];
         }
-    }
+        Ok(())
+    };
+    out.unit
+        .par_iter_mut()
+        .zip(&mut out.within)
+        .zip(&mut out.bound)
+        .enumerate()
+        .try_for_each(|(target, ((load, within), bound))| {
+            of_target(target, [load, within, bound])
+        })?;
     Ok(out)
 }
 
@@ -665,17 +690,44 @@ fn joint_parts(
 /// What the joint fit adds to the loads, for `control_loads`: since M_J s = M_0 s - M_0 Z H's,
 /// a record's load is the unit part g - (1/2) c((D_J - D) e) - (1/2) M_0 s less (M_0 Z)_r times
 /// (Z'M_0 Z)^-1 [Z'g + (1/2) Z'c(D e) - (1/2) (M_0 Z)'s]. `residual_of_solve` holds M_0 s.
-struct JointShift {
+#[derive(Clone)]
+pub(super) struct JointShift {
     unit: [Vec<f64>; TARGETS],
     score: [Vec<f64>; TARGETS],
     /// What the loads within the units of `BlockParts` add to the within terms and bounds.
     blocks: Vec<BlockLoad>,
 }
 
+#[derive(Clone)]
 struct BlockLoad {
     unit: usize,
     within: [f64; TARGETS],
     bound: [f64; TARGETS],
+}
+
+impl JointShift {
+    /// With (1/2) Z'x added to the score, x by primitive target: what loads that already hold
+    /// -(1/2) x take too much of the score.
+    pub(super) fn with_residuals(
+        &self,
+        control: &ControlAdjustment,
+        x: &[Vec<f64>; PRIMITIVE_TARGETS],
+    ) -> Result<Self> {
+        let (q, units) = (control.controls, x[0].len());
+        let mut out = self.clone();
+        for k in 0..q {
+            let column = &control.collapsed[k * units..(k + 1) * units];
+            let mut found = [0.0; PRIMITIVE_TARGETS];
+            for (found, x) in found.iter_mut().zip(x) {
+                *found = 0.5 * component_prediction_inner(column, x)?;
+            }
+            let [w, f, c] = found;
+            for (score, found) in out.score.iter_mut().zip([w, f, c, w + f + 2.0 * c]) {
+                score[k] += found;
+            }
+        }
+        Ok(out)
+    }
 }
 
 fn joint_shift(
@@ -810,7 +862,7 @@ fn flagged_blocks(
 }
 
 /// x less its two-way fit, for one vector over the units per primitive target: one solve each.
-fn two_way_residuals(
+pub(super) fn two_way_residuals(
     problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
     units: ComponentInferenceRows<'_>,
@@ -902,14 +954,14 @@ fn flagged_units(
 }
 
 /// The three primitive vectors and their combination for the variance of the sum.
-fn with_sum(x: &[Vec<f64>; PRIMITIVE_TARGETS]) -> [Vec<f64>; TARGETS] {
+pub(super) fn with_sum(x: &[Vec<f64>; PRIMITIVE_TARGETS]) -> [Vec<f64>; TARGETS] {
     let sum = (0..x[0].len())
         .map(|u| x[0][u] + x[1][u] + 2.0 * x[2][u])
         .collect();
     [x[0].clone(), x[1].clone(), x[2].clone(), sum]
 }
 
-fn slices(x: &[Vec<f64>; TARGETS]) -> [&[f64]; TARGETS] {
+pub(super) fn slices(x: &[Vec<f64>; TARGETS]) -> [&[f64]; TARGETS] {
     core::array::from_fn(|t| x[t].as_slice())
 }
 
@@ -1074,10 +1126,12 @@ pub(super) fn run(
         _ => None,
     };
     let mut flagged_solves = 0;
+    let mut flagged_own = None;
     let controls = match (control, &left_out) {
         (Some(control), Some(left_out)) => {
             let factor = precision_factor(&control.precision, control.controls)?;
-            let mut loads = control_loads(control, left_out, slices(&all_loads), joint.as_ref())?;
+            let outcomes = left_out.residuals();
+            let mut loads = control_loads(control, outcomes, slices(&all_loads), joint.as_ref())?;
             let flagged = flagged_units(&panel, control, &factor, left_out, rows);
             if let (Some(fit), true) = (&left_out.joint, centered && flagged.contains(&true)) {
                 let mass = panel.mass();
@@ -1098,7 +1152,8 @@ pub(super) fn run(
                     }
                 }
                 #[cfg(test)]
-                TAKEN.with_borrow_mut(|x| x.own = own);
+                TAKEN.with_borrow_mut(|x| x.own.clone_from(&own));
+                flagged_own = Some(own);
             }
             #[cfg(test)]
             TAKEN.with_borrow_mut(|x| x.flagged.clone_from(&flagged));
@@ -1208,7 +1263,7 @@ pub(super) fn run(
         let estimate = found.estimate(problem, &inputs, &all_ratios, joint)?;
         if let Some(state) = &leading {
             let modes = core::array::from_fn(|t| state.direction[t].mode.as_slice());
-            let weight = control_loads(control, left_out, modes, None)?.unit;
+            let weight = control_loads(control, left_out.residuals(), modes, None)?.unit;
             let own = &all_ratios;
             stayer_controls =
                 Some(found.remainder(&inputs, &estimate, own, state, slices(&weight))?);
@@ -1607,6 +1662,32 @@ pub(super) fn run(
              worker and firm effects",
         ));
     }
+    let (first_error, replicate_solves) = split_panel_replicates::first_term_error(
+        problem,
+        solver,
+        units,
+        &split_panel_replicates::Inputs {
+            panel: &panel,
+            report: &report,
+            input,
+            influence: &influence,
+            target_diagonal,
+            residual,
+            center: centered.then_some(mass),
+            control: control
+                .zip(left_out.as_ref())
+                .map(|(adjustment, left_out)| split_panel_replicates::Controls {
+                    adjustment,
+                    left_out,
+                    joint: joint.as_ref(),
+                    own: flagged_own.as_ref(),
+                }),
+        },
+        (&mut receipts, &mut deferred),
+        interrupt,
+    )?;
+    report.add_first_term_error(first_error);
+    report.replicate_solves = replicate_solves;
     report.seconds.solves = solves;
     report.stayer_solves = stayer_solves;
     report.flagged_solves = flagged_solves;
@@ -2167,8 +2248,13 @@ fn finish_leading(
     let adjusted = control
         .map(|(control, left_out)| -> Result<_> {
             Ok((
-                control_loads(control, left_out, slices(&state.influence), joint)?,
-                control_loads(control, left_out, modes, None)?,
+                control_loads(
+                    control,
+                    left_out.residuals(),
+                    slices(&state.influence),
+                    joint,
+                )?,
+                control_loads(control, left_out.residuals(), modes, None)?,
             ))
         })
         .transpose()?;
@@ -2849,6 +2935,8 @@ mod tests {
             let all = with_sum(&influence);
             let fit = JointFit {
                 outcome: joint_outcome,
+                diagonal: joint_ratio.clone(),
+                maker_inverse: vec![1.0; n],
                 ratio: joint_ratio,
                 blocks,
             };
@@ -2866,7 +2954,8 @@ mod tests {
                 .map(|s| two_way_residual(&worker, &firm, &mass, s));
             let shift = joint_shift(&control, &parts, fit.blocks.as_ref(), &solved).unwrap();
             for joint in [None, Some(&shift)] {
-                let loads = control_loads(&control, &left_out, slices(&all), joint).unwrap();
+                let residuals = left_out.residuals();
+                let loads = control_loads(&control, residuals, slices(&all), joint).unwrap();
                 for t in 0..TARGETS {
                     for (name, found) in [
                         ("unit", &loads.unit[t]),

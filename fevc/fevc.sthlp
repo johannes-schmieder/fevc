@@ -604,17 +604,25 @@ whatever the two options are, and otherwise keeps the normal interval with
 the reported variance.
 {cmd:e(split_panel)} holds, for each component, the estimate, the three
 parts of its first term, the pair sum, the bound, whether the estimate was
-replaced, and the numerical error of the pair sum, which covers its
-pseudo-noise draws, the pairs of units it samples and the projected kernel
-entries of these pairs;
+replaced, and its numerical error;
 {cmd:e(split_panel_design)} describes the pairs of units and the time spent.
 {cmd:estat inference} shows both. The pass uses six solves per draw where
 the repeat-measurement one uses
-four, and four for each of 8 to 40 units whose part is computed exactly
-because their noise would dominate. The command names the components whose
-standard error has a numerical
-error above 5 percent; larger {cmd:inferencedraws()} and {cmd:probes()}
-reduce it.
+four, four for each of 8 to 40 units whose part is computed exactly
+because their noise would dominate, and 24 for the numerical error.
+
+{pstd}
+{it:Numerical error.} A split-sample standard error changes somewhat with
+{cmd:seed()} and {cmd:inferenceseed()}. Its variance estimate rests on the
+random projections of the point estimate, on pseudo-noise draws and on a
+sample of pairs of units; the reported numerical error covers all of them.
+It is itself an estimate, from the spread over eight groups of the
+projections and over the pairs of draws, and can be off by half on a small
+panel. The command names the components whose standard error has a numerical
+error above 5 percent, which changes the coverage of a 95 percent interval
+by about one point; larger {cmd:probes()} and {cmd:inferencedraws()} reduce
+it. It is separate from the numerical MCSE, which is that of the point
+estimate.
 
 {marker stayernoise}{...}
 {pstd}
@@ -1422,13 +1430,15 @@ replacement: the first term less the pair sum), {cmd:first_split},
 {cmd:first_single} and {cmd:first_contrast} (the three parts of the first
 term), {cmd:pair} (the pair sum), {cmd:fallback} (the bound),
 {cmd:replaced} (0 not replaced; 1 by the first term; 2 by the bound),
-{cmd:numerical_error}, {cmd:stayers} (the sum of the stayers' squares under
+{cmd:numerical_error} (the numerical standard error of the reported
+variance), {cmd:stayers} (the sum of the stayers' squares under
 {cmd:stayernoise(bound)}, a fourth part of the first term and part of the
-bound; zero under {cmd:stayernoise(independent)}), and what the lead share is
+bound; zero under {cmd:stayernoise(independent)}), what the lead share is
 formed from: {cmd:share_variance}, {cmd:share_replaced} and
 {cmd:share_score}, the variance, whether it was replaced, and the variance of
 the leading score with independent observations of the stayers and the rule of
-{cmd:twomatch(symmetric)}.
+{cmd:twomatch(symmetric)}, and {cmd:pair_error}, the part of the numerical
+error that comes from the pair sum.
 {cmd:e(stayernoise)} is {cmd:bound} or {cmd:independent}, and
 {cmd:e(twomatch)} is {cmd:bound} or {cmd:symmetric}. {cmd:e(split_panel_design)} has one row: the numbers
 of pairs of units of the two kinds whose products are not independent
@@ -1441,9 +1451,10 @@ own residual check would have refused while the complete residual of the
 model operator met the gate ({cmd:deferred_solves}), with the largest
 residual of each check among them ({cmd:deferred_residual},
 {cmd:accurate_residual}); then the solves for the bounds of units with a large
-leverage of the controls ({cmd:flagged_solves}), and the largest share of what
+leverage of the controls ({cmd:flagged_solves}), the largest share of what
 identifies a coefficient of the controls that one match or one stayer holds
-({cmd:control_share}).
+({cmd:control_share}), and the solves for the numerical error
+({cmd:replicate_solves}).
 {cmd:e(inference_support_status)} and {cmd:e(inference_qualification)}
 state what the method rests on.
 {cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1
