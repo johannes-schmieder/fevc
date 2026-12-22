@@ -256,6 +256,11 @@ pub struct PreparedComponentInference {
     /// on each other, and one square per stayer covers what they add to the variance. False: the
     /// records of a stayer are independent deletion units.
     pub stayer_blocks: bool,
+    /// Split-sample standard errors in which each match of a two-match worker, and each of two
+    /// independent records of a stayer, enters the first term with its own square where the kernel
+    /// joins the two. False: the product of two residuals of their contrast, with a condition on
+    /// the errors' third and fourth moments.
+    pub two_match_squares: bool,
     pub variance: Vec<f64>,
     pub options: ComponentInferenceOptions,
     pub structured_options: StructuredVarianceOptions,
@@ -411,6 +416,7 @@ pub fn prepare_oracle_component_inference_with_interrupt(
         repeat_measurement: false,
         split_sample: false,
         stayer_blocks: false,
+        two_match_squares: false,
         variance: owned_variance,
         options,
         structured_options: StructuredVarianceOptions::default(),
@@ -473,6 +479,7 @@ pub fn prepare_structured_component_inference_with_interrupt(
         repeat_measurement: false,
         split_sample: false,
         stayer_blocks: false,
+        two_match_squares: false,
         variance: Vec::new(),
         options,
         structured_options,
@@ -527,6 +534,7 @@ pub fn prepare_residual_noise_with_interrupt(
         repeat_measurement: false,
         split_sample: false,
         stayer_blocks: false,
+        two_match_squares: false,
         variance: Vec::new(),
         options,
         structured_options,
@@ -855,6 +863,7 @@ pub fn prepare_grouped_structured_component_inference(
         repeat_measurement: false,
         split_sample: false,
         stayer_blocks: false,
+        two_match_squares: false,
         variance: Vec::new(),
         options,
         structured_options,
@@ -891,6 +900,7 @@ pub fn prepare_grouped_oracle_component_inference(
         repeat_measurement: false,
         split_sample: false,
         stayer_blocks: false,
+        two_match_squares: false,
         variance: variance.to_vec(),
         options,
         structured_options: StructuredVarianceOptions::default(),

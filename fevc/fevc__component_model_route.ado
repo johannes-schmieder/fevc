@@ -42,7 +42,7 @@ program define fevc__component_model_route, rclass
         inferencesimulations inferencebins inferenceseed backend rng  ///
         algorithm engine preconditioner batch stayers deletionid     ///
         targetweight deletion nuisance weighted inferencegramprobes ///
-        inferencedraws stayernoise
+        inferencedraws stayernoise twomatch
     if "`inferencedraws'"=="" local inferencedraws = 8
     // inferencemodel() is empty or repeat_measurement here, and
     // inferencegramprobes() was not supplied (the removed action above). The
@@ -132,6 +132,24 @@ program define fevc__component_model_route, rclass
         quietly _fevc_component_route_failure "STAYERNOISE_WITHOUT_SPLIT"  ///
             "stayernoise() requires inference(split)."
         di as error "stayernoise() requires inference(split)"
+        exit 198
+    }
+    // twomatch(): how split-sample standard errors treat a worker with
+    // exactly two matches. bound, the default, needs no condition on the
+    // errors; symmetric needs zero third moments and tails at least as heavy
+    // as the normal distribution's.
+    local twomatch_supplied = (strtrim(`"`twomatch'"')!="")
+    local twomatch = cond(`twomatch_supplied',lower(strtrim(`"`twomatch'"')),"bound")
+    if !inlist(`"`twomatch'"',"bound","symmetric") {
+        quietly _fevc_component_route_failure "INVALID_TWOMATCH"           ///
+            "twomatch() must be bound or symmetric."
+        di as error "twomatch() must be bound or symmetric"
+        exit 198
+    }
+    if `twomatch_supplied' & !`se_split' & !`split_auto' {
+        quietly _fevc_component_route_failure "TWOMATCH_WITHOUT_SPLIT"     ///
+            "twomatch() requires inference(split)."
+        di as error "twomatch() requires inference(split)"
         exit 198
     }
     local split_skip ""
@@ -335,10 +353,10 @@ program define fevc__component_model_route, rclass
         local residual_rc = _rc
         if !`residual_rc' {
             // Read now: the version call below replaces r().
-            local split_api = (r(component_split_api)==4)
+            local split_api = (r(component_split_api)==5)
             if r(component_residual_api)!=1 | r(component_mixed_api)!=1 | ///
                 (`repeat' & r(component_repeat_api)!=1) |                ///
-                (`se_split' & r(component_split_api)!=4) {
+                (`se_split' & r(component_split_api)!=5) {
                 local residual_native = 0
                 local residual_reason "the installed native plugin predates them; reinstall the matching plugin"
             }
@@ -434,6 +452,7 @@ program define fevc__component_model_route, rclass
     // Read where the request is attached, where its report is checked and
     // where it is posted, for split-sample standard errors only.
     global VCKSS_SE_STAYERNOISE "`stayernoise'"
+    global VCKSS_SE_TWOMATCH "`twomatch'"
     // auto, highrank or q1 when the leading directions are computed; the
     // search is capped at this many linear solves per component.
     global VCKSS_SE_LEADING = cond(`residual' &                         ///

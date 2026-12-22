@@ -17,6 +17,12 @@ of two stayers' records (with the flags of the panel with controls in place, who
 independent records follows). The panels without controls add the separable sum and the six
 entries of the leading covariance.
 
+After these come the estimates in which each match of a two-match worker, and each of two records of a
+stayer, enters with its own square (twomatch "bound"): per component the first term of these workers,
+the estimate and the bound on every unit, with independent records and then with the stayers as blocks
+(with the flags of the panel with controls); and without controls the 11, 12 and 22 entries of
+the leading covariance, likewise for both. Nearly every mover of the panel "pairs" has two matches.
+
 one_prediction.txt is a panel of four two-match workers (firms AB, BC, AC, AC with 1, 1, 3 and 1
 records per match) whose contrasts AB and BC have one prediction: the design, the exact entries
 of the firm variance, its kernel, the four equiprobable outcomes of the case and the reference's
@@ -40,7 +46,11 @@ import q1_reference as Q  # noqa: E402
 OUT = Path(__file__).resolve().parents[3] / "rust/crates/vckss-core/tests/fixtures/split_panel"
 if __name__ == "__main__" and len(sys.argv) > 1:
     OUT = Path(sys.argv[1])
-PANELS = [("dense", 5, 60, 6), ("medium", 2, 110, 16), ("sparse", 3, 90, 22), ("controls", 2, 110, 16)]
+PANELS = [("dense", 5, 60, 6), ("medium", 2, 110, 16), ("sparse", 3, 90, 22), ("controls", 2, 110, 16),
+          ("pairs", 5, 80, 10)]
+# Shares of workers with one to four matches: nearly every mover of "pairs" has two.
+SHARES = {"pairs": [0.35, 0.62, 0.02, 0.01]}
+VENETO = PD.MATCH_SHARES
 
 
 def edges_of(units):
@@ -57,10 +67,12 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for name, seed, workers, firms in PANELS:
         with_controls = name == "controls"
+        PD.MATCH_SHARES = SHARES.get(name, VENETO)
         if with_controls:
             w, f, year, rng = PD.synthetic_panel_years(seed, workers, firms)
         else:
             w, f, rng = PD.synthetic_panel(seed, workers, firms)
+        PD.MATCH_SHARES = VENETO
         units = PS.collapse(w, f)
         X, targets, kernels, P = PS.design(w, f, units)
         plan = PS.build_plan(units, X, P)
@@ -157,7 +169,7 @@ def main():
             effect = sinv @ (X.T @ y)
             block_rows = [y - P @ y, effect[units.worker]]
             deviation = PS.stayer_deviations(units, y - P @ y, effect[: int(units.worker.max()) + 1])
-            flagged_rows, bounds = [], []
+            flagged_rows, bounds, single_rows = [], [], []
             for k in ("worker", "firm", "sorting", "sum"):
                 C = kernels[k]
                 load, within = terms[k]
@@ -186,6 +198,13 @@ def main():
                 pairs, movers_only = first @ (C * C) @ first, (first - own) @ (C * C) @ (first - own)
                 block_rows.append([movers_only] + [float(block[key][0]) for key in ("estimate", "conservative", "stayers")]
                                   + [pairs - movers_only, own @ (C * C) @ own, float(est["estimate"][0])])
+                # Every match of a two-match worker with its own square.
+                single_rows.append([])
+                for blocks in (None, deviation):
+                    single = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None],
+                                         within=within[None], changes=changes, left_out=(left_out[None], maker),
+                                         blocks=blocks, twomatch="bound", **flags)
+                    single_rows[-1] += [float(single[key][0]) for key in ("first_D", "estimate", "conservative")]
                 if not with_controls:
                     C1 = directions[k][2]
                     changes = PS.Changes(C1, plan, units) if k == "firm" else None
@@ -200,13 +219,18 @@ def main():
                     first = first * units.mover
                     block_rows.append([first @ (C1 * C1) @ first] + [float(q[key][0]) for key in (
                         "s11", "s12", "estimate", "f11", "f12", "f22")])
+                    single_rows.append([])
+                    for blocks in (None, deviation):
+                        q = PS.estimate(y, C1, plan, np.zeros(n), units.mass, lead=directions[k][1], changes=changes,
+                                        left_out=(left_out[None], maker), blocks=blocks, twomatch="bound")
+                        single_rows[-1] += [float(q[key][0]) for key in ("s11", "s12", "estimate")]
             if with_controls:
                 lines.append(" ".join(str(int(x)) for x in flag))
                 for bound in bounds[:3]:
                     lines.append(" ".join(f"{x:.17g}" for x in bound))
                 for row in flagged_rows:
                     lines.append(" ".join(f"{x:.17g}" for x in row))
-            for row in block_rows:
+            for row in block_rows + single_rows:
                 lines.append(" ".join(f"{x:.17g}" for x in row))
         (OUT / f"{name}.txt").write_text("\n".join(lines) + "\n")
         print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})

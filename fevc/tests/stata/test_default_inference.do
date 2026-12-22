@@ -37,7 +37,7 @@ local native_split 0
 capture quietly fevc_rust probe
 if !_rc {
     if r(component_repeat_api)==1 & r(component_mixed_api)==1 local native 1
-    if `native' & r(component_split_api)==4 local native_split 1
+    if `native' & r(component_split_api)==5 local native_split 1
 }
 
 fevc, simulate_data(ex2) clear

@@ -261,7 +261,7 @@ program define _fevc_command, eclass
     capture macro drop VCKSS_INFERENCE_ERROR VCKSS_INFERENCE_DETAIL
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
-    capture macro drop VCKSS_DISPLAY_DEFERRED
+    capture macro drop VCKSS_SE_TWOMATCH VCKSS_DISPLAY_DEFERRED
     capture noisily _vckss_impl `0'
     local command_rc = _rc
     if `command_rc' & "$VCKSS_INFERENCE_ERROR"!="" {
@@ -278,6 +278,7 @@ program define _fevc_command, eclass
     }
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
+    capture macro drop VCKSS_SE_TWOMATCH
     if !`command_rc' {
         capture noisily fevc__numerical post
         local command_rc = _rc
@@ -4460,7 +4461,7 @@ program define _vckss_impl, eclass sortpreserve
         INFERENCESeed(integer 8675309)                            ///
         INFERENCEGRAMProbes(string)                               ///
         INFERENCEBins(string)                                     ///
-        INFERENCEDraws(integer 8) STAYERNOISE(string)             ///
+        INFERENCEDraws(integer 8) STAYERNOISE(string) TWOMATCH(string) ///
         PROJECT(varlist numeric) PROJECTEffect(string)            ///
         PROJECTWeight(string) NODISPlay NOLOG VERBOSE                           ///
     ]
@@ -4492,7 +4493,7 @@ program define _vckss_impl, eclass sortpreserve
         `"`preconditioner'"' `"`batch'"' `"`stayers'"'            ///
         `"`deletionid'"' `"`targetweight'"' `"`deletion'"'       ///
         `"`nuisance'"' `"`weight'"' `"`inferencegramprobes'"' `inferencedraws' ///
-        `"`stayernoise'"'
+        `"`stayernoise'"' `"`twomatch'"'
     local backend_fallback = 0
     local backend_fallback_reason ""
     local backend_fallback_phase ""
@@ -4529,7 +4530,7 @@ program define _vckss_impl, eclass sortpreserve
         }
         exit 498
     }
-    if `inference_requested' & "`rng_requested'" == "counter_v1" & ///
+    if `inference_requested' & "`rng_requested'"=="counter_v1" & ///
         !(`scalable_project_requested' | `scalable_component_requested') {
         if `project_supplied' {
             quietly _vckss_post_failure "COUNTER_INFERENCE_UNSUPPORTED" ///
@@ -4556,7 +4557,7 @@ program define _vckss_impl, eclass sortpreserve
     global VCKSS_ROUTE_FB_REASON ""
     global VCKSS_ROUTE_FB_PHASE ""
 
-    if !inlist("`backend_requested'", "auto", "mata", "rust") {
+    if !inlist("`backend_requested'","auto","mata","rust") {
         global VCKSS_ROUTE_BACKEND_REASON "invalid backend() value"
         quietly _vckss_post_failure "INVALID_BACKEND"            ///
             "backend() must be auto, mata, or rust."
@@ -4567,7 +4568,7 @@ program define _vckss_impl, eclass sortpreserve
         di as error "backend() must be auto, mata, or rust"
         exit 198
     }
-    if !inlist("`rng_requested'", "auto", "stata", "counter_v1") {
+    if !inlist("`rng_requested'","auto","stata","counter_v1") {
         global VCKSS_ROUTE_BACKEND_REASON "invalid rng() value"
         quietly _vckss_post_failure "INVALID_RNG"               ///
             "rng() must be auto, stata, or counter_v1."
@@ -4576,16 +4577,16 @@ program define _vckss_impl, eclass sortpreserve
     }
 
     local rust_exact_requested =                              ///
-        lower(strtrim(`"`algorithm'"')) == "exact"
+        lower(strtrim(`"`algorithm'"'))=="exact"
     local rust_generic_requested =                            ///
-        lower(strtrim(`"`algorithm'"')) == "jla" &          ///
-        lower(strtrim(`"`engine'"')) == "generic"
-    local rust_strict = "`backend_requested'" == "rust" |   ///
-        "`rng_requested'" == "counter_v1"
+        lower(strtrim(`"`algorithm'"'))=="jla" &          ///
+        lower(strtrim(`"`engine'"'))=="generic"
+    local rust_strict = "`backend_requested'"=="rust" |   ///
+        "`rng_requested'"=="counter_v1"
     local rust_public = 0
     local backend_selected mata
     local rng_selected stata
-    if "`backend_requested'" == "rust" & "`rng_requested'" == "stata" {
+    if "`backend_requested'"=="rust" & "`rng_requested'"=="stata" {
         global VCKSS_ROUTE_BACKEND_REASON ///
             "strict Rust rejected because rng(stata) selects the Mata runtime"
         quietly _vckss_post_failure "RUST_RNG_BACKEND_MISMATCH" ///
@@ -4609,7 +4610,7 @@ program define _vckss_impl, eclass sortpreserve
         di as error "backend(rust) cannot be combined with rng(stata)"
         exit 498
     }
-    if "`backend_requested'" == "mata" & "`rng_requested'" == "counter_v1" {
+    if "`backend_requested'"=="mata" & "`rng_requested'"=="counter_v1" {
         global VCKSS_ROUTE_BACKEND_REASON ///
             "Counter-V1 rejected because backend(mata) was explicitly selected"
         quietly _vckss_post_failure "COUNTER_RNG_BACKEND_MISMATCH" ///
@@ -4632,8 +4633,8 @@ program define _vckss_impl, eclass sortpreserve
         local backend_routing_reason                         ///
             "explicit inference request selected the exact Mata inference runtime"
     }
-    else if "`backend_requested'" == "mata" | "`rng_requested'" == "stata" {
-        if "`backend_requested'" == "mata" {
+    else if "`backend_requested'"=="mata" | "`rng_requested'"=="stata" {
+        if "`backend_requested'"=="mata" {
             local backend_routing_reason "backend(mata) explicitly selected"
         }
         else {

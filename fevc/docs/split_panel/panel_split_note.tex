@@ -40,7 +40,8 @@ finite-sample bound on the expectation of the resulting variance estimate: it is
 true variance for the firm variance and the covariance whatever the distribution of the
 independent errors, and for
 the worker variance and the sum when the errors have zero third moments and tails at least as
-heavy as the normal. Coverage is studied by simulation. On six-year panels the normal intervals
+heavy as the normal. A second rule for such movers, the default of the native version, needs neither
+condition and gives larger standard errors. Coverage is studied by simulation. On six-year panels the normal intervals
 cover in 94 to 100 per cent of samples, also with skewed and light-tailed errors; the
 standard errors are 1.00 to 1.43 times the true standard deviation on a dense network, 1.12 to 1.91
 times on a medium one and 1.57 to 2.18 times on a sparse one. KSS's conservative fallback applied
@@ -68,6 +69,7 @@ rest is bounded by a maximum over the two matches (Section~\ref{sec:two}).
 estimate from below. It gives $\E\hat V\ge V$ for the firm variance and the covariance under any
 error distribution, and for the worker variance and the sum under zero third moments and a
 kurtosis condition that normal and heavier-tailed errors satisfy. Skewness adds a stated term.
+Proposition~\ref{prop:single} drops both conditions with one square for each of the two matches.
 \item \textbf{Simulations} (Section~\ref{sec:sim}). In all 48 cases (twelve panels and error
 distributions, four components) the mean of $\hat V$ is at least 1.05$\,V$ and coverage of
 the normal interval is 0.94 to 1.00.
@@ -324,6 +326,56 @@ $\E\hat V^{1/2}\ge V^{1/2}$, consistency, or coverage of an interval; those are 
 simulation only, and KSS's conditions for asymptotic inference are not re-derived for the new
 rule. $J_w\ge-4C_{ab}^2\sigma_a^2\sigma_b^2$ always, so light tails cost at most the product of the
 worker's own two units in \eqref{eq:V}.
+
+\paragraph{A rule without conditions on the moments.} The conditions of the second part are needed. An
+outside review gives 100 movers between two firms whose errors are skewed against the worker's level,
+or symmetric with two points: $\E\hat V$ for the sum is 0.06 and 0.10 of $V$. They can be dropped at a
+cost. Let $\cD_1$ be the workers of $\cD$ with $C_{ab}\ne0$, whether their contrast has two predictions or
+one. Each of the two units $x\in\{a,b\}$ enters by itself with
+\begin{equation}\label{eq:single}
+ \bigl(2\,d_x\hat g_x-C_{xx}d_x^2\bigr)^2,\qquad d_x=y_x-\hat y_{x,-x},
+\end{equation}
+in place of its part of $\hat F_w$, with $\hat y_{x,-x}$ any unbiased prediction that is free of $y_x$, such as the
+fit without unit $x$. For the hollow kernel of exact leave-out ratios $C_{xx}=0$, and \eqref{eq:single} is
+$4\hat g_x^2d_x^2$. It is the squared change of $\hat\theta$ when $y_x$ is replaced by $\hat y_{x,-x}$. The corrections
+$\hat D_{w,x}$ and $\hat\Lambda_{w,x}$ and the adjusted loads are not needed. The pair $(a,b)$ has no product, as
+before, and all pairs with other units keep theirs.
+
+\begin{proposition}[Two-unit workers unit by unit]\label{prop:single}
+Let the errors be independent across units with mean zero and finite fourth moments, let $C$ have a zero
+diagonal, and let the predictions and products satisfy the conditions of Proposition~\ref{prop:main}. With
+\eqref{eq:single} for the units of $\cD_1$ and $\hat F_w$ for the other workers of $\cD$,
+$\E[\hat V]\ge V$ for all four components, whatever the distribution of the errors. With the loads and the
+within terms of Proposition~\ref{prop:shift}, for known $\delta$, and
+$(2(a_xd_x+w_x)-C_{xx}d_x^2)^2$ in \eqref{eq:single}, $\E[\hat V]\ge V_t$.
+\end{proposition}
+
+\noindent\emph{Proof.} Let $x$ be a unit of a worker of $\cD_1$ and condition on all other outcomes. Then
+$\hat g_x=\sum_{l\ne x}C_{xl}y_l$ is a number, and $d_x=\varepsilon_x+(\E y_x-\hat y_{x,-x})$ is $\varepsilon_x$ plus a
+number. So $\E[d_x^2\mid y_{-x}]\ge\sigma_x^2$, and
+\[
+ \E\bigl[4\hat g_x^2d_x^2\bigr]\;\ge\;4\sigma_x^2\,\E\hat g_x^2
+ =4\sigma_x^2\Bigl(m_x^2+\sum_{l\ne x}C_{xl}^2\sigma_l^2\Bigr).
+\]
+This is what a unit of $\cN$ supplies in the proof of Proposition~\ref{prop:main}. The first terms of the other
+units and every pair product keep the expectations used there, because the bound adds expectations term
+by term. It does not matter that the worker's outcomes enter predictions of other units, or that the
+contrast of the worker enters contrast products. Every pair of units is therefore supplied twice, once from
+each side, the pair $(a,b)$ included, for which \eqref{eq:V} needs $4C_{ab}^2\sigma_a^2\sigma_b^2$ and gets at
+least $8C_{ab}^2\sigma_a^2\sigma_b^2$. The pair term subtracts in expectation at most the excess
+$2\sum\tilde C_{il}\sigma_i^2\sigma_l^2$ over the ordered pairs that are not the two units of one worker, so
+$\E\hat V\ge V+\sum_{w\in\cD_1}4C_{ab}^2\sigma_a^2\sigma_b^2$. The workers of $\cD$ with $C_{ab}=0$ have
+$T_w=J_w=0$. With the shift, $a_xd_x+w_x$ is, given the other units, $a_x\varepsilon_x+w_x$ plus a number, and
+its mean square is at least $\Var(a_x\varepsilon_x+w_x\mid y_{-x})$, as for the units of $\cN$ in the proof of
+Proposition~\ref{prop:shift}.\qed
+
+\noindent The square of $d_x$ holds the noise of the prediction, and $\sigma_a^2$ and $\sigma_b^2$ are no longer tied by
+$\tilde\tau_w$: this is the cost. In exact enumerations over two-point errors on five small panels (250 random laws
+each) the smallest $\E\hat V/V$ of the worker variance and the sum is 1.15 or more, with the stayers' records
+independent or in blocks (Section~\ref{sec:tight}); with \eqref{eq:rule} it is 0.17 to 1.21. Where a stayer has two
+independent records they are the two units of a worker of $\cD_1$. This rule is the default of the native version,
+\texttt{twomatch(bound)}; \texttt{twomatch(symmetric)} uses \eqref{eq:rule}. The simulations of Section~\ref{sec:sim}
+use \eqref{eq:rule}.
 
 \section{Controls and the centre}\label{sec:controls}
 
@@ -585,7 +637,7 @@ Proposition~\ref{prop:main} hold for the units of $M$. Let every $b_g$ be a func
 outside $g$, all of $y_g$ excluded, and let $D_g$ be the actual change \eqref{eq:block} of the reported
 statistic. Then $\E[\hat V^{\rm b}]\ge\Var(\hat\theta)$ for the firm variance and the covariance, and for the
 worker variance and the sum when the errors of every two-match mover with two contrast predictions have
-zero third moments and $J_w\ge0$.
+zero third moments and $J_w\ge0$, or when these movers enter with \eqref{eq:single}.
 \end{proposition}
 
 \noindent\emph{Proof.} Write $y_M$ and $y_S$ for the outcomes of the movers and the stayers, and condition
@@ -595,7 +647,8 @@ on the stayers first:
 \]
 \emph{First term.} Given $y_S$, $\hat\theta$ is up to a constant a form in $y_M$ with the kernel $C_{MM}$ and the
 fixed load shifts $C_{MS}y_S$, and $\hat V_M$ is the estimator of its variance. By
-Proposition~\ref{prop:shift} $\E[\hat V_M\mid y_S]\ge\Var(\hat\theta\mid y_S)$ for every value of $y_S$ under the
+Propositions~\ref{prop:shift} and~\ref{prop:single}
+$\E[\hat V_M\mid y_S]\ge\Var(\hat\theta\mid y_S)$ for every value of $y_S$ under the
 stated conditions, which do not involve the loads.
 \emph{Second term.} $h(y_S)=\E[\hat\theta\mid y_S]$ is a function of the independent vectors $y_g$. Let $\hat\theta_g$
 be the statistic with $b_g$ in place of $y_g$. It does not depend on $y_g$, so neither does
@@ -680,7 +733,11 @@ deviations. For one coordinate it is \eqref{eq:rule}. For the firm variance $\ha
 is exact. It is at least $\hat X_a$ and at least $\hat X_b$ for every outcome, so with zero third moments
 and $J_w\ge0$ its expectation is at least the worker's part of $\Sigma$ (weight the two bounds by
 $k_a^2\sigma_a^2/\tau_w$ and $k_b^2\sigma_b^2/\tau_w$). Taking out a direction can leave
-$C_{2,ab}\ne0$ for the covariance as well, and $\hat\Lambda$ then applies to it. The pair term and the
+$C_{2,ab}\ne0$ for the covariance as well, and $\hat\Lambda$ then applies to it. Under the rule of
+Proposition~\ref{prop:single} a worker with $C_{2,ab}\ne0$ contributes $\sum_xh_xh_x'$ in place of \eqref{eq:N}, with
+$h_x=(v_xd_x,\;2d_x\hat g_{2,x}-C_{2,xx}d_x^2)'$ the changes of $\hat b$ and $\hat\theta_2$ when $y_x$ is replaced by its
+prediction. For any $c$, $c'h_x$ is the change of a statistic whose load at $x$ is fixed given the other units, so
+the mean of the sum is at least the worker's part of $\Sigma$, without conditions on the moments. The pair term and the
 corrections are those of the kernel $C_2$. The 12 entry is biased, with either sign, for units with
 one prediction.
 
@@ -855,11 +912,12 @@ residual, and drops its pairs, when that leverage, on the residuals and on the d
 match, exceeds 0.05.
 The pair term and the corrections use the two-way kernel. The controls here are five year dummies
 and, in two panels, tenure in the match; many controls are not examined.
-\item \textbf{Skewness and tails} for the worker variance and the sum: $T_w$ and $J_w$. An
+\item \textbf{Skewness and tails} for the worker variance and the sum: $T_w$ and $J_w$ with the rule
+\eqref{eq:rule}. An
 estimator that is exactly unbiased for the product of a two-match mover's squared level and the
-variance of its contrast cannot be built from one draw of its two means. A conservative rule that
-uses second moments only exists (the square of the worker's own part of $\hat\theta$ net of any
-function of the other outcomes) but contains the worker's level and is loose.
+variance of its contrast cannot be built from one draw of its two means. The rule of
+Proposition~\ref{prop:single} uses second moments only and has no such terms, at the cost of a square with the
+noise of the leave-out prediction for each match. Its simulations are in \texttt{docs/SPLIT\_INFERENCE.md}.
 \item \textbf{Stayers.} In the reference estimator \eqref{eq:est} and in the simulations of
 Section~\ref{sec:sim} their yearly records are independent, as the point estimator assumes. The native
 version bounds their part by blocks unless independence is asked for (Proposition~\ref{prop:block}); its

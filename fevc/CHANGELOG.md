@@ -53,6 +53,26 @@ plugins `inference(split)` returns point estimates and says why.
   `e(stayernoise)`, `e(split_panel)` has four more columns (`stayers`,
   `share_variance`, `share_replaced`, `share_score`), and any other
   `inference()` refuses it with return code 198.
+- New option `twomatch(bound|symmetric)` for `inference(split)`. An outside
+  review showed that the rule for a worker with exactly two matches needs
+  errors with zero third moments and tails at least as heavy as the normal
+  distribution's. In simulated two-period panels with errors skewed against
+  the worker's wage level or with light tails the variance estimate of the sum
+  fell to 0.85, 0.86 and, in an extreme case, 0.54 of the true variance. The
+  new default, `bound`, takes each of the two matches by itself in the worker
+  variance and the sum, with the square of the change of the estimate when its
+  outcomes are replaced by their leave-out prediction, and needs neither
+  condition. In simulations it widens the standard errors under
+  `stayernoise(bound)` by 2 to 5 per cent (sum) and 4 to 13 per cent (worker
+  variance), and by up to 31 and 45 per cent with four times the error
+  variance. On a two-period panel of movers only it widens them by 36 to 66
+  per cent, and under `stayernoise(independent)`, where it applies to stayers
+  with two observations as well, by 17 to 90 per cent and more with larger
+  errors. `symmetric` keeps the earlier rule and its
+  numbers. The standard errors of the firm variance and the covariance, the
+  point estimates and the lead shares do not change; the q = 1 interval of the
+  covariance can. The option is returned in `e(twomatch)`, named under
+  the table, and refused with return code 198 by any other `inference()`.
 - Split-sample standard errors are usually larger than repeat-measurement
   ones, and each of the four variances is bounded on its own. The
   off-diagonal elements of `e(V)` are first-order approximations, set so

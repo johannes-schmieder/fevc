@@ -40,6 +40,10 @@ struct Draw {
     /// replace their parts, and the terms with these flags.
     flagged: Option<(Vec<bool>, [Vec<f64>; 4], [[f64; 7]; 4])>,
     blocks: BlockDraw,
+    /// Every match of a two-match worker with its own square, with independent records of the
+    /// stayers and then with the stayers as blocks, and the flags in place: contrast first term,
+    /// estimate and fallback; and the 11, 12 and 22 entries with the leading score.
+    single: Vec<([f64; 6], Option<[f64; 6]>)>,
 }
 
 /// The stayers as blocks, with the flags of the panel with controls in place.
@@ -139,6 +143,11 @@ impl Fixture {
                         .push(lines.next().unwrap().try_into().unwrap());
                 }
             }
+            let mut single = Vec::new();
+            for _ in 0..4 {
+                let mut row = || lines.next().unwrap().try_into().unwrap();
+                single.push((row(), (directions > 0).then(&mut row)));
+            }
             draws.push(Draw {
                 outcome,
                 left_out,
@@ -148,6 +157,7 @@ impl Fixture {
                 leading,
                 flagged,
                 blocks,
+                single,
             });
         }
         Self {
@@ -191,7 +201,7 @@ fn close(a: f64, b: f64, scale: f64) -> bool {
 
 #[test]
 fn exact_entries_reproduce_the_dense_reference() {
-    for name in ["dense", "medium", "sparse", "controls"] {
+    for name in ["dense", "medium", "sparse", "controls", "pairs"] {
         let x = Fixture::read(name);
         let none = vec![false; x.mass.len()];
         let network = Network::new(x.units()).unwrap();
@@ -261,7 +271,7 @@ fn exact_entries_reproduce_the_dense_reference() {
 /// remainder. The panel with controls has flagged units of every kind.
 #[test]
 fn stayers_as_blocks_reproduce_the_dense_reference() {
-    for name in ["dense", "medium", "sparse", "controls"] {
+    for name in ["dense", "medium", "sparse", "controls", "pairs"] {
         let x = Fixture::read(name);
         let none = vec![false; x.mass.len()];
         let network = Network::new(x.units()).unwrap();
@@ -375,6 +385,227 @@ fn stayers_as_blocks_reproduce_the_dense_reference() {
                 }
             }
         }
+    }
+}
+
+/// Every match of a two-match worker, and each of two independent records of a stayer, with its own
+/// square against the dense reference, with independent records of the stayers and with the stayers as
+/// blocks: the contrast first term, the estimate, the fallback and the covariance of the leading
+/// score with the remainder. The pair term is that of the contrast rule bit for bit, and the
+/// numbers behind the lead shares are those of the contrast rule with independent records. Nearly
+/// every mover of the panel "pairs" has two matches; the panel with controls has flagged units.
+#[test]
+fn single_matches_reproduce_the_dense_reference() {
+    for name in ["dense", "medium", "sparse", "controls", "pairs"] {
+        let x = Fixture::read(name);
+        let none = vec![false; x.mass.len()];
+        let plan = |two_match_squares: bool| {
+            let network = Network::new(x.units()).unwrap();
+            let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+            let options = PanelOptions {
+                pairs: usize::MAX >> 1,
+                alternatives: false,
+                reroute: false,
+                two_match_squares,
+                ..PanelOptions::default()
+            };
+            let mut panel =
+                SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+            panel.set_exact(|u, v| x.exact(u, v));
+            panel
+        };
+        let [contrast, squares] = [false, true].map(plan);
+        for (draw, blocks) in x.draws.iter().flat_map(|x| [(x, false), (x, true)]) {
+            let deviation = squares
+                .stayer_deviations(&draw.blocks.residual, &draw.blocks.effect)
+                .unwrap();
+            let (flagged, bound, records) = match &draw.flagged {
+                Some((flags, bound, rows)) => (flags, bound, rows),
+                None => (&none, &draw.within, &draw.expected),
+            };
+            let input = PanelOutcome {
+                outcome: &draw.outcome,
+                load: slices(&draw.load),
+                ratio: slices(&x.ratio),
+                left_out: &draw.left_out,
+                maker_inverse: &x.maker_inverse,
+                records: x.records,
+                controls: (name == "controls").then(|| ControlOutcome {
+                    within: slices(&draw.within),
+                    flagged,
+                    bound: slices(bound),
+                }),
+                blocks: blocks.then(|| StayerBlocks {
+                    deviation: &deviation,
+                    pairs: [0, 1, 2, 3].map(|t| draw.blocks.expected[t][4]),
+                    centered: false,
+                    controls: None,
+                }),
+                leading: None,
+            };
+            let separable = [0, 1, 2, 3].map(|t| {
+                if blocks {
+                    draw.blocks.expected[t][0]
+                } else {
+                    records[t][0]
+                }
+            });
+            let first = if blocks { 3 } else { 0 };
+            let out = squares.evaluate(input, separable).unwrap();
+            let other = contrast.evaluate(input, separable).unwrap();
+            for t in 0..4 {
+                let (got, other, want) = (&out[t], &other[t], &draw.single[t].0[first..]);
+                let scale = want[0].abs() + want[1].abs() + want[2].abs();
+                let pairs = [
+                    (got.first_contrast, want[0]),
+                    (got.variance, want[1]),
+                    (got.fallback, want[2]),
+                    (got.first() - got.pair, got.variance),
+                    (got.records[0], records[t][5]),
+                    (got.records[1], other.records[1]),
+                    (got.records[2], other.records[2]),
+                ];
+                for (k, (a, b)) in pairs.into_iter().enumerate() {
+                    assert!(
+                        close(a, b, scale),
+                        "{name} blocks {blocks} target {t} term {k}: {a} against {b}"
+                    );
+                }
+                assert_eq!(got.pair.to_bits(), other.pair.to_bits());
+                // The firm variance and the covariance keep the contrast rule; the kernel of the
+                // other two joins the two matches, and their numbers move.
+                if t == 1 || t == 2 {
+                    assert_eq!(got.variance.to_bits(), other.variance.to_bits());
+                } else {
+                    assert!((got.variance - other.variance).abs() > 1e-3 * scale);
+                }
+            }
+            if name == "controls" {
+                continue;
+            }
+            let mode = [0, 1, 2, 3].map(|t| x.direction[t].1.as_slice());
+            let remainder = PanelOutcome {
+                load: [0, 1, 2, 3].map(|t| draw.leading[t].0.as_slice()),
+                ratio: [0, 1, 2, 3].map(|t| x.direction[t].2.as_slice()),
+                leading: Some(Leading {
+                    value: [0, 1, 2, 3].map(|t| x.direction[t].0),
+                    mode,
+                    weight: mode,
+                    within: None,
+                    bound: None,
+                }),
+                ..input
+            };
+            let separable = [0, 1, 2, 3].map(|t| {
+                if blocks {
+                    draw.blocks.leading[t][0]
+                } else {
+                    draw.leading[t].1[0]
+                }
+            });
+            let out = squares.leading_covariance(remainder, separable).unwrap();
+            let other = contrast.leading_covariance(remainder, separable).unwrap();
+            for t in 0..4 {
+                let want = &draw.single[t].1.unwrap()[first..];
+                let scale = [other[t].bound[0].sqrt(), other[t].bound[2].sqrt()];
+                for (k, (i, j)) in [(0, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                    let scale = scale[i] * scale[j];
+                    // The bound has these squares under either rule.
+                    for (got, want) in [
+                        (out[t].estimate[k], want[k]),
+                        (out[t].bound[k], other[t].bound[k]),
+                    ] {
+                        assert!(
+                            close(got, want, scale),
+                            "{name} blocks {blocks} target {t} entry {k}: {got} against {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A projected leave-out ratio leaves an entry C_uu in the kernel of the estimate. Where the entries
+/// of a unit are exact it is known, and the unit's square is then that of the literal change of
+/// y'Cy when its outcome is replaced by the prediction of the fit without it.
+#[test]
+fn a_single_match_enters_with_the_literal_change_of_the_estimate() {
+    let x = Fixture::read("pairs");
+    let (n, m) = (x.mass.len(), x.movers);
+    let network = Network::new(x.units()).unwrap();
+    let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+    let own: Vec<usize> = network.edge_units[..network.contrasts]
+        .iter()
+        .flatten()
+        .map(|&u| u as usize)
+        .collect();
+    let options = PanelOptions {
+        pairs: usize::MAX >> 1,
+        two_match_squares: true,
+        ..PanelOptions::default()
+    };
+    let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+    panel.set_exact(|u, v| x.exact(u, v));
+    // Ratios away from B_uu / M_uu, as projections leave them.
+    let mut rng = Uniform(3);
+    let ratio = x
+        .ratio
+        .each_ref()
+        .map(|r| -> Vec<f64> { r.iter().map(|r| r * (0.7 + 0.6 * rng.next())).collect() });
+    let y = &x.draws[0].outcome;
+    let left_out = &x.draws[0].left_out;
+    // The movers' block of the kernel of either target with the worker effect.
+    let kernel = |t: usize, u: usize, v: usize| {
+        let [p, w, f, c] = x.exact(u, v);
+        let b = if t == 0 { w } else { w + f + 2.0 * c };
+        let maker = f64::from(u8::from(u == v)) - p;
+        b - 0.5 * maker * (ratio[t][u] + ratio[t][v])
+    };
+    let load = [0, 1, 2, 3].map(|t| -> Vec<f64> {
+        let mut load = vec![0.0; n];
+        for u in 0..m {
+            load[u] = (0..m).map(|v| kernel(t, u, v) * y[v]).sum();
+        }
+        load
+    });
+    // Leave-out factors of one: no contrast with one prediction takes its own square.
+    let (deviation, maker_inverse) = (vec![0.0; n], vec![1.0; n]);
+    let input = PanelOutcome {
+        outcome: y,
+        load: slices(&load),
+        ratio: slices(&ratio),
+        left_out,
+        maker_inverse: &maker_inverse,
+        records: x.records,
+        controls: None,
+        // The stayers' records have no part here.
+        blocks: Some(StayerBlocks {
+            deviation: &deviation,
+            pairs: [0.0; 4],
+            centered: false,
+            controls: None,
+        }),
+        leading: None,
+    };
+    let out = panel.evaluate(input, [0.0; 4]).unwrap();
+    for t in [0, 3] {
+        let form = |y: &[f64]| -> f64 {
+            (0..m)
+                .map(|u| y[u] * (0..m).map(|v| kernel(t, u, v) * y[v]).sum::<f64>())
+                .sum()
+        };
+        let whole = form(y);
+        let (mut want, mut hollow) = (0.0, 0.0);
+        for &u in &own {
+            let mut other = y.clone();
+            other[u] -= left_out[u];
+            want += (whole - form(&other)).powi(2);
+            hollow += (2.0 * left_out[u] * load[t][u]).powi(2);
+        }
+        let got = out[t].first_contrast;
+        assert!((got - want).abs() < 1e-8 * want, "target {t}: {got} {want}");
+        assert!((hollow - want).abs() > 1e-4 * want, "target {t}");
     }
 }
 
@@ -919,7 +1150,12 @@ fn the_order_of_a_stayers_records_changes_nothing() {
             (flagged[group[0]], flagged[group[1]]) = (either, either);
         }
         let base = Inputs { flagged, ..base };
-        for (reroute, blocks) in [(false, false), (true, false), (true, true)] {
+        for (reroute, blocks, two_match_squares) in [
+            (false, false, false),
+            (true, false, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
             let network = Network::new(PanelUnits {
                 workers: x.workers,
                 ..x.units()
@@ -929,6 +1165,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
             let options = PanelOptions {
                 pairs: usize::MAX >> 1,
                 reroute,
+                two_match_squares,
                 ..PanelOptions::default()
             };
             let units = PanelUnits {

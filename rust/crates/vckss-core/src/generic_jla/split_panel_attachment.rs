@@ -143,6 +143,7 @@ pub(super) fn plan(
         },
         PanelOptions {
             seed: prepared.options.seed,
+            two_match_squares: prepared.two_match_squares,
             threads,
             ..PanelOptions::default()
         },

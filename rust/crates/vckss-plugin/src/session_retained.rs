@@ -659,7 +659,8 @@ impl PreparedProblemWithMask {
     }
 
     /// `split_sample` asks for split-sample standard errors and says whether every stayer is
-    /// one block, whose records may depend on each other.
+    /// one block, whose records may depend on each other, and whether each match of a two-match
+    /// worker enters with its own square.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn augment_component_inference_with_reporting(
         &mut self,
@@ -667,7 +668,7 @@ impl PreparedProblemWithMask {
         variance_source: ComponentVarianceSource,
         leave_out_residual: bool,
         repeat_measurement: bool,
-        split_sample: Option<bool>,
+        split_sample: Option<(bool, bool)>,
         options: ComponentInferenceOptions,
         structured_options: StructuredVarianceOptions,
         policy: ComponentInferencePolicy,
@@ -756,7 +757,7 @@ impl PreparedProblemWithMask {
                     "leave-out residual standard errors require the V4 or V5 attachment",
                 ));
             }
-            if let Some(stayer_blocks) = split_sample {
+            if let Some((stayer_blocks, two_match_squares)) = split_sample {
                 // KSS (2020) split-sample standard errors: no variance model.
                 // The core checks the draws and the weights, and on
                 // observation units that every mover match of the retained
@@ -771,6 +772,7 @@ impl PreparedProblemWithMask {
                         interrupt,
                     )?;
                 core.stayer_blocks = stayer_blocks;
+                core.two_match_squares = two_match_squares;
                 core
             } else if repeat_measurement {
                 vckss_core::component_inference::prepare_repeat_measurement_with_interrupt(

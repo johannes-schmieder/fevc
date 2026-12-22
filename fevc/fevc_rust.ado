@@ -636,16 +636,18 @@ program define fevc_rust, rclass
         // probes per draw), and the normal reference unless the leading
         // directions are requested. Under observation deletion the plugin
         // carries them when every mover match is one observation.
-        // split_sample_blocks takes every stayer as one block.
-        if inlist("`model'","split_sample","split_sample_blocks") & (("`reference'"!="q0" & ///
+        // _blocks takes every stayer as one block, _squares every match of a
+        // two-match worker with its own square.
+        local split_model = inlist("`model'","split_sample","split_sample_blocks", ///
+            "split_sample_squares","split_sample_blocks_squares")
+        if `split_model' & (("`reference'"!="q0" &                       ///
             "$VCKSS_SE_LEADING"=="") |                                   ///
             `probes' < 8 | mod(`probes',8) != 0) {
             di as err "invalid split-sample standard-error request"
             exit 198
         }
-        if !inlist("`model'", "structured_common", "structured_leverage", ///
-            "leaveout_residual", "repeat_measurement", "split_sample",    ///
-            "split_sample_blocks") | ///
+        if (!`split_model' & !inlist("`model'", "structured_common",     ///
+            "structured_leverage", "leaveout_residual", "repeat_measurement")) | ///
             !inlist("`reference'", "q0", "q1") | `probes' < 2 | ///
             (`batch' < 1 & "`subcommand'"!="augmentcomponentv5") | ///
             ("`subcommand'"=="augmentcomponentv5" & `batch'!=0) | ///
@@ -898,7 +900,8 @@ program define fevc_rust, rclass
             return scalar split_offset_solves = scalar(__vckss_sp_offset_solves)
             return scalar split_blocks = scalar(__vckss_sp_blocks)
             return scalar split_block_solves = scalar(__vckss_sp_block_solves)
-            capture scalar drop __vckss_sp_blocks __vckss_sp_block_solves
+            return scalar split_squares = scalar(__vckss_sp_squares)
+            capture scalar drop __vckss_sp_blocks __vckss_sp_block_solves __vckss_sp_squares
             return matrix split_panel = `split_panel'
             return matrix split_panel_design = `split_design'
             capture scalar drop __vckss_sp_draws

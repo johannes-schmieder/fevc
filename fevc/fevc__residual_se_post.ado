@@ -519,6 +519,17 @@ program define _fevc_split_se_post, eclass
         ereturn local inference_positivity                        ///
             "`e(inference_positivity)'; the stayers' squares are part of all three"
     }
+    // How a worker with exactly two matches enters: by default each match by
+    // itself where the component depends on the worker effect.
+    ereturn local twomatch "$VCKSS_SE_TWOMATCH"
+    if "$VCKSS_SE_TWOMATCH"=="bound" {
+        ereturn local inference_method                            ///
+            "`e(inference_method)'; for the worker variance and the sum each match of a two-match worker enters with the squared change of the estimate when its outcomes are replaced by their leave-out prediction"
+    }
+    else {
+        ereturn local inference_variance_warning                  ///
+            "`e(inference_variance_warning)'; the worker variance and the sum assume errors of two-match workers with zero third moments and tails at least as heavy as the normal distribution's"
+    }
     // The flag is 0 exactly when the pass carried a control term.
     ereturn local inference_offset_warning = cond(e(inference_nuisance_omitted)==0, ///
         "control-coefficient estimation enters the split-sample variance", ///

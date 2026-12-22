@@ -830,13 +830,18 @@ fn the_units_with_exact_rows_do_not_depend_on_the_width_of_the_calls() {
 fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
     for control in [false, true] {
         let hybrid = prepare_with(&panel(20_261_217), control);
-        for (q1, direct, blocks) in [
-            (false, false, false),
-            (true, false, false),
-            (true, true, false),
-            (true, false, true),
+        // The last two take every match of a two-match worker with its own square.
+        for (q1, direct, blocks, squares) in [
+            (false, false, false, false),
+            (true, false, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+            (true, false, false, true),
+            (true, false, true, true),
         ] {
-            let label = format!("control {control} q1 {q1} direct {direct} blocks {blocks}");
+            let label = format!(
+                "control {control} q1 {q1} direct {direct} blocks {blocks} squares {squares}"
+            );
             let mut widths = Vec::new();
             let mut found: Vec<String> = Vec::new();
             for (threads, width) in [(1, 8), (3, 3), (8, 2)] {
@@ -878,6 +883,7 @@ fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
                         prepare_split_sample_with_interrupt(&hybrid.problem, options, never)
                             .unwrap();
                     component.stayer_blocks = blocks;
+                    component.two_match_squares = squares;
                     let (problem, plan) = (&hybrid.problem, Some(&hybrid.plan));
                     if direct {
                         execution.routing.route = ModelSolverRoute::Cmg;
@@ -1693,6 +1699,17 @@ fn engine_nuisance(
     blocks: bool,
     nuisance: NuisanceMode,
 ) -> GenericJlaResult {
+    engine_rules(hybrid, seed, draws, (blocks, false), nuisance)
+}
+
+/// The same with every match of a two-match worker entering with its own square, or not.
+fn engine_rules(
+    hybrid: &PreparedExactStayerHybrid,
+    seed: u64,
+    draws: u32,
+    (blocks, squares): (bool, bool),
+    nuisance: NuisanceMode,
+) -> GenericJlaResult {
     let execution = GenericJlaExecutionOptions {
         estimator: GenericJlaOptions {
             centering: Centering::Mean,
@@ -1719,6 +1736,7 @@ fn engine_nuisance(
     let mut component =
         prepare_split_sample_with_interrupt(&hybrid.problem, options, &mut NeverInterrupt).unwrap();
     component.stayer_blocks = blocks;
+    component.two_match_squares = squares;
     run_generic_jla_with_resolved_execution_interrupt(
         &hybrid.problem,
         execution,
@@ -1730,6 +1748,69 @@ fn engine_nuisance(
         &mut NeverInterrupt,
     )
     .unwrap()
+}
+
+/// The rule for the two matches of a two-match worker changes their first term for the worker
+/// variance and the sum, and the matrix of the leading score and the remainder. The point
+/// estimate, the pair term, the units with exact rows, the firm variance, the covariance and the
+/// numbers behind the lead shares stay, with the stayers as blocks or as independent records,
+/// with and without controls. The contrast rule gives what it gave before the choice.
+#[test]
+fn the_rule_for_two_matches_changes_their_own_first_term_alone() {
+    for control in [false, true] {
+        let hybrid = prepare_with(&panel(20_261_217), control);
+        for blocks in [false, true] {
+            let label = format!("control {control} blocks {blocks}");
+            let [contrast, squares] = [false, true].map(|squares| {
+                let x = engine_rules(&hybrid, 7, 8, (blocks, squares), NuisanceMode::Joint);
+                let point = x.corrected;
+                let x = x.component_inference.unwrap();
+                (format!("{point:?}"), x)
+            });
+            assert_eq!(contrast.0, squares.0, "{label}");
+            let of = |x: &ComponentInferenceResult| x.split_panel.unwrap();
+            let (old, new) = (of(&contrast.1), of(&squares.1));
+            assert_eq!(
+                (old.two_match_squares, new.two_match_squares),
+                (false, true)
+            );
+            assert_eq!(old.counts, new.counts, "{label}");
+            assert_eq!(old.solves, new.solves, "{label}");
+            for t in 0..4 {
+                let (a, b) = (&old.terms[t], &new.terms[t]);
+                let same = |x: f64, y: f64| {
+                    assert_eq!(x.to_bits(), y.to_bits(), "{label} target {t}: {x:e} {y:e}")
+                };
+                same(old.separable[t], new.separable[t]);
+                same(old.numerical_error[t], new.numerical_error[t]);
+                same(a.first_split, b.first_split);
+                same(a.first_single, b.first_single);
+                same(a.stayers, b.stayers);
+                same(a.pair, b.pair);
+                same(a.fallback, b.fallback);
+                if t == 1 || t == 2 {
+                    same(a.variance, b.variance);
+                } else {
+                    assert!(b.first_contrast > 0.0 && b.first_contrast != a.first_contrast);
+                }
+                let gap = new.share_variance[t] - old.share_variance[t];
+                assert!(
+                    gap.abs() <= 1e-12 * a.first(),
+                    "{label} target {t}: {gap:e}"
+                );
+                assert_eq!(old.share_replaced[t], new.share_replaced[t], "{label}");
+                if !blocks {
+                    same(old.share_variance[t], old.covariance[5 * t]);
+                }
+                // Each match has its own change of the remainder, which only the firm variance
+                // sees through the contrast.
+                let q = [&contrast.1, &squares.1]
+                    .map(|x| x.split_leading.as_ref().unwrap().q1[t].remainder_variance);
+                assert_eq!(q[0] == q[1], t == 1, "{label} target {t}: {q:?}");
+                assert!(q[1].is_finite());
+            }
+        }
+    }
 }
 
 /// Six records with one control: workers 1 and 2 at firms AAB and ABB, the control (4, -2, 0,

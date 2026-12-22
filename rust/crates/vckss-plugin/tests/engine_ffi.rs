@@ -4972,16 +4972,17 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
 
     let mut report = VckssSplitPanelReportV1::default();
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 624),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
         0,
         "{}",
         unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
     );
     assert_eq!(
         (report.struct_size, report.schema_version, report.generation),
-        (624, 2, generation)
+        (632, 3, generation)
     );
     assert_eq!((report.stayer_blocks, report.stayer_solves), (0, 0));
+    assert_eq!((report.two_match_squares, report.reserved), (0, 0));
     assert!(report.counts[0] > 0);
     // Two fits and four kernel images per draw, three influences, and the solves for exact rows
     // of the kernel: four for each unit taken out of the draws, and those for the centering.
@@ -5038,7 +5039,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     // A caller built against another layout is refused, and the generation
     // has no repeat-measurement shape.
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 623),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 631),
         ErrorCode::AbiMismatch as i32
     );
     assert_eq!(
@@ -5146,7 +5147,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     assert_eq!(leading.direction_solves, steps);
     assert_eq!((leading.influence_solves, leading.kernel_solves), (4, 32));
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 624),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
         0
     );
     assert_eq!(
@@ -5181,7 +5182,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     );
     assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 624),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(
@@ -5214,7 +5215,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             "{message}"
         );
         assert_ne!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 624),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
             0
         );
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
@@ -5240,6 +5241,8 @@ fn split_sample_standard_errors_carry_observation_units() {
         VckssComponentInferenceUnitReceiptV2, VckssLeaveoutResidualDiagnosticV1,
         VckssRepeatMeasurementLeadingV1, VckssSplitPanelReportV1, VCKSS_COMPONENT_REFERENCE_Q1,
         VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE, VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS,
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES,
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES,
     };
     const FIRMS: usize = 12;
     const MOVERS: usize = 36;
@@ -5337,18 +5340,24 @@ fn split_sample_standard_errors_carry_observation_units() {
     );
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);
 
-    // The last two requests take every stayer as one block (request code 6).
-    for (with_control, q1, blocks) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (true, false, true),
-        (false, true, true),
+    // Every stayer as one block in request codes 6 and 8, every match of a two-match worker with
+    // its own square in 7 and 8.
+    let mut variance = std::collections::HashMap::new();
+    for (with_control, q1, blocks, squares) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (true, false, true, false),
+        (false, true, true, false),
+        (false, true, false, true),
+        (true, false, true, true),
+        (false, true, true, true),
     ] {
-        let source = if blocks {
-            VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS
-        } else {
-            VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE
+        let source = match (blocks, squares) {
+            (false, false) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE,
+            (true, false) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS,
+            (false, true) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES,
+            (true, true) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES,
         };
         let controls: &[Vec<f64>] = if with_control {
             core::slice::from_ref(&control)
@@ -5524,7 +5533,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         );
         let mut report = VckssSplitPanelReportV1::default();
         assert_eq!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 624),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
             0,
             "{}",
             last_error()
@@ -5551,9 +5560,10 @@ fn split_sample_standard_errors_carry_observation_units() {
         assert_eq!((noise.working_floor, noise.signal_truncation), (0.0, 0.0));
         assert_eq!(
             (report.struct_size, report.schema_version, report.generation),
-            (624, 2, generation)
+            (632, 3, generation)
         );
         assert_eq!(report.stayer_blocks, u32::from(blocks));
+        assert_eq!(report.two_match_squares, u32::from(squares));
         // One solve per control for the stayers as blocks.
         assert_eq!(report.stayer_solves, u32::from(blocks && with_control));
         // The movers' observations and the stayers; the stayers'
@@ -5607,8 +5617,15 @@ fn split_sample_standard_errors_carry_observation_units() {
             // every target with the worker effect.
             assert!(terms.stayers >= 0.0 && (blocks || terms.stayers == 0.0));
             assert!(!blocks || target == 1 || terms.stayers > 0.0);
-            if !blocks {
+            if !blocks && !squares {
                 assert_eq!(terms.share_variance, report.covariance[5 * target]);
+            }
+            // The rule moves the targets with the worker effect and no others.
+            let key = |squares| (with_control, q1, blocks, squares, target);
+            variance.insert(key(squares), terms.variance);
+            if squares {
+                let same = terms.variance == variance[&key(false)];
+                assert_eq!(same, target == 1 || target == 2);
             }
             assert_eq!(report.covariance[5 * target], targets[2 * target]);
             // A computed target has a positive variance and a positive share

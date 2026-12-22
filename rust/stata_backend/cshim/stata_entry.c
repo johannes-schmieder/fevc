@@ -932,8 +932,10 @@ static int vckss_probe(void)
              * 3: it also gives the units with such entries and the solver
              * columns accepted on the model operator's residual alone.
              * 4: a request can take every stayer as one block, and the
-             * report gives the stayers' part and the inputs of the shares. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 4u : 0u)) != 0 ||
+             * report gives the stayers' part and the inputs of the shares.
+             * 5: a request can take each match of a two-match worker with
+             * its own square, and the report names the rule. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 5u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -1158,6 +1160,14 @@ static int vckss_parse_component_variance(const char *text, uint32_t *output)
     }
     if (strcmp(text, "split_sample_blocks") == 0) {
         *output = VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS;
+        return 0;
+    }
+    if (strcmp(text, "split_sample_squares") == 0) {
+        *output = VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES;
+        return 0;
+    }
+    if (strcmp(text, "split_sample_blocks_squares") == 0) {
+        *output = VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES;
         return 0;
     }
     return -1;
@@ -2193,7 +2203,9 @@ static int vckss_export_component_inference_augmentation(uint64_t generation)
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL &&
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT &&
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE &&
-         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS) ||
+         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS &&
+         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES &&
+         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES) ||
         (receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q0 &&
          receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q1) ||
         receipt.reserved != 0 ||
@@ -4377,9 +4389,10 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
-                split.struct_size != sizeof(split) || split.schema_version != 2u ||
+                split.struct_size != sizeof(split) || split.schema_version != 3u ||
                 split.generation != generation ||
                 split.stayer_blocks > 1u ||
+                split.two_match_squares > 1u || split.reserved != 0u ||
                 (split.stayer_blocks == 0u && split.stayer_solves != 0u) ||
                 split.counts[0] == 0u || split.counts[0] > units.independent_units ||
                 split.counts[4] > 4u * units.independent_units + 7u) {
@@ -4429,10 +4442,12 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     terms->replaced > 2u || terms->share_replaced > 2u ||
                     !isfinite(terms->stayers) || terms->stayers < 0.0 ||
                     !isfinite(terms->share_variance) || !isfinite(terms->share_score) ||
-                    /* Independent records: no squares, and the shares rest
+                    /* Independent records: no squares of the stayers. With the
+                     * contrast rule for two matches as well, the shares rest
                      * on the reported variance. */
-                    (split.stayer_blocks == 0u && (terms->stayers != 0.0 ||
-                        terms->share_replaced != terms->replaced ||
+                    (split.stayer_blocks == 0u && terms->stayers != 0.0) ||
+                    (split.stayer_blocks == 0u && split.two_match_squares == 0u &&
+                        (terms->share_replaced != terms->replaced ||
                         terms->share_variance != split.covariance[5u * target])) ||
                     split.covariance[5u * target] != targets[2u * target]) {
                     free(storage); return vckss_usage("invalid split-sample target");
@@ -4560,6 +4575,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
                 (status = vckss_save_u64("__vckss_sp_offset_solves", noise.offset_pass_solves)) != 0 ||
                 (status = vckss_save_u64("__vckss_sp_blocks", split.stayer_blocks)) != 0 ||
+                (status = vckss_save_u64("__vckss_sp_squares", split.two_match_squares)) != 0 ||
                 (status = vckss_save_u64("__vckss_sp_block_solves", split.stayer_solves)) != 0) return status;
             for (target_index = 0; target_index < 4u; ++target_index) {
                 const VckssSplitPanelTargetV1 *terms = &split.target[target_index];

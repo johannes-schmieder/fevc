@@ -46,6 +46,12 @@ pub struct PanelOptions {
     pub alternatives: bool,
     /// Pairs of matches that use each other in their predictions get predictions of their own.
     pub reroute: bool,
+    /// Where the kernel joins the two matches of a two-match worker, or the two independent records
+    /// of a stayer, each of the two enters the first term with the square of its own change of the
+    /// estimate, which needs no condition on the errors' third and fourth moments. False: the two
+    /// share the product of two residuals of their contrast, whose bound needs errors with zero
+    /// third moments and tails at least as heavy as the normal distribution's.
+    pub two_match_squares: bool,
     /// Worker threads; zero uses the caller's pool.
     pub threads: usize,
 }
@@ -58,6 +64,7 @@ impl Default for PanelOptions {
             seed: 8_675_309,
             alternatives: true,
             reroute: true,
+            two_match_squares: false,
             threads: 0,
         }
     }
@@ -419,11 +426,14 @@ pub struct PanelReport {
     pub stayer_blocks: bool,
     /// Solves for them, one per control, filled in by the pass that makes them.
     pub stayer_solves: u32,
+    /// The rule of `PanelOptions::two_match_squares`.
+    pub two_match_squares: bool,
     /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the fallback.
     pub replaced: [u8; TARGETS],
-    /// The variances with independent records of the stayers and what replaced them, as in
-    /// `covariance` and `replaced`. The lead shares, and with them the choice of the interval,
-    /// rest on these, so they do not depend on the treatment of the stayers.
+    /// The variances with independent records of the stayers and the contrast rule for two-match
+    /// workers, and what replaced them, as in `covariance` and `replaced`. The lead shares, and
+    /// with them the choice of the interval, rest on these, so they do not depend on the treatment
+    /// of the stayers or on the rule for two matches.
     pub share_variance: [f64; TARGETS],
     pub share_replaced: [u8; TARGETS],
     /// The variances of the leading scores for the lead shares, likewise with independent records,
@@ -576,11 +586,12 @@ pub struct TargetVariance {
     /// when a stayer's outcomes are replaced by their centres. It is part of `variance`, of
     /// `fallback` and of the first term, and in none of the first term's three parts.
     pub stayers: f64,
-    /// `variance`, its first term and `fallback` with independent records of the stayers,
-    /// whichever way the stayers are treated.
+    /// `variance`, its first term and `fallback` with independent records of the stayers and
+    /// the contrast rule for two-match workers, whichever way either is treated.
     pub records: [f64; 3],
-    /// With a leading direction: what the two-match workers with two contrast predictions add
-    /// to the variance of the score and to its covariance with the remainder.
+    /// With a leading direction: what the two-match workers add to the variance of the score and
+    /// to its covariance with the remainder, those with two contrast predictions and, where each
+    /// match enters with its own square, all of them.
     pub score: [f64; 2],
 }
 
@@ -1753,6 +1764,7 @@ impl SplitPanel {
             separable,
             stayer_blocks: input.blocks.is_some(),
             stayer_solves: 0,
+            two_match_squares: self.options.two_match_squares,
             replaced,
             share_variance: share.map(|x| x.0),
             share_replaced: share.map(|x| x.1),
@@ -2072,6 +2084,17 @@ fn stayer_change(
     })
 }
 
+/// The changes of the estimate, or of a remainder, when either record of a stayer with two
+/// independent records is replaced by the other: 2 d (Cy)_u - C_uu d^2 with d its difference from
+/// the other record, `difference` for the first.
+fn record_changes(input: &PanelOutcome<'_>, [p, q]: [u32; 2], difference: f64) -> [Each; 2] {
+    let kernel = StayerKernel::new(input, &[p, q]);
+    [(p, difference), (q, -difference)].map(|(u, d)| {
+        let own = kernel.diagonal(u);
+        core::array::from_fn(|t| 2.0 * d * input.load[t][u as usize] - own[t] * d * d)
+    })
+}
+
 /// The firm variance. Its kernel sees a two-match worker only through the contrast of the two
 /// matches, so this target takes the contrast as one unit with the rules of KSS: their
 /// first-difference design. Products of wage levels would carry the worker effect.
@@ -2195,6 +2218,19 @@ impl Evaluation<'_> {
 
     fn load(&self, u: usize) -> Each {
         self.input.load.map(|x| x[u])
+    }
+
+    /// The entry C_uu that a projected leave-out ratio leaves in the kernel of the estimate, where
+    /// the entries of B and P are exact. Elsewhere it is not known, and zero stands for it.
+    fn own_entry(&self, u: usize) -> Each {
+        let panel = self.panel;
+        if matches!(panel.values, Values::Exact(_))
+            || panel.exact.binary_search(&(u as u32)).is_ok()
+        {
+            self.kernel(Listing::diagonal(u)).map(mean)
+        } else {
+            [0.0; TARGETS]
+        }
     }
 
     /// Within term w and, for a flagged unit, the bound 4 F^2 that replaces its first term.
@@ -2460,7 +2496,7 @@ impl Evaluation<'_> {
             }
             [h]
         });
-        let [contrast, contrast_fallback, score, score_remainder] =
+        let [contrast, contrast_fallback, score, score_remainder, contrast_share] =
             self.sum_search(contrasts, |e, scratch| self.two_match(e, scratch))?;
         // With the variance of the sampling of these pairs: (1 - p) / p^2 x^2 at probability p.
         let [corrections, sampling, entries] =
@@ -2485,7 +2521,7 @@ impl Evaluation<'_> {
         let (stayers, [block]) = match self.input.blocks {
             None => (records, [[0.0; TARGETS]]),
             Some(blocks) => (
-                [[0.0; TARGETS]; 5],
+                [[0.0; TARGETS]; 6],
                 sum_each(0..panel.stayers.len(), |k| {
                     let change = stayer_change(&self.input, &blocks, (k, panel.stayer(k)));
                     [change.map(|x| x * x)]
@@ -2494,7 +2530,11 @@ impl Evaluation<'_> {
         };
         Ok(core::array::from_fn(|t| {
             let first_split = split[t] + stayers[0][t];
-            let first_contrast = contrast[t] + stayers[1][t];
+            let first_contrast = contrast[t] + stayers[5][t];
+            // What the contrast rule puts in place of the squares of single matches; exactly zero
+            // where it is the rule.
+            let share = contrast_share[t] - contrast[t];
+            let share_records = (contrast_share[t] + stayers[1][t]) - first_contrast;
             let pair = 2.0
                 * (separable[t] - diagonal[t] - stayers[4][t]
                     + h_term[t]
@@ -2516,10 +2556,10 @@ impl Evaluation<'_> {
                 fallback,
                 stayers: block[t],
                 records: match self.input.blocks {
-                    None => [variance, first, fallback],
+                    None => [variance + share_records, first + share_records, fallback],
                     Some(blocks) => {
                         // The movers' part with the records' own terms in place of the blocks.
-                        let first = first - block[t] + records[0][t] + records[1][t];
+                        let first = first - block[t] + records[0][t] + records[1][t] + share;
                         let pair = pair + 2.0 * (blocks.pairs[t] - records[4][t] + records[3][t]);
                         [first - pair, first, fallback - block[t] + records[2][t]]
                     }
@@ -2695,9 +2735,39 @@ impl Evaluation<'_> {
         }
     }
 
-    /// First-term contribution of a two-match worker, its fallback, and its part of the
-    /// variance of a leading score and of the covariance of the score with the remainder.
-    fn two_match(&self, e: usize, scratch: &mut Scratch) -> Result<[Each; 4]> {
+    /// The two matches of a two-match worker one by one, for the targets whose kernel joins them:
+    /// the sum of the squared changes of the estimate when either match's outcome is replaced by
+    /// its prediction from the fit without it, and with a leading direction the sums of the squared
+    /// change of the score and of the product of the two changes.
+    ///
+    /// Given the other outcomes the load (Cy)_u is fixed and the residual r_u is the unit's error
+    /// plus a fixed number, so the squares supply the unit's part of the variance whatever the
+    /// distribution of its error. The products of the two matches' errors are then supplied twice.
+    fn single_matches(&self, own: [usize; 2], alone: f64) -> [Each; 3] {
+        let mut out = [[0.0; TARGETS]; 3];
+        for (u, sign) in own.into_iter().zip([1.0, -1.0]) {
+            let residual = sign * self.panel.mass[u].sqrt() * alone;
+            let (load, entry) = (self.load(u), self.own_entry(u));
+            let within = self.control(u).map_or([0.0; TARGETS], |x| x.0);
+            for t in (0..TARGETS).filter(|&t| self.level[t]) {
+                let change =
+                    2.0 * (load[t] * residual + within[t]) - entry[t] * residual * residual;
+                let score = self.input.leading.map_or(0.0, |x| {
+                    x.weight[t][u] * residual + x.within.map_or(0.0, |w| w[t][u])
+                });
+                out[0][t] += change * change;
+                out[1][t] += score * score;
+                out[2][t] += score * change;
+            }
+        }
+        out
+    }
+
+    /// First-term contribution of a two-match worker, its fallback, its part of the variance of
+    /// a leading score and of the covariance of the score with the remainder, and the first-term
+    /// contribution under the contrast rule, which is the first number unless
+    /// `PanelOptions::two_match_squares`.
+    fn two_match(&self, e: usize, scratch: &mut Scratch) -> Result<[Each; 5]> {
         const NONE_ADDED: Each = [0.0; TARGETS];
         let panel = self.panel;
         let sup = panel.supports();
@@ -2715,7 +2785,7 @@ impl Evaluation<'_> {
         if let [Some((wa, fa)), Some((wb, fb))] = own.map(|u| self.control(u)) {
             if let (Some(fa), Some(fb)) = (fa, fb) {
                 let both = add(fa, fb);
-                return Ok([both, both, NONE_ADDED, NONE_ADDED]);
+                return Ok([both, both, NONE_ADDED, NONE_ADDED, both]);
             }
             deviations = core::array::from_fn(|t| wa[t] != 0.0 || wb[t] != 0.0);
             for (k, mean) in [(r1 + r2) / 2.0, alone].into_iter().enumerate() {
@@ -2741,12 +2811,34 @@ impl Evaluation<'_> {
         // With within-match deviations the fallback is the two matches' complete squares: the
         // larger square alone with both matches' cross terms can be negative.
         let fallback: Each = core::array::from_fn(|t| squares(deviations[t])[t]);
+        let single = panel
+            .options
+            .two_match_squares
+            .then(|| self.single_matches(own, alone));
+        // The reported contribution and score, given those of the contrast rule.
+        let reported = |first: Each, score: [Each; 2]| -> [Each; 5] {
+            let pick = |k: usize, other: Each| -> Each {
+                single.map_or(other, |x| {
+                    core::array::from_fn(|t| if self.level[t] { x[k][t] } else { other[t] })
+                })
+            };
+            let [variance, covariance] = score;
+            let score = [pick(1, variance), pick(2, covariance)];
+            [pick(0, first), fallback, score[0], score[1], first]
+        };
         if sup.one(e) {
             // With a within-worker entry the two matches are single units, each with its own
             // squared residual.
-            return Ok([squares(false), fallback, NONE_ADDED, NONE_ADDED]);
+            return Ok(reported(squares(false), [NONE_ADDED; 2]));
         }
+        // The corrections belong to the targets whose kernel joins the two matches and, without a
+        // leading direction, to the covariance. A remainder joins them for all targets but the
+        // firm variance, so no contrast there needs any when its matches enter one by one.
+        let corrected = single.is_none() || self.input.leading.is_none();
         let side: [Vec<SupportUnit>; 2] = [0, 1].map(|s| {
+            if !corrected {
+                return Vec::new();
+            }
             let mut list = Vec::with_capacity(32);
             self.support(e, s, |first, unit, weight| {
                 let [x, y] = [0, 1].map(|a| panel.listing().block(first, (e, a), unit));
@@ -2880,7 +2972,7 @@ impl Evaluation<'_> {
                 first[t] = upper[2] / (metric * metric);
             }
         }
-        Ok([add(first, within_match[0]), fallback, score[0], score[1]])
+        Ok(reported(add(first, within_match[0]), score))
     }
 
     /// Subtracts the correction Lambda from both branches: products of the variance of each own
@@ -3195,8 +3287,9 @@ impl Evaluation<'_> {
     }
 
     /// Independent records of one stayer: split and contrast first terms, fallback, correction of
-    /// the pair sum, and the diagonal in the separable sum.
-    fn stayer(&self, group: &[u32]) -> [Each; 5] {
+    /// the pair sum, the diagonal in the separable sum, and the reported contrast first term, which
+    /// is the second number unless each of two records enters with its own square.
+    fn stayer(&self, group: &[u32]) -> [Each; 6] {
         let y = self.input.outcome;
         let single = &self.products.single;
         let size = group.len();
@@ -3206,7 +3299,7 @@ impl Evaluation<'_> {
             let (g, diagonal) = (self.load(u as usize), kernel.diagonal(u));
             core::array::from_fn(|k| g[k] - diagonal[k] * y[u as usize])
         };
-        let mut out = [[0.0; TARGETS]; 5];
+        let mut out = [[0.0; TARGETS]; 6];
         for &u in group.iter().filter(|&&u| !self.dropped(u as usize)) {
             let a = single[0][u as usize];
             out[4] = add(out[4], kernel.diagonal(u).map(|d| d * d * a * a));
@@ -3231,10 +3324,17 @@ impl Evaluation<'_> {
                     out[3][k] = -2.0 * c[k] * c[k] * single[0][p as usize] * single[0][q as usize];
                 }
             }
+            out[5] = out[1];
+            if self.panel.options.two_match_squares {
+                let [a, b] = record_changes(&self.input, [p, q], difference);
+                for k in (0..TARGETS).filter(|&k| self.level[k]) {
+                    out[5][k] = a[k] * a[k] + b[k] * b[k];
+                }
+            }
             if let [Some((_, Some(f))), Some((_, Some(g)))] =
                 [p, q].map(|u| self.control(u as usize))
             {
-                (out[1], out[2]) = (add(f, g), add(f, g));
+                (out[1], out[2], out[5]) = (add(f, g), add(f, g), add(f, g));
             }
             return out;
         }
@@ -3474,7 +3574,7 @@ impl LeadingSums<'_> {
     }
 
     /// Two-match worker. With two contrast predictions its estimate is in `two_match`, where the
-    /// corrections of the two branches are.
+    /// corrections of the two branches are, and so is that of any whose matches enter one by one.
     fn contrast(&self, leading: &Leading<'_>, t: usize, metric: f64, e: usize) -> LeadingSum {
         let panel = self.panel;
         let own = panel.network.edge_units[e].map(|u| u as usize);
@@ -3483,14 +3583,19 @@ impl LeadingSums<'_> {
         let parts = own.map(|u| self.vectors(leading, t, u));
         let one = panel.supports().one(e);
         let alone = self.products.alone[e];
-        if parts[0].2.is_some() || (one && LEADING_LEVEL[t]) {
+        let (flagged, squares) = (parts[0].2.is_some(), panel.options.two_match_squares);
+        if flagged || ((one || squares) && LEADING_LEVEL[t]) {
             // The two matches are single units, each with its own squared residual.
             let [a, b] = [(0, 1.0), (1, -1.0)].map(|(x, sign)| {
                 let r = sign * root[x] * alone;
                 self.record(leading, t, own[x], residuals(r, r), r)
             });
             return LeadingSum {
-                estimate: [0, 1].map(|k| a.estimate[k] + b.estimate[k]),
+                estimate: if squares && !flagged {
+                    [0.0; 2]
+                } else {
+                    [0, 1].map(|k| a.estimate[k] + b.estimate[k])
+                },
                 excess: 0.0,
                 bound: [0, 1, 2].map(|k| a.bound[k] + b.bound[k]),
                 stayers: 0.0,
@@ -3542,6 +3647,20 @@ impl LeadingSums<'_> {
                 let shift = c * difference;
                 let g = parts.map(|x| x.0);
                 let tau = difference * difference;
+                if panel.options.two_match_squares && LEADING_LEVEL[t] {
+                    // Each record with its own changes; `Evaluation::stayer` has the 22 entry.
+                    let change = record_changes(&self.input, [p, q], difference).map(|x| x[t]);
+                    let score = [g[0][0] * difference, -g[1][0] * difference];
+                    return LeadingSum {
+                        estimate: [
+                            score[0] * score[0] + score[1] * score[1],
+                            score[0] * change[0] + score[1] * change[1],
+                        ],
+                        excess: 0.0,
+                        bound: unit_bound(&g, tau),
+                        stayers: 0.0,
+                    };
+                }
                 let mut out = Self::pair(metric, g, [g[0][1] + shift, g[1][1] - shift], (tau, tau));
                 if LEADING_LEVEL[t] {
                     out.bound = unit_bound(&g, tau);

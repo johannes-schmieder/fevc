@@ -777,3 +777,135 @@ def test_a_control_that_absorbs_a_stayers_shock_does_not_lower_the_bound(nuisanc
     out = PS.estimate(Yu, kernels["firm"], plan, np.zeros(units.n), units.mass, **terms,
                       changes=PS.Changes(kernels["firm"], plan, units))
     assert p @ out["estimate"] >= variance > 0.0
+
+
+# --------------------------------------------------------------------------------------------
+# Two-match workers and two-record stayers without a condition on the errors' moments
+# --------------------------------------------------------------------------------------------
+
+class _Small:
+    """A small panel from the firms of every worker, and its estimates under the package's rules."""
+
+    def __init__(self, rows):
+        w = np.repeat(np.arange(len(rows)), [len(r) for r in rows])
+        self.units = units = PS.collapse(w, np.concatenate(rows))
+        X, _, self.kernels, self.P = PS.design(w, np.concatenate(rows), units)
+        self.plan = PS.build_plan(units, X, self.P)
+        self.reroute = PS.Reroute(units, X, self.plan)
+        self.fit = REF.pinv_sym(X.T @ X) @ X.T
+        self.maker = 1.0 - np.diag(self.P)
+
+    def estimate(self, Y, k, blocks=False, C=None, **options):
+        units, residual = self.units, Y - Y @ self.P.T
+        effect = (Y @ self.fit.T)[:, : int(units.worker.max()) + 1]
+        return PS.estimate(Y, self.kernels[k] if C is None else C, self.plan, np.zeros(units.n), units.mass,
+                           left_out=(residual / self.maker, self.maker), reroute=self.reroute,
+                           blocks=PS.stayer_deviations(units, residual, effect) if blocks else None, **options)
+
+    def law(self, seed):
+        """Means, and all outcomes of independent two-point errors with their probabilities."""
+        rng, units = np.random.RandomState(seed), self.units
+        n = units.n
+        p = np.where(rng.rand(n) < 0.3, 0.5, np.clip(1 / (1 + np.exp(1.8 * rng.standard_normal(n))), 0.02, 0.98))
+        scale = np.exp(0.7 * rng.standard_normal(n))
+        level = np.exp(rng.standard_normal())
+        alpha = level * rng.standard_normal(units.worker.max() + 1)
+        psi = 0.4 * level * rng.standard_normal(units.firm.max() + 1)
+        root = np.sqrt(units.mass)
+        mu = root * (alpha[units.worker] + psi[units.firm])
+        mu -= root * (root @ mu) / units.mass.sum()
+        S = np.array(np.meshgrid(*[[0.0, 1.0]] * n, indexing="ij")).reshape(n, -1).T
+        return mu + scale * (S - p) / np.sqrt(p * (1 - p)), np.prod(np.where(S > 0, p, 1 - p), axis=1)
+
+
+# Three laws each: those where the symmetric rule falls shortest among 400 seeds, and the one with the
+# smallest ratio of the other rule.
+_LAWS = {"movers": ([[0, 1]] * 4, (396, 58, 70)),
+         "stayer of four": ([[0, 1]] * 3 + [[0] * 4], (335, 167, 74)),
+         "stayers of two": ([[0, 1]] * 3 + [[0, 0], [1, 1]], (335, 167, 165))}
+
+
+@pytest.mark.parametrize("name", list(_LAWS))
+def test_the_rule_for_two_matches_needs_no_condition_on_the_errors(name):
+    # The exact expectation over every outcome of independent two-point errors, skewed and symmetric,
+    # with unequal variances and arbitrary means: at least the variance under "bound", with
+    # independent records of a stayer and with blocks, and below it under "symmetric".
+    rows, seeds = _LAWS[name]
+    p = _Small(rows)
+    for blocks in (False, True) if len(rows) > 3 and "stayer" in name else (False,):
+        lowest = {"symmetric": np.inf, "bound": np.inf}
+        for k in ("worker", "sum"):
+            for seed in seeds:
+                Y, prob = p.law(seed)
+                T = np.sum((Y @ p.kernels[k]) * Y, axis=1)
+                variance = prob @ (T - prob @ T) ** 2
+                for rule in lowest:
+                    ratio = prob @ p.estimate(Y, k, blocks, twomatch=rule)["estimate"] / variance
+                    lowest[rule] = min(lowest[rule], ratio)
+        assert lowest["symmetric"] < 0.8 and lowest["bound"] > 1.2, (blocks, lowest)
+
+
+def test_the_matrix_with_a_leading_score_needs_no_condition_either():
+    # The same expectations for the covariance matrix of a score w'y and y'Cy: the mean of the
+    # estimate less the matrix is positive semidefinite under "bound", not under "symmetric".
+    p = _Small(_LAWS["stayers of two"][0])
+    w = np.random.RandomState(3).standard_normal(p.units.n)
+    lowest = {"symmetric": np.inf, "bound": np.inf}
+    for k in ("worker", "sum"):
+        for seed in (335, 167):
+            Y, prob = p.law(seed)
+            Z = np.stack([Y @ w, np.sum((Y @ p.kernels[k]) * Y, axis=1)])
+            Z = Z - (Z @ prob)[:, None]
+            truth = (Z * prob) @ Z.T
+            scale = np.sqrt(np.diag(truth))
+            for rule in lowest:
+                out = p.estimate(Y, k, twomatch=rule, lead=w)
+                mean = [prob @ out[x] for x in ("s11", "s12", "estimate")]
+                excess = np.array([[mean[0], mean[1]], [mean[1], mean[2]]]) - truth
+                lowest[rule] = min(lowest[rule], np.linalg.eigvalsh(excess / np.outer(scale, scale))[0])
+                # The bound with one squared residual per unit has the same squares for these cells.
+                assert np.all(out["f11"] * out["f22"] - out["f12"] ** 2 > -1e-9 * out["f11"] * out["f22"])
+    assert lowest["bound"] > -1e-10 and lowest["symmetric"] < -0.1, lowest
+
+
+def test_two_matches_enter_with_the_change_of_the_statistic():
+    # Literal replacement of either match's outcome by its prediction from the fit without it, also
+    # for a kernel with a diagonal; the pair term does not change with the rule.
+    p = _Small([[0, 1, 1], [0, 0, 1], [0, 1], [0, 1, 1, 1]])
+    rng = np.random.RandomState(6)
+    y = rng.standard_normal(p.units.n)
+    left = (y - p.P @ y) / p.maker
+    for k in ("worker", "sum"):
+        hollow = p.kernels[k]
+        for C in (hollow, hollow + np.diag(0.3 * np.abs(hollow).max() * rng.standard_normal(p.units.n))):
+            out = {rule: p.estimate(y[None], k, C=C, twomatch=rule) for rule in ("bound", "symmetric")}
+            change = [y @ C @ y - z @ C @ z for z in y - np.diag(left)]
+            assert np.isclose(out["bound"]["first_D"][0], np.sum(np.square(change)), rtol=1e-10)
+            assert out["bound"]["pair"][0] == out["symmetric"]["pair"][0]
+    # The firm variance has no entry between the two matches and one rule.
+    out = [p.estimate(y[None], "firm", twomatch=rule)["estimate"][0] for rule in ("bound", "symmetric")]
+    assert out[0] == out[1]
+    with pytest.raises(ValueError, match="twomatch"):
+        p.estimate(y[None], "sum", twomatch="independent")
+
+
+@pytest.mark.parametrize("case", ["skewed movers", "two-point movers", "skewed stayers"])
+def test_the_outside_reviews_two_match_counterexamples_are_covered(case):
+    # 100 movers from A to B with errors skewed against the worker's level, or symmetric with two
+    # points; and stayers with two records skewed against their level beside three movers without
+    # error.
+    rng, K = np.random.RandomState(5), 100
+    side = np.repeat((-1.0) ** np.arange(K), 2)
+    if case == "skewed stayers":
+        p = _Small([[0, 1]] * 3 + [[0, 0]] * K)
+        noise = np.concatenate([np.zeros(6), side])
+    else:
+        p, noise = _Small([[0, 1]] * K), side
+    skewed = case != "two-point movers"
+    Y = (2.0 * (rng.rand(60, len(noise)) < (0.125 if skewed else 0.5)) - (0.9 if skewed else 1.0)) * noise
+    mu, v = -0.65 * noise * skewed, (0.4375 if skewed else 1.0) * noise ** 2
+    variance = PS.true_variance(p.kernels["sum"], mu, v)[0]
+    ratio = {rule: p.estimate(Y, "sum", twomatch=rule)["estimate"] / variance for rule in ("symmetric", "bound")}
+    error = {rule: x.std(ddof=1) / np.sqrt(len(x)) for rule, x in ratio.items()}
+    assert ratio["symmetric"].mean() + 4.0 * error["symmetric"] < 0.3
+    assert ratio["bound"].mean() - 4.0 * error["bound"] > 2.5

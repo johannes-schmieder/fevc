@@ -30,9 +30,14 @@ program define fevc__rust_component_attach, rclass
         local attachment_batch = 0
     }
     // Split-sample standard errors: every stayer one block, or independent
-    // records. The receipt returns the code of the request, 6 or 5.
+    // records; and every match of a two-match worker with its own square, or
+    // the contrast of the two. The receipt returns the code of the request, 5
+    // for the second choice of both, plus 1 for blocks and 2 for squares.
     local request_model `model'
-    if "`model'"=="split_sample" & "$VCKSS_SE_STAYERNOISE"=="bound" local request_model split_sample_blocks
+    if "`model'"=="split_sample" {
+        if "$VCKSS_SE_STAYERNOISE"=="bound" local request_model `request_model'_blocks
+        if "$VCKSS_SE_TWOMATCH"=="bound" local request_model `request_model'_squares
+    }
     capture noisily fevc__rust_public_call `selector' `handle', model(`request_model') ///
         reference(`reference') probes(`simulations') batch(`attachment_batch') ///
         spectrumprobes(128) spectrumiterations(`spectrum_iterations') seed(`inferenceseed') ///
@@ -49,7 +54,8 @@ program define fevc__rust_component_attach, rclass
     local model_code = cond("`model'"=="structured_common",1, ///
         cond("`model'"=="leaveout_residual",3,cond("`model'"=="repeat_measurement",4, ///
         cond("`model'"=="split_sample",5,2))))
-    if "`request_model'"=="split_sample_blocks" local model_code 6
+    if "`model'"=="split_sample" local model_code = 5+               ///
+        ("$VCKSS_SE_STAYERNOISE"=="bound")+2*("$VCKSS_SE_TWOMATCH"=="bound")
     local reference_code = ("`reference'"=="q1")
     local ok = r(schema_version)==1 & r(rows)==`rows' &              ///
         r(variance_source)==`model_code' &                           ///

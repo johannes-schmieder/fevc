@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==4 local native 1
+    if r(component_split_api)==5 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -309,9 +309,10 @@ if `native' {
         estat inference
         * stayernoise(): the default named, and independent records. The two
         * share the point estimates and the kind of every interval. Under
-        * independent there are no stayers' squares and the shares are formed
-        * from the reported variances; the share's inputs agree up to the noise
-        * of the pseudo-noise draws.
+        * independent there are no stayers' squares and, with
+        * twomatch(symmetric), the shares are formed from the reported
+        * variances; the share's inputs agree up to the noise of the
+        * pseudo-noise draws.
         quietly fevc log_wage `controls', `common' inference(split)
         _split_same_save
         quietly fevc log_wage `controls', `common' inference(split) stayernoise(bound)
@@ -320,8 +321,10 @@ if `native' {
         tempname blocks records table_blocks table_records
         matrix `blocks' = e(split_panel)
         matrix `table_blocks' = e(inference_intervals)
-        quietly fevc log_wage `controls', `common' inference(split) stayernoise(independent)
+        quietly fevc log_wage `controls', `common' inference(split) stayernoise(independent) ///
+            twomatch(symmetric)
         assert "`e(stayernoise)'"=="independent" & "`e(inference)'"=="split"
+        assert "`e(twomatch)'"=="symmetric"
         assert strpos("`e(inference_independence)'","independence across deletion units")==1
         matrix `b' = e(b)
         assert mreldif(`b',`model')==0
@@ -353,8 +356,71 @@ if `native' {
     _split_note_shown `"`footer'"' "Stayers: any dependence among the records of one worker (stayernoise(bound))." whole
     _split_note_shown `"`footer'"' "matches are assumed independent"
     * With the test switch the option applies to inference(auto).
-    quietly fevc log_wage, `common' inference(auto) stayernoise(independent)
+    quietly fevc log_wage, `common' inference(auto) stayernoise(independent) twomatch(symmetric)
     assert "`e(inference)'"=="split" & "`e(stayernoise)'"=="independent"
+    assert "`e(twomatch)'"=="symmetric"
+    * twomatch() on a two-year panel, where every mover has two matches and
+    * every stayer two observations: the default named, and the rule for
+    * symmetric errors. The two share the point estimates, the firm variance
+    * and the covariance, the pair sum and the bound of every component, what
+    * the lead shares are formed from and the kind of every interval. The
+    * worker variance and the sum differ in their first term.
+    preserve
+    clear
+    set seed 20261221
+    set obs 2000
+    generate long worker_id = ceil(_n/2)
+    bysort worker_id: generate byte year = _n
+    generate byte mover = worker_id<=600
+    generate int firm_id = 1+mod(worker_id,40)
+    replace firm_id = 1+mod(worker_id+1+mod(floor(worker_id/40),7),40) if mover & year==2
+    generate double x = rnormal()
+    generate double log_wage = .02*firm_id+.1*mod(worker_id,17)+.3*x+.5*rnormal()
+    foreach controls in "" "x" {
+        foreach stayernoise in bound independent {
+            quietly fevc log_wage `controls', `common' inference(split) stayernoise(`stayernoise')
+            assert "`e(twomatch)'"=="bound" & "`e(stayernoise)'"=="`stayernoise'"
+            assert strpos("`e(inference_method)'","each match of a two-match worker")>0
+            _split_same_save
+            quietly fevc log_wage `controls', `common' inference(split) stayernoise(`stayernoise') twomatch(bound)
+            _split_same_check
+            tempname point single table_single both table_both
+            matrix `point' = e(b)
+            matrix `single' = e(split_panel)
+            matrix `table_single' = e(inference_intervals)
+            quietly fevc log_wage `controls', `common' inference(split) stayernoise(`stayernoise') twomatch(symmetric)
+            assert "`e(twomatch)'"=="symmetric"
+            assert strpos("`e(inference_variance_warning)'","zero third moments")>0
+            matrix `b' = e(b)
+            assert mreldif(`b',`point')==0
+            matrix `both' = e(split_panel)
+            matrix `table_both' = e(inference_intervals)
+            forvalues t = 1/4 {
+                foreach column in 2 3 5 6 8 9 11 {
+                    assert `single'[`t',`column']==`both'[`t',`column']
+                }
+                assert reldif(`single'[`t',10],`both'[`t',10])<1e-10
+                assert `table_single'[`t',7]==`table_both'[`t',7]
+                if inlist(`t',2,3) {
+                    assert `single'[`t',1]==`both'[`t',1] & `single'[`t',4]==`both'[`t',4]
+                }
+                else assert `single'[`t',4]>`both'[`t',4] & `table_single'[`t',2]>`table_both'[`t',2]
+            }
+        }
+    }
+    tempfile footer
+    quietly log using `"`footer'"', text replace name(_split_footer)
+    fevc__display
+    estat inference
+    quietly log close _split_footer
+    _split_note_shown `"`footer'"' "Two-match workers: symmetric errors without light tails (twomatch(symmetric))." whole
+    _split_note_shown `"`footer'"' "zero third moments"
+    quietly fevc log_wage, `common' inference(split)
+    quietly log using `"`footer'"', text replace name(_split_footer)
+    fevc__display
+    quietly log close _split_footer
+    _split_note_shown `"`footer'"' "Two-match workers: no condition on the errors' distribution (twomatch(bound))." whole
+    restore
     * A dense network, on which every component has a normal interval: e(V)
     * holds the reported variances and adds up (total = worker + firm +
     * 2 covariance), so lincom gives the reported standard error of the sum.
@@ -633,25 +699,30 @@ else assert "`e(status)'"=="KSS_POINT_ESTIMATES_ONLY"
 capture fevc log_wage, `common' inference(split) inferencemodel(repeat_measurement)
 assert _rc==198
 
-* stayernoise() takes two values and belongs to split-sample standard errors:
-* every other request refuses it in one line. inference(auto) takes it only
-* under the test switch.
+* stayernoise() and twomatch() take two values each and belong to split-sample
+* standard errors: every other request refuses them in one line.
+* inference(auto) takes them only under the test switch.
 capture fevc log_wage, `common' inference(split) stayernoise(none)
 assert _rc==198 & "`e(withholding_status)'"=="INVALID_STAYERNOISE"
+capture fevc log_wage, `common' inference(split) twomatch(independent)
+assert _rc==198 & "`e(withholding_status)'"=="INVALID_TWOMATCH"
 global FEVC_DEFAULT_INFERENCE ""
 foreach mode in auto model highrank q1 none {
     capture fevc log_wage, `common' inference(`mode') stayernoise(independent)
     assert _rc==198 & "`e(withholding_status)'"=="STAYERNOISE_WITHOUT_SPLIT"
     assert strpos(`"`e(withholding_detail)'"',"stayernoise() requires inference(split)")>0
+    capture fevc log_wage, `common' inference(`mode') twomatch(bound)
+    assert _rc==198 & "`e(withholding_status)'"=="TWOMATCH_WITHOUT_SPLIT"
+    assert strpos(`"`e(withholding_detail)'"',"twomatch() requires inference(split)")>0
 }
 quietly fevc log_wage, `common' inference(model)
-assert "`e(stayernoise)'"==""
+assert "`e(stayernoise)'"=="" & "`e(twomatch)'"==""
 global FEVC_DEFAULT_INFERENCE "split_first"
 * A request that split cannot carry gives point estimates and its reason, with
 * the option as without it, and names no treatment.
-quietly fevc log_wage, `common' inference(split) stayernoise(independent) backend(mata)
+quietly fevc log_wage, `common' inference(split) stayernoise(independent) twomatch(symmetric) backend(mata)
 _split_point_only "native backend"
-assert "`e(stayernoise)'"==""
+assert "`e(stayernoise)'"=="" & "`e(twomatch)'"==""
 
 * An inferenceseed() outside its range stops every mode with standard errors
 * with the range error, the default included. In the modes that fall back to

@@ -18,7 +18,10 @@ prediction, on these units, with two changes to the first term only:
     from disjoint sets of other workers. tau~ = (q - p1)(q - p2) is unbiased for
     tau = k_a^2 v_a + k_b^2 v_b; neither v_a nor v_b is identified. Since
     m_a^2 v_a + m_b^2 v_b <= max(m_a^2 / k_a^2, m_b^2 / k_b^2) tau, the pair contributes
-    max_x [4 (Cy)_x^2 tau~ / k_x^2 - D_x], D_x the split-dependence correction of branch x;
+    max_x [4 (Cy)_x^2 tau~ / k_x^2 - D_x], D_x the split-dependence correction of branch x.
+    Where C joins the two units its bound needs zero third moments and a fourth-moment
+    condition; estimate(twomatch="bound") takes the two units one by one instead, each with the
+    square of its own leave-out residual, and needs neither;
   * any other row with one prediction contributes 4 (Cy)_i^2 (y_i - p_i)^2 instead of the
     centred square.
 
@@ -1016,7 +1019,8 @@ def least_upper(A, B):
 def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = True,
              cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None,
              branch: str = "max", reroute: Reroute = None, lead=None, changes: Changes = None,
-             left_out=None, flagged=None, bound=None, blocks=None, block_kernel=None):
+             left_out=None, flagged=None, bound=None, blocks=None, block_kernel=None,
+             twomatch: str = "symmetric"):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -1027,6 +1031,16 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     adjust: use the adjusted loads of the two-unit rule (the partner's level is replaced by the
     average of its own mean and the other unit's mean net of the predicted contrast); without
     it the loads are the realized (Cy)_x.
+    twomatch: "symmetric" is the two-unit rule above, whose bound needs errors with zero third
+    moments and a fourth-moment condition where C_ab != 0. "bound", the package's default, needs
+    neither: with rule "max", the two units of every cell with C_ab != 0 enter the first term one by
+    one with
+        D_x^2,   D_x = 2 (a_x r_x + w_x) - C_xx r_x^2,
+    r_x the residual of unit x from the fit without it (left_out; without it from its first
+    prediction), the change of the statistic when y_x is replaced by its prediction (C_xx = 0 for
+    exact kernels). The cell then has no corrections of its own; its pairs with other units and
+    the missing product of its own pair are as before. With lead the outer products of
+    (lead_x r_x, D_x) take the place of the bound on the two branches.
     cover: add Cbar^2 tau~^2, which covers the within-pair product 4 Cbar^2 v_a v_b for any
     kurtosis.
     lam: the Lambda correction of the two-unit rule (the proved bound needs it): "exact" uses
@@ -1091,6 +1105,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     P1, P2, case, use2 = plan.P1, plan.P2, plan.case, plan.use2
     sup_like = type("S", (), {"P1": P1, "P2": P2})
     fl = np.zeros(n, bool) if flagged is None else np.asarray(flagged, bool)
+    if twomatch not in ("symmetric", "bound") or (twomatch == "bound" and rule != "max"):
+        raise ValueError("twomatch is symmetric or, with rule max, bound")
     if fl.any() and (lead is not None or rule == "kss"):
         raise ValueError("flagged units need rule max or sum and no leading direction")
     stayer_blocks = []
@@ -1131,6 +1147,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         kappa = np.sqrt(mass[a] * mass[b] / (mass[a] + mass[b]))
         cbar = C[a, b] * sa * sb
         one_path_level = ~plan.cell_two & (np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max())
+        # Cells whose two units enter the first term one by one, with their own replacements.
+        single = (np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max()) & (twomatch == "bound")
     unb = case[kk, ll] <= 3 if len(kk) else np.zeros(0, bool)
     Ct_pub, coef = Ct, None
     if nc and cell_pairs and rule != "kss":
@@ -1285,6 +1303,13 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                     qres = np.where(plan.cell_two, (d1 + d2) / 2.0, alone_cell)
                     extra = extra + (8.0 * qres * (cy[a] * wi[a] / ka + cy[b] * wi[b] / kb)
                                      + 4.0 * (wi[a] ** 2 + wi[b] ** 2))
+                if single.any():
+                    ra, rb = alone_cell / ka, alone_cell / kb
+                    wa, wb = (0.0, 0.0) if wi is None else (wi[a], wi[b])
+                    Da = 2.0 * (cy[a] * ra + wa) - C[a, a] * ra**2
+                    Db = 2.0 * (cy[b] * rb + wb) - C[b, b] * rb**2
+                    Ua, Ub = (np.where(single, Da**2 + Db**2, x) for x in (Ua, Ub))
+                    extra = np.where(single, 0.0, extra)
                 # A flagged cell: its two units' bounds and nothing else.
                 cell = fl[a] | fl[b]
                 total = (lambda x: float(np.sum(np.where(cell, F2[a] + F2[b], x + extra)))) if fl.any() \
@@ -1292,7 +1317,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                 La, Lb = sa * cy[a] + shift, sb * cy[b] - shift
                 if rule == "max" and (branch == "load" or lead is not None):
                     by_load = np.where(La**2 >= Lb**2, Ua, Ub) if branch == "load" else np.maximum(Ua, Ub)
-                    first = np.where(one_path_level, unit_level, by_load)
+                    first = np.where(one_path_level & ~single, unit_level, by_load)
                     if lead is not None:
                         size = np.abs(y * e1)
                         c = np.sqrt(np.sum(lead**2 * size) / np.sum(4.0 * cy**2 * size))
@@ -1307,7 +1332,11 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                             A, B = A * tau, B * tau
                             A[2], B[2] = c**2 * Ua, c**2 * Ub
                             N = least_upper(A, B)
-                        first = np.where(one_path_level, first, N[2] / c**2)
+                        first = np.where(one_path_level | single, first, N[2] / c**2)
+                        if single.any():
+                            score = (lead[a] * ra, lead[b] * rb)
+                            out["s11"][r] += float(np.sum((score[0] ** 2 + score[1] ** 2)[single & ~cell]))
+                            out["s12"][r] += float(np.sum((score[0] * Da + score[1] * Db)[single & ~cell]))
                         raw = [(sa * lead[a], 2 * c * sa * cy[a]), (sb * lead[b], 2 * c * sb * cy[b])]
                         A, B = (np.stack([g * g, g * h, h * h]) for g, h in raw)
                         joined = np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max()
@@ -1315,9 +1344,9 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                         for name, entry, scale in (("f11", 0, 1.0), ("f12", 1, 1 / c), ("f22", 2, 1 / c**2)):
                             out[name][r] += scale * float(np.sum(square_bound[entry][~cell]))
                         out["s11"][r] += float(np.sum(np.where(
-                            one_path_level, lead[a] ** 2 * va + lead[b] ** 2 * vb, N[0])[~cell]))
+                            one_path_level, lead[a] ** 2 * va + lead[b] ** 2 * vb, N[0])[~cell & ~single]))
                         out["s12"][r] += float(np.sum(np.where(
-                            one_path_level, 2 * lead[a] * cy[a] * va + 2 * lead[b] * cy[b] * vb, N[1] / c)[~cell]))
+                            one_path_level, 2 * lead[a] * cy[a] * va + 2 * lead[b] * cy[b] * vb, N[1] / c)[~cell & ~single]))
                     fD = total(first)
                     share = float(np.mean(La**2 >= Lb**2))
                 elif rule == "max":

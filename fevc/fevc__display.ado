@@ -659,10 +659,10 @@ program define _fevc_display_inference_details
         "estimated sampling variance, (4 lambda1^2 max(b^2 - V[b], 0) V[b] + "      ///
         "2 lambda1^2 V[b]^2) / V, with b the leading score, V[b] its variance and " ///
         "V the normal-form variance; a ratio of two estimates, it can exceed one.{p_end}"
-    if `split' & "`e(stayernoise)'"=="bound" {
+    if `split' & ("`e(stayernoise)'"=="bound" | "`e(twomatch)'"=="bound") {
         di as txt "{p 0 2 2}The share and the test for a replaced estimate use the "  ///
-            "variances under stayernoise(independent), so that option does not "      ///
-            "decide the kind of interval.{p_end}"
+            "variances under stayernoise(independent) and twomatch(symmetric), so "  ///
+            "neither option decides the kind of interval.{p_end}"
     }
     if !`split' _fevc_display_residual_se
     // Warnings about the components as reported.
@@ -759,6 +759,12 @@ program define _fevc_display_split_notes
     }
     else if "`e(stayernoise)'"=="independent" {
         di as txt "Stayers: records of one worker assumed independent (stayernoise(independent))."
+    }
+    if "`e(twomatch)'"=="bound" {
+        di as txt "Two-match workers: no condition on the errors' distribution (twomatch(bound))."
+    }
+    else if "`e(twomatch)'"=="symmetric" {
+        di as txt "Two-match workers: symmetric errors without light tails (twomatch(symmetric))."
     }
     capture confirm matrix e(split_panel)
     if !_rc {
@@ -864,6 +870,9 @@ program define _fevc_display_split_details
     local assumed "deletion units are assumed independent"
     if "`e(stayernoise)'"=="bound" {
         local assumed "matches are assumed independent, and the records of one worker at one firm may depend on each other"
+    }
+    if "`e(twomatch)'"=="symmetric" {
+        local assumed "`assumed'; for the worker variance and the sum the errors of workers with two matches are assumed to have zero third moments and tails at least as heavy as the normal distribution's"
     }
     di as txt "{p 0 2 2}The variance of each component is estimated without a "  ///
         "model of the error variances, as in KSS (2020); "                       ///

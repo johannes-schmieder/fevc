@@ -265,6 +265,12 @@ pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE: u32 = 5;
 /// returns the code of the request; the result names its source as 5 for both, and the split-sample
 /// report says which treatment it used.
 pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS: u32 = 6;
+/// Request codes: codes 5 and 6 with each match of a two-match worker, and each of two independent
+/// records of a stayer, entering with its own square where the kernel joins the two. Codes 5 and 6
+/// take the product of two residuals of their contrast, which needs errors with zero third moments
+/// and tails at least as heavy as the normal distribution's.
+pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES: u32 = 7;
+pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES: u32 = 8;
 pub const VCKSS_COMPONENT_REFERENCE_Q0: u32 = 0;
 pub const VCKSS_COMPONENT_REFERENCE_Q1: u32 = 1;
 pub const VCKSS_COMPONENT_INFERENCE_SCHEMA_V1: u32 = 1;
@@ -4051,14 +4057,17 @@ fn attach_component_inference_inner(
             "component-inference augmentation request is malformed",
         ));
     }
-    // Codes 3, 4, 5 and 6 are the leave-out residual source, its
+    // Codes 3 to 8 are the leave-out residual source, its
     // repeat-measurement variant and the split-sample standard errors that
     // share its units and solves, with independent records of a stayer or
-    // with every stayer as one block: flags on the prepared attachment
-    // rather than named variance models.
+    // with every stayer as one block and with either rule for a two-match
+    // worker: flags on the prepared attachment rather than named variance
+    // models.
     let split_sample = match request.variance_source {
-        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE => Some(false),
-        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS => Some(true),
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE => Some((false, false)),
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS => Some((true, false)),
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES => Some((false, true)),
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES => Some((true, true)),
         _ => None,
     };
     let repeat_measurement = request.variance_source == VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT;
@@ -4169,10 +4178,14 @@ pub extern "C" fn vckss_rust_engine_component_inference_augmentation_receipt_v1(
                 // The split-sample flag sits on top of the repeat-measurement
                 // one, so it is read first.
                 variance_source: if component.core.split_sample {
-                    if component.core.stayer_blocks {
-                        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS
-                    } else {
-                        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE
+                    match (
+                        component.core.stayer_blocks,
+                        component.core.two_match_squares,
+                    ) {
+                        (false, false) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE,
+                        (true, false) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS,
+                        (false, true) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES,
+                        (true, true) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES,
                     }
                 } else if component.core.repeat_measurement {
                     VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT

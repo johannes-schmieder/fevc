@@ -161,7 +161,8 @@ predictions get predictions made for the pair; a record of a stayer with three o
 the mean of its residual product over every split of the other records into two halves, which does not
 depend on the order of the records; stayers with four or more records get unbiased products for every
 pair of records; a two-match worker may use either of its two contrast
-predictions in a pair. The firm variance takes the contrast of a two-match worker as one unit with
+predictions in a pair. Each match of a two-match worker enters the worker variance and the sum with its own
+square (`twomatch(bound)`; see finding 1 of the second outside review). The firm variance takes the contrast of a two-match worker as one unit with
 KSS's pair rules, as in their first-difference design. A unit with one prediction, and the bound on
 every unit, use the residual from the fit without the unit, or the contrast itself where its expected
 square is smaller, judged from averages over the contrasts whose predictions do not use it. With controls the loads are those of the point estimate that is
@@ -499,6 +500,98 @@ of its range. Outside the range no covariance matrix has the four variances, and
 2). In 2,400 draws of the simulated panels above, before and after, this never happened; the reported variance
 of the sum was between 7 and 32 per cent of the largest possible one. The rule for when `e(V)` is posted is otherwise unchanged:
 not when a component has the q = 1 interval. Tests across components inherit the approximation.
+
+### Second outside review (December 21, 2026)
+
+The same reviewer read commit 84a262fd, which has the fixes above, and the design notes for the stayer
+bound, two imputation ideas and the restriction test. It recommended that `inference(split)` stay an
+option and not become the default yet. It confirmed the balanced stayer splits, the restriction kernel
+without controls and the adding-up matrix, and it showed by counterexample that several extensions beyond KSS's
+own estimator can fail. Three independent checks reproduced every counterexample, most of them to the digit,
+and measured each on dense panels of about 2,500 records calibrated to the application (variance of the
+worker effects 0.09, of the firm effects 0.02, of the errors 0.02; two periods and six years). The request, the
+answer and the checks are in the worktree's `.local/review2-20261221/`. The failures are failures of a
+guarantee; on these panels they are small or absent except for the rule for two matches on two-period panels (1),
+the reported numerical error (12) and the leverage flag with many controls (9).
+
+| # | Finding | Size on realistic panels | State |
+|---|---|---|---|
+| 1 | The rule for a worker with two matches, and for a stayer with two independent records, needs errors with zero third moments and tails at least as heavy as the normal; on 100 movers between two firms the intervals of the sum cover 48 and 68 per cent | none with normal or symmetric heavy-tailed errors, or with skewness of one sign; two periods, the sum's variance estimate over the truth: 0.85 with lognormal(0.5) errors skewed against the worker's level, 0.86 with two-point errors of variance 0.08, 0.54 with skewed Bernoulli(1/8) errors; at least 1.13 on six years; firm variance and covariance not affected | fixed: `twomatch(bound)`, the default (see below) |
+| 2 | The proposed stayer bound with controls: the centre came from the fit to all records, and the change from the two-way kernel | the design only, never in a commit | avoided in 5dab32b6: a centre free of all the stayer's outcomes and the kernel of the reported estimate |
+| 3 | A variance under the null for the restriction test is biased down through a third-moment term (34 per cent rejection at a nominal 5) | 4.1 to 6.1 per cent rejection on 56 cells; fails with rare one-sided shocks | not offered; open with the restriction test |
+| 4 | Controls partialled out on the same outcomes miscentre the restriction statistic | a shift of 0.01 to 0.05 standard deviations with common year dummies, 0.12 with year-by-group dummies on two periods | dense reference only |
+| 5 | Tests across components with `e(V)` can reject far too often (22 per cent for one contrast) | matrix variance 0.99 to 4.4 times the true one for the correlation, the shares and differences of components; coverage 90 to 100 per cent | documented as an approximation; a direct standard error for a combination is open |
+| 6 | The leave-out variance of the leading score with controls uses the two-way deletion geometry | 0.1 to 6.6 per cent low, most with about 50 dummies on two periods | open |
+| 7 | One joint ratio per match in the loads with controls | at most -1.2 per cent of the standard error, usually too large | open |
+| 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | open |
+| 9 | The bound of a flagged unit is none with fitted controls, and the flag depended on the basis of the controls | within 1.2 per cent for the joint estimate; with 20 to 50 dummies the old flag caught 14 to 96 per cent of the units and about doubled the standard error | the flag: fixed, 5dab32b6; the bound: open |
+| 10 | The choice of the smaller square for a contrast with one prediction sees the contrast's own outcome through the fitted controls (22 per cent of the truth in an example) | no detectable effect | open |
+| 11 | An imputed standard error misses higher moments | a design idea, not in the package | sensitivity check at most |
+| 12 | The reported numerical error can be zero while the standard error varies by the seed | 2,684 units at 200 projections: the standard error moves 9 to 15 per cent by seed, and the reported error is 5 to 15 per cent of that | open |
+| 13 | Projected ratios in the restriction statistic break its invariances | an offset of at most 0.005 standard deviations | open with the restriction test |
+| 14 | The draft of the stayer bound overwrote its groups of stayers when products were made for pairs | a bug of the draft | not in 5dab32b6; a regression test there |
+| 15 | The balanced stayer splits are right for three or more records | | confirmed |
+| 16 | The ideal stayer bound is valid when the proof conditions on the stayers first | | that proof is in the note, 5dab32b6 |
+| 17 | KSS's restriction test is undersized in simulations but not conservative in general | 0.6 to 4.4 per cent rejection on 56 cells | open with the restriction test |
+| 18 | Production issues of the restriction reference | its sample rule agrees with the production rule on 70 of 120 thin panels | dense reference only |
+| 19 | The chi-square reference of the variance in 3 has no general justification, and its power can vanish | | not offered |
+| 20 | The search takes the leading direction of the plug-in matrix without the controls | no miss in 447 searches; with age squared on two periods the sum's leading share rises from 0.002 to 0.75 | open |
+| 21 | A stayer took the leave-out ratio of its first record, and first paths have no cap on their length | 0.003 to 0.03 per cent of the variance estimate with six records | the ratio: fixed, 5dab32b6; the cap: open |
+
+**Finding 1, the fix.** For the worker variance and the sum, and for the q = 1 remainder of the covariance, the
+kernel joins the two matches of a two-match worker. Under `twomatch(bound)`, the default, each of the two then
+enters the first term by itself with (2 d g - C_uu d²)², where d is its residual from the fit without it and g its
+load: the squared change of the estimate when the match's outcome is replaced by its prediction. C_uu is the
+entry that a projected leave-out ratio leaves on the diagonal; the pass knows it for the units with exact kernel
+entries and takes zero elsewhere, as the exact ratio gives. The maximum of the two branches and its corrections
+drop out; the pairs with other units keep their products, and the pair of the two matches keeps none. Given the
+other outcomes the load is fixed and d² has a mean of at least the error variance, so the bound holds for
+any distribution of independent errors with finite fourth moments, for known coefficients of the controls (the proposition on two-unit
+workers unit by unit in the note). Workers whose contrast has one prediction had this rule before. Under
+`stayernoise(independent)` the two records of a stayer with two are treated alike. `twomatch(symmetric)` keeps
+the earlier rule, whose numbers are the same to the bit. The firm variance and the covariance keep the
+contrast, which has no moment condition. The lead share and the test for a replaced estimate are formed with the
+earlier rule under either value. No solve is added.
+
+*Development runs* (native pass, 200 projections, 8 pseudo-noise draws, 400 draws of the errors on each fixed panel; no
+registered protocol). The panels are two-period (30 per cent movers and stayers with two records; movers only;
+the first with four times the error variance) and six-year (the Veneto mix of matches; most movers with
+two matches). The errors are normal, Student t with 5 degrees of freedom, two-point, and lognormal(0.5) and
+Bernoulli(1/8) skewed against the worker's wage level. The entries are the mean variance estimate over the true
+variance and, in parentheses, the coverage of the normal interval in per cent, for the sum. With 400 draws a coverage of 95 has a
+standard error of 1.1; the ratios have standard errors of up to 0.03 for normal and two-point errors and up to 0.3
+for the others.
+
+| Panel, errors | `independent`, `symmetric` | `independent`, `bound` | `bound`, `symmetric` | `bound`, `bound` |
+|---|---|---|---|---|
+| two periods, normal | 1.14 (94.5) | 2.72 (100) | 5.83 (100) | 6.32 (100) |
+| two periods, t | 1.43 (97.8) | 3.79 (100) | 5.89 (100) | 6.54 (100) |
+| two periods, lognormal | 0.84 (91.2) | 2.69 (99.8) | 5.73 (100) | 6.36 (100) |
+| two periods, two-point | 1.04 (95.8) | 2.33 (99.8) | 5.81 (100) | 6.20 (100) |
+| two periods, Bernoulli | 0.54 (84.8) | 1.95 (99.0) | 5.61 (100) | 6.11 (100) |
+| movers only, normal | 1.50 (98.2) | 2.94 (99.8) | no stayers | no stayers |
+| movers only, t | 1.74 (98.8) | 3.87 (100) | no stayers | no stayers |
+| movers only, lognormal | 1.21 (96.0) | 3.21 (99.5) | no stayers | no stayers |
+| movers only, two-point | 1.38 (97.8) | 2.53 (99.2) | no stayers | no stayers |
+| movers only, Bernoulli | 0.85 (94.0) | 2.35 (99.2) | no stayers | no stayers |
+| two periods, larger errors, normal | 1.18 (96.2) | 4.06 (100) | 2.10 (98.5) | 3.06 (100) |
+| two periods, larger errors, lognormal | 1.19 (96.2) | 5.82 (100) | 2.13 (99.5) | 3.68 (100) |
+| two periods, larger errors, two-point | 0.88 (92.0) | 2.89 (100) | 1.98 (99.2) | 2.68 (99.8) |
+| two periods, larger errors, Bernoulli | 0.53 (81.2) | 3.89 (100) | 1.90 (98.2) | 3.12 (99.8) |
+| six years, all five laws | 1.15 to 1.49 (96.2 to 97.8) | 1.80 to 2.49 (98.8 to 99.8) | 12.21 to 12.50 (100) | 12.84 to 13.47 (100) |
+| six years, two matches, all five laws | 1.18 to 1.62 (96.2 to 99.2) | 2.09 to 2.86 (99.0 to 100) | 10.43 to 10.84 (100) | 11.33 to 12.05 (100) |
+
+The worker variance falls below the truth under `symmetric` in one cell only (movers only, Bernoulli: 0.92); under
+`bound` its ratio is 2.35 or more. The firm variance and the covariance are the same numbers under either rule.
+The price is the width of the standard errors. With `stayernoise(bound)`, `twomatch(bound)` widens those of the sum
+by 2 to 5 per cent and those of the worker variance by 4 to 13 on the panels with errors of the calibrated size,
+and by 16 to 31 and 38 to 45 per cent with four times the error variance. Where nothing else is bounded it is
+much larger: 36 to 66 per cent for the sum and 37 to 60 for the worker variance on the panel of movers only,
+and with `stayernoise(independent)` 18 to 90 and 17 to 67 per cent, up to 171 and 98 with the larger errors. The
+dense form of the estimator with exact kernel entries gives the ratios of the sum on the same draws within 5 per cent.
+On the simulated panel of 1.06 million records of the first section, with 16 threads and stayers as blocks, the call takes as
+long as before (13.8 to 14.6 seconds in most runs, about 23 with year dummies; peak memory 3.9 and 4.5 GB), and the
+standard error of the worker variance is 7 per cent larger than with `symmetric` and that of the sum 4 per cent.
 
 ### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
 

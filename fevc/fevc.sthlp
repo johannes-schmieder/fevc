@@ -414,6 +414,7 @@ controls are not silently dropped. See the
     {cmd:inference(highrank|q1)}{col 40}repeat-measurement, interval fixed
     {cmd:inferencemodel(repeat_measurement)}{col 40}names the variance model; see below
     {cmd:stayernoise(bound|independent)}{col 40}stayers under split; default bound
+    {cmd:twomatch(bound|symmetric)}{col 40}two-match workers under split; default bound
     {cmd:inferencedraws(}{it:#}{cmd:)}{col 40}pseudo-noise draws; default 8
     {cmd:level(}{it:#}{cmd:)}{col 40}confidence level; default 95
     {cmd:inferenceseed(}{it:#}{cmd:)}{col 40}inference seed; default 8675309
@@ -447,11 +448,12 @@ estimated without a model of the error variances. The expectation of each
 variance estimate is at least the sampling variance of its component under
 the conditions of the
 {browse "https://github.com/johannes-schmieder/fevc/blob/main/fevc/docs/split_panel/panel_split_note.pdf":method note}:
-for the firm variance and the covariance with independent errors of any
-distribution, for the worker variance and the sum when the errors also
-have zero third moments and tails at least as heavy as the normal
-distribution's. That is a statement about the expectation
-of the variance estimate, not a coverage guarantee. By default it needs
+independent errors of any distribution with finite fourth moments. Under
+{help fevc##twomatch:twomatch(symmetric)} the worker variance and the sum
+also need errors with zero third moments and tails at least as heavy as the
+normal distribution's. That is a statement about the expectation
+of the variance estimate, not a coverage guarantee, and it is proved for
+known coefficients of the controls. By default it needs
 independent matches only: a worker's observations at one firm may depend on
 each other ({help fevc##stayernoise:stayernoise()}). Units that the network
 does not let the method split enter through a bound, so these standard
@@ -641,6 +643,37 @@ they are positively correlated, the estimates of the worker variance and the
 sum are too large, and no standard error accounts for that.
 {cmd:stayers(movers)} leaves the stayers out.
 
+{marker twomatch}{...}
+{pstd}
+{it:Workers with two matches.} {opt twomatch(bound|symmetric)} says how
+split-sample standard errors treat a worker with exactly two matches in the
+worker variance and the sum. The data give an unbiased estimate of the sum
+of the error variances of the two match means, but of neither one, because
+the worker's effect appears in these two matches only. The default,
+{cmd:twomatch(bound)}, takes each match by itself: it adds the square of the
+change of the estimate when the match's outcomes are replaced by their
+prediction from the fit without that match. The mean of this square is at
+least the match's part of the sampling variance whatever the distribution of
+the errors. {cmd:twomatch(symmetric)} uses the unbiased estimate of the sum
+and gives smaller standard errors. It has two conditions: the errors have
+zero third moments, as symmetric errors have, and their tails are at least
+as heavy as the normal distribution's. If they fail, the standard errors of
+the worker variance and the sum can be too small, most of all on two-period
+panels when errors are skewed against the worker's wage level or take few
+values. Under {cmd:stayernoise(independent)} the option applies to stayers
+with two observations as well.
+
+{pstd}
+The standard errors of the firm variance and the covariance do not depend on
+the option: their part of such a worker needs only the sum of the two
+variances, or a bound that follows from it. The q = 1 interval of the
+covariance can depend on it, because the part of the covariance that is left
+when its leading direction is taken out does not have that property. The
+estimates do not change with the option, and the lead
+shares are formed as under {cmd:symmetric} with either value. It cannot be
+combined with another {cmd:inference()}: the command stops with return code
+198.
+
 {marker split_V}{...}
 {pstd}
 {it:The covariance matrix with split-sample standard errors.} The method
@@ -699,7 +732,12 @@ sample variance of a repeat-measurement set needs nothing else, and the
 split-sample variance estimates leave the variance of each unit
 unrestricted. Under {cmd:stayernoise(bound)}, their default, they need
 independent matches only, not independent observations of a stayer; the point
-estimates of the worker variance and the sum still need those.{p_end}
+estimates of the worker variance and the sum still need those. Under
+{cmd:twomatch(bound)}, their default, they need nothing of the distribution of
+the errors but finite fourth moments; under {cmd:twomatch(symmetric)} the
+worker variance and the sum need errors of the workers with two matches that
+have zero third moments and tails at least as heavy as the normal
+distribution's.{p_end}
 {phang2}2. With repeat-measurement standard errors, for units without
 repeat measurements (a mover's collapsed
 match; under observation deletion a mover's match of one observation) the
@@ -1369,8 +1407,10 @@ term), {cmd:pair} (the pair sum), {cmd:fallback} (the bound),
 bound; zero under {cmd:stayernoise(independent)}), and what the lead share is
 formed from: {cmd:share_variance}, {cmd:share_replaced} and
 {cmd:share_score}, the variance, whether it was replaced, and the variance of
-the leading score with independent observations of the stayers.
-{cmd:e(stayernoise)} is {cmd:bound} or {cmd:independent}. {cmd:e(split_panel_design)} has one row: the numbers
+the leading score with independent observations of the stayers and the rule of
+{cmd:twomatch(symmetric)}.
+{cmd:e(stayernoise)} is {cmd:bound} or {cmd:independent}, and
+{cmd:e(twomatch)} is {cmd:bound} or {cmd:symmetric}. {cmd:e(split_panel_design)} has one row: the numbers
 of pairs of units of the two kinds whose products are not independent
 ({cmd:direct}, {cmd:shared}) and how many of each were sampled, the listed
 pairs, the mover units, the two-match workers, the units or two-match

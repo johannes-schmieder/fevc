@@ -81,7 +81,10 @@ _Static_assert(VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE == 5u, "split-sample varian
 _Static_assert(VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS == 6u, "split-sample request with stayers as blocks");
 _Static_assert(sizeof(VckssSplitPanelTargetV1) == 88, "split-sample target size");
 _Static_assert(offsetof(VckssSplitPanelTargetV1, stayers) == 64, "split-sample stayers offset");
-_Static_assert(sizeof(VckssSplitPanelReportV1) == 624, "split-sample report size");
+_Static_assert(VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES == 7u, "split-sample request with single matches");
+_Static_assert(VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES == 8u, "split-sample request with stayers as blocks and single matches");
+_Static_assert(sizeof(VckssSplitPanelReportV1) == 632, "split-sample report size");
+_Static_assert(offsetof(VckssSplitPanelReportV1, two_match_squares) == 624, "split-sample two-match rule offset");
 _Static_assert(offsetof(VckssSplitPanelReportV1, stayer_blocks) == 616, "split-sample stayer treatment offset");
 _Static_assert(offsetof(VckssSplitPanelReportV1, covariance) == 96, "split-sample covariance offset");
 _Static_assert(offsetof(VckssSplitPanelReportV1, target) == 264, "split-sample target offset");

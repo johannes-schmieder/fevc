@@ -183,9 +183,11 @@ sum of the stayers' squares under `stayernoise(bound)`, a fourth part of the
 first term and part of the bound; zero under `stayernoise(independent)`),
 and `share_variance`, `share_replaced` and `share_score`, the variance, its
 replacement code and the variance of the leading score with independent
-records of the stayers. The lead share and the test for a replaced estimate
-use these three under either `stayernoise()`; under `independent` they are
-the reported ones. `e(stayernoise)` is `bound` or `independent`; it is not
+records of the stayers and the rule of `twomatch(symmetric)`. The lead share
+and the test for a replaced estimate use these three under any
+`stayernoise()` and `twomatch()`; under `independent` with `symmetric` they are
+the reported ones. `e(stayernoise)` is `bound` or `independent` and
+`e(twomatch)` is `bound` or `symmetric`; neither is
 posted without split-sample standard errors. Also in
 `e(split_panel_design)`, one row with the columns `direct`, `shared`,
 `sampled_direct`, `sampled_shared`, `listed_pairs`, `mover_units`,
@@ -685,7 +687,9 @@ estimand. The catalog includes:
 - `STAYERNOISE_WITHOUT_SPLIT` (return code 198) for `stayernoise()` with an
   `inference()` that does not ask for split-sample standard errors, and
   `INVALID_STAYERNOISE` (return code 198) for a value other than `bound` or
-  `independent`;
+  `independent`; likewise `TWOMATCH_WITHOUT_SPLIT` and `INVALID_TWOMATCH`
+  (return code 198) for `twomatch()`, whose values are `bound` and
+  `symmetric`;
 - `INFERENCE_MODEL_WITH_SPLIT` (return code 198) for `inference(split)`
   with `inferencemodel(repeat_measurement)`: "inferencemodel() cannot be
   combined with inference(split)." The split-sample standard errors have no

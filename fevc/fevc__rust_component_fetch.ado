@@ -54,7 +54,8 @@ program define fevc__rust_component_fetch, rclass
             capture local split_present = (rowsof(__fevc_split_panel)==4 & ///
                 colsof(__fevc_split_panel)==12 & rowsof(__fevc_split_design)==1 & ///
                 colsof(__fevc_split_design)==19 &                        ///
-                r(split_blocks)==("$VCKSS_SE_STAYERNOISE"=="bound"))
+                r(split_blocks)==("$VCKSS_SE_STAYERNOISE"=="bound") &    ///
+                r(split_squares)==("$VCKSS_SE_TWOMATCH"=="bound"))
             if _rc local split_present = 0
             local split_draws = r(split_draws)
             local split_offset = r(split_offset_solves)
@@ -436,9 +437,8 @@ program define fevc__rust_component_fetch, rclass
     // Split-sample standard errors with leading directions: the same rule,
     // on the reported variances, where a variance replaced by a larger
     // bound does not count as a usable normal estimate. The share and that
-    // test rest on the estimate with independent records of the stayers
-    // under either stayernoise(), so the option does not change the kind of
-    // interval; under stayernoise(independent) it is the reported estimate.
+    // test rest on the estimate under stayernoise(independent) and
+    // twomatch(symmetric), so neither option changes the kind of interval.
     if `variance_fit'==5 & "$VCKSS_SE_LEADING"!="" {
         tempname computed inputs
         matrix `computed' = J(4,4,.)

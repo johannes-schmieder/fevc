@@ -624,8 +624,9 @@ pub extern "C" fn vckss_rust_engine_repeat_measurement_leading_v1(
 /// stayers' squares when every stayer is one block, a fourth part of the first
 /// term and part of the fallback. `share_variance`, `share_replaced` and
 /// `share_score` are the reported variance, what replaced it and the variance
-/// of the leading score with independent records of the stayers: the lead
-/// share is formed from them, so it does not depend on that treatment.
+/// of the leading score with independent records of the stayers and the contrast
+/// rule for two-match workers: the lead share is formed from them, so it does
+/// not depend on either choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelTargetV1 {
@@ -652,6 +653,10 @@ pub struct VckssSplitPanelTargetV1 {
 /// `stayer_blocks` is 1 when every stayer is one block, whose records may
 /// depend on each other, and 0 when they are independent units;
 /// `stayer_solves` counts the solves for the blocks, one per control.
+/// `two_match_squares` is 1 when each match of a two-match worker, and each of
+/// two independent records of a stayer, enters with its own square where the
+/// kernel joins the two, and 0 when the two share the product of two residuals
+/// of their contrast.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelReportV1 {
@@ -669,10 +674,12 @@ pub struct VckssSplitPanelReportV1 {
     pub target: [VckssSplitPanelTargetV1; 4],
     pub stayer_blocks: u32,
     pub stayer_solves: u32,
+    pub two_match_squares: u32,
+    pub reserved: u32,
 }
 
 const _: [(); 88] = [(); size_of::<VckssSplitPanelTargetV1>()];
-const _: [(); 624] = [(); size_of::<VckssSplitPanelReportV1>()];
+const _: [(); 632] = [(); size_of::<VckssSplitPanelReportV1>()];
 
 #[no_mangle]
 pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
@@ -712,7 +719,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
             output,
             VckssSplitPanelReportV1 {
                 struct_size: struct_size_u32::<VckssSplitPanelReportV1>()?,
-                schema_version: 2,
+                schema_version: 3,
                 generation,
                 listed_pairs: report.listed_pairs,
                 frame_direct: report.frame.direct,
@@ -747,6 +754,8 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
                 }),
                 stayer_blocks: u32::from(report.stayer_blocks),
                 stayer_solves: report.stayer_solves,
+                two_match_squares: u32::from(report.two_match_squares),
+                reserved: 0,
             },
         );
         Ok(())

@@ -10989,6 +10989,7 @@ mod tests {
             repeat_measurement: false,
             split_sample: false,
             stayer_blocks: false,
+            two_match_squares: false,
             variance: Vec::new(),
             options: crate::component_inference::ComponentInferenceOptions {
                 probes: 7,

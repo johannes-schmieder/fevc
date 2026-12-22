@@ -104,6 +104,10 @@ int32_t vckss_rust_split_inference_v3(
 #define VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE 5u
 /* Of a request and its attachment receipt: every stayer is one block. */
 #define VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS 6u
+/* Likewise 5 and 6 with each match of a two-match worker, and each of two
+ * independent records of a stayer, entering with its own square. */
+#define VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES 7u
+#define VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES 8u
 #define VCKSS_COMPONENT_REFERENCE_Q0 0u
 #define VCKSS_COMPONENT_REFERENCE_Q1 1u
 #define VCKSS_COMPONENT_INFERENCE_SCHEMA_V1 1u
@@ -1076,7 +1080,8 @@ typedef struct VckssRepeatMeasurementLeadingV1 {
  * stayers' squares, a fourth part of the first term. share_variance,
  * share_replaced and share_score: the reported variance, what replaced it
  * and the variance of the leading score with independent records of the
- * stayers, from which the lead share is formed. */
+ * stayers and the contrast rule for two matches, from which the lead share
+ * is formed. */
 typedef struct VckssSplitPanelTargetV1 {
     double variance;
     double first_split;
@@ -1099,7 +1104,10 @@ typedef struct VckssSplitPanelTargetV1 {
  * rows of the kernel. seconds: plan, leverage, target, solves, evaluate.
  * stayer_blocks: 1 with every stayer as one block, 0 with independent
  * records of a stayer. stayer_solves: solves for the blocks, one per
- * control. */
+ * control. two_match_squares: 1 when each match of a two-match worker (and
+ * each of two independent records of a stayer) enters with its own square
+ * where the kernel joins the two, 0 with the product of two residuals of
+ * their contrast. */
 typedef struct VckssSplitPanelReportV1 {
     uint32_t struct_size;
     uint32_t schema_version;
@@ -1115,6 +1123,8 @@ typedef struct VckssSplitPanelReportV1 {
     VckssSplitPanelTargetV1 target[4];
     uint32_t stayer_blocks;
     uint32_t stayer_solves;
+    uint32_t two_match_squares;
+    uint32_t reserved;
 } VckssSplitPanelReportV1;
 
 /* Solves of the split-sample pass. exact_units: units whose rows of the
