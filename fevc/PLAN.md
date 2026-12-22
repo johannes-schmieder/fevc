@@ -65,17 +65,35 @@ Status (December 21, after the second outside review; development measurements, 
   joining them needs a change of the exact route's result layout and is open. The planning work has a
   limit that depends on the network alone (long detours, as on a ring of many hundred firms); beyond it the
   command returns point estimates with the reason, and no path is cut.
-- **Found in passing, open.** On some rings of firms the standard errors stop with return code 498 or a
-  failed target identity and point estimates are returned; the cause is not traced. For a given seed the
+- **Done since, fifth part** (10c065e2, 6579ddfd, 554ec379). With fitted controls the leave-out variance of
+  the leading score is formed with the outcomes net of the controls at the fit without the unit (four
+  solves): its mean over the truth goes from 0.945 to 0.999 to 1.000 to 1.064 on the checked designs, and
+  in the review's 12-control design the q = 1 intervals cover 99 per cent where they covered 89 to 91, at
+  1.8 times the length. The leading direction is searched in the matrix of the estimate with its controls
+  fitted (it differed for the worker variance on 2 of 60 panels, both two-period with age squared), and a
+  second search from an independent start refuses a direction that is not the leading one (status 8, the
+  normal interval is kept; 54 of 61 wrong directions caught on 4,420 mirror-symmetric panels, the seven
+  missed within 0.5 per cent of the largest eigenvalue; no false refusal; about 3 to 4 per cent more work
+  on a million records). The sum's lead share with controls is reported, with a line above 10 per cent
+  (0.10 to 0.13 on two-period panels with age squared, 0.39 on one of 800 records); its normal interval
+  covered 98.0 to 98.7 per cent on the three panels simulated. A q = 1 interval for the sum needs no new
+  mathematics and is not switched on. The failures on rings were legitimate results refused by checks
+  that were too tight: the adding-up check of the covariance matrix is now relative to its largest entry
+  and the remainder's check to the sum of the absolute products. The first check is shared with the
+  repeat-measurement standard errors, which failed on 2 of 18 rings and now report there too; no number
+  reported before changes. A refused result now carries a sentence in place of a return code.
+- **Found in passing, open.** For a given seed the
   point estimate is a quadratic form in the outcomes only while the order and ties of otherwise identical
   records are fixed, since records are ranked partly by outcome before projection draws are assigned
   (shifts of 2e-5 to 2.4e-4 when one stayer record passes another; no effect on unbiasedness over the
-  projections).
-- **Next, in this order.** The netted variance of the leading score with controls, a diagnostic of the
-  operative kernel for the sum and the failures on rings; a
-  direct standard error for a user's combination of components beside `e(V)`; the restriction test (KSS's
+  projections). The default's own check of the remainder has the same form as the one relaxed for the
+  split pass and was left alone.
+- **Next, in this order.** A
+  direct standard error for a user's combination of components beside `e(V)`, with the correlation and
+  the shares (in work); the restriction test (KSS's
   statistic, controls in both fits, no variance under the null); the labelled sensitivity rows (imputed
-  standard error, imputed point estimate); `inference(split)` under `algorithm(exact)` and `auto`. Then a
+  standard error, imputed point estimate); `inference(split)` under `algorithm(exact)` and `auto`, and the
+  q = 1 interval for the sum where its lead share is large. Then a
   third outside review and a newly registered campaign
   that includes skewed and light-tailed errors and designs with many controls, before any decision on the
   default.
@@ -97,8 +115,8 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 5db0ca41.** 1,346 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (686 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
+- **Checks at 554ec379.** 1,353 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (690 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
   path passes on a development plugin built from the commit. Not run: the full Stata suite, an MSVC build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
