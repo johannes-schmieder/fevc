@@ -25,6 +25,15 @@ impl LaplacianSolver {
             .iter()
             .zip(head)
             .map(|(&a, &b)| (a as usize, b as usize, 1.0));
+        Self::weighted(n_firms, edges, tolerance)
+    }
+
+    /// The solver for the Laplacian of weighted edges (node, node, weight), none a loop.
+    pub fn weighted(
+        n_firms: usize,
+        edges: impl IntoIterator<Item = (usize, usize, f64)>,
+        tolerance: f64,
+    ) -> Result<Self> {
         let graph = Laplacian::from_edges(n_firms, edges).map_err(cmg_error)?;
         let preconditioner =
             CmgPreconditioner::build(&graph, CmgOptions::default()).map_err(cmg_error)?;

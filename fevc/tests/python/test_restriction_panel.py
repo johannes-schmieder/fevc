@@ -16,7 +16,7 @@ from split_inference import panel_split as PS  # noqa: E402
 from split_inference import restriction_null_dev as DEV  # noqa: E402
 from split_inference import restriction_panel as RP  # noqa: E402
 
-NAMES = [name for name in MF.PANELS if name != MF.CONTROLS]
+NAMES = [name for name in MF.PANELS if name not in (MF.CONTROLS, MF.BY_GROUP)]
 
 
 @pytest.fixture(scope="module", params=NAMES)
@@ -334,11 +334,12 @@ def test_committed_fixtures(panel):
     compare(MF.fixture(panel["name"])[0], path)
 
 
-def test_committed_controls_fixture():
-    path = MF.OUT / f"{MF.CONTROLS}.txt"
+@pytest.mark.parametrize("name", [MF.CONTROLS, MF.BY_GROUP])
+def test_committed_controls_fixture(name):
+    path = MF.OUT / f"{name}.txt"
     if not path.exists():
         pytest.skip("fixtures not installed")
-    compare(MF.fixture(MF.CONTROLS)[0], path)
+    compare(MF.fixture(name)[0], path)
 
 
 # --------------------------------------------------------------------------------------------

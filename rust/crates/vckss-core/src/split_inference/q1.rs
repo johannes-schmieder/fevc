@@ -45,7 +45,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// Eigen-decomposition of a small symmetric matrix by cyclic Jacobi rotations.
-fn jacobi_eigen(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn jacobi_eigen(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut a = a.to_vec();
     let mut v = vec![0.0; n * n];
     for i in 0..n {

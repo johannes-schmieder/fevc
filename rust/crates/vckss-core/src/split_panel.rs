@@ -11,6 +11,7 @@ pub mod network;
 mod pairs;
 pub mod predictions;
 mod replicates;
+pub mod restriction;
 
 pub use estimator::{
     combine, Combined, ControlOutcome, Leading, LeadingCovariance, PanelBytes, PanelOptions,
