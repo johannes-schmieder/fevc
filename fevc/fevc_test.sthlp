@@ -137,7 +137,17 @@ which a sample is then drawn). On a larger one the leave-out corrections and par
 the variance come from {cmd:probes()} random projections and
 {cmd:inferencedraws()} draws, and the output states the numerical standard error of the statistic and of its
 standard error. Repeating a test with another {cmd:seed()} moves the result by about as much. The
-result does not depend on the number of threads or on the order of the data.
+result does not depend on the number of threads or on the order of the observations.
+
+{pstd}
+The standard error, and with it z and p, does depend on the values of {cmd:worker()} and {cmd:firm()}, also
+where nothing is random. Each unit is predicted twice from other units along short paths, and the order of
+the identifiers decides between paths of equal length. Every numbering gives a valid variance estimate, but not
+the same one, and the numerical standard error does not contain the difference. On four
+simulated panels with 280 to 3,300 movers and workers and firms numbered at random, the standard error had a
+standard deviation over the numberings of 8 to 24 percent of its mean, on the larger panels as on the small ones;
+the statistic itself did not change. When p is close to the level of the test, renumber the workers and firms at
+random and repeat it, and report all of the results.
 
 {title:Examples}
 

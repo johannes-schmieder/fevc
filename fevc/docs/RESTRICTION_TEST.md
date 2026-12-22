@@ -173,6 +173,23 @@ entries and of the ratios in the first term (`r(variance_errors)`). In the tests
 spread over 160 seeds. The error of the ratios in the pair term is not in it.
 
 **Limits.** The limit on the planning work of `inference(split)` applies, and a network beyond it is refused. The
-result does not depend on the number of threads or on the order of the data. It does depend on the order of the
-worker and firm identifiers, which decides between predictions of equal length. The native call does not react to
+result does not depend on the number of threads or on the order of the rows. The native call does not react to
 Break, and `memory_gib()` of `fevc` has no counterpart here.
+
+**The numbering of workers and firms.** The variance of the statistic does depend on the identifiers, whose order
+decides between predictions of equal length, also on a small panel, where nothing depends on a seed. The statistic
+depends on them only through the projections, and with exact entries not at all. Every numbering gives a valid estimate; the
+difference is noise of the estimator from one arbitrary choice of the prediction sets, as in KSS's, and neither
+`r(variance_error)` nor any other output contains it. Development runs with exact entries, one draw of normal errors
+on each simulated panel, two groups of workers (odd and even), workers and firms renumbered at random. The last two columns are
+standard deviations over the numberings, of the standard error in per cent of its mean and of z.
+
+| Panel | Movers | Units | r | Numberings | Standard error | z |
+|---|---|---|---|---|---|---|
+| two years, 60 firms | 330 | 325 | 53 | 40 | 8 | 0.09 |
+| six years, 50 firms | 278 | 543 | 48 | 40 | 22 | 0.19 |
+| two years, 300 firms | 2,394 | 2,392 | 297 | 24 | 8 | 0.15 |
+| six years, 300 firms | 3,334 | 5,512 | 299 | 24 | 24 | 0.83 |
+
+On the last panel the standard error was between 0.0026 and 0.0072 in 16 of the numberings and z between −3.3 and
+−1.2. The number of restrictions grows with the panels here, and the dependence did not fall with their size.

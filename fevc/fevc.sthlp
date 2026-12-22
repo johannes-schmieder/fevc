@@ -634,14 +634,38 @@ panel. The command names the components whose standard error has a numerical
 error above 5 percent, which changes the coverage of a 95 percent interval
 by about one point; larger {cmd:probes()} and {cmd:inferencedraws()} reduce
 it. It is separate from the numerical MCSE, which is that of the point
-estimate.
+estimate. It does not contain the dependence on the numbering of workers
+and firms, described next.
+
+{marker split_numbering}{...}
+{pstd}
+{it:Numbering of workers and firms.} A split-sample standard error also depends
+on the values of {cmd:worker()} and {cmd:firm()}. The outcome of a match is
+predicted twice from other matches, along short paths through the network. Where
+several paths are equally short, the order of the identifiers decides which are
+taken, as in the estimator of Kline, Saggio and S{c o/}lvsten. Every numbering
+gives a valid variance estimate, but not the same one: the difference is noise of
+the estimator from an arbitrary choice, on small panels as well, and no output
+of the command measures it. It is largest for the firm variance and the
+covariance. In simulations with workers and firms numbered at random the
+standard error of the firm variance had a standard deviation over the numberings
+of about 20 percent of its mean with 300 movers, 6 percent with 2,400 movers over two
+years and 5 percent with 3,300 over six. These are medians over the simulated outcomes; for some
+outcomes it was 60 to 90 percent on the small panels and 24 percent on the third. The
+reported interval can change between normal and q = 1. Under the default options the
+standard errors of the worker variance and of the sum moved by at most 3 percent, but by
+10 to 13 percent on a small panel in which no worker had exactly two matches. The
+dependence falls with the number of movers. To see it on your data, renumber the
+workers and firms at random and estimate again. The order of the
+observations in the data has no effect.
 
 {pstd}
 {it:Small panels.} With at most 2,000 coefficients (workers, firms less one,
 and controls) and at most 10,000 deletion units the leave-out ratios behind
 split-sample standard errors are exact, not from random projections. The
 standard errors then do not change with {cmd:seed()}, {cmd:inferenceseed()}
-or {cmd:probes()}, and their numerical error is zero. Under
+or {cmd:probes()}, and their numerical error is zero. They still depend on the
+{help fevc##split_numbering:numbering of workers and firms}. Under
 {cmd:algorithm(jla)}, the default, the point estimate keeps its projections
 and its numerical MCSE, and a q = 1 interval keeps a
 simulated critical value. A value given in {cmd:exact_limit()} replaces the

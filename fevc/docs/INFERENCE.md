@@ -917,7 +917,11 @@ draws, the `q = 1` critical-value simulations and, on the Mata
 `seed()`. The outer command restores the caller's RNG algorithm, stream, and complete
 state on success and every supported failure. Repeating the same accepted
 request with the same source, data, options, and inference seed is
-deterministic.
+deterministic. The order of the rows is not part of the data in this sense,
+but the values of the worker and firm identifiers are: split-sample standard
+errors depend on their order, on small panels as well, and by more than on the seeds
+([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), "The numbering of workers and
+firms").
 
 A strict request (`inference(highrank)`, `inference(q1)` or `project()`)
 is atomic with the point estimate: if the variance fit, covariance, leading

@@ -191,7 +191,9 @@ plugins `inference(split)` returns point estimates and says why.
 - On a panel of at most 2,000 coefficients and 10,000 deletion units
   split-sample standard errors now rest on exact leave-out ratios and kernel
   entries. They do not change with the seeds or with `probes()`, and their
-  numerical error is zero. On a simulated panel of 766 coefficients the seed
+  numerical error is zero. They still depend on how workers and firms are
+  numbered, as on every panel, which the numerical error does not contain
+  (help `fevc`, "Numbering of workers and firms"). On a simulated panel of 766 coefficients the seed
   moved the four standard errors by 2 to 12 per cent before; the exact
   variance estimates are within 1.4 per cent of the mean of four runs with
   16,000 projections on six
@@ -374,7 +376,8 @@ plugins `inference(split)` returns point estimates and says why.
   leaves out whole matches, so the statistic is centred also with controls that
   differ between groups. `pairrule(kss)` takes the pair rules of KSS's
   supplement. On small panels nothing is random; on larger ones the output
-  states the numerical error. The test rejects fewer true hypotheses than its nominal
+  states the numerical error. The standard error depends on how workers and
+  firms are numbered, on panels of any size, which the output does not show. The test rejects fewer true hypotheses than its nominal
   level in the simulations, which is not a guarantee (`docs/RESTRICTION_TEST.md`).
   It needs a native plugin with split schema 8; no symbol is added to the
   plugin's interface, and no number of the other commands changes.

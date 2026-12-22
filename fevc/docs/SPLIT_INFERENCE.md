@@ -179,7 +179,8 @@ it is without exact ratios, and the standard errors describe the leave-out estim
 `e(split_panel_design)` is 1. Four things can still depend on a seed. The start of the search for the leading
 direction and the simulated critical value of the q = 1 interval move that interval, not the standard error. The
 sample of exceptional pairs moves the standard error where a kind has more than two million of them; its error is
-then in `numerical_error`. And the interval is centred on the point estimate, which has its projections.
+then in `numerical_error`. And the interval is centred on the point estimate, which has its projections. The standard errors still
+depend on the numbering of workers and firms, below.
 
 `exact_limit(#)` moves the limit, as it does for the exact point estimate. Its default there is 500 coefficients. The pass
 goes to 2,000, the largest value the option accepts, because the projections are at their worst just above 500: on the
@@ -187,6 +188,42 @@ six-year panel of 766 coefficients they leave noise of 6, 12, 12 and 2 per cent 
 projections, and the exact entries cost 0.2 seconds more. A value that is given holds for both, so `exact_limit(2)` gives the projections
 on any panel and `exact_limit(500)` gives them above 500. Where the matrix of the network cannot be
 inverted to a residual of 1e-9 the pass keeps the projections, and the report says so.
+
+**The numbering of workers and firms.** The standard errors depend on one more arbitrary input, on panels of every size and
+with exact ratios as well: the order of the worker and firm identifiers. The two predictions of a unit come from short paths, and
+where several are equally short the order of the identifiers decides. KSS's estimator has the same
+choice. Every numbering gives a valid estimate; the difference is noise of the estimator from one choice of the
+prediction sets, and `numerical_error` does not contain it. The order of the rows is something else: shuffling the
+rows leaves every standard error the same to the last bit.
+
+Under the defaults two parts of the variance estimate do not depend on the numbering: the stayers' squares and the
+squares of the matches of two-match workers. Where many movers have two matches these are most of the estimate for the
+worker variance and the sum, whose standard errors then hardly move; on an earlier panel of 380 coefficients without such workers
+they moved by 13 and 10 per cent. For the firm variance everything depends on it, and the estimate is the
+difference of two larger numbers: on the first panel below the first term is 4.4 times and the pair sum 3.4 times
+the estimate.
+
+*Development runs* (simulated panels without controls, normal errors; the 300-firm panels with 200 projections, where a new
+numbering also draws new projections). The standard deviation of the standard error over random numberings, in
+per cent of its mean, for given outcomes: under the defaults for the four components, the mean over five draws of the outcomes and 160
+numberings (three and 96 on the larger panels); and for the firm variance over more draws of the outcomes (500, 300, 200 and
+200, eight numberings each) the median, the 90th percentile and the largest. The last column is the standard deviation over the seeds
+for the firm variance, at one numbering.
+
+| Panel | Movers | Coefficients | Worker | Firm | Covariance | Sum | Firm: median, 90th, largest | Seeds, firm |
+|---|---|---|---|---|---|---|---|---|
+| two years, 60 firms | 330 | 959 | 0.3 | 34 | 13 | 0.0 | 22, 44, 94 | 0 |
+| six years, 50 firms | 278 | 449 | 2.0 | 21 | 9.6 | 1.8 | 19, 36, 63 | 0 |
+| two years, 300 firms | 2,394 | 6,299 | 0.6 | 5.3 | 3.9 | 0.3 | 6.3, 11, 24 | 2.4 |
+| six years, 300 firms | 3,334 | 6,299 | 0.5 | 6.4 | 3.3 | 0.4 | 4.5, 6.6, 8.6 | 1.5 |
+
+It is larger for outcomes whose standard error comes out small. With `stayernoise(independent)` and `twomatch(symmetric)` it is the
+same for the firm variance, 5 to 16 per cent for the covariance, and 1 to 7 for the worker variance and the sum. On earlier panels, each
+with one draw of the outcomes and 16 to 40 numberings, it was for the firm variance 13 to 40 per cent on three panels of 121 to 449
+coefficients, 1.6 on a two-period panel of 1,039 with 600 movers, 14 on the third panel above, 4.0 with 7,925 movers and 1,000 firms
+on two periods and 5.8 on the fourth panel above (1,000 projections on the last three). It falls with the number of
+movers. The kind of interval can change too: on the two small panels two numberings disagree on it in 14 to 18 per cent of the draws
+for the firm variance and in 8 to 12 for the covariance.
 
 **An exact point estimate.** `algorithm(exact)` carries split-sample standard errors, and so does `algorithm(auto)`. The
 second takes the exact estimate up to `exact_limit()` coefficients and projections above, as it does without
