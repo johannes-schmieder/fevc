@@ -931,6 +931,61 @@ sum and every number under `stayernoise(independent)` are the same bit for bit. 
 before the fix), and together with `twomatch(bound)` in place of `symmetric` in 128 and 113 (173 and 144); never for the
 firm variance.
 
+### The differences from KSS's replication code on the leave-two-out samples, traced (December 21 and 22, 2026)
+
+On the two leave-two-out Veneto samples of KSS's Table IV the standard error of the firm variance from
+`inference(split)` was 17 per cent (older workers) and 14 per cent (younger workers) below the one from KSS's
+replication code. The differences were traced on the cluster, with KSS's stored workspaces, and then measured
+on simulated wages. Development runs under a frozen task manifest each; only aggregates are recorded here.
+
+**Same arithmetic.** With KSS's own prediction weights and pair rule the dense arithmetic of this branch
+reproduces their numbers: 0.983 of their standard error on the older sample, where the remaining gap is the
+noise of their 1,000-draw trace, and 1.000 on the younger one (variance 3.3547e-7 against 3.3533e-7; all
+10,499,452 stored pair records are in our frame with the same sign). The differences therefore come from
+the prediction sets and from the rule for pairs without an unbiased product, not from the formulas.
+
+| Standard error of the firm variance, observed wages | Older sample | Younger sample |
+|---|---:|---:|
+| KSS's replication code | 0.001375 | 0.000579 |
+| this branch's arithmetic on KSS's prediction weights | 0.001351 (0.983) | 0.000579 (1.000) |
+| two short paths per mover, exact entries | | 0.000535 (0.924) |
+| `inference(split)` | 0.001135 (0.826) | 0.000499 (0.862) |
+
+KSS's predictions average 10 and 23 movers on the younger sample (14 and 61 on the older); two short paths
+average 2.6 and 3.3 (1.9 and 2.5). On the older sample the first terms agree within 0.4 per cent and the gap sits
+in the pair term; on the younger sample 93 per cent of it sits in the first term, that is in which movers
+predict which. Both choices of predictions give an unbiased first term, so a difference on one set of wages
+does not say which estimate is nearer the truth.
+
+**Simulated wages on the younger network** (200 draws; errors in the movers' second-year wages with variances
+fitted to the sample, no error for stayers, the year effect held at its estimate; the true standard deviation
+of the exact estimator is 0.000493). The replay evaluates KSS's stored weights on each draw; `inference(split)`
+is the code of ce5e2171 with its defaults, 200 projections and 8 pseudo-noise draws. Every draw ran; no
+variance was replaced.
+
+| Firm variance | `inference(split)` | Replay of KSS's weights |
+|---|---:|---:|
+| mean standard error | 0.000519 | 0.000525 |
+| 5th, 50th, 95th percentile | 0.000445, 0.000511, 0.000619 | 0.000447, 0.000521, 0.000617 |
+| mean standard error over the true standard deviation | 1.053 | 1.064 |
+| mean variance estimate over the true variance | 1.12 | 1.15 |
+| normal interval covers, per cent | 94.5 | 96.0 |
+| reported interval covers, per cent (163 q = 1, 37 normal) | 96.0 | |
+
+By draw the ratio of the two standard errors has a mean of 0.993 (standard error 0.006) and a 5th to 95th
+percentile range of 0.87 to 1.11; their correlation is 0.69. The first term of `inference(split)` averages
+1.03 times the replay's and its pair term 1.22 times. The two methods thus agree on average on this network,
+and both are about 5 per cent above the true standard deviation. The ratio on the observed wages, 0.86, lies
+at the 4th percentile of the simulated ratios (8 of 200 draws are as low); KSS's observed value lies at the
+88th to 90th percentile of either method's simulated distribution and ours at the 30th to 39th. The simulated
+wages follow the model exactly, which the observed ones need not, so the simulation does not rule out a
+feature of the data that separates the two choices of predictions further.
+
+For the worker variance, the covariance and the sum the same draws give standard errors of 2.2, 1.4 and 6.1
+times the standard deviation of the estimates. The design has no error for stayers, so the bounds for stayers
+and for two-match workers guard there against errors that are absent; the numbers do not measure the
+conservatism on data.
+
 ### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
 
 Campaign 6 runs commit 38b955f9: `inference(split)` as an option, the repeat-measurement method as the

@@ -53,12 +53,30 @@ Status (December 21, after the second outside review; development measurements, 
   `nuisance(joint)` (three solves, only where a unit is flagged); under `nuisance(fixedoffset)` that would
   cost three solves per control and is a documented limit. The largest share of a control direction held
   by one match or stayer is reported, with a line above 0.10.
-- **Next, in this order.** A numerical error that captures seed variation, exact geometry on small panels
-  and a bound on the planning work (in work); the netted score variance and a search of the operative
-  kernel for the leading direction; a
+- **Done since, fourth part** (89bec0d6, a074a6c7, 5db0ca41). The reported numerical error covers the whole
+  variance estimate: the first term is evaluated again without each of eight groups of projections (24
+  solves; 7 to 10 per cent more time on a million records). At 200 projections its mean is 0.81 to 1.15
+  times the spread over 120 seeds on eight simulated panels (the pair sum alone had 5 to 16 per cent of
+  it); at 50 projections it falls to 0.74 on a six-year panel. No estimate changes. On a panel of at most
+  2,000 coefficients and 10,000 deletion units the split pass takes exact leave-out ratios and kernel
+  entries, so its standard errors do not depend on seeds or `probes()` (within 1.4 per cent of the mean of
+  runs with 16,000 projections; 0.2 to 2 seconds more); the point estimate keeps its projections.
+  `algorithm(exact)` and `algorithm(auto)` still return point estimates only under `inference(split)`:
+  joining them needs a change of the exact route's result layout and is open. The planning work has a
+  limit that depends on the network alone (long detours, as on a ring of many hundred firms); beyond it the
+  command returns point estimates with the reason, and no path is cut.
+- **Found in passing, open.** On some rings of firms the standard errors stop with return code 498 or a
+  failed target identity and point estimates are returned; the cause is not traced. For a given seed the
+  point estimate is a quadratic form in the outcomes only while the order and ties of otherwise identical
+  records are fixed, since records are ranked partly by outcome before projection draws are assigned
+  (shifts of 2e-5 to 2.4e-4 when one stayer record passes another; no effect on unbiasedness over the
+  projections).
+- **Next, in this order.** The netted variance of the leading score with controls, a diagnostic of the
+  operative kernel for the sum and the failures on rings; a
   direct standard error for a user's combination of components beside `e(V)`; the restriction test (KSS's
   statistic, controls in both fits, no variance under the null); the labelled sensitivity rows (imputed
-  standard error, imputed point estimate). Then a third outside review and a newly registered campaign
+  standard error, imputed point estimate); `inference(split)` under `algorithm(exact)` and `auto`. Then a
+  third outside review and a newly registered campaign
   that includes skewed and light-tailed errors and designs with many controls, before any decision on the
   default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
@@ -79,8 +97,8 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 549dbf56.** 1,346 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (678 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
+- **Checks at 5db0ca41.** 1,346 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (686 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
   path passes on a development plugin built from the commit. Not run: the full Stata suite, an MSVC build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
