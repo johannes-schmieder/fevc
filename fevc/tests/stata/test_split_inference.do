@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==7 local native 1
+    if r(component_split_api)==8 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -59,7 +59,12 @@ replace log_wage = 2+.5*rnormal()+.1*firm_id/61+3*rnormal() in `=`movers'+1'/l
 replace match_id = worker_id*10 in `=`movers'+1'/l
 generate long fw = 1+mod(_n,2)
 generate double tw = 1+mod(_n,3)/4
-local common worker(worker_id) firm(firm_id) inferenceseed(4711) nodisplay
+* The panels here are small enough for exact leave-out ratios behind the
+* standard errors, which exact_limit(2) turns off: most of the file is of the
+* projections, as on a larger panel, and the block on exact ratios is
+* without it.
+local exact_common worker(worker_id) firm(firm_id) inferenceseed(4711) nodisplay
+local common `exact_common' exact_limit(2)
 
 program define _split_point_only
     args fragment status
@@ -181,10 +186,10 @@ program define _split_check
     matrix `design' = e(split_panel_design)
     assert rowsof(`panel')==4 & colsof(`panel')==13
     assert "`e(stayernoise)'"=="bound"
-    assert rowsof(`design')==1 & colsof(`design')==22
+    assert rowsof(`design')==1 & colsof(`design')==23
     * Three solves for each of eight groups of projections left out, for the
     * numerical error of the first term.
-    assert `design'[1,22]==24
+    assert `design'[1,22]==24 & `design'[1,23]==0
     * Solves for the bounds of flagged units, and the largest share of a control
     * direction in one match or stayer: none without controls.
     assert inlist(`design'[1,20],0,3) & inrange(`design'[1,21],0,1)
@@ -359,6 +364,59 @@ if `native' {
         estat inference
         quietly log close _split_footer
         _split_note_shown `"`footer'"' "Stayers: records of one worker assumed independent (stayernoise(independent))." whole
+    }
+    * Exact leave-out ratios and kernel entries, the default on a small panel:
+    * the point estimate is that of inference(none) and moves with seed(), the
+    * standard errors do not, and none of a standard error is numerical error.
+    * They are close to those from many projections. exact_limit() gives the
+    * coefficients up to which this holds.
+    foreach controls in "" "i.year" {
+        foreach nuisance in joint fixedoffset {
+            if "`controls'"=="" & "`nuisance'"=="fixedoffset" continue
+            local request `exact_common' nuisance(`nuisance')
+            quietly fevc log_wage `controls', `request' inference(none)
+            tempname point b exact design panel again
+            matrix `b' = e(b)
+            local size = e(worker_levels)+e(firm_levels)-1+e(controls_count)
+            quietly fevc log_wage `controls', `request' inference(split) exact_limit(2)
+            matrix `point' = e(b)
+            assert mreldif(`b',`point')<1e-10
+            quietly fevc log_wage `controls', `request' inference(split)
+            assert "`e(inference)'"=="split" & e(inference_computed_targets)==4
+            matrix `b' = e(b)
+            assert mreldif(`b',`point')==0
+            matrix `exact' = e(component_inference)
+            matrix `exact' = `exact'[1..4,2]
+            matrix `design' = e(split_panel_design)
+            matrix `panel' = e(split_panel)
+            assert `design'[1,23]==1 & `design'[1,22]==0 & `design'[1,16]==0
+            assert e(inference_offset_pass_solves)==0
+            forvalues t = 1/4 {
+                assert `panel'[`t',8]==0 & `panel'[`t',13]==0
+            }
+            fevc__display
+            estat inference
+            quietly fevc log_wage `controls', worker(worker_id) firm(firm_id)    ///
+                nodisplay nuisance(`nuisance') inference(split) seed(99)          ///
+                inferenceseed(5) probes(50)
+            matrix `b' = e(b)
+            assert mreldif(`b',`point')>0
+            matrix `again' = e(component_inference)
+            matrix `again' = `again'[1..4,2]
+            assert mreldif(`again',`exact')==0
+            quietly fevc log_wage `controls', `request' inference(split)     ///
+                exact_limit(2) probes(4000) inferencedraws(64)
+            matrix `again' = e(component_inference)
+            forvalues t = 1/4 {
+                display "projections over exact, target `t': " `again'[`t',2]/`exact'[`t',1]
+                assert reldif(`again'[`t',2],`exact'[`t',1])<.05
+            }
+            foreach below in 0 1 {
+                quietly fevc log_wage `controls', `request' inference(split) ///
+                    exact_limit(`=`size'-`below'')
+                assert el(e(split_panel_design),1,23)==1-`below'
+            }
+        }
     }
     quietly fevc log_wage, `common' inference(split)
     tempfile footer
@@ -664,9 +722,9 @@ estat inference
 * algorithm(auto) becomes exact or jla only after the data are prepared: the
 * reason says that algorithm(jla) must be named, here where it becomes exact
 * and wherever it would become jla.
-quietly fevc log_wage, `common' inference(split) algorithm(auto)
+quietly fevc log_wage, `exact_common' inference(split) algorithm(auto)
 _split_point_only "need algorithm(jla) named or algorithm() omitted"
-quietly fevc log_wage, `common' inference(split) algorithm(exact)
+quietly fevc log_wage, `exact_common' inference(split) algorithm(exact)
 _split_point_only "need algorithm(jla)"
 assert strpos(`"`e(inference_auto_reason)'"',"algorithm(auto)")==0
 quietly fevc log_wage, `common' inference(split) rng(stata)

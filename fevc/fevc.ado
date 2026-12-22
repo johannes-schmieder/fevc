@@ -2554,7 +2554,10 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
             exit `failure_rc'
         }
         local ci_result_peak = r(peak)
-        local component_plan_rhs = r(plan_rhs)
+        // The plan holds the offset pass, which exact leave-out ratios on a
+        // small panel leave out, with the three solves for the loads beside it.
+        local component_plan_rhs = r(plan_rhs)+                          ///
+            r(split_exact)*(`control_count'>0 & "`nuisance'"=="joint")*(2*`probes'+3)
         // Other routes retain their existing export path. Full CMG restores
         // the first validated export after all auxiliary receipts are checked.
         if !`saved_cmg_result' {

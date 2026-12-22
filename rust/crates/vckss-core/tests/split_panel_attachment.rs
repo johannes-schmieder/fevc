@@ -20,7 +20,9 @@ use vckss_core::interrupt::{InterruptCheck, NeverInterrupt};
 use vckss_core::model_solver::ModelSolverRoute;
 use vckss_core::problem::{CanonicalInput, CompressedProblem};
 use vckss_core::split_inference::driver::bridges;
-use vckss_core::split_panel::{PanelOptions, PanelUnits, SplitPanel};
+use vckss_core::split_panel::{
+    PanelOptions, PanelOutcome, PanelReport, PanelUnits, SplitPanel, TargetVariance,
+};
 use vckss_core::stayer_hybrid::{
     prepare_exact_stayer_hybrid, PreparedExactStayerHybrid, StayerAugmentationInput,
 };
@@ -2054,10 +2056,23 @@ fn engine_problem(
 fn engine_seeds(
     problem: &CompressedProblem,
     stayers: Option<&ExactStayerHybridPlan>,
+    seeds: (u64, u64),
+    size: (u32, u32),
+    rules: (bool, bool),
+    estimate: (NuisanceMode, Centering),
+) -> GenericJlaResult {
+    engine_limit(problem, stayers, seeds, size, rules, estimate, 0)
+}
+
+/// The same with exact geometry on a panel of at most `exact_limit` coefficients.
+fn engine_limit(
+    problem: &CompressedProblem,
+    stayers: Option<&ExactStayerHybridPlan>,
     (projections, seed): (u64, u64),
     (draws, probes): (u32, u32),
     (blocks, squares): (bool, bool),
     (nuisance, centering): (NuisanceMode, Centering),
+    exact_limit: usize,
 ) -> GenericJlaResult {
     let execution = GenericJlaExecutionOptions {
         estimator: GenericJlaOptions {
@@ -2086,6 +2101,7 @@ fn engine_seeds(
         prepare_split_sample_with_interrupt(problem, options, &mut NeverInterrupt).unwrap();
     component.stayer_blocks = blocks;
     component.two_match_squares = squares;
+    component.exact_limit = exact_limit;
     run_generic_jla_with_resolved_execution_interrupt(
         problem,
         execution,
@@ -2205,6 +2221,178 @@ fn a_panel_without_noise_in_its_pair_sum_reports_that_of_its_ratios() {
     let reported = mean(&|x| x[1]);
     eprintln!("spread {} reported {}", spread / center, reported / center);
     assert!((0.7..1.4).contains(&(reported / spread)));
+}
+
+/// The report of a small panel with exact geometry against one formed from the dense P and B: their
+/// leave-out ratios, the loads C y, the pair sum over all units and the entries of the listed pairs.
+/// With the stayers as blocks the pair sum is that of the movers' units.
+#[test]
+fn exact_geometry_reproduces_the_dense_calculation() {
+    let hybrid = prepare(&panel(20_261_217));
+    let d = dense(&hybrid);
+    let n = d.y.len();
+    let maker: Vec<f64> = (0..n).map(|u| 1.0 / (1.0 - d.p[u][u])).collect();
+    let mut ratio: Vec<Vec<f64>> = (0..3)
+        .map(|t| (0..n).map(|u| d.b[t][u][u] * maker[u]).collect())
+        .collect();
+    let sum = |x: &[Vec<f64>]| (0..n).map(|u| x[0][u] + x[1][u] + 2.0 * x[2][u]).collect();
+    ratio.push(sum(&ratio));
+    let kernels: Vec<Vec<Vec<f64>>> = (0..4).map(|t| d.kernel(t, &ratio[t])).collect();
+    let product = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(x, y)| x * y).sum::<f64>();
+    let load: Vec<Vec<f64>> = kernels
+        .iter()
+        .map(|c| c.iter().map(|row| product(row, &d.y)).collect())
+        .collect();
+    let left_out: Vec<f64> = (0..n)
+        .map(|u| (d.y[u] - product(&d.p[u], &d.y)) * maker[u])
+        .collect();
+    for squares in [false, true] {
+        let mut panel = SplitPanel::plan(
+            PanelUnits {
+                worker: &d.worker,
+                firm: &d.firm,
+                mass: &d.mass,
+                outcome: &d.y[..d.movers],
+                movers: d.movers,
+                workers: d.workers,
+                firms: d.firms,
+            },
+            PanelOptions {
+                two_match_squares: squares,
+                ..PanelOptions::default()
+            },
+        )
+        .unwrap();
+        panel.set_exact(|u, v| [d.p[u][v], d.b[0][u][v], d.b[1][u][v], d.b[2][u][v]]);
+        let a = panel.leave_out_products(&d.y);
+        let pairs = |units: usize| -> [f64; 4] {
+            core::array::from_fn(|t| {
+                let (a, c) = (&a[usize::from(t == 1)], &kernels[t]);
+                let term = |u: usize, v: usize| c[u][v].powi(2) * a[u] * a[v];
+                (0..units)
+                    .map(|u| (0..units).map(|v| term(u, v)).sum::<f64>())
+                    .sum()
+            })
+        };
+        let input = PanelOutcome {
+            outcome: &d.y,
+            load: core::array::from_fn(|t| load[t].as_slice()),
+            ratio: core::array::from_fn(|t| ratio[t].as_slice()),
+            left_out: &left_out,
+            maker_inverse: &maker,
+            records: d.mass.iter().sum(),
+            controls: None,
+            blocks: None,
+            leading: None,
+        };
+        let expected = panel.report(input, pairs(n), [0.0; 4]).unwrap();
+        let of = |blocks: bool| {
+            engine_limit(
+                &hybrid.problem,
+                Some(&hybrid.plan),
+                (8_675_309, 1_000),
+                (8, 40),
+                (blocks, squares),
+                (NuisanceMode::Joint, Centering::Mean),
+                usize::MAX,
+            )
+            .component_inference
+            .unwrap()
+            .split_panel
+            .unwrap()
+        };
+        let (found, blocks) = (of(false), of(true));
+        assert!(found.exact && expected.exact);
+        for t in 0..4 {
+            let terms = |x: &TargetVariance| {
+                [
+                    x.variance,
+                    x.first_split,
+                    x.first_single,
+                    x.first_contrast,
+                    x.pair,
+                    x.fallback,
+                ]
+            };
+            let scale = expected.terms[t].fallback;
+            for (a, b) in terms(&found.terms[t])
+                .into_iter()
+                .zip(terms(&expected.terms[t]))
+            {
+                assert!((a - b).abs() <= 1e-9 * scale, "target {t}: {a:e} {b:e}");
+            }
+            for (a, b) in [
+                (found.separable[t], pairs(n)[t]),
+                (blocks.separable[t], pairs(d.movers)[t]),
+            ] {
+                assert!((a - b).abs() <= 1e-9 * b.abs(), "target {t}: {a:e} {b:e}");
+            }
+            // What the lead shares rest on does not depend on the treatment of the stayers.
+            let (a, b) = (blocks.share_variance[t], found.share_variance[t]);
+            assert!((a - b).abs() <= 1e-9 * b, "target {t}: {a:e} {b:e}");
+        }
+    }
+}
+
+/// On a small panel no seed moves a number of the report, none of it is a numerical error, the point
+/// estimate is the one without exact geometry to the last bit, and the variances are within four
+/// standard deviations of those from projections. With and without controls that vary
+/// within matches, under either nuisance rule and either rule for the stayers.
+#[test]
+fn exact_geometry_leaves_nothing_to_the_seeds() {
+    for (control, nuisance) in [
+        (false, NuisanceMode::Joint),
+        (true, NuisanceMode::Joint),
+        (true, NuisanceMode::FixedOffset),
+    ] {
+        let hybrid = prepare_with(&panel(20_261_217), control);
+        let coefficients =
+            hybrid.problem.workers() + hybrid.problem.firms() - 1 + usize::from(control);
+        for blocks in [false, true] {
+            let run = |seeds: (u64, u64), probes: u32, exact_limit: usize| {
+                let result = engine_limit(
+                    &hybrid.problem,
+                    Some(&hybrid.plan),
+                    seeds,
+                    (8, probes),
+                    (blocks, true),
+                    (nuisance, Centering::Mean),
+                    exact_limit,
+                );
+                let inference = result.component_inference.unwrap();
+                let mut report = inference.split_panel.unwrap();
+                report.seconds = Default::default();
+                (result.corrected, report)
+            };
+            let label = format!("control {control} {nuisance:?} blocks {blocks}");
+            let projected: Vec<_> = (0..12)
+                .map(|k| run((1_000_003 * (k + 1), 5_000 + k), 2_000, coefficients - 1))
+                .collect();
+            assert!(projected.iter().all(|x| !x.1.exact), "{label}");
+            let exact = run((1_000_003, 5_000), 2_000, coefficients);
+            assert!(exact.1.exact, "{label}");
+            assert_eq!(exact.0, projected[0].0, "{label}");
+            assert_eq!(exact.1.numerical_error, [0.0; 4], "{label}");
+            assert_eq!(exact.1.pair_error, [0.0; 4], "{label}");
+            assert_eq!(exact.1.counts[4], 0, "{label}");
+            assert_eq!((exact.1.replicate_solves, exact.1.flagged_solves), (0, 0));
+            for seeds in [(2_000_006, 5_001), (7, 11)] {
+                assert_eq!(run(seeds, 40, coefficients).1, exact.1, "{label}");
+            }
+            for t in 0..4 {
+                let of = |x: &PanelReport| x.covariance[5 * t];
+                let mean = projected.iter().map(|x| of(&x.1)).sum::<f64>() / 12.0;
+                let square = projected.iter().map(|x| (of(&x.1) - mean).powi(2));
+                let spread = (square.sum::<f64>() / 11.0).sqrt();
+                eprintln!(
+                    "{label} target {t}: exact over projected {:.4}, spread {:.4}",
+                    of(&exact.1) / mean,
+                    spread / mean
+                );
+                assert!((of(&exact.1) - mean).abs() < 4.0 * spread, "{label} {t}");
+            }
+        }
+    }
 }
 
 /// The rule for the two matches of a two-match worker changes their first term for the worker

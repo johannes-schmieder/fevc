@@ -607,7 +607,7 @@ pub(super) fn run(
     point_correction: VarianceComponents,
     peak_forecast_bytes: u64,
     counter_plan: ComponentInferenceCounterPlan,
-    split_panel: Option<(SplitPanel, Option<split_panel_attachment::LeftOut>)>,
+    split_panel: Option<split_panel_attachment::Parts<'_>>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<ComponentInferenceResult> {
     let rows = inference_rows.len(problem);

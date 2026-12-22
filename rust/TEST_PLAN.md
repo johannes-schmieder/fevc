@@ -52,8 +52,8 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 7. `fevc/tests/stata/test_split_inference.do` checks
-the 22 columns of `e(split_panel_design)`.
+`component_split_api` 8. `fevc/tests/stata/test_split_inference.do` checks
+the 23 columns of `e(split_panel_design)`.
 
 Numerical error of the split-sample estimate. In
 `tests/split_panel_attachment.rs`,
@@ -65,6 +65,20 @@ outside review's panel of two movers and one stayer. The sums by group of
 projections have a unit test in `split_panel/replicates.rs`. The tests of
 thread counts, batch widths and solver capacity compare the whole report and
 so the new number.
+
+Exact geometry on a small panel. In `tests/split_panel_attachment.rs`,
+`exact_geometry_reproduces_the_dense_calculation` compares the report with one
+formed from dense P and B matrices, and
+`exact_geometry_leaves_nothing_to_the_seeds` checks that no seed or number of
+projections moves it, that the point estimate is the one without it bit for
+bit, that one coefficient above the limit gives the projections, and that the
+two agree within the spread over seeds, with and without controls and under
+both nuisance rules. `with_exact_geometry_the_loads_are_the_derivative_of_the_exact_estimate`
+in `generic_jla/split_panel_loads_tests.rs` differentiates the exact
+estimator, which has its own dense algebra. The plugin test of observation
+units runs with exact geometry and with projections, and
+`test_split_inference.do` has a block on it; its other panels set
+`exact_limit(2)`.
 
 Loads beside jointly fitted controls. `generic_jla/split_panel_loads_tests.rs`
 runs the engine again with a unit's outcomes moved and compares the change of

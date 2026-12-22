@@ -665,6 +665,8 @@ pub struct VckssSplitPanelTargetV1 {
 /// the controls, net of the worker and firm effects, that one mover's match or
 /// one stayer holds; 0 without controls. `replicate_solves` counts the solves for the
 /// numerical error of the first term, three for each group of projections left out.
+/// `exact_geometry` is 1 when the leave-out ratios and kernel entries are exact, on a small
+/// panel, and 0 when they come from the projections.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelReportV1 {
@@ -686,7 +688,7 @@ pub struct VckssSplitPanelReportV1 {
     pub flagged_solves: u32,
     pub control_share: f64,
     pub replicate_solves: u32,
-    pub reserved: u32,
+    pub exact_geometry: u32,
 }
 
 const _: [(); 96] = [(); size_of::<VckssSplitPanelTargetV1>()];
@@ -730,7 +732,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
             output,
             VckssSplitPanelReportV1 {
                 struct_size: struct_size_u32::<VckssSplitPanelReportV1>()?,
-                schema_version: 5,
+                schema_version: 6,
                 generation,
                 listed_pairs: report.listed_pairs,
                 frame_direct: report.frame.direct,
@@ -770,7 +772,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
                 flagged_solves: report.flagged_solves,
                 control_share: report.control_share,
                 replicate_solves: report.replicate_solves,
-                reserved: 0,
+                exact_geometry: u32::from(report.exact),
             },
         );
         Ok(())

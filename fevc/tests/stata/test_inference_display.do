@@ -35,7 +35,7 @@ if !_rc {
 local native_split 0
 if `native' {
     quietly fevc_rust probe
-    if r(component_split_api)==7 local native_split 1
+    if r(component_split_api)==8 local native_split 1
 }
 global DISP_FILE `"`c(tmpdir)'/fevc_inference_display_test.log"'
 
@@ -334,9 +334,10 @@ foreach route of local routes {
         _disp_has 1 "Method: split-sample;"
         _disp_has 1 "Request: inference(split): q = 1 interval when the lead share exceeds 10%"
         * One line where the numerical error of a standard error is above 5
-        * per cent, as with few projections, and none otherwise.
+        * per cent, as with few projections, and none otherwise. With
+        * exact_limit(2) this small panel takes the projections.
         foreach set in few many {
-            local request = cond("`set'"=="few","probes(20)","probes(2000) inferencedraws(64)")
+            local request = "exact_limit(2) "+cond("`set'"=="few","probes(20)","probes(2000) inferencedraws(64)")
             _disp_log fevc log_wage, `common' `request' inference(split)
             _disp_width
             tempname own

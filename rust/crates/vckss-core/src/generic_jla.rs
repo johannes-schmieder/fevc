@@ -27,6 +27,7 @@ mod residual_noise_attachment;
 mod spectrum_batches;
 mod split_panel_attachment;
 mod split_panel_blocks;
+mod split_panel_exact;
 #[cfg(test)]
 mod split_panel_loads_tests;
 mod split_panel_replicates;
@@ -102,6 +103,7 @@ use crate::structured_variance::{
 };
 use crate::types::{DeletionMode, NuisanceMode, MAX_EXACT_BINARY64_INTEGER};
 use crate::wall_plan::{wall_work_receipt, WallCalibration, WallWork, WallWorkReceipt};
+use split_panel_exact::Exact;
 
 pub const GENERIC_JLA_EXECUTION_SCHEMA_VERSION: u32 = 2;
 pub const GENERIC_JLA_AUTO_FIRM_THRESHOLD_V1: usize = 256;
@@ -2475,9 +2477,12 @@ fn run_generic_jla_with_execution_interrupt(
         // bytes take the place of the allowance in every figure that holds the forecast of the
         // attachment, and the budget is checked again before the first probe is drawn.
         let allowance = residual_noise_attachment::split_plan_allowance(problem, prepared)?;
-        let plan = panel
+        let mut plan = panel
             .bytes()
             .peak(options.leverage_batch_width, options.target_batch_width);
+        if split_panel_exact::applies(problem, prepared) {
+            plan = checked_sum(&[plan, split_panel_exact::bytes(problem)?])?;
+        }
         let exchange = |bytes: u64| {
             bytes
                 .checked_sub(allowance)
@@ -2500,6 +2505,26 @@ fn run_generic_jla_with_execution_interrupt(
             "generic_jla_memory",
         )?;
     }
+    // On a small panel the pass takes exact leverages and entries in place of the projections of
+    // the point estimate, which keeps its own.
+    let split_exact = match (split_panel.as_mut(), component_inference) {
+        (Some(panel), Some(prepared)) if split_panel_exact::applies(problem, prepared) => {
+            interrupt.checkpoint("split_panel_exact_geometry")?;
+            let found = panel.install(|| Exact::new(problem, &canonical.columns, &geometry));
+            if let Some(exact) = &found {
+                let mixed = pooled_plan.as_ref().or(record_plan.as_ref());
+                let plan = mixed
+                    .map(|mixed| &mixed.plan)
+                    .or(prepared_match_plan.as_ref())
+                    .ok_or_else(|| {
+                        BackendError::invariant("split_panel", "the split pass lost its match plan")
+                    })?;
+                panel.set_exact(|u, v| exact.pair(problem, plan, u, v));
+            }
+            found
+        }
+        _ => None,
+    };
     let rng = CounterRng::new(options.seed);
     // Match row order remains live through the target contractions. Observation
     // contractions use the global canonical row order directly.
@@ -2530,7 +2555,7 @@ fn run_generic_jla_with_execution_interrupt(
             #[cfg(test)]
             numerical_state.as_mut(),
             center_pools.as_mut(),
-            split_panel.as_mut(),
+            split_panel.as_mut().filter(|_| split_exact.is_none()),
             interrupt,
         )?;
         let active_geometry = if options.nuisance == NuisanceMode::Joint {
@@ -2700,7 +2725,7 @@ fn run_generic_jla_with_execution_interrupt(
                     #[cfg(test)]
                     numerical_state.as_mut(),
                     center_pools.as_mut(),
-                    split_panel.as_mut(),
+                    split_panel.as_mut().filter(|_| split_exact.is_none()),
                     interrupt,
                 )?;
                 let active_geometry = if options.nuisance == NuisanceMode::Joint {
@@ -2790,6 +2815,7 @@ fn run_generic_jla_with_execution_interrupt(
                     center_pools.as_mut(),
                     split_panel
                         .as_mut()
+                        .filter(|_| split_exact.is_none())
                         .zip(record_plan.as_ref().map(|record| &record.plan)),
                     interrupt,
                 )?;
@@ -2898,6 +2924,40 @@ fn run_generic_jla_with_execution_interrupt(
             }
         }
     };
+    // Of the reported estimate, and with an offset pass of the two-way fit besides.
+    let exact_geometry = match &split_exact {
+        Some(exact) => {
+            let missing =
+                || BackendError::invariant("split_panel", "the split pass lost its match plan");
+            let (plan, matches) = match (&pooled_plan, &record_plan) {
+                (Some(mixed), _) => (&mixed.plan, mixed.mover_units),
+                (None, Some(record)) => (&record.plan, 0),
+                (None, None) => {
+                    let plan = match_rows_for_target.as_ref().ok_or_else(missing)?;
+                    (plan, plan.rows.len())
+                }
+            };
+            let mut fit = |outcome: &[f64], control: Option<&ControlGeometry>| {
+                let units = (plan, matches, record_plan.is_some());
+                let data = (outcome, residual.as_slice());
+                exact.geometry(problem, units, data, control, options, interrupt)
+            };
+            let own = (options.nuisance == NuisanceMode::Joint).then_some(&geometry);
+            let found = fit(&working_y, own)?;
+            let two_way = offset_y.as_ref().map(|y| fit(y, None)).transpose()?;
+            component_geometry = Some((found.leverage.clone(), found.maker_inverse.clone()));
+            offset_state = two_way.as_ref().map(|x| {
+                let unit_geometry = (x.leverage.clone(), x.maker_inverse.clone());
+                (x.deleted.clone(), unit_geometry)
+            });
+            Some((found, two_way))
+        }
+        None => None,
+    };
+    // The leave-out residuals of the pass; the point estimate has those of its projections.
+    let inference_adjusted = exact_geometry
+        .as_ref()
+        .map_or(deleted_adjusted.as_slice(), |x| x.0.deleted.as_slice());
     // The fixed-offset match route drops the controls from its operator, so
     // the standard error needs their estimation as an explicit first-order
     // term. Its unit aggregates use the geometry released just below, whose
@@ -2978,7 +3038,7 @@ fn run_generic_jla_with_execution_interrupt(
             mover_units,
             panel,
             &canonical.columns,
-            &deleted_adjusted,
+            inference_adjusted,
             (&geometry.residualized, precision),
             interrupt,
         )?)
@@ -2994,12 +3054,15 @@ fn run_generic_jla_with_execution_interrupt(
                 plan,
                 &canonical.columns,
                 &working_y,
-                &deleted_adjusted,
+                inference_adjusted,
                 interrupt,
             )?
         }
         _ => None,
     };
+    if let (Some(exact), Some(blocks)) = (&split_exact, split_blocks.as_mut()) {
+        blocks.fill(|r, s| exact.rows(problem, true, r, s));
+    }
     drop(geometry);
     drop(row_rank);
 
@@ -3013,7 +3076,7 @@ fn run_generic_jla_with_execution_interrupt(
             )
         })
         .transpose()?;
-    let target = target_correction(
+    let mut target = target_correction(
         problem,
         &target_plan,
         &working_y,
@@ -3035,17 +3098,30 @@ fn run_generic_jla_with_execution_interrupt(
         numerical_state.as_mut(),
         &residual,
         center_map.as_ref(),
-        if offset_pass {
+        if offset_pass || split_exact.is_some() {
             None
         } else {
             split_panel.as_mut()
         },
         record_plan.as_ref().map(|record| &record.plan),
-        split_blocks.as_mut(),
+        split_blocks.as_mut().filter(|_| split_exact.is_none()),
         interrupt,
     )?;
+    if let Some((found, _)) = &exact_geometry {
+        // For the pass alone; the point estimate's correction is `mean`.
+        target.diagonal = Some(found.diagonal.clone());
+        target.mean_centered = found.correction;
+    }
     let mut offset_receipts = Vec::new();
+    let exact_offset = exact_geometry.as_ref().and_then(|x| x.1.as_ref());
     let offset_target = match (offset_y.as_ref(), offset_state.as_ref()) {
+        _ if exact_offset.is_some() => exact_offset.map(|found| TargetCorrection {
+            mean: found.correction,
+            mean_centered: found.correction,
+            mcse: VarianceComponents::default(),
+            maximum_solve_relres: 0.0,
+            diagonal: Some(found.diagonal.clone()),
+        }),
         (Some(outcome), Some((adjusted, _))) => Some(target_correction(
             problem,
             &target_plan,
@@ -3150,7 +3226,7 @@ fn run_generic_jla_with_execution_interrupt(
                         }
                         _ => (
                             working_y.as_slice(),
-                            deleted_adjusted.as_slice(),
+                            inference_adjusted,
                             diagonal,
                             leverage,
                             maker_inverse,
@@ -3186,7 +3262,7 @@ fn run_generic_jla_with_execution_interrupt(
                             None,
                             &working_y,
                             &residual,
-                            &deleted_adjusted,
+                            inference_adjusted,
                             (joint.0, &pooled_component::by_record(record, joint.1)),
                             None,
                             interrupt,
@@ -3218,7 +3294,7 @@ fn run_generic_jla_with_execution_interrupt(
                         counter_plan,
                         split_panel
                             .take()
-                            .map(|panel| (panel, split_left_out.take())),
+                            .map(|panel| (panel, split_left_out.take(), split_exact.as_ref())),
                         interrupt,
                     )?;
                     for values in [&mut result.leverage, &mut result.maker_inverse]
@@ -3256,7 +3332,7 @@ fn run_generic_jla_with_execution_interrupt(
                     counter_plan,
                     split_panel
                         .take()
-                        .map(|panel| (panel, split_left_out.take())),
+                        .map(|panel| (panel, split_left_out.take(), split_exact.as_ref())),
                     interrupt,
                 )?
             }
@@ -3305,7 +3381,7 @@ fn run_generic_jla_with_execution_interrupt(
                     }
                     _ => (
                         working_y.as_slice(),
-                        deleted_adjusted.as_slice(),
+                        inference_adjusted,
                         diagonal,
                         leverage,
                         maker_inverse,
@@ -3360,7 +3436,7 @@ fn run_generic_jla_with_execution_interrupt(
                         pooled_plan.as_ref(),
                         &working_y,
                         &residual,
-                        &deleted_adjusted,
+                        inference_adjusted,
                         (joint.0, joint.1.as_slice()),
                         blocks,
                         interrupt,
@@ -3392,7 +3468,7 @@ fn run_generic_jla_with_execution_interrupt(
                     counter_plan,
                     split_panel
                         .take()
-                        .map(|panel| (panel, split_left_out.take())),
+                        .map(|panel| (panel, split_left_out.take(), split_exact.as_ref())),
                     interrupt,
                 )?
             }
@@ -8364,7 +8440,7 @@ fn run_component_inference_attachment(
     point_correction: VarianceComponents,
     peak_forecast_bytes: u64,
     counter_plan: ComponentInferenceCounterPlan,
-    split_panel: Option<(SplitPanel, Option<split_panel_attachment::LeftOut>)>,
+    split_panel: Option<split_panel_attachment::Parts<'_>>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<ComponentInferenceResult> {
     crate::progress::stage(crate::progress::INFERENCE);
@@ -11057,6 +11133,7 @@ mod tests {
             split_sample: false,
             stayer_blocks: false,
             two_match_squares: false,
+            exact_limit: 0,
             variance: Vec::new(),
             options: crate::component_inference::ComponentInferenceOptions {
                 probes: 7,

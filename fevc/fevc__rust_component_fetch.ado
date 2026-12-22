@@ -53,7 +53,7 @@ program define fevc__rust_component_fetch, rclass
         if !_rc {
             capture local split_present = (rowsof(__fevc_split_panel)==4 & ///
                 colsof(__fevc_split_panel)==13 & rowsof(__fevc_split_design)==1 & ///
-                colsof(__fevc_split_design)==22 &                       ///
+                colsof(__fevc_split_design)==23 &                       ///
                 r(split_blocks)==("$VCKSS_SE_STAYERNOISE"=="bound") &    ///
                 r(split_squares)==("$VCKSS_SE_TWOMATCH"=="bound"))
             if _rc local split_present = 0
@@ -297,7 +297,7 @@ program define fevc__rust_component_fetch, rclass
             if __fevc_split_panel[`row',8]<0 | __fevc_split_panel[`row',9]<0 | ///
                 __fevc_split_panel[`row',13]<0 local ok = 0
         }
-        forvalues column = 1/22 {
+        forvalues column = 1/23 {
             if missing(__fevc_split_design[1,`column']) | ///
                 __fevc_split_design[1,`column']<0 local ok = 0
         }
@@ -478,6 +478,10 @@ program define fevc__rust_component_fetch, rclass
             local leading_plan_gap = `leading_plan_gap'-__fevc_se_leading[`row',3]
         }
     }
+    // Whether the leave-out ratios behind them are exact.
+    local split_geometry = 0
+    if `split_present' local split_geometry = __fevc_split_design[1,23]
+    return scalar split_exact = `split_geometry'
     return scalar plan_rhs = cond(inlist(`variance_fit',3,4,5),        ///
         `receipt'[1,22]+`leading_plan_gap'-`split_exact',`simulations'+3+`expectedgramprobes')
 end

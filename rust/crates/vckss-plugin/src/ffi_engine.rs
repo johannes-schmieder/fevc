@@ -5225,7 +5225,17 @@ fn solve_engine_v4_with_numerical_attachment(
                         wallseconds,
                     };
                     let projection = projection.map(|value| &value.core);
-                    let component = component_inference.map(|value| &value.core);
+                    // Split-sample standard errors take exact leave-out ratios on a small panel.
+                    let split_component = component_inference
+                        .filter(|value| value.core.split_sample)
+                        .map(|value| {
+                            let mut core = value.core.clone();
+                            core.exact_limit = split_exact_limit(exact_limit);
+                            core
+                        });
+                    let component = split_component
+                        .as_ref()
+                        .or(component_inference.map(|value| &value.core));
                     let hybrid = stayer_augmentation.map(|value| &value.core.plan);
                     let result = if numerical_attachment {
                         let (queue, direct, automatic) = match generic_execution {
@@ -5284,14 +5294,12 @@ fn solve_engine_v4_with_numerical_attachment(
                             )) => run_generic_jla_with_automatic_mixed_component_batches_interrupt(
                                 plan_problem,
                                 options,
-                                &component_inference
-                                    .ok_or_else(|| {
-                                        BackendError::invalid(
-                                            "generic_execution",
-                                            "V7 requires component inference attachment",
-                                        )
-                                    })?
-                                    .core,
+                                component.ok_or_else(|| {
+                                    BackendError::invalid(
+                                        "generic_execution",
+                                        "V7 requires component inference attachment",
+                                    )
+                                })?,
                                 hybrid,
                                 threads,
                                 None,
@@ -5302,14 +5310,12 @@ fn solve_engine_v4_with_numerical_attachment(
                             )) => run_generic_jla_with_automatic_mixed_component_batches_interrupt(
                                 plan_problem,
                                 options,
-                                &component_inference
-                                    .ok_or_else(|| {
-                                        BackendError::invalid(
-                                            "generic_execution",
-                                            "V7 requires component inference attachment",
-                                        )
-                                    })?
-                                    .core,
+                                component.ok_or_else(|| {
+                                    BackendError::invalid(
+                                        "generic_execution",
+                                        "V7 requires component inference attachment",
+                                    )
+                                })?,
                                 hybrid,
                                 threads,
                                 full_cmg,
@@ -10562,6 +10568,22 @@ fn model_routing_from_request(request: VckssEngineSolveRequestV1) -> Result<Mode
             memory_limit_bytes: request.cmg_memory_limit_bytes,
         },
     })
+}
+
+/// Coefficients up to which split-sample standard errors take exact leave-out
+/// ratios and kernel entries: the largest limit that a request can set. At
+/// this size the dense work takes a few seconds on two threads, while the
+/// projections can leave noise of 10 per cent in the standard error of a panel
+/// well above the default limit of the exact point estimate. A limit that the
+/// request names holds for both.
+const SPLIT_EXACT_LIMIT: usize = 2_000;
+
+fn split_exact_limit(requested: usize) -> usize {
+    if requested == ExactEstimatorOptions::default().exact_limit {
+        SPLIT_EXACT_LIMIT
+    } else {
+        requested
+    }
 }
 
 /// Validate every exact-routing option before the context enters its solving

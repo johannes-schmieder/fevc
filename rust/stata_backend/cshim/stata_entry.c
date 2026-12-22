@@ -939,8 +939,10 @@ static int vckss_probe(void)
              * and the largest share of a control direction in one block.
              * 7: the numerical error is that of the whole variance estimate,
              * and the report gives the part of the pair sum and the solves
-             * for the other part. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 7u : 0u)) != 0 ||
+             * for the other part.
+             * 8: a small panel takes exact leave-out ratios and entries, and
+             * the report says so. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 8u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -4398,7 +4400,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
-                split.struct_size != sizeof(split) || split.schema_version != 5u ||
+                split.struct_size != sizeof(split) || split.schema_version != 6u ||
                 split.generation != generation ||
                 split.stayer_blocks > 1u ||
                 split.two_match_squares > 1u ||
@@ -4406,7 +4408,12 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     (split.flagged_solves != 3u || noise.offset_pass_solves == 0u)) ||
                 !(split.control_share >= 0.0 && split.control_share <= 1.0) ||
                 split.replicate_solves > 24u || split.replicate_solves % 3u != 0u ||
-                split.reserved != 0u ||
+                split.exact_geometry > 1u ||
+                /* Exact geometry takes no solve besides the loads, the draws,
+                 * the blocks and the leading directions. */
+                (split.exact_geometry == 1u && (split.replicate_solves != 0u ||
+                    split.flagged_solves != 0u || split.counts[4] != 0u ||
+                    noise.offset_pass_solves != 0u)) ||
                 (split.stayer_blocks == 0u && split.stayer_solves != 0u) ||
                 split.counts[0] == 0u || split.counts[0] > units.independent_units ||
                 split.counts[4] > 4u * units.independent_units + 7u) {
@@ -4578,12 +4585,13 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
              * of the pass accepted with the direct solver's verdict deferred
              * with their largest direct and model-operator residuals, the
              * solves for the bounds of flagged units, the largest share
-             * of a control direction in one block, and the solves for the
-             * numerical error of the first term. */
+             * of a control direction in one block, the solves for the
+             * numerical error of the first term, and whether the leave-out
+             * ratios and entries are exact. */
             char name[32];
             unsigned int index;
             unsigned int target_index;
-            const double design[22] = {
+            const double design[23] = {
                 (double)split.frame_direct, (double)split.frame_shared,
                 (double)split.frame_sampled_direct, (double)split.frame_sampled_shared,
                 (double)split.listed_pairs, (double)split.counts[0],
@@ -4593,7 +4601,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 (double)split_solves.exact_units, (double)split_solves.deferred_columns,
                 split_solves.deferred_residual, split_solves.accurate_residual,
                 (double)split.flagged_solves, split.control_share,
-                (double)split.replicate_solves
+                (double)split.replicate_solves, (double)split.exact_geometry
             };
             if ((status = vckss_save_leading(&leading)) != 0) return status;
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
@@ -4615,7 +4623,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
                 }
             }
-            for (index = 0; index < 22u; ++index) {
+            for (index = 0; index < 23u; ++index) {
                 snprintf(name, sizeof(name), "__vckss_sp_d_%u", index + 1u);
                 if ((status = vckss_save_double(name, design[index])) != 0) return status;
             }

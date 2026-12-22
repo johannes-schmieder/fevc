@@ -261,6 +261,10 @@ pub struct PreparedComponentInference {
     /// joins the two. False: the product of two residuals of their contrast, with a condition on
     /// the errors' third and fourth moments.
     pub two_match_squares: bool,
+    /// Split-sample standard errors take exact leave-out ratios and kernel entries on a panel with
+    /// at most this many coefficients: the worker and firm effects less one, and the controls. Zero:
+    /// the point estimate's projections on every panel.
+    pub exact_limit: usize,
     pub variance: Vec<f64>,
     pub options: ComponentInferenceOptions,
     pub structured_options: StructuredVarianceOptions,
@@ -417,6 +421,7 @@ pub fn prepare_oracle_component_inference_with_interrupt(
         split_sample: false,
         stayer_blocks: false,
         two_match_squares: false,
+        exact_limit: 0,
         variance: owned_variance,
         options,
         structured_options: StructuredVarianceOptions::default(),
@@ -480,6 +485,7 @@ pub fn prepare_structured_component_inference_with_interrupt(
         split_sample: false,
         stayer_blocks: false,
         two_match_squares: false,
+        exact_limit: 0,
         variance: Vec::new(),
         options,
         structured_options,
@@ -535,6 +541,7 @@ pub fn prepare_residual_noise_with_interrupt(
         split_sample: false,
         stayer_blocks: false,
         two_match_squares: false,
+        exact_limit: 0,
         variance: Vec::new(),
         options,
         structured_options,
@@ -864,6 +871,7 @@ pub fn prepare_grouped_structured_component_inference(
         split_sample: false,
         stayer_blocks: false,
         two_match_squares: false,
+        exact_limit: 0,
         variance: Vec::new(),
         options,
         structured_options,
@@ -901,6 +909,7 @@ pub fn prepare_grouped_oracle_component_inference(
         split_sample: false,
         stayer_blocks: false,
         two_match_squares: false,
+        exact_limit: 0,
         variance: variance.to_vec(),
         options,
         structured_options: StructuredVarianceOptions::default(),

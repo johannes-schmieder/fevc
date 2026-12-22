@@ -158,8 +158,53 @@ the same bits as before. The command names the components where the numerical er
 standard error: a standard error off by 5 per cent moves the coverage of a 95 per cent interval by about one point.
 Measurements are under finding 12 of the second outside review, below.
 
+**Exact leave-out ratios on small panels.** On a panel of at most 2,000 coefficients (workers, firms less one, and
+controls) and at most 10,000 deletion units the pass takes nothing from the projections: the leverages, the target
+diagonals and every kernel entry come from dense matrices over the worker and firm effects, and the pair sum runs
+over all pairs of units instead of pseudo-noise draws. This holds with and without controls and for both values of
+`nuisance()`. The point estimate keeps its own projections, `probes()` and numerical MCSE, so `e(b)` is what
+it is without exact ratios, and the standard errors describe the leave-out estimate with exact ratios. They do not change with
+`seed()`, `inferenceseed()` or `probes()`, `numerical_error` is zero, and `exact_geometry` in
+`e(split_panel_design)` is 1. Four things can still depend on a seed. The start of the search for the leading
+direction and the simulated critical value of the q = 1 interval move that interval, not the standard error. The
+sample of exceptional pairs moves the standard error where a kind has more than two million of them; its error is
+then in `numerical_error`. And the interval is centred on the point estimate, which has its projections.
+
+`exact_limit(#)` moves the limit, as it does for the exact point estimate. Its default there is 500 coefficients. The pass
+goes to 2,000, the largest value the option accepts, because the projections are at their worst just above 500: on the
+six-year panel of 766 coefficients they leave noise of 6, 12, 12 and 2 per cent in the four standard errors at 200
+projections, and the exact entries cost 0.2 seconds more. An `exact_limit()` other than 500 holds for both, so `exact_limit(2)` gives the projections
+on any panel; 500 itself is the default and means 2,000 here. Where the matrix of the network cannot be
+inverted to a residual of 1e-9 the pass keeps the projections, and the report says so. `algorithm(exact)` and
+`algorithm(auto)` still return point estimates only: the exact point estimate has a result layout of its own in the
+plugin, without a place for standard errors.
+
+*Development runs* (native pass, one draw of the outcomes on each fixed panel, 2 threads, 200 projections, a machine
+with other work on it). The exact variance estimate over the mean of four runs with 16,000 projections, for the worker
+variance, the firm variance, the covariance and the sum; the standard deviation across the four runs of the first panel
+is 0.013, 0.026, 0.025 and 0.007. The first seconds below are with 200 projections.
+
+| Panel | Exact over projected |
+|---|---|
+| six years (770 mover matches, 319 stayers) | 1.006, 1.014, 1.009, 1.005 |
+| the same with year dummies | 1.004, 1.010, 1.007, 1.004 |
+| the same with a control that varies within matches | 1.003, 1.012, 1.006, 1.005 |
+| the same with that control and `nuisance(fixedoffset)` | 1.005, 1.013, 1.009, 1.005 |
+| two periods, 400 workers | 0.997, 0.993, 1.010, 0.998 |
+| the same with the control | 0.998, 0.993, 1.011, 0.998 |
+
+| Coefficients | Projections (s) | Exact (s) |
+|---|---|---|
+| 595 | 0.12 | 0.19 |
+| 766 | 0.19 | 0.35 |
+| 1,208 | 0.24 | 0.77 |
+| about 1,980 | 0.43 | 2.3 to 2.5 |
+
+At 1,980 coefficients the peak memory is 0.16 to 0.18 GB against 0.04. The command's forecast holds the matrices.
+
 | Piece | Path |
 |---|---|
+| Exact ratios and entries of a small panel | `rust/crates/vckss-core/src/generic_jla/split_panel_exact.rs` |
 | Network, predictions, pairs, entries, estimator | `rust/crates/vckss-core/src/split_panel/` |
 | Attachment to the point estimate | `rust/crates/vckss-core/src/generic_jla/split_panel_attachment.rs` |
 | Stayers as blocks beside controls | `rust/crates/vckss-core/src/generic_jla/split_panel_stayers.rs` |
@@ -397,7 +442,7 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 | 5 | The smaller of two squares for a contrast with one prediction is chosen from averages that contain the contrast's own outcome through other contrasts' predictions | none above about 100 pooled contrasts | fixed, ca407334: averages over the contrasts that do not use it (see below) |
 | 6 | With controls the last-resort bound of a two-match worker could be negative, reported as "no variation left" | needs controls and a path taken in 1 of 1,600 draws without them | fixed, 70a2b870 |
 | 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; a check of the eigenvalue itself: open, shared with the default |
-| 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | the reported error: fixed (finding 12 of the second outside review, below); the bias: open |
+| 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | the reported error: fixed (finding 12 of the second outside review, below); the bias: none up to 2,000 coefficients, where the ratios and entries are exact, and open above |
 | 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; `e(V)`: fixed 6a118def, its off-diagonal entries are calibrated to the reported variance of the sum (see below) |
 | 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; the ratio: fixed with `stayernoise()`, every record keeps its own; the paths open |
 
@@ -564,7 +609,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 9 | The bound of a flagged unit is none with fitted controls, and the flag depended on the basis of the controls | within 1.2 per cent for the joint estimate; with 20 to 50 dummies the old flag caught 14 to 96 per cent of the units and about doubled the standard error | the flag: fixed, 5dab32b6; the bound: fixed for the joint estimate (see below), a documented limit under `nuisance(fixedoffset)` |
 | 10 | The choice of the smaller square for a contrast with one prediction sees the contrast's own outcome through the fitted controls (22 and 2 per cent of the truth in an example) | no detectable effect | fixed: the choice is made at the coefficients of the fit without the contrast's worker (see below) |
 | 11 | An imputed standard error misses higher moments | a design idea, not in the package | sensitivity check at most |
-| 12 | The reported numerical error can be zero while the standard error varies by the seed | 2,684 units at 200 projections: the standard error moves 9 to 15 per cent by seed, and the reported error is 5 to 15 per cent of that | fixed: the reported error covers the first term too (see below) |
+| 12 | The reported numerical error can be zero while the standard error varies by the seed | 2,684 units at 200 projections: the standard error moves 9 to 15 per cent by seed, and the reported error is 5 to 15 per cent of that | fixed: the reported error covers the first term too (see below), and up to 2,000 coefficients exact ratios leave none |
 | 13 | Projected ratios in the restriction statistic break its invariances | an offset of at most 0.005 standard deviations | open with the restriction test |
 | 14 | The draft of the stayer bound overwrote its groups of stayers when products were made for pairs | a bug of the draft | not in 5dab32b6; a regression test there |
 | 15 | The balanced stayer splits are right for three or more records | | confirmed |

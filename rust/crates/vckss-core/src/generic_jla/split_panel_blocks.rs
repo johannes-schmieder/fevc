@@ -232,6 +232,30 @@ impl BlockActions {
         )
     }
 
+    /// The actions of the exact blocks in place of those that the target probes add up to: `between`
+    /// gives the entries of B of the primitive targets for two stored rows.
+    pub(super) fn fill(
+        &mut self,
+        between: impl Fn(usize, usize) -> [f64; PRIMITIVE_TARGETS] + Sync,
+    ) {
+        self.probes = 1;
+        for block in 0..self.unit.len() {
+            let range = self.start[block]..self.start[block + 1];
+            for i in range.clone() {
+                let mut sum = [[0.0; VECTORS]; PRIMITIVE_TARGETS];
+                for other in &self.record[range.clone()] {
+                    let entry = between(self.record[i].row, other.row);
+                    for (sum, entry) in sum.iter_mut().zip(entry) {
+                        for (sum, x) in sum.iter_mut().zip(&other.vector) {
+                            *sum += self.record[i].root * other.root * entry * x;
+                        }
+                    }
+                }
+                self.sum[i] = sum;
+            }
+        }
+    }
+
     /// Applies T_g and splits the actions into the part along the unit sum and the rest, on the
     /// threads of the caller's pool.
     pub(super) fn finish(&self, inputs: &BlockInputs<'_>) -> Result<BlockParts> {

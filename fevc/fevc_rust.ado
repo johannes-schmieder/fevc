@@ -886,8 +886,8 @@ program define fevc_rust, rclass
             matrix colnames `split_panel' = variance first_split first_single ///
                 first_contrast pair fallback replaced numerical_error     ///
                 stayers share_variance share_replaced share_score pair_error
-            matrix `split_design' = J(1,22,.)
-            forvalues column = 1/22 {
+            matrix `split_design' = J(1,23,.)
+            forvalues column = 1/23 {
                 matrix `split_design'[1,`column'] = scalar(__vckss_sp_d_`column')
                 capture scalar drop __vckss_sp_d_`column'
             }
@@ -897,7 +897,7 @@ program define fevc_rust, rclass
                 one_prediction stayers plan_seconds leverage_seconds ///
                 target_seconds solve_seconds evaluate_seconds exact_solves ///
                 exact_units deferred_solves deferred_residual accurate_residual ///
-                flagged_solves control_share replicate_solves
+                flagged_solves control_share replicate_solves exact_geometry
             return scalar split_draws = scalar(__vckss_sp_draws)
             return scalar split_offset_solves = scalar(__vckss_sp_offset_solves)
             return scalar split_blocks = scalar(__vckss_sp_blocks)

@@ -126,6 +126,20 @@ plugins `inference(split)` returns point estimates and says why.
   panels. `e(split_panel)` has the new column `pair_error`, the part of the
   pair sum, `e(split_panel_design)` the new column `replicate_solves`, and the
   plugin interface moves to `component_split_api` 7.
+- On a panel of at most 2,000 coefficients and 10,000 deletion units
+  split-sample standard errors now rest on exact leave-out ratios and kernel
+  entries. They do not change with the seeds or with `probes()`, and their
+  numerical error is zero. On a simulated panel of 766 coefficients the seed
+  moved the four standard errors by 2 to 12 per cent before; the exact
+  variance estimates are within 1.4 per cent of the mean of four runs with
+  16,000 projections on six
+  panels. The point estimate and its numerical MCSE do not change. At the
+  limit the pass takes about 2 seconds more on two threads. An
+  `exact_limit()` other than its default of 500 replaces the 2,000, and
+  `exact_limit(2)` gives the projections as before. `algorithm(exact)` and
+  `algorithm(auto)` still return point estimates only.
+  `e(split_panel_design)` has the new column `exact_geometry`, and the plugin
+  interface moves to `component_split_api` 8.
 - `stayernoise()` can change the kind of interval, though seldom, and the
   help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement

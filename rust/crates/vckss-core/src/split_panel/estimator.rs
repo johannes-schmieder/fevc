@@ -465,6 +465,8 @@ pub struct PanelReport {
     pub pair_error: [f64; TARGETS],
     /// Solves for the numerical error of the first term, filled in likewise.
     pub replicate_solves: u32,
+    /// The kernel entries are exact; the engine then takes exact leave-out ratios as well.
+    pub exact: bool,
     pub frame: FrameSize,
     pub listed_pairs: u64,
     /// Mover units, two-match workers, edges with one prediction, stayers, and the solves for
@@ -2037,6 +2039,7 @@ impl SplitPanel {
             }),
             pair_error,
             replicate_solves: 0,
+            exact: matches!(self.values, Values::Exact(_)),
             frame: self.frame_size,
             listed_pairs: self.layout.listed as u64,
             counts: [

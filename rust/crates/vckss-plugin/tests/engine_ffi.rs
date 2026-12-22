@@ -4906,6 +4906,8 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         VCKSS_BATCH_MODE_EXPLICIT,
     );
     let mut solve = planned_solve_request(capability, 16, 16);
+    // The point estimate's projections, not the exact geometry of a small panel.
+    solve.v3.v2.exact_estimator_limit = 2;
     solve.v3.v2.v1.seed = 8_675_309;
     solve.v3.v2.v1.probes = 200;
     assert_eq!(
@@ -4979,7 +4981,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     );
     assert_eq!(
         (report.struct_size, report.schema_version, report.generation),
-        (680, 5, generation)
+        (680, 6, generation)
     );
     assert_eq!((report.stayer_blocks, report.stayer_solves), (0, 0));
     assert_eq!((report.two_match_squares, report.flagged_solves), (0, 0));
@@ -4996,7 +4998,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         6 * 8 + 3 + report.counts[4] + u64::from(report.replicate_solves)
     );
     // Three for each of eight groups of projections left out.
-    assert_eq!((report.replicate_solves, report.reserved), (24, 0));
+    assert_eq!((report.replicate_solves, report.exact_geometry), (24, 0));
     for target in 0..4 {
         let terms = &report.target[target];
         assert_eq!(targets[2 * target], report.covariance[5 * target]);
@@ -5352,8 +5354,9 @@ fn split_sample_standard_errors_carry_observation_units() {
 
     // Every stayer as one block in request codes 6 and 8, every match of a two-match worker with
     // its own square in 7 and 8.
+    // And with the point estimate's projections and with the exact geometry of a small panel.
     let mut variance = std::collections::HashMap::new();
-    for (with_control, q1, blocks, squares) in [
+    let cases = [
         (false, false, false, false),
         (true, false, false, false),
         (false, true, false, false),
@@ -5362,7 +5365,10 @@ fn split_sample_standard_errors_carry_observation_units() {
         (false, true, false, true),
         (true, false, true, true),
         (false, true, true, true),
-    ] {
+    ];
+    for ((with_control, q1, blocks, squares), exact) in
+        cases.into_iter().flat_map(|x| [(x, false), (x, true)])
+    {
         let source = match (blocks, squares) {
             (false, false) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE,
             (true, false) => VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS,
@@ -5414,6 +5420,10 @@ fn split_sample_standard_errors_carry_observation_units() {
         let mut solve = planned_solve_request(capability, 16, 16);
         solve.v3.v2.v1.seed = 8_675_309;
         solve.v3.v2.v1.probes = POINT_PROBES;
+        assert_eq!(solve.v3.v2.exact_estimator_limit, 500);
+        if !exact {
+            solve.v3.v2.exact_estimator_limit = 2;
+        }
         assert_eq!(
             vckss_rust_engine_solve_v4(generation, &solve),
             0,
@@ -5554,10 +5564,10 @@ fn split_sample_standard_errors_carry_observation_units() {
         );
         assert_eq!(noise.draws * 4, PROBES);
         // With a control the offset pass repeats the target probes with the
-        // worker-firm solver: two solves a probe.
+        // worker-firm solver: two solves a probe. Exact geometry needs none.
         assert_eq!(
             noise.offset_pass_solves,
-            if with_control {
+            if with_control && !exact {
                 2 * u64::from(POINT_PROBES)
             } else {
                 0
@@ -5570,7 +5580,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         assert_eq!((noise.working_floor, noise.signal_truncation), (0.0, 0.0));
         assert_eq!(
             (report.struct_size, report.schema_version, report.generation),
-            (680, 5, generation)
+            (680, 6, generation)
         );
         assert_eq!(report.stayer_blocks, u32::from(blocks));
         assert_eq!(report.two_match_squares, u32::from(squares));
@@ -5591,6 +5601,9 @@ fn split_sample_standard_errors_carry_observation_units() {
             2 * STAYERS as u64
         );
         assert!(report.counts[4] <= 4 * units.independent_units + 7);
+        assert_eq!(report.exact_geometry, u32::from(exact));
+        assert_eq!(report.replicate_solves, if exact { 0 } else { 24 });
+        assert!(!exact || (report.counts[4], report.flagged_solves) == (0, 0));
         // Two fits and four kernel images per draw, three influences, the
         // solves for exact rows of the kernel, the offset pass, three for
         // the loads of the joint estimate beside it, and the leading
@@ -5600,7 +5613,7 @@ fn split_sample_standard_errors_carry_observation_units() {
             u64::from(PROBES)
                 + 2 * u64::from(noise.draws)
                 + 3
-                + if with_control { 3 } else { 0 }
+                + if with_control && !exact { 3 } else { 0 }
                 + u64::from(report.stayer_solves + report.flagged_solves + report.replicate_solves)
                 + report.counts[4]
                 + noise.offset_pass_solves
@@ -5624,7 +5637,8 @@ fn split_sample_standard_errors_carry_observation_units() {
         for target in 0..4 {
             let terms = &report.target[target];
             assert!(terms.variance.is_finite() && terms.fallback.is_finite());
-            assert!(terms.numerical_error > 0.0 && terms.pair_error >= 0.0);
+            assert_eq!(terms.numerical_error > 0.0, !exact);
+            assert!(terms.pair_error >= 0.0 && (!exact || terms.pair_error == 0.0));
             assert!(terms.replaced <= 2 && terms.share_replaced <= 2);
             assert!(terms.share_variance > 0.0);
             // The stayers' squares: none with independent records, and with blocks a part of
@@ -5635,7 +5649,7 @@ fn split_sample_standard_errors_carry_observation_units() {
                 assert_eq!(terms.share_variance, report.covariance[5 * target]);
             }
             // The rule moves the targets with the worker effect and no others.
-            let key = |squares| (with_control, q1, blocks, squares, target);
+            let key = |squares| (with_control, q1, blocks, squares, exact, target);
             variance.insert(key(squares), terms.variance);
             if squares {
                 let same = terms.variance == variance[&key(false)];

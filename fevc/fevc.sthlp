@@ -624,6 +624,19 @@ by about one point; larger {cmd:probes()} and {cmd:inferencedraws()} reduce
 it. It is separate from the numerical MCSE, which is that of the point
 estimate.
 
+{pstd}
+{it:Small panels.} With at most 2,000 coefficients (workers, firms less one,
+and controls) and at most 10,000 deletion units the leave-out ratios behind
+split-sample standard errors are exact, not from random projections. The
+standard errors then do not change with {cmd:seed()}, {cmd:inferenceseed()}
+or {cmd:probes()}, and their numerical error is zero. The point estimate
+keeps its projections and its numerical MCSE, and a q = 1 interval keeps a
+simulated critical value. {cmd:exact_limit()} with another value than its
+default of 500 replaces the 2,000 here; {cmd:exact_limit(2)} gives the
+projections on every panel. The method needs {cmd:algorithm(jla)}, named or
+by default: {cmd:algorithm(exact)} and {cmd:algorithm(auto)} return point
+estimates only.
+
 {marker stayernoise}{...}
 {pstd}
 {it:Stayers.} {opt stayernoise(bound|independent)} says what split-sample
@@ -1453,8 +1466,9 @@ residual of each check among them ({cmd:deferred_residual},
 {cmd:accurate_residual}); then the solves for the bounds of units with a large
 leverage of the controls ({cmd:flagged_solves}), the largest share of what
 identifies a coefficient of the controls that one match or one stayer holds
-({cmd:control_share}), and the solves for the numerical error
-({cmd:replicate_solves}).
+({cmd:control_share}), the solves for the numerical error
+({cmd:replicate_solves}), and whether the leave-out ratios are exact, 1 on a
+small panel and otherwise 0 ({cmd:exact_geometry}).
 {cmd:e(inference_support_status)} and {cmd:e(inference_qualification)}
 state what the method rests on.
 {cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1

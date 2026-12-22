@@ -2182,6 +2182,8 @@ fn split_sample_standard_errors_do_not_depend_on_the_threads() {
             );
             old.v4.v3.v2.v1.probes = 200;
             old.v4.v3.v2.v1.seed = 8_675_309;
+            // The projections, not the exact geometry of a small panel.
+            old.v4.v3.v2.exact_estimator_limit = 2;
             let mut solve = VckssEngineSolveRequestV7 {
                 v6: old,
                 ..Default::default()

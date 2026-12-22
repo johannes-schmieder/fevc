@@ -203,9 +203,14 @@ posted without split-sample standard errors. Also in
 `leverage_seconds`, `target_seconds`, `solve_seconds`, `evaluate_seconds`,
 `exact_solves`, `exact_units` (the units whose rows of the kernel were
 solved for), `deferred_solves`, `deferred_residual`, `accurate_residual`,
-`flagged_solves`, `control_share` and `replicate_solves` (the solves for the
+`flagged_solves`, `control_share`, `replicate_solves` (the solves for the
 numerical error of the first term, three for each of eight groups of
-projections left out). `flagged_solves` counts the solves for
+projections left out) and `exact_geometry` (1 when the leave-out ratios and
+kernel entries behind the standard errors are exact: at most 2,000
+coefficients, or `exact_limit()` where it is not 500, and at most 10,000
+deletion units; otherwise 0). With exact ones `numerical_error` is zero unless
+the pairs of units were sampled, and `exact_solves`, `exact_units`,
+`flagged_solves` and `replicate_solves` are zero. `flagged_solves` counts the solves for
 the bounds of units on whose products the fitted controls have a large
 leverage: 3 under `nuisance(joint)` with centring where a unit is flagged,
 otherwise 0. `control_share` is, over all directions of the controls, the
@@ -596,7 +601,8 @@ is empty without it. Under the switch it holds, in one line, why
 `inference(auto)` did not use split-sample standard errors: an option that
 they do not support
 (`split-sample standard errors do not support weights`, and likewise
-`need the native backend`, `need algorithm(jla)`,
+`need the native backend`,
+`need algorithm(jla); on a small panel they then rest on exact leave-out ratios`,
 `under deletion(observation) need nuisance(joint)`,
 `do not support targetweight()`, `deletionid()`, `project()`, `rng(stata)`
 or `engine(compressed)`), `split-sample standard errors under

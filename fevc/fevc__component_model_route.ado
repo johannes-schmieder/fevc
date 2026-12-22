@@ -327,7 +327,7 @@ program define fevc__component_model_route, rclass
         local split_reason ""
         if !inlist("`backend_requested'","auto","rust") local split_reason "need the native backend"
         else if "`split_algorithm'"=="auto" local split_reason "need algorithm(jla) named or algorithm() omitted; algorithm(auto) chooses the algorithm later, after the data are prepared"
-        else if !inlist("`split_algorithm'","","jla") local split_reason "need algorithm(jla)"
+        else if !inlist("`split_algorithm'","","jla") local split_reason "need algorithm(jla); on a small panel they then rest on exact leave-out ratios"
         else if "`rng_requested'"=="stata" local split_reason "do not support rng(stata)"
         else if lower(strtrim("`engine'"))=="compressed" local split_reason "do not support engine(compressed)"
         else if "`residual_deletion'"=="observation" &                    ///
@@ -353,10 +353,10 @@ program define fevc__component_model_route, rclass
         local residual_rc = _rc
         if !`residual_rc' {
             // Read now: the version call below replaces r().
-            local split_api = (r(component_split_api)==7)
+            local split_api = (r(component_split_api)==8)
             if r(component_residual_api)!=1 | r(component_mixed_api)!=1 | ///
                 (`repeat' & r(component_repeat_api)!=1) |                ///
-                (`se_split' & r(component_split_api)!=7) {
+                (`se_split' & r(component_split_api)!=8) {
                 local residual_native = 0
                 local residual_reason "the installed native plugin predates them; reinstall the matching plugin"
             }

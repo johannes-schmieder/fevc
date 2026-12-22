@@ -161,20 +161,25 @@ def test_report_export_layout():
     shim = read("rust/stata_backend/cshim/stata_entry.c")
     assert "vckss_rust_engine_split_panel_solves_v1(" in shim
     assert "split-sample solves did not reconcile" in shim
-    assert "const double design[22] = {" in shim and "index < 22u" in shim
+    assert "const double design[23] = {" in shim and "index < 23u" in shim
     assert "const double values[13] = {" in shim and "index < 13u" in shim
     # 4: stayers as blocks, their part of the variance and the inputs of the shares.
     # 5: the rule for two-match workers. 6: the solves for the bounds of flagged units and the
     # largest share of a control direction in one block. 7: the numerical error of the whole
-    # estimate, that of the pair sum beside it, and the solves for the rest.
-    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 7u : 0u" in shim
+    # estimate, that of the pair sum beside it, and the solves for the rest. 8: exact geometry on a
+    # small panel.
+    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 8u : 0u" in shim
     transport = read("rust/stata_backend/tests/cshim_error_transport_test.c")
-    assert "saved_component_split_api == 7" in transport
+    assert "saved_component_split_api == 8" in transport
     fetch = read("fevc/fevc__rust_component_fetch.ado")
-    assert "colsof(__fevc_split_design)==22" in fetch
-    assert "forvalues column = 1/22 {" in fetch
+    assert "colsof(__fevc_split_design)==23" in fetch
+    assert "forvalues column = 1/23 {" in fetch
     assert "matrix `split_panel' = J(4,13,.)" in read("fevc/fevc_rust.ado")
-    assert "matrix `split_design' = J(1,22,.)" in read("fevc/fevc_rust.ado")
+    assert "matrix `split_design' = J(1,23,.)" in read("fevc/fevc_rust.ado")
+    # The rule of the exact point estimate, with a default of its own.
+    engine = read("rust/crates/vckss-plugin/src/ffi_engine.rs")
+    assert "const SPLIT_EXACT_LIMIT: usize = 2_000;" in engine
+    assert "2,000 coefficients" in _words("fevc/fevc.sthlp")
     solves = re.compile(
         r"__fevc_split_design\[1,15\]\+__fevc_split_design\[1,20\]\+ ///\s*"
         r"__fevc_split_design\[1,22\]"
@@ -200,6 +205,7 @@ def test_report_export_layout():
         "flagged_solves",
         "control_share",
         "replicate_solves",
+        "exact_geometry",
     ]
     assert "fn split_sample_standard_errors_carry_observation_units()" in tests
 
@@ -281,12 +287,12 @@ def test_stata_front_end_routes_and_posts_split():
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
-    assert "(`se_split' & r(component_split_api)!=7)" in route
+    assert "(`se_split' & r(component_split_api)!=8)" in route
     # Every reason names the option; algorithm(auto) is resolved after the route.
     for reason in (
         '"need the native backend"',
         '"need algorithm(jla) named or algorithm() omitted; algorithm(auto) chooses the algorithm later, after the data are prepared"',
-        '"need algorithm(jla)"',
+        '"need algorithm(jla); on a small panel they then rest on exact leave-out ratios"',
         '"do not support rng(stata)"',
         '"do not support engine(compressed)"',
         '"under deletion(observation) need nuisance(joint)"',
@@ -584,7 +590,7 @@ def test_returns_of_the_split_post_are_documented():
 def test_columns_of_the_split_report_are_documented():
     panel = _column_names("split_panel")
     design = _column_names("split_design")
-    assert len(panel) == 13 and len(design) == 22
+    assert len(panel) == 13 and len(design) == 23
     help_text = read("fevc/fevc.sthlp")
     returns = read("fevc/docs/FAILURES_AND_RETURNS.md")
     for name in panel:

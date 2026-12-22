@@ -98,7 +98,7 @@ fn engine(
     outcome: &[f64],
     centering: Centering,
 ) -> ([[f64; 4]; 2], Taken) {
-    let result = engine_result(hybrid, outcome, centering);
+    let result = engine_result(hybrid, outcome, centering, 0);
     let x = &result.corrected;
     let estimate = [x.worker, x.firm, x.covariance, x.total];
     let inference = result.component_inference.unwrap();
@@ -107,17 +107,24 @@ fn engine(
     ([estimate, remainder], TAKEN.take())
 }
 
-fn engine_result(
-    hybrid: &PreparedExactStayerHybrid,
-    outcome: &[f64],
-    centering: Centering,
-) -> GenericJlaResult {
+/// The panel with other outcomes.
+fn with_outcome(hybrid: &PreparedExactStayerHybrid, outcome: &[f64]) -> CompressedProblem {
     let mut problem = hybrid.problem.clone();
     problem.outcome = outcome.to_vec();
     problem.cell_outcome_sum.fill(0.0);
     for (row, &cell) in problem.row_cell.iter().enumerate() {
         problem.cell_outcome_sum[cell as usize] += problem.frequency[row] as f64 * outcome[row];
     }
+    problem
+}
+
+fn engine_result(
+    hybrid: &PreparedExactStayerHybrid,
+    outcome: &[f64],
+    centering: Centering,
+    exact_limit: usize,
+) -> GenericJlaResult {
+    let problem = with_outcome(hybrid, outcome);
     let execution = GenericJlaExecutionOptions {
         estimator: GenericJlaOptions {
             centering,
@@ -141,8 +148,9 @@ fn engine_result(
         reference_distribution: ComponentReferenceDistribution::Q1,
         ..ComponentInferenceOptions::default()
     };
-    let component =
+    let mut component =
         prepare_split_sample_with_interrupt(&problem, options, &mut NeverInterrupt).unwrap();
+    component.exact_limit = exact_limit;
     run_generic_jla_with_resolved_execution_interrupt(
         &problem,
         execution,
@@ -237,6 +245,74 @@ fn the_loads_are_the_derivative_of_the_reported_joint_estimate() {
     }
 }
 
+/// With exact geometry the loads are the derivative of the exact estimate, which its own estimator
+/// computes here from dense matrices and no projections, along the same three directions of every
+/// unit. Of the last one the bound of a flagged unit takes the kernel within the unit away, as above.
+#[test]
+fn with_exact_geometry_the_loads_are_the_derivative_of_the_exact_estimate() {
+    use crate::exact_estimator::{run_exact_stayer_hybrid, ExactEstimatorOptions};
+    for (constant, centering) in [
+        (false, Centering::Mean),
+        (false, Centering::None),
+        (true, Centering::Mean),
+    ] {
+        let hybrid = panel(constant);
+        let (y, frequency) = (hybrid.problem.outcome.clone(), &hybrid.problem.frequency);
+        let report = engine_result(&hybrid, &y, centering, usize::MAX);
+        let report = report.component_inference.unwrap().split_panel.unwrap();
+        assert!(report.exact);
+        let taken = TAKEN.take();
+        let estimate = |y: &[f64]| -> [f64; 4] {
+            let options = ExactEstimatorOptions {
+                centering,
+                memory_budget: MemoryBudget::Unspecified,
+                ..ExactEstimatorOptions::default()
+            };
+            let problem = with_outcome(&hybrid, y);
+            let found = run_exact_stayer_hybrid(&problem, &hybrid.plan, options).unwrap();
+            let x = found.estimator.corrected;
+            [x.worker, x.firm, x.covariance, x.total]
+        };
+        let (mut gaps, mut largest) = (Vec::new(), [0.0_f64; 4]);
+        for (unit, rows) in taken.rows.iter().enumerate() {
+            let weight = |r: usize| frequency[r] as f64;
+            let mass: f64 = rows.iter().map(|&r| weight(r)).sum();
+            let net: f64 = rows.iter().map(|&r| weight(r) * taken.net[r]).sum();
+            for kind in 0..3 {
+                let [up, down] = [0.025, -0.025].map(|h| {
+                    let mut y = y.clone();
+                    for &r in rows {
+                        y[r] += h * match kind {
+                            0 => 1.0 / mass.sqrt(),
+                            1 => taken.net[r] - net / mass,
+                            _ => taken.left_out[r] / weight(r).sqrt(),
+                        };
+                    }
+                    estimate(&y)
+                });
+                let loads = &taken.loads[0];
+                for t in 0..4 {
+                    let of = [&loads.unit, &loads.within, &loads.bound][kind];
+                    let literal = (up[t] - down[t]) / 0.1;
+                    let own = taken.own[t].get(unit).filter(|_| kind == 2);
+                    let own = own.map_or(0.0, |x| 0.5 * x);
+                    largest[t] = largest[t].max(literal.abs());
+                    gaps.push((t, unit, kind, (literal - of[t][unit] - own).abs()));
+                }
+            }
+        }
+        let mut worst = 0.0_f64;
+        for (t, unit, kind, gap) in gaps {
+            worst = worst.max(gap / largest[t]);
+            assert!(
+                gap < 1e-8 * largest[t],
+                "constant {constant} {centering:?} target {t} unit {unit} direction {kind}: {gap:e}"
+            );
+        }
+        eprintln!("constant {constant} {centering:?}: {worst:e}");
+    }
+}
+
 /// A flagged unit enters with the squared change of the estimate when its outcomes are replaced by
 /// their prediction from the fit without it, 2 d'(Cy)_g - d'C_gg d. The first term is tested above.
 /// The second is what the centring leaves of C_gg: the engine's second differences along d with
@@ -298,7 +374,7 @@ fn a_flagged_units_bound_has_the_kernel_of_the_reported_joint_estimate() {
 #[test]
 fn the_controls_share_of_a_block_does_not_depend_on_their_basis() {
     let of = |hybrid: &PreparedExactStayerHybrid| {
-        engine_result(hybrid, &hybrid.problem.outcome, Centering::Mean)
+        engine_result(hybrid, &hybrid.problem.outcome, Centering::Mean, 0)
             .component_inference
             .unwrap()
             .split_panel

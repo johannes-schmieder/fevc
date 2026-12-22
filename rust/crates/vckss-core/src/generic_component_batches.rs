@@ -165,6 +165,7 @@ mod tests {
             split_sample: false,
             stayer_blocks: false,
             two_match_squares: false,
+            exact_limit: 0,
             variance: vec![0.04; 5],
             options: ComponentInferenceOptions {
                 probes: 129,
