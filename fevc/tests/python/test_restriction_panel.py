@@ -11,17 +11,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 from split_inference import make_restriction_fixtures as MF  # noqa: E402
 from split_inference import match_bounds as MB  # noqa: E402
+from split_inference import panel_design as PD  # noqa: E402
 from split_inference import panel_split as PS  # noqa: E402
+from split_inference import restriction_null_dev as DEV  # noqa: E402
 from split_inference import restriction_panel as RP  # noqa: E402
 
-NAMES = list(MF.PANELS)
+NAMES = [name for name in MF.PANELS if name != MF.CONTROLS]
 
 
 @pytest.fixture(scope="module", params=NAMES)
 def panel(request):
     d, rng = MF.design(request.param)
     res = RP.restriction(d)
-    nets = [RP.network_of(res, restricted) for restricted in (False, True)]
+    nets = [RP.network_of(res), DEV.restricted_network(res)]
     mu = MF.null_mean(d, rng)
     Y = mu + 0.2 * rng.standard_normal((6, d.units.n))
     return dict(name=request.param, d=d, res=res, nets=nets, mu=mu, Y=Y, rng=rng)
@@ -85,20 +87,30 @@ def test_estimate_a_equals_panel_split(panel):
     theirs = PS.estimate(Y, res.K, net.plan, np.zeros(u.n), u.mass, changes=PS.Changes(res.K, net.plan, u),
                          left_out=(Y @ net.left_out.T, 1.0 - np.diag(res.PU)))
     size = ours["first_contrast"] + ours["first_split"] + ours["first_single"]
+    assert not ours["first_stayer"].any()
     for mine, other in (("first_contrast", "first_D"), ("first_split", "first_E"), ("first_single", "first_N"),
-                        ("pair", "pair"), ("variance", "estimate"), ("bound", "conservative")):
+                        ("pair", "pair"), ("estimate", "estimate"), ("bound", "conservative")):
         assert np.abs((ours[mine] - theirs[other]) / size).max() < 1e-10, mine
 
 
 def test_terms_add_up(panel):
-    res, (free, tied), Y = panel["res"], panel["nets"], panel["Y"]
     for made in (False, True):
-        t = RP.kss_variance(Y, res, free, pair_products=made)
+        t = RP.kss_variance(panel["Y"], panel["res"], panel["nets"][0], pair_products=made)
         np.testing.assert_allclose(t["pair"], 2 * (t["separable"] + t["dependence"] + t["correction"]), rtol=1e-12)
-        np.testing.assert_allclose(t["variance"], t["first_contrast"] + t["first_split"] + t["first_single"] - t["pair"], atol=1e-14)
-    t = RP.null_variance(Y, res, tied)
-    np.testing.assert_allclose(t["variance"], t["linear_contrast"] + t["linear_split"] + t["linear_single"]
-                               + 2 * (t["separable"] + t["correction"]), rtol=1e-12)
+        first = t["first_contrast"] + t["first_split"] + t["first_single"] + t["first_stayer"]
+        np.testing.assert_allclose(t["estimate"], first - t["pair"], atol=1e-14)
+
+
+def test_estimates_that_are_not_positive_are_replaced(panel):
+    res, net, d = panel["res"], panel["nets"][0], panel["d"]
+    Y = panel["mu"] + np.random.RandomState(2).standard_normal((800, d.units.n)) ** 3
+    t = RP.kss_variance(Y, res, net)
+    first = t["first_contrast"] + t["first_split"] + t["first_single"]
+    low = t["estimate"] <= 0
+    assert (t["variance"] > 0).all() and np.array_equal(low, t["replaced"] > 0) and low.any()
+    for value, flag in ((t["estimate"], 0), (first, 1), (t["bound"], 2)):
+        np.testing.assert_array_equal(t["variance"][t["replaced"] == flag], value[t["replaced"] == flag])
+    assert (first[t["replaced"] == 2] <= 0).all()
 
 
 def test_restricted_predictions_hold_under_the_null_only(panel):
@@ -143,7 +155,7 @@ def test_general_restrictions(panel):
     np.testing.assert_allclose(RP.statistic(Y, res)["theta"], np.einsum("ri,ij,rj->r", Y, res.K, Y), atol=1e-12)
     assert np.isfinite(RP.kss_variance(Y, res, panel["nets"][0])["variance"]).all()
     with pytest.raises(ValueError, match="no network"):
-        RP.network_of(res, True)
+        DEV.restricted_network(res)
 
 
 def test_three_groups():
@@ -181,15 +193,13 @@ def test_refusals():
     one, other = np.flatnonzero(d.level_firm == 0)
     with pytest.raises(ValueError, match="not estimable"):
         RP.sparse_restriction(d, [(0, one, 1.0), (0, other, -1.0)])
-    with pytest.raises(ValueError, match="calibration"):
-        RP.p_value(1.0, 1.0, 5, "t")
 
 
 def test_p_values():
-    assert np.isclose(RP.p_value(0.4, 0.04, 30), norm.sf(2.0))
-    assert np.isclose(RP.p_value(0.4, 0.04, 30, "chi2"), chi2.sf(30 + 2 * np.sqrt(60), 30))
-    assert RP.p_value(-9.0, 1.0, 4, "chi2") == 1.0
-    assert np.isnan(RP.p_value([0.4, 0.4], [0.0, -1.0], 30)).all()
+    assert np.isclose(RP.p_value(0.4, 0.04), norm.sf(2.0))
+    assert np.isnan(RP.p_value([0.4, 0.4], [0.0, -1.0])).all()
+    assert np.isclose(DEV.chi2_p_value(0.4, 0.04, 30), chi2.sf(30 + 2 * np.sqrt(60), 30))
+    assert DEV.chi2_p_value(-9.0, 1.0, 4) == 1.0
 
 
 def test_projected_ratios(panel):
@@ -218,15 +228,27 @@ def tiny(copies):
     return RP.equal_groups(worker, firm, group)
 
 
-@pytest.mark.parametrize("copies, skewed", [(1, False), (1, True), (2, False), (2, True)])
-def test_exact_expectations(copies, skewed):
+def four_firms():
+    """A cycle of four two-match workers with one class of two firms: outside it the restricted
+    network is a triangle, in which a match has one prediction."""
+    firm = np.array([0, 1, 1, 2, 2, 3, 3, 0])
+    return RP.equal_within(np.repeat(np.arange(4), 2), firm, np.array([0, 0, 1, 2])[firm])
+
+
+@pytest.mark.parametrize("build, skewed", [(lambda: tiny(1), False), (lambda: tiny(1), True), (lambda: tiny(2), False),
+                                           (lambda: tiny(2), True), (four_firms, True)],
+                         ids=["one", "one-skewed", "two", "two-skewed", "triangle-skewed"])
+def test_exact_expectations(build, skewed):
     """All outcomes of two-point errors. With one worker per pair every match has one prediction in
     its own group and two in the restricted network; with two workers it has two in both."""
-    d = tiny(copies)
+    d = build()
     res = RP.restriction(d)
-    free, tied = (RP.network_of(res, restricted) for restricted in (False, True))
-    assert free.two.all() == (copies == 2) and tied.two.all()
-    n, m, rng = d.units.n, len(free.edges), np.random.RandomState(copies)
+    free, tied = RP.network_of(res), DEV.restricted_network(res)
+    if d.levels == 6:
+        assert free.two.all() == (len(free.edges) == 12) and tied.two.all()
+    else:
+        assert not free.two.any() and tied.two.sum() == 1
+    n, m, rng = d.units.n, len(free.edges), np.random.RandomState(len(free.edges) // 6)
     mu = MF.null_mean(d, rng)
     share = 0.2 if skewed else 0.5
     points = np.array([np.sqrt((1 - share) / share), -np.sqrt(share / (1 - share))])
@@ -246,32 +268,296 @@ def test_exact_expectations(copies, skewed):
     size = E[np.arange(m), first]
     v, m3, m4 = np.zeros(n), np.zeros(n), np.zeros(n)
     v[first], m3[first], m4[first] = sd**2 / size**2, third * sd**3 / size**3, fourth * sd**4 / size**4
-    exact = {k: RP.expected_variance(res, tied if k == "D" else free, mu, v, m3, m4, k) for k in "ABD"}
+    hollow = DEV.HollowLoad(res, tied)
+    exact = {k: RP.expected_variance(res, free, mu, v, m3, m4, pair_products=k == "B") for k in "AB"}
+    exact["null"] = hollow.expected(mu, v, m3, m4)
     true = exact["A"]["true"]
+    assert abs(exact["null"]["true"] - true) < 1e-10 * true
     assert abs(mean(theta)) < 1e-12 * np.sqrt(true) + 1e-15
     assert abs(mean(theta**2) / true - 1.0) < 1e-10
 
-    estimates = {"A": RP.kss_variance(Y, res, free, pair_products=False, own_contrast=False)["variance"],
-                 "B": RP.kss_variance(Y, res, free, own_contrast=False)["variance"],
-                 "D": RP.null_variance(Y, res, tied, own_contrast=False)["variance"]}
+    estimates = {k: RP.kss_variance(Y, res, free, pair_products=k == "B", own_contrast=False)["estimate"] for k in "AB"}
+    estimates["null"] = hollow.variance(Y, own_contrast=False)
     for k, estimate in estimates.items():
         e = exact[k]
         assert abs(mean(estimate) - e["variance"]) < 1e-9 * true, k
         assert abs(e["variance"] - e["true"] - e["first"] - e["dropped"] - e["centred"]) < 1e-9 * true
         assert e["dropped"] >= 0 and e["centred"] >= 0
     assert exact["B"]["dropped"] <= exact["A"]["dropped"] + 1e-15
-    if copies == 2:
-        # With two predictions everywhere the first term of A and B adds nothing.
+    # An edge with two predictions adds nothing to the first term, for any skewness.
+    if free.two.all():
         assert max(abs(exact[k]["first"]) for k in "AB") < 1e-10 * true
+    if tied.two.all():
+        assert exact["null"]["first"] == 0.0
+    else:
+        assert exact["null"]["first"] > 0.0
+
+
+def test_hollow_load_keeps_a_skewed_error_out_of_its_own_weight():
+    """One rare shock per leaf of a star, on which the load K P_R y estimates 12 per cent of the variance."""
+    leaves, movers, p = 4, 3, 0.1
+    worker, firm, group = [], [], []
+    for leaf, g, k in product(range(leaves), range(2), range(movers)):
+        w = max(worker, default=-1) + 1
+        records = 1 + (k == 0)
+        worker += [w] * 2 * records
+        firm += [0] * records + [leaf + 1] * records
+        group += [g] * 2 * records
+    d = RP.equal_groups(worker, firm, group)
+    res, u = RP.restriction(d), d.units
+    net = DEV.restricted_network(res)
+    hub = np.flatnonzero((d.level_firm[u.firm] == 0) & (u.mass == 2) & (d.level_group[u.firm] == 0))
+    mu = np.where(d.level_firm[u.firm] == 0, -0.228125, 0.0) * np.sqrt(u.mass)
+    states = np.array(list(product((0.0, 1.0), repeat=leaves)))
+    weight = np.prod(np.where(states == 1, p, 1 - p), axis=1)
+    Y = np.tile(mu, (len(states), 1))
+    Y[:, hub] += (states - p) * np.sqrt(2.0)
+    variance = weight @ RP.statistic(Y, res)["theta"] ** 2
+    assert abs(weight @ DEV.HollowLoad(res, net).variance(Y) / variance - 1.0) < 1e-10
+    Z, e1, e2, _ = net.residuals(Y)
+    loads = Y @ res.PR @ res.K @ net.edges.T
+    assert net.two.all() and weight @ np.sum(4 * loads**2 * e1 * e2, axis=1) < 0.13 * variance
+
+
+def compare(new, path):
+    old = path.read_text().splitlines()
+    assert len(new) == len(old)
+    for a, b in zip(new, old):
+        x, y = (np.array(line.split(), dtype=float) for line in (a, b))
+        np.testing.assert_allclose(x, y, rtol=1e-8, atol=1e-9 * max(1e-3, np.abs(y).max(initial=0.0)))
 
 
 def test_committed_fixtures(panel):
     path = MF.OUT / f"{panel['name']}.txt"
     if not path.exists():
         pytest.skip("fixtures not installed")
-    new, *_ = MF.fixture(panel["name"])
-    old = path.read_text().splitlines()
-    assert len(new) == len(old)
-    for a, b in zip(new, old):
-        x, y = (np.array(line.split(), dtype=float) for line in (a, b))
-        np.testing.assert_allclose(x, y, rtol=1e-8, atol=1e-9 * max(1e-3, np.abs(y).max(initial=0.0)))
+    compare(MF.fixture(panel["name"])[0], path)
+
+
+def test_committed_controls_fixture():
+    path = MF.OUT / f"{MF.CONTROLS}.txt"
+    if not path.exists():
+        pytest.skip("fixtures not installed")
+    compare(MF.fixture(MF.CONTROLS)[0], path)
+
+
+# --------------------------------------------------------------------------------------------
+# Sample, rank and validation
+# --------------------------------------------------------------------------------------------
+
+def movers(pairs):
+    """One record in each of the two matches of workers 0, 1, ..."""
+    return np.repeat(np.arange(len(pairs)), 2), np.ravel(pairs)
+
+
+def test_components_are_ranked_by_firms_then_records():
+    worker, firm = movers([(0, 1), (1, 2), (2, 0)] + [(3, 4)] * 4)
+    d = RP.equal_within(worker, firm, np.zeros_like(firm))
+    assert set(d.level_firm) == {0, 1, 2} and RP.rank_by_counting(d) == 2
+    worker, firm = movers([(0, 1)] * 3 + [(2, 3)] * 4)
+    assert set(RP.equal_within(worker, firm, np.zeros_like(firm)).level_firm) == {2, 3}
+    worker, firm = movers([(0, 1)] * 3 + [(2, 3)] * 3)
+    with pytest.raises(ValueError, match="tie"):
+        RP.equal_within(worker, firm, np.zeros_like(firm))
+
+
+def test_cut_workers_leave_with_all_matches():
+    # A worker with a third match that is a bridge.
+    worker, firm = np.array([0, 0, 0, 1, 1, 2, 2]), np.array([0, 1, 2, 0, 1, 0, 1])
+    assert PD.select_sample(worker, firm).tolist() == [True, True, False] + [True] * 4
+    assert RP.select_production(worker, firm).tolist() == [False] * 3 + [True] * 4
+    # A worker with two matches into each of two parts: a cut vertex without a bridge.
+    extra, at = movers([(0, 1), (1, 2), (2, 0), (0, 1), (3, 4), (3, 4)])
+    worker, firm = np.concatenate([[0] * 4, extra + 1]), np.concatenate([[0, 1, 3, 4], at])
+    assert PD.select_sample(worker, firm)[:4].all()
+    keep = RP.select_production(worker, firm)
+    assert not keep[:4].any() and set(firm[keep]) == {0, 1, 2}
+
+
+def test_row_scale_does_not_change_the_restrictions():
+    d, _ = MF.design("groups_six_years")
+    X, R = d.matrix(), RP.partition_matrix(d)
+    Q, rank = RP.schur_projection(X, R)
+    rng = np.random.RandomState(1)
+    scaled = [R * 10.0 ** rng.uniform(-9, 9, (len(R), 1)) for _ in range(3)]
+    for rows in scaled + [np.vstack([R, 1e-7 * R[:3], R[0] - R[1]])]:
+        again, same = RP.schur_projection(X, rows)
+        assert same == rank and np.abs(again - Q).max() < 1e-9
+    nearly = R[0] + 1e-5 * R[1]
+    with pytest.raises(ValueError, match="not determined"):
+        RP.schur_projection(X, np.vstack([R[:1], nearly, R[2:]]))
+
+
+@pytest.mark.parametrize("bad, message", [
+    ([(0, -1, 1.0), (0, 0, -1.0)], "not a firm level"), ([(0, 999, 1.0), (0, 0, -1.0)], "not a firm level"),
+    ([(0, 1.5, 1.0), (0, 0, -1.0)], "not a firm level"), ([(0, 1, np.nan), (0, 0, -1.0)], "not finite"),
+    ([(0, 1, 1.0), (0, 1, -1.0)], "no weight"), ([], "no restriction")])
+def test_invalid_restrictions_are_refused(bad, message):
+    d, _ = MF.design("classes")
+    with pytest.raises(ValueError, match=message):
+        RP.sparse_restriction(d, bad)
+
+
+def test_one_class_leaves_the_worker_effects():
+    worker, firm = MF.panel(np.random.RandomState(8), 90, 8, 6)
+    d = RP.equal_within(worker, firm, np.zeros_like(firm), stayers=False)
+    res, u = RP.restriction(d), d.units
+    assert np.bincount(u.worker).max() > 2 and d.restricted_levels == 1 and res.rank == d.levels - 1
+    W = (u.worker[:, None] == np.arange(d.workers)) * np.sqrt(u.mass)[:, None]
+    assert np.abs(res.PR - W @ np.linalg.inv(W.T @ W) @ W.T).max() < 1e-12
+    rng = np.random.RandomState(0)
+    Y = W @ rng.standard_normal(d.workers) + 0.1 * rng.standard_normal((5, u.n))
+    assert (RP.kss_variance(Y, res, RP.network_of(res))["variance"] > 0).all()
+    assert np.isfinite(DEV.HollowLoad(res, DEV.restricted_network(res)).variance(Y)).all()
+
+
+def test_rank_of_three_groups_with_different_overlaps():
+    sets = [(0, 1, 2, 4, 5), (0, 1, 2, 3), (2, 3, 4, 5, 6)]
+    pairs = [[(a, b) for i, a in enumerate(own) for b in own[i + 1:]] * 2 for own in sets]
+    worker, firm = movers(sum(pairs, []))
+    group = np.repeat(np.repeat(np.arange(3), [len(x) for x in pairs]), 2)
+    d = RP.equal_groups(worker, firm, group)
+    res = RP.restriction(d)
+    assert res.rank == np.linalg.matrix_rank(d.matrix()) - np.linalg.matrix_rank(d.matrix(True)) == 14 - 7 - 3 + 1
+    # One firm is common to all groups, which would give rank zero.
+    assert set.intersection(*map(set, sets)) == {2}
+
+
+def test_worker_effects_enter_through_three_matches_only():
+    d, _ = MF.design("groups_six_years")
+    KW, two = RP.restriction(d).K @ d.matrix()[:, :d.workers], np.bincount(d.units.worker) == 2
+    assert np.abs(KW[:, two]).max() < 1e-14 < 1e-3 < np.abs(KW[:, ~two]).max()
+
+
+def test_projected_ratios_keep_worker_effects_out(panel):
+    d, res = panel["d"], panel["res"]
+    rng, two = np.random.RandomState(4), np.bincount(d.units.worker) == 2
+    ratio, _ = RP.projected_ratios(res, rng.choice([-1.0, 1.0], (d.units.n, 200)))
+    M = np.eye(d.units.n) - res.PU
+    assert np.abs(M @ (ratio[:, None] * d.matrix()[:, :d.workers][:, two])).max() < 1e-13
+
+
+def test_projected_ratios_have_little_bias():
+    # Two movers per leaf: with common probes and no correction the sum below is off by 0.0047.
+    worker = np.repeat(np.arange(24), 2)
+    firm = np.stack([np.zeros(24, int), 1 + np.arange(24) // 2], axis=1).ravel()
+    res, rng = RP.restriction(RP.equal_within(worker, firm, 0 * firm)), np.random.RandomState(6)
+    off = [RP.projected_ratios(res, rng.choice([-1.0, 1.0], (48, 200)))[0] @ (1.0 - np.diag(res.PU)) - 1.0
+           for _ in range(4000)]
+    assert abs(np.mean(off)) < 3 * np.std(off) / np.sqrt(4000) and np.std(off) / np.sqrt(4000) < 0.0005
+
+
+# --------------------------------------------------------------------------------------------
+# Controls in both fits
+# --------------------------------------------------------------------------------------------
+
+def test_no_variation_in_the_controls_gives_the_model_without():
+    d, rng = MF.design("groups_six_years", stayers=True)
+    plain, joint = RP.restriction(d), RP.restriction(d, controls=np.full((len(d.keep), 1), 7.0))
+    assert joint.rank == plain.rank
+    unit = joint.controls.unit
+    Y = unit @ MF.null_mean(d, rng) + 0.2 * rng.standard_normal((5, len(unit)))
+    np.testing.assert_allclose(RP.statistic(Y, joint)["theta"], RP.statistic(Y @ unit, plain)["theta"], atol=1e-12)
+    net = RP.network_of(plain)
+    a, b = RP.kss_variance(Y, joint, net), RP.kss_variance(Y @ unit, plain, net)
+    for k in ("first_contrast", "first_split", "first_single", "pair", "variance", "bound"):
+        np.testing.assert_allclose(a[k], b[k], rtol=1e-8, atol=1e-12, err_msg=k)
+
+
+def test_joint_statistic_is_centred_for_any_coefficients():
+    d, rng, year, res = MF.with_years()
+    c, u, n = res.controls, d.units, len(year)
+    X = [np.hstack([c.unit @ d.matrix(r), MF.dummies(year)]) for r in (False, True)]
+    assert res.rank == np.linalg.matrix_rank(X[0]) - np.linalg.matrix_rank(X[1])
+    np.testing.assert_allclose(res.PU, X[0] @ np.linalg.pinv(X[0]), atol=1e-10)
+    np.testing.assert_allclose(res.PR, X[1] @ np.linalg.pinv(X[1]), atol=1e-10)
+    # theta = y'Ky with zero blocks before the kernel sets them to zero: the mean of the errors' part
+    # vanishes for any variances that are block diagonal by unit.
+    M = np.eye(n) - res.PU
+    raw = res.Q / res.rank - (res.D @ M + M @ res.D.T) / 2
+    np.testing.assert_allclose(raw, res.K, atol=1e-14)
+    # The mean under H0, for coefficients of any size.
+    for scale in (0.0, 1.0, 100.0):
+        delta = scale * rng.standard_normal(year.max())
+        mu = c.unit @ MF.null_mean(d, rng) + MF.dummies(year) @ delta
+        assert abs(mu @ res.K @ mu) < 1e-12 * max(1.0, scale**2)
+        assert abs(RP.statistic(mu, res)["theta"][0]) < 1e-12 * max(1.0, scale**2)
+        # Load of the mean under H0: the correction only.
+        np.testing.assert_allclose(res.K @ mu, -M @ (res.D.T @ mu) / 2, atol=1e-12 * max(1.0, scale))
+    # A record's leave-out residual is that of the joint fit without its unit.
+    y = rng.standard_normal(n)
+    for g in (0, int(np.argmax(u.mass)), u.n - 1):
+        own = u.rec_unit == g
+        beta = np.linalg.lstsq(X[0][~own], y[~own], rcond=None)[0]
+        np.testing.assert_allclose((c.left_out @ y)[own], y[own] - X[0][own] @ beta, atol=1e-9)
+
+
+def test_partialling_out_first_is_not_centred():
+    """One control in a star of 12 firms with 8 movers each: with the control partialled out of the
+    outcome the mean under H0 is 2/3 of the standard deviation or more, in the joint form it is zero."""
+    leaves, movers_each = 12, 8
+    n = leaves * movers_each
+    worker = np.repeat(np.arange(n), 2)
+    firm = np.stack([np.zeros(n, int), 1 + np.arange(n) // movers_each], axis=1).ravel()
+    d = RP.equal_within(worker, firm, 0 * firm)
+    plain = RP.restriction(d)
+    E = RP.network_of(plain).edges
+    between = E.T @ np.repeat((-1.0) ** np.arange(leaves), movers_each) / np.sqrt(n)
+    noise = E.T @ np.tile((-1.0) ** np.arange(movers_each), leaves) / np.sqrt(n)
+    x = noise + 2.0 * between
+    away = np.eye(2 * n) - np.outer(x, noise)
+    first = away.T @ plain.K @ away
+    assert np.isclose(np.trace(first), 4 / 12 + 1 / 84)
+    assert np.trace(first) > 0.45 * np.sqrt(2 * np.sum(first**2))
+    order = np.empty(2 * n, int)
+    order[d.order] = np.arange(2 * n)
+    joint = RP.restriction(d, controls=x[order])
+    assert joint.rank == 12
+    rng = np.random.RandomState(3)
+    Y = rng.standard_normal((4000, 2 * n)) + 50.0 * x
+    theta = RP.statistic(Y, joint)["theta"]
+    sd = np.sqrt(2 * np.sum(joint.K**2))
+    assert abs(theta.mean()) < 4 * sd / np.sqrt(4000) and abs(theta.std() / sd - 1) < 0.06
+    t = RP.kss_variance(Y, joint, RP.network_of(joint))
+    assert 0.9 < t["estimate"].mean() / sd**2 < 1.25
+    assert np.mean(RP.p_value(theta, t["variance"]) < 0.05) < 0.04
+
+
+def test_rank_with_controls_that_the_levels_absorb():
+    d, rng = MF.design("groups_six_years", stayers=True)
+    plain = RP.restriction(d)
+    # Constant within unrestricted firm level, not within restricted level: takes one restriction away.
+    value = rng.standard_normal(d.levels)
+    x = np.zeros(len(d.keep))
+    x[d.order] = value[d.units.firm[d.units.rec_unit]]
+    joint = RP.restriction(d, controls=x)
+    assert joint.rank == plain.rank - 1
+    # Nearly so: the joint rank is not determined.
+    with pytest.raises(ValueError, match="not determined"):
+        RP.restriction(d, controls=x + 1e-4 * rng.standard_normal(len(x)))
+    # Redundant and rescaled controls change nothing.
+    z = rng.standard_normal((len(x), 2))
+    one = RP.restriction(d, controls=z)
+    two = RP.restriction(d, controls=np.hstack([1e6 * z[:, :1] + 2000.0, z[:, 1:], z.sum(axis=1, keepdims=True)]))
+    assert one.rank == two.rank == plain.rank and np.abs(one.K - two.K).max() < 1e-10
+
+
+def test_refusals_with_controls():
+    d, _ = MF.design("groups_six_years", stayers=True)
+    n = len(d.keep)
+    with pytest.raises(ValueError, match="one finite row"):
+        RP.restriction(d, controls=np.zeros(n - 1))
+    with pytest.raises(ValueError, match="one finite row"):
+        RP.restriction(d, controls=np.full(n, np.nan))
+    with pytest.raises(ValueError, match="need a restricted model"):
+        RP.restriction(d, RP.partition_matrix(d), controls=np.zeros(n))
+    # A dummy for one match of a mover.
+    match = np.zeros(n)
+    match[d.order[d.units.rec_unit == int(np.flatnonzero(d.units.mover)[0])]] = 1.0
+    with pytest.raises(ValueError, match="no prediction"):
+        RP.restriction(d, controls=match)
+    joint = RP.restriction(d, controls=np.random.RandomState(0).standard_normal(n))
+    with pytest.raises(ValueError, match="without controls"):
+        RP.projected_ratios(joint, np.ones((d.units.n, 4)))
+    with pytest.raises(ValueError, match="without controls"):
+        DEV.restricted_network(joint)

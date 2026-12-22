@@ -1,9 +1,12 @@
 """Synthetic long panels for the dense split-sample references (development).
 
 make_panel draws worker histories with the six-year Veneto mix of one-, two-, three- and
-four-match workers; select_sample keeps the units of fevc's default point estimator: movers in
-the largest component of the mover match graph with every match bridge removed (to a fixed
-point), and stayers with at least two records at a retained firm.
+four-match workers; select_sample keeps movers in the component of the mover match graph with the
+most matches, with every match bridge removed to a fixed point, and stayers with at least two
+records at a retained firm. This is close to the sample of fevc's point estimator but not the
+same on thin panels: fevc ranks components by firms and then records, and drops a worker who is
+a cut vertex with all matches (restriction_panel.select_production). The fixtures of the
+split-sample references are built on this rule.
 """
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -84,9 +87,10 @@ def find_bridges(n_nodes, a, b):
 
 
 def select_sample(worker, firm):
-    """Movers: largest component of the mover match graph with every match bridge removed,
-    to a fixed point; a mover left with one match is dropped (not reclassified). Stayers:
-    one original match, at a retained firm, at least two records."""
+    """Movers: component with the most matches of the mover match graph, with every match bridge
+    removed to a fixed point; a mover left with one match is dropped (not reclassified). Stayers:
+    one original match, at a retained firm, at least two records. Not fevc's own rule; see the
+    module docstring."""
     w0, f0 = relabel(worker), relabel(firm)
     J = f0.max() + 1
     key = w0.astype(np.int64) * J + f0

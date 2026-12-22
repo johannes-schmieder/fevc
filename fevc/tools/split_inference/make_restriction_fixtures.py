@@ -1,24 +1,31 @@
 """Fixtures that bind the native restriction test to the dense reference `restriction_panel`.
 
-One text file per panel (movers only; numbers separated by blanks), with exact projections:
+One text file per panel (numbers separated by blanks), with exact projections. Units are the movers'
+matches; `year_dummies` also has the stayers' records, which carry weight once there are controls.
 
  1. n edges contrasts workers levels restricted_levels rank records kind (0 groups, 1 classes)
+    controls (0 without)
  2. n lines, one per unit: worker, unrestricted level, restricted level, records, firm, group
- 3. n lines: d, 1/M_ii (unrestricted), 1/(1 - P_R,ii)
- 4. n(n+1)/2 lines, pairs u <= v row by row: P_U and Q/r. The kernel is Q_uv/r + P_uv (d_u + d_v)/2
-    for u != v and zero for u = v.
- 5. twice, for the network of the unrestricted and of the restricted model:
+ 3. without controls
+    a. n lines: d, 1/M_ii
+    b. n(n+1)/2 lines, pairs u <= v row by row: P_U and Q/r. The kernel is
+       Q_uv/r + P_uv (d_u + d_v)/2 for u != v and zero for u = v.
+    with controls
+    a. one line per record: unit, year; the controls are dummies for the years after the first
+    b. for every unit g with records in this order, f_g lines of f_g numbers: D_gg = (Q_gg/r) M_gg^{-1}
+       of the joint fits
+    c. n(n+1)/2 lines, pairs u <= v: e_u'K e_v, e_u the unit sum of the records over sqrt(f_u)
+ 4. the network of the unrestricted model without controls:
     a. edges lines with the units of an edge (second -1 for one unit); contrasts come first
     b. 2 lines per edge with its predictions: count, then edge and weight. Weights apply to
-       differences of match means (contrasts) and to match means (other edges). Both lines have
-       count 0 for a contrast within a class: two predictions, both zero.
+       differences of match means (contrasts) and to match means (other edges)
     c. edges numbers: 1 for two predictions, 0 for one
     d. the number of products made for pairs; for each a line e, l, options, and for each option
        p, q and the line of the prediction made for p (count 0 where both of its own avoid q)
- 6. two draws, each: y; loads Ky; loads K P_R y; leave-out residuals of the two fits; theta, |Qy|^2;
-    A: first_split first_single first_contrast separable dependence correction pair variance bound
-    B: the same
-    D: linear_split linear_single linear_contrast separable correction quadratic variance
+ 5. two draws, each: y (units; records with controls); with controls the coefficients of the
+    dummies; loads Ky; leave-out residuals of the unrestricted fit (each unit's records without the unit);
+    theta, |Qy|^2; for A and then for B: first_split first_single first_contrast first_stayer
+    separable dependence correction pair estimate variance bound replaced
 
     ./.venv/bin/python fevc/tools/split_inference/make_restriction_fixtures.py [directory]
 """
@@ -33,11 +40,13 @@ from split_inference import restriction_panel as RP  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[3] / "rust/crates/vckss-core/tests/fixtures/restriction"
 # name: kind, years, seed, workers, firms, classes
+CONTROLS = "year_dummies"
 PANELS = {"groups_two_years": ("groups", 2, 1, 95, 6, 0), "groups_six_years": ("groups", 6, 2, 70, 6, 0),
-          "classes": ("classes", 6, 3, 75, 12, 4), "thin": ("groups", 6, 4, 75, 11, 0)}
-FIRST = ("split", "single", "contrast")
-KSS_TERMS = tuple("first_" + k for k in FIRST) + ("separable", "dependence", "correction", "pair", "variance", "bound")
-NULL_TERMS = tuple("linear_" + k for k in FIRST) + ("separable", "correction", "quadratic", "variance")
+          "classes": ("classes", 6, 3, 75, 12, 4), "thin": ("groups", 6, 4, 75, 11, 0),
+          CONTROLS: ("groups", 6, 5, 60, 6, 0)}
+FIRST = ("split", "single", "contrast", "stayer")
+TERMS = tuple("first_" + k for k in FIRST) + (
+    "separable", "dependence", "correction", "pair", "estimate", "variance", "bound", "replaced")
 MATCH_SHARES = {2: (0.4, 0.6), 3: (0.4, 0.45, 0.15), 6: (0.4, 0.4, 0.15, 0.05)}
 
 
@@ -56,6 +65,17 @@ def panel(rng, workers, firms, years):
     return np.array(worker), np.array(firm)
 
 
+def years_of(worker, years, seed):
+    """Calendar year of every record: consecutive years from a random first one, by worker."""
+    count = np.bincount(worker)
+    start = np.floor(np.random.RandomState(seed).rand(len(count)) * (years - count + 1)).astype(int)
+    return (start + count - np.cumsum(count))[worker] + np.arange(len(worker))
+
+
+def dummies(year):
+    return (year[:, None] == np.arange(1, year.max() + 1)).astype(float)
+
+
 def design(name, stayers=False):
     kind, years, seed, workers, firms, classes = PANELS[name]
     rng = np.random.RandomState(seed)
@@ -63,6 +83,16 @@ def design(name, stayers=False):
     if kind == "groups":
         return RP.equal_groups(worker, firm, rng.randint(0, 2, workers)[worker], stayers), rng
     return RP.equal_within(worker, firm, rng.randint(0, classes, firms)[firm], stayers), rng
+
+
+def with_years(name=CONTROLS):
+    """The panel with stayers, its year of every retained record and the restriction with year
+    dummies in both fits."""
+    d, rng = design(name, stayers=True)
+    _, years, seed, workers, firms, _ = PANELS[name]
+    worker, _ = panel(np.random.RandomState(seed), workers, firms, years)
+    year = years_of(worker, years, seed + 1000)
+    return d, rng, year[d.order], RP.restriction(d, controls=dummies(year))
 
 
 def null_mean(d, rng):
@@ -103,42 +133,62 @@ def network_lines(net):
     return lines
 
 
+def pairs(*matrices):
+    n = len(matrices[0])
+    return [numbers([x[i, j] for x in matrices]) for i in range(n) for j in range(i, n)]
+
+
 def fixture(name):
-    d, rng = design(name)
-    u, res = d.units, RP.restriction(d)
-    nets = [RP.network_of(res, restricted) for restricted in (False, True)]
-    kind = int(PANELS[name][0] == "classes")
-    lines = [f"{u.n} {len(nets[0].edges)} {nets[0].contrasts} {d.workers} {d.levels} {d.restricted_levels} "
-             f"{res.rank} {int(u.mass.sum())} {kind}"]
+    if name == CONTROLS:
+        d, rng, year, res = with_years(name)
+    else:
+        (d, rng), year = design(name), None
+        res = RP.restriction(d)
+    u, net = d.units, RP.network_of(res)
+    lines = [f"{u.n} {len(net.edges)} {net.contrasts} {d.workers} {d.levels} {d.restricted_levels} "
+             f"{res.rank} {int(u.mass.sum())} {int(PANELS[name][0] == 'classes')} "
+             f"{0 if year is None else res.controls.Z.shape[1]}"]
     for i, j in enumerate(u.firm):
         lines.append(f"{u.worker[i]} {j} {d.restricted[j]} {int(u.mass[i])} {d.level_firm[j]} {d.level_group[j]}")
-    for row in zip(res.ratio, 1.0 / (1.0 - np.diag(res.PU)), 1.0 / (1.0 - np.diag(res.PR))):
-        lines.append(numbers(row))
-    for i in range(u.n):
-        lines += [numbers((res.PU[i, j], res.Q[i, j] / res.rank)) for j in range(i, u.n)]
-    for net in nets:
-        lines += network_lines(net)
     mu = null_mean(d, rng)
-    for y in mu + 0.2 * (rng.exponential(1.0, (2, u.n)) - 1.0) * np.sqrt(np.sqrt(u.mass)):
+    if year is None:
+        lines += [numbers(row) for row in zip(res.ratio, 1.0 / (1.0 - np.diag(res.PU)))]
+        lines += pairs(res.PU, res.Q / res.rank)
+        noise = np.sqrt(np.sqrt(u.mass))
+    else:
+        lines += [f"{g} {t}" for g, t in zip(u.rec_unit, year)]
+        for g in range(u.n):
+            rows = np.flatnonzero(u.rec_unit == g)
+            lines += [numbers(row) for row in res.D[np.ix_(rows, rows)]]
+        lines += pairs(res.controls.unit.T @ res.K @ res.controls.unit)
+        Z = dummies(year)
+        mu = res.controls.unit @ mu + Z @ (0.05 * rng.standard_normal(Z.shape[1]))
+        noise = 1.0
+    lines += network_lines(net)
+    for y in mu + 0.2 * (rng.exponential(1.0, (2, len(mu))) - 1.0) * noise:
         stat = RP.statistic(y, res)
-        lines += [numbers(x) for x in (y, res.K @ y, res.K @ (res.PR @ y), nets[0].left_out @ y, nets[1].left_out @ y)]
-        lines.append(numbers((stat["theta"][0], stat["gain"][0])))
-        for terms, keys in ((RP.kss_variance(y, res, nets[0], pair_products=False), KSS_TERMS),
-                            (RP.kss_variance(y, res, nets[0]), KSS_TERMS),
-                            (RP.null_variance(y, res, nets[1]), NULL_TERMS)):
-            lines.append(numbers([terms[k][0] for k in keys]))
-    return lines, d, res, nets
+        lines.append(numbers(y))
+        if year is None:
+            left_out = net.left_out
+        else:
+            left_out = res.controls.left_out
+            two_way = res.controls.unit @ d.matrix()
+            lines.append(numbers(np.linalg.lstsq(np.hstack([Z, two_way]), y, rcond=None)[0][:Z.shape[1]]))
+        lines += [numbers(res.K @ y), numbers(left_out @ y), numbers((stat["theta"][0], stat["gain"][0]))]
+        for made in (False, True):
+            terms = RP.kss_variance(y, res, net, pair_products=made)
+            lines.append(numbers([terms[k][0] for k in TERMS]))
+    return lines, d, res, net
 
 
 def main(out=OUT):
     out.mkdir(parents=True, exist_ok=True)
     for name in PANELS:
-        lines, d, res, nets = fixture(name)
+        lines, d, res, net = fixture(name)
         (out / f"{name}.txt").write_text("\n".join(lines) + "\n")
-        print(name, "units", d.units.n, "rank", res.rank, *(
-            f"| {label}: contrasts {net.contrasts}, one prediction {int((~net.two).sum())}, pairs without a product "
-            f"{int((np.triu(net.case >= 4, 1)).sum())}, made {len(net.options)}"
-            for label, net in zip(("unrestricted", "restricted"), nets)))
+        print(name, "units", d.units.n, "rank", res.rank, "contrasts", net.contrasts, "one prediction",
+              int((~net.two).sum()), "pairs without a product", int(np.triu(net.case >= 4, 1).sum()), "made",
+              len(net.options))
 
 
 if __name__ == "__main__":
