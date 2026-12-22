@@ -13,8 +13,9 @@ remainder (estimate and bound).
 Every draw ends with the stayers as blocks: the units' residuals from the full-sample fit, the fitted
 effect of every unit's worker, and per component the separable pair sum of the movers alone, the
 estimate, the bound on every unit, the sum of the stayers' squares, the pair sum left out and its part
-of two stayers' records (with the flags of the panel with controls in place, whose estimate with
-independent records follows). The panels without controls add the separable sum and the six
+of two stayers' records, the estimate with independent records, and the reported variance with what
+replaced the movers' part (with the flags of the panel with controls in place). The last draw of
+"sparse" has a movers' part of the covariance's estimate that is not positive. The panels without controls add the separable sum and the six
 entries of the leading covariance.
 
 After these come the estimates in which each match of a two-match worker, and each of two records of a
@@ -61,6 +62,26 @@ def edges_of(units):
         by_worker.setdefault(int(units.worker[u]), []).append(int(u))
     pairs = [tuple(v) for _, v in sorted(by_worker.items()) if len(v) == 2]
     return pairs + [(u,) for _, v in sorted(by_worker.items()) if len(v) > 2 for u in v]
+
+
+def masked_draw(units, X, P, plan, C):
+    """The first draw of errors that are correlated within a stayer for which the movers' part of the
+    covariance's variance estimate is not positive while the stayers' squares make the sum positive."""
+    rng, root, maker = np.random.RandomState(9), np.sqrt(units.mass), 1.0 - np.diag(P)
+    W, fit = int(units.worker.max()) + 1, pinv_sym(X.T @ X) @ X.T
+    mu = (0.3 * rng.standard_normal(W)[units.worker]
+          + 0.15 * rng.standard_normal(int(units.firm.max()) + 1)[units.firm]) * root
+    for _ in range(1000):
+        e = rng.standard_normal(units.n) * root ** 0.5
+        for g in PS.stayer_groups(units):
+            e[g] = np.sqrt(0.5) * (rng.standard_normal() + rng.standard_normal(len(g)))
+        y = mu + 0.17 * e
+        d = PS.stayer_deviations(units, y - P @ y, (fit @ y)[:W])
+        out = PS.estimate(y, C, plan, np.zeros(units.n), units.mass, blocks=d,
+                          left_out=(((y - P @ y) / maker)[None], maker))
+        if out["estimate"][0] - out["stayers"][0] <= 0.0 < out["estimate"][0]:
+            return y
+    raise ValueError("no draw with a movers' part that is not positive")
 
 
 def main():
@@ -138,6 +159,8 @@ def main():
         else:
             mu = (alpha[units.worker] + psi[units.firm]) * root
             Y = mu + 0.2 * (rng.exponential(1.0, (2, n)) - 1.0) * root ** 0.5
+            if name == "sparse":
+                Y = np.vstack([Y, masked_draw(units, X, P, plan, kernels["sorting"])])
             draws = [(y, {k: (kernels[k] @ y, np.zeros(n)) for k in (*primitive, "sum")}) for y in Y]
         directions = {}
         for k in (*primitive, "sum"):
@@ -197,7 +220,8 @@ def main():
                 own = first * ~units.mover
                 pairs, movers_only = first @ (C * C) @ first, (first - own) @ (C * C) @ (first - own)
                 block_rows.append([movers_only] + [float(block[key][0]) for key in ("estimate", "conservative", "stayers")]
-                                  + [pairs - movers_only, own @ (C * C) @ own, float(est["estimate"][0])])
+                                  + [pairs - movers_only, own @ (C * C) @ own, float(est["estimate"][0])]
+                                  + [float(x[0]) for x in PS.reported_variance(block)])
                 # Every match of a two-match worker with its own square.
                 single_rows.append([])
                 for blocks in (None, deviation):

@@ -171,7 +171,8 @@ fixed-offset estimate under `nuisance(fixedoffset)`. The kernel of the pair term
 both cases (in the panels of the note the variance this describes is 0.996 to 1.000 times the joint
 estimate's). A unit on whose products the fitted controls have a leverage above 0.05 (on its residuals or on its records' deviations from their match mean)
 takes the squared load-weighted leave-out residual and has no pair products. A variance estimate that is not positive is replaced by its first term, then by the bound
-with one squared residual per unit.
+with one squared residual per unit. With the stayers as blocks the rule looks at the movers' part alone, and the
+stayers' squares are added to what it gives.
 
 **Stayers (`stayernoise()`).** The records of one stayer share a job, so their errors may depend on each
 other as those of a mover's match may. `stayernoise(bound)`, the default, allows any such dependence. The
@@ -180,28 +181,51 @@ loads. Each stayer g adds D_g², with
 
     D_g = 2 d'(Cy)_g − d'C_gg d,    d = y_g − b_g,
 
-the change of the reported estimate when the stayer's outcomes are replaced by a centre b_g. Conditional on
-the stayers the movers' part covers its variance; the Efron–Stein inequality and Jensen's cover the
-variance of what is left (the proposition on stayers as blocks in the note). Two conditions matter. The
+the change of the reported estimate when the stayer's outcomes are replaced by a centre b_g. Without
+controls the movers' part covers its variance conditional on the stayers; the Efron–Stein inequality and
+Jensen's cover the variance of what is left (the proposition on stayers as blocks in the note). With fitted
+controls the movers' part is no bound conditional on the stayers in general, under either option: a stayer's
+outcomes move the fitted coefficients, and the leave-out products of all movers share that error. The review
+of this rule has an example (77 movers, two firms, two stayers with 72 per cent of the residual variation of the
+control, only the stayers random) in which the mean of the movers' part is -5,157 times the variance for the joint
+and -0.89 times for the fixed-offset estimate; the replacement of values that are not positive brings the
+mean of what is reported to at least 1.46 times the variance there. Two conditions matter. The
 centre must be free of all of the stayer's outcomes: it is the firm effect plus the record-weighted mean of
 the other workers' effects, with controls plus their fitted part, from the fit to all other records (a
 downdate of the q × q cross product of the q controls), or the mean outcome of the other records where these
 do not identify the coefficients. And D_g must be the change of the estimate that is reported, so with
-controls C_gg is the block of the joint or the fixed-offset kernel, centring included.
+controls C_gg is the block of the joint or the fixed-offset kernel, centring included. The pass meets the second
+condition where the controls are constant within every mover's match and under `nuisance(fixedoffset)`. In the joint
+fit with controls that vary within movers' matches its loads take one ratio per match, and the squares are
+approximate (sizes under *Checks*). Under `centering(corrected)` the change is that of the mean-centred
+statistic, off by up to 6e-4 of the squares, and 6e-3 for the firm variance with controls that vary within matches.
 `stayernoise(independent)` takes every record of a stayer as a unit, as this branch did until December 21.
-The bound widens the standard errors because d holds the stayer's own effect, not only its error; it has no
-part in the firm variance without controls. For the q = 1 interval each stayer adds the outer product of the
-changes of the leading score and of the remainder, and its leave-out products leave the variance of the
-score. The lead share and the test for a replaced estimate are formed with independent records under either
-option (columns `share_variance`, `share_replaced` and `share_score` of `e(split_panel)`), at no extra solve,
-so that the bound does not hide a leading direction. The point estimates do not change with the option: they
+The bound widens the standard errors because d holds the stayer's own effect, not only its error. Without
+controls its part in the firm variance is zero with exact leave-out ratios and negligible with projected ones
+and the default centring (4.9e-9 in a check); with controls stayers enter through the fitted coefficients, and in a
+design where one stayer identifies the control all of the variance comes from it. For the q = 1 interval each stayer
+adds the outer product of the changes of the leading score and of the remainder, and its leave-out products leave
+the variance of the score. Which matrix is usable is judged for the movers' part, before these products are added. The
+bound matrix (every unit by itself) is above the true one in expectation without controls; the matrix that is usually
+taken, with the leave-out variance of the score, is not ordered in general, so the q = 1 interval under blocks is a
+construction without a proof of coverage. The lead share and the test for a replaced estimate behind the choice of the
+interval are formed with independent records under either option (columns `share_variance`, `share_replaced` and
+`share_score` of `e(split_panel)`), at no extra solve, so that the bound does not hide a leading direction. The point
+estimates do not change with the option: they
 correct the worker variance and the sum with products within a stayer, which dependence within a job biases.
 
 *Checks.* The engine run again for every stayer with its outcomes at the centre gives the same sum of
 squares to 1e-12 relative for the joint and the fixed-offset estimate, also where one stayer alone
-identifies a control (`a_stayers_square_with_controls_is_the_change_of_the_reported_estimate`). Where a
+identifies a control (`a_stayers_square_with_controls_is_the_change_of_the_reported_estimate`). The same test
+compares the changes of the leading score and of the remainder with the engine's, and the score's variance with the
+movers' leave-out part plus the squares. Where a
 control varies within a mover's match the loads of the joint estimate take one ratio per match, as before,
-and the squares are off by up to 0.14 per cent on a panel of 290 units with controls drawn per record. Two
+and the squares are off by up to 0.14 per cent on a panel of 290 units with controls drawn per record and the
+default centring; with `centering(none)`, for the firm variance, by 2.1 per cent where the outcome's level is 2 and 9.6 per
+cent where it is 10. On small panels this can cost the bound. In the review's dense runs with these loads the mean
+variance estimate was below the true variance in 3.7 per cent of the cases with 4 to 9 movers (lowest 0.11 of it), 1.5 per
+cent with 20 movers (0.83) and 0.1 per cent with 40 (0.97); with the exact joint kernel it never was (4,554 cases).
+The repair is the exact block action per mover match (open, see the review below). Two
 examples of an outside review, in which an earlier version with full-sample controls and the two-way block
 returned 0.00 and 0.04 of the true variance, are regressions of the dense reference and come out at 1.01 or
 above.
@@ -213,7 +237,8 @@ noise. And the leverage of the controls that flags a unit is summed over the con
 residuals is taken, so it does not depend on the basis of the controls. The bound of a flagged unit is
 unchanged; the review shows that with fitted controls it is not a bound in general.
 
-*Cost.* One linear solve per control and, for q controls, q numbers per worker, firm and stayer.
+*Cost.* With q controls, one linear solve per control, a Cholesky factorization of a q × q matrix per stayer, about
+q² products per record for the q = 1 remainder, and q numbers of memory per worker, firm and stayer.
 
 On a simulated six-year panel of 1.06 million records (619,512 of them stayers'), 16 threads, medians
 of five interleaved runs on a machine with other load, the whole call takes 13.8 seconds before the
@@ -236,14 +261,16 @@ stayers' variance doubled. Ranges over the panels of the mean variance estimate 
 | Sum, `bound` | 5.80 to 12.38 | 4.70 to 6.47 | 4.83 to 5.77 | 3.65 to 8.15 |
 | Firm variance, either | 1.04 to 2.52 | 1.02 to 2.82 | 1.03 to 2.54 | 1.02 to 2.51 |
 
-The standard errors with `bound` are 1.34 to 2.01 times those with `independent` for the worker variance, 1.07 to
-1.32 times for the covariance and 1.84 to 3.16 times for the sum. With independent records the normal interval of
+In the native pass the standard errors with `bound` are 1.34 to 2.01 times those with `independent` for the worker
+variance, 1.07 to 1.32 times for the covariance and 1.84 to 3.16 times for the sum; in the dense prototype on the same
+panels, whose ranges the note gives, 1.35 to 1.99, 1.11 to 1.33 and 1.84 to 3.21 times. With independent records the normal interval of
 the sum around the mean of its estimate covers 84 to 90 per cent under B and C on three of the panels; with
 `bound` it always covers. The bound is loose: for the sum the standard error is 1.9 to 3.5 times the true one.
 The two options gave a component different kinds of interval in 69 of 6,400 draws for the worker variance, 55 for
 the covariance and none for the firm variance, near the threshold or where the matrix of the score and the
 remainder is usable under one option only. Shares formed from the reported variances would have changed 1,037 and
-811.
+811. These counts are from before the matrix was judged for the movers' part alone; the review section below has the
+present ones.
 
 **Observation deletion.** Under `deletion(observation)` every observation is a unit. Where every mover
 match has one observation the units are those of match deletion, each a match of one record, and the
@@ -608,6 +635,45 @@ projections, on the example with two stayers added, gives 1.10 and 0.99 (0.22 at
 check (two periods and six years; a trend, year dummies, age squared, 47 and 51 occupation-by-year dummies; 21 or 31 such
 contrasts, 60 draws each; two dense panels have none) the choice changes for at most 0.3 per cent of these contrasts and the standard errors move by at most 0.002 per
 cent in the mean and 0.11 per cent in one draw. Without controls nothing changes.
+
+### Review of the stayer bound (December 21, 2026)
+
+A separate review read commit 5dab32b6, which brought `stayernoise(bound)`. It confirmed the change D_g without controls
+and with the exact joint kernel, the centre, the proof and the native pass where the controls are constant within
+movers' matches or the offset is fixed.
+
+| # | Finding | State |
+|---|---|---|
+| 1 | In the joint fit with a control that varies within a mover's match, D_g is not the change of the reported estimate, and on small panels the variance estimate can be too small | open; the texts now limit the claim. The repair is the exact block action B_gg M_gg⁻¹ of every mover match in the joint loads (finding 7 above). The test that belongs to it, the native stayers' squares on a small panel (4 movers, one stayer with 4 records, one control) against the true variance, fails today and is not in the suite |
+| 2 | A movers' part that is not positive was hidden by the stayers' squares | fixed, see below |
+| 3 | With fitted controls the movers' part is no bound given the stayers | documented; a flag for a stayer with a large leverage on the controls is open |
+| 4 | The q = 1 matrix is not an upper bound in its usual form | documented |
+| 5 | The treatment of the stayers can change the kind of interval | documented |
+| 6 | Smaller statements on the firm variance, the ranges, `centering(corrected)` and the cost | corrected |
+
+**Finding 2, the fix.** The test for a value that is not positive looked at the movers' part plus the stayers' squares.
+It now looks at the movers' part alone, V_M if positive, else its first term, else the bound on every mover unit, and
+the squares are added to the result. The matrix of the q = 1 interval follows the same rule: the leave-out, the
+estimated and the bound matrix are judged for the movers' part, and the stayers' outer products are added
+to the one taken. `replaced` says what replaced the movers' part. `share_replaced`, the input of the choice of the
+interval, still rests on independent records and can differ. `estat inference` reads it; the line under the table read
+`replaced` only and now reads both, and says so where only `share_replaced` is set. On the
+review's panel (90 workers, 22 firms, stayers' errors with correlation 0.5 within a job, exact kernel entries, 3,000
+draws) the covariance's movers' part is not positive while the sum is in 2.9 per cent of the draws (87; 64
+are replaced by the first term and 23 by the bound). In these draws the median reported variance goes from 0.23 to 1.54 of
+the true variance, and the normal interval around the mean of the estimate misses in 2 instead of 39 per cent; over all draws
+it misses in 0.8 instead of 2.1 per cent. For the worker variance the case has 0.7 per cent of the draws with
+`twomatch(symmetric)` and 0.5 with `bound`. A reported variance is now never below its stayers' squares.
+
+In the native pass on the 20 cells with stayers behind the table of the second review (four panels, five error laws,
+400 draws each, the same draws before and after) the reported variance of the covariance changes in 4.6 per cent of the
+8,000 draws (at most 14.5 in one cell) and that of the worker variance in 0.7 per cent (3.1 with `twomatch(symmetric)`).
+Each of these values was below its stayers' squares and rises; the mean standard error rises by 2.5 per cent for the
+covariance (at most 7.9 in one cell) and by 0.2 for the worker variance (0.9 with `symmetric`). The firm variance, the
+sum and every number under `stayernoise(independent)` are the same bit for bit. `stayernoise(bound)` in place of
+`independent` now changes the kind of interval in 29 draws for the worker variance and 19 for the covariance (147 and 89
+before the fix), and together with `twomatch(bound)` in place of `symmetric` in 128 and 113 (173 and 144); never for the
+firm variance.
 
 ### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
 

@@ -1515,6 +1515,11 @@ fn stayers_as_blocks_through_the_engine() {
 /// outcomes at the fit of all other records, controls included. The seeds and the design are
 /// the same, so the runs differ in the outcomes alone. With a third control that varies within
 /// one stayer only, that stayer's centre is the mean of all other records.
+///
+/// The same runs give the literal changes of the leading score and of the remainder of the q = 1
+/// interval, whose outer products the pass adds to the matrix of the two. Its first entry is the
+/// movers' part of the leave-out variance of the score plus the stayers' squares; the movers' part
+/// is formed here from the weights of the score, one engine run per mover unit, and a dense fit.
 #[test]
 fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
     let p = panel(20_261_217);
@@ -1618,6 +1623,19 @@ fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
             x.extend((0..count).map(|k| (workers + firms - 1 + k, controls[k][r])));
             x
         };
+        // Score and remainder of the leading direction of every target: the reported estimate less
+        // the recentred leading square.
+        let leading = |x: &GenericJlaResult| -> [[f64; 2]; 4] {
+            let estimate = of(x);
+            let x = x.component_inference.as_ref().unwrap();
+            let q1 = &x.split_leading.as_ref().unwrap().q1;
+            core::array::from_fn(|t| {
+                let square = q1[t].leading_recentered_component;
+                [q1[t].leading_score, estimate[t] - square]
+            })
+        };
+        let full_leading = leading(&reported);
+        let mut products = [[0.0; 3]; 4];
         let mut squares = [0.0; 4];
         let mut stayers: Vec<usize> = p.stayers.iter().map(|m| movers + m.worker).collect();
         stayers.dedup();
@@ -1657,9 +1675,88 @@ fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
                     replaced[r] = level + fit;
                 }
             }
-            let changed = of(&run(&replaced, false));
+            let result = run(&replaced, false);
+            let (changed, changed_leading) = (of(&result), leading(&result));
             for t in 0..4 {
                 squares[t] += (full[t] - changed[t]).powi(2);
+                let [s, r] = [0, 1].map(|k| full_leading[t][k] - changed_leading[t][k]);
+                for (sum, x) in products[t].iter_mut().zip([s * s, s * r, r * r]) {
+                    *sum += x;
+                }
+            }
+        }
+        let inference = reported.component_inference.as_ref().unwrap();
+        let split_leading = inference.split_leading.as_ref().unwrap();
+        for (t, literal) in products.iter().enumerate() {
+            let found = split_leading.stayer_products[t];
+            let label = format!("own {own} varying {varying} {nuisance:?} target {t}");
+            eprintln!("{label}: leading {found:?} literal {literal:?}");
+            let scale = [literal[0], (literal[0] * literal[2]).sqrt(), literal[2]];
+            // The outcome's centre moves with the stayer, and the score with it as far as the
+            // direction, found to 1e-3, is not orthogonal to a constant.
+            let tolerance = f64::max(tolerance, 2e-5);
+            for k in 0..3 {
+                assert!(
+                    (found[k] - literal[k]).abs() <= tolerance * scale[k],
+                    "{label} entry {k}: {found:?} against {literal:?}"
+                );
+            }
+        }
+        // The movers' part of the leave-out variance of the score: the squared weights of the units
+        // times their leave-out products. Without variation of the controls within a mover's
+        // match the deviations within the match have no part.
+        if !varying && !own {
+            let mut a = vec![vec![0.0; parameters]; parameters];
+            let mut b = vec![0.0; parameters];
+            for r in 0..rows.len() {
+                let x = regressors(r);
+                for &(i, xi) in &x {
+                    b[i] += xi * y[r];
+                    for &(j, xj) in &x {
+                        a[i][j] += xi * xj;
+                    }
+                }
+            }
+            let beta: Vec<f64> = inverse(a)
+                .iter()
+                .map(|row| row.iter().zip(&b).map(|(a, b)| a * b).sum())
+                .collect();
+            let index = |r: usize| -> f64 {
+                (0..count)
+                    .map(|k| controls[k][r] * beta[workers + firms - 1 + k])
+                    .sum()
+            };
+            let mean = (0..rows.len()).map(|r| y[r] - index(r)).sum::<f64>() / rows.len() as f64;
+            let mut first = 0;
+            let mut leave_out = [0.0; 4];
+            for (u, m) in p.movers.iter().enumerate() {
+                let unit = first..first + m.outcomes.len();
+                first = unit.end;
+                let root = (m.outcomes.len() as f64).sqrt();
+                let mut moved = y.clone();
+                let (mut outcome, mut residual) = (0.0, 0.0);
+                for r in unit {
+                    moved[r] += 1.0 / root;
+                    let fit: f64 = regressors(r).iter().map(|&(i, x)| x * beta[i]).sum();
+                    outcome += (y[r] - index(r) - mean) / root;
+                    residual += (y[r] - fit) / root;
+                }
+                let moved = leading(&run(&moved, false));
+                for t in 0..4 {
+                    let weight = moved[t][0] - full_leading[t][0];
+                    leave_out[t] +=
+                        weight * weight * outcome * residual * inference.maker_inverse[u];
+                }
+            }
+            for t in 0..4 {
+                let found = split_leading.q1[t].leading_variance;
+                let want = leave_out[t] + products[t][0];
+                eprintln!("target {t}: score variance {found:e}, {want:e}");
+                assert!(
+                    (found - want).abs() <= 2e-5 * want.abs(),
+                    "target {t}: {found:e} against {want:e}"
+                );
+                assert!(products[t][0] > 1e-3 * want, "target {t}");
             }
         }
         let report = reported.component_inference.unwrap().split_panel.unwrap();

@@ -318,6 +318,9 @@ def test_stata_front_end_routes_and_posts_split():
     # A variance estimate that is not positive: the line names what replaced it.
     assert "its variance estimate was not positive; its first term is shown." in display
     assert "its variance estimate was not positive; a larger bound is shown." in display
+    # The line and estat inference read the same column, the input of the choice of the interval.
+    assert "if `panel'[`row',7]>0 | `panel'[`row',11]>0 {" in display
+    assert "capture local replaced`t' = (el(e(split_panel),`t',11)>0)" in display
     # The three lines are longer than 80 columns: paragraphs, so that they
     # break between words.
     assert display.count("di as txt \"{p 0 2 2}`row_label': its variance estimate was not positive; ") == 3

@@ -438,7 +438,9 @@ program define fevc__rust_component_fetch, rclass
     // on the reported variances, where a variance replaced by a larger
     // bound does not count as a usable normal estimate. The share and that
     // test rest on the estimate under stayernoise(independent) and
-    // twomatch(symmetric), so neither option changes the kind of interval.
+    // twomatch(symmetric), so the options change the kind of interval only
+    // through the matrix of the q = 1 interval: whether it is usable, and
+    // which variance of the leading score it holds.
     if `variance_fit'==5 & "$VCKSS_SE_LEADING"!="" {
         tempname computed inputs
         matrix `computed' = J(4,4,.)

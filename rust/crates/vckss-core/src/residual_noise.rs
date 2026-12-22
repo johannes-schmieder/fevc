@@ -851,6 +851,11 @@ pub struct RepeatLeading {
     /// `leading_variance` is the larger of it and the leave-out estimate.
     pub leading_variance_fitted: [f64; REPORTED_TARGETS],
     pub remainder_pair_term: [f64; REPORTED_TARGETS],
+    /// Split-sample pass with every stayer as one block: the sums over the
+    /// stayers of the squared change of the score, of the product of the
+    /// changes of the score and of the remainder, and of the squared change of
+    /// the remainder. Zero otherwise.
+    pub stayer_products: [[f64; 3]; REPORTED_TARGETS],
     /// Linear solves of the direction search, of the remainder influences and
     /// of the remainder kernels of the pseudo-noise draws.
     pub direction_solves: u32,

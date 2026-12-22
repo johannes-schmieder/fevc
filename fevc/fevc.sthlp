@@ -595,9 +595,13 @@ and the rule for when {cmd:e(V)} is posted are those of the
 repeat-measurement method; what {cmd:e(V)} then holds is
 described {help fevc##split_V:below}. A variance estimate that is not positive
 is replaced by its first term or, if that is not positive either, by a
-larger bound, and the line under the table names the component; such a
-component receives the q = 1 interval when it exists and otherwise keeps
-the normal interval with the replacement.
+larger bound, and the line under the table names the component. Under
+{cmd:stayernoise(bound)} this rule looks at the movers' part of the estimate
+alone, and the stayers' part is added afterwards. A component whose estimate
+is not positive under {cmd:stayernoise(independent)} and
+{cmd:twomatch(symmetric)} receives the q = 1 interval when it exists,
+whatever the two options are, and otherwise keeps the normal interval with
+the reported variance.
 {cmd:e(split_panel)} holds, for each component, the estimate, the three
 parts of its first term, the pair sum, the bound, whether the estimate was
 replaced, and the numerical error of the pair sum, which covers its
@@ -623,16 +627,31 @@ the square of the change of the estimate when the stayer's outcomes are
 replaced by a value that does not depend on them, the firm's effect plus
 the average effect of the other workers, with controls plus their fitted
 part, all fitted to the other observations. The mean of this sum is at least
-what the stayers add to the sampling variance. It is a bound, and it widens
+what the stayers add to the sampling variance. With controls this is
+established where the controls are constant within every mover's match, or
+under {cmd:nuisance(fixedoffset)}. In the joint fit with controls that vary
+within movers' matches the stayers' part is approximate: in small test
+panels the mean variance estimate was below the true variance in 3.7 percent
+of cases with 4 to 9 movers and in 0.1 percent with 40, and on a panel of
+290 units the stayers' part was off by up to 0.14 percent (more under
+{cmd:centering(none)}). Fitted controls also
+affect the movers' part, under either value of the option: where a few stayers
+carry much of the variation of a control it is not a bound given the
+stayers' outcomes. The option widens
 the standard errors of the worker variance and the sum, and to a smaller
-extent that of the covariance; stayers add to the firm variance only through
-controls, and little.
+extent that of the covariance. Without controls stayers add next to nothing to
+the firm variance; with controls they add through the fitted
+coefficients, usually little, but much where a control varies mostly among
+stayers.
 {cmd:stayernoise(independent)} takes every observation of a stayer as an
 independent unit. Its standard errors are smaller, and too small for the
 sum, and possibly for the worker variance, when the errors within a job
 are positively correlated. The option does not change the estimates, and the
-lead shares are formed as under {cmd:independent} with either value, so that
-the option does not decide the kind of interval. It cannot be combined with
+lead shares are formed as under {cmd:independent} with either value. The
+option still changes the kind of interval now and then, because the matrix behind
+the q = 1 interval depends on it: in 8,000 simulated draws in 29 cases for
+the worker variance, 19 for the covariance and none for the firm variance
+(128, 113 and none when {opt twomatch()} changes as well). It cannot be combined with
 another {cmd:inference()}: the command stops with return code 198.
 
 {pstd}

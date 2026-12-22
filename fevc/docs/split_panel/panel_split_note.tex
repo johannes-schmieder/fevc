@@ -671,7 +671,12 @@ Efron--Stein inequality and then Jensen's
 
 \noindent No term has to be added. The products of a mover's and a stayer's error enter both parts, so the
 bound counts them twice. The first-order form $4(d_g'(Cy)_g)^2$ is not a bound. The proof and the two
-conditions on $b_g$ and $D_g$ are those of an outside review.
+conditions on $b_g$ and $D_g$ are those of an outside review. A value $\hat V_M\le0$ is replaced on its own, by its
+first term and then by the bound on every unit of $M$, and the squares are added to what replaces it: they are no
+evidence about the variance given the stayers. On a sparse panel (90 workers, 22 firms) with stayers' errors of
+correlation 0.5 within a job, $\hat V_M\le0<\hat V^{\rm b}$ for the covariance in 2.9 per cent of 3{,}000 draws. The
+median reported variance in these draws is 1.54 of the true one; with a test of the sum $\hat V^{\rm b}$, the rule until
+then, it was 0.23.
 
 \paragraph{Stayers as blocks with fitted controls.} Both conditions fail with the obvious choices. The
 full-sample coefficients $\hat\delta$ can absorb the variation of a stayer along a control, and then $d_g$
@@ -696,14 +701,25 @@ of records, and with $R=I-ZS^{-1}\tilde Z'$
 The terms of the leave-out ratios and of the centring of the correction need only sums over the records of
 products of the ratios, $Z$ and $\tilde Z$. The computation takes one linear solve per control, for $\gamma$. In the
 dense reference $D_g$ equals the literal replacement and re-evaluation to rounding, for the joint and
-the fixed-offset estimate, and both examples come out above the variance. The movers' part keeps the
-qualifications of Section~\ref{sec:controls}: with fitted controls it has no bound in general.
+the fixed-offset estimate, and both examples come out above the variance. The native version has the kernel of the
+joint estimate where the controls are constant within every mover's match, and always for the fixed offset. For the joint
+fit with controls that vary within movers' matches it takes one leave-out ratio per match, and $D_g$ is
+approximate: off by up to 0.14 per cent on a panel of 290 units, while on panels with 4 to 9 movers the mean
+variance estimate was below the variance in 3.7 per cent of the cases, with 20 movers in 1.5 and with 40 in 0.1 per cent
+(lowest ratios 0.11, 0.83 and 0.97). The movers' part keeps the
+qualifications of Section~\ref{sec:controls}: with fitted controls it has no bound in general, and none given the
+stayers. A stayer's outcomes move $\hat\delta$, and the leave-out products of all movers share that error. Where two
+stayers hold 72 per cent of the residual variation of a control and only they are random, the mean of $\hat V_M$ is
+negative and $-5{,}157$ times the variance for the joint estimate, $-0.89$ times for the fixed offset. Independent
+records of the stayers have the same defect.
 
 The cost is that $d_g$ holds the stayer's own effect: its square is of the order of the variance of the
 worker effects, not of the errors. In development simulations of a dense prototype on four panels
 (\texttt{docs/SPLIT\_INFERENCE.md}) the standard errors are 1.35 to 1.99 times those with independent
-records for the worker variance, 1.84 to 3.21 times for the sum and 1.11 to 1.33 times for the covariance;
-the firm variance has no part from stayers. The point estimate still takes its correction for a stayer
+records for the worker variance, 1.84 to 3.21 times for the sum and 1.11 to 1.33 times for the covariance (native
+pass on the same panels: 1.34 to 2.01, 1.84 to 3.16 and 1.07 to 1.32);
+without controls the firm variance has no part from stayers with exact leave-out ratios, and a negligible one with
+projected ratios. The point estimate still takes its correction for a stayer
 from products of two records of one job, so under dependence within a job the estimates of the
 worker variance and the sum are biased, and no variance estimate repairs that.
 
@@ -769,7 +785,11 @@ In both of these cases the 11 entry is raised to the leave-out estimate where th
 keeps a positive definite matrix positive definite. With the stayers as blocks each stayer adds the outer
 product of $\Delta_g=(v_g'd_g,\;2d_g'(C_2y)_g-d_g'C_{2,gg}d_g)'$, the changes of $\hat b$ and $\hat\theta_2$ at its
 centre, to every one of these matrices, and its leave-out products leave $\widehat{\Var}(\hat b)$ in the
-11 entry; the inequality of Proposition~\ref{prop:block} holds for every linear combination of the two. Both estimates of the variance of $\hat b$ rest
+11 entry. Which matrix is usable is judged before the outer products are added, for the movers' part. Without controls the
+inequality of Proposition~\ref{prop:block} holds for every linear combination of $\hat b$ and $\hat\theta_2$ with the bound
+matrix $\sum_i\hat G_i\hat G_i'(y_i-\hat y_{i,1})^2+\sum_g\Delta_g\Delta_g'$. It does not hold in general for the matrix
+with the leave-out variance of $\hat b$, for the reason given above, so with the stayers as blocks the $q=1$ interval is a
+construction whose coverage is not proved. Both estimates of the variance of $\hat b$ rest
 on the few units that carry the direction, the split-sample one on products of two of their
 residuals. On 1{,}600 draws of KSS's design on the two older-worker networks (the draws of the
 benchmark of December 20, 2026, recomputed from its stored pieces) the reported intervals of the
@@ -782,8 +802,9 @@ Andrews--Mikusheva critical value at the estimated curvature. Coverage need not 
 $\hat\Sigma$, but a fixed matrix above $\Sigma$ keeps at least the nominal coverage for normal
 $(\hat b,\hat\theta_2)$, by Anderson's inequality (fourth review). The component takes this interval when
 the direction carries more than a tenth of the estimated variance, the rule of \fevc{}'s default, and
-when its variance estimate was not positive (both judged with independent records of the stayers, so that
-the treatment of the stayers does not decide the kind of interval); the effect of that switch on coverage is examined by
+when its variance estimate was not positive (both judged with independent records of the stayers; the treatment of
+the stayers can still change the kind of interval, through the matrix: in 29 of 8{,}000 draws for the worker
+variance, 19 for the covariance and none for the firm variance); the effect of that switch on coverage is examined by
 simulation only.
 
 \section{Simulations}\label{sec:sim}

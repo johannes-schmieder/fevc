@@ -1634,6 +1634,7 @@ fn finish_leading(
         q1,
         leading_variance_fitted,
         remainder_pair_term,
+        stayer_products: [[0.0; 3]; REPORTED_TARGETS],
         direction_solves: state.direction_solves,
         influence_solves: REPORTED_TARGETS as u32,
         kernel_solves: state.kernel_solves,

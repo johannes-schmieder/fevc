@@ -48,8 +48,7 @@ plugins `inference(split)` returns point estimates and says why.
   since each observation now keeps its own leave-out ratio. The point
   estimates of the worker variance and the sum still use products within a
   stayer for their bias correction, so under dependence within a job they
-  are biased with either value. The lead share and the choice of the
-  interval do not use the bound. The option is returned in
+  are biased with either value. The lead share does not use the bound. The option is returned in
   `e(stayernoise)`, `e(split_panel)` has four more columns (`stayers`,
   `share_variance`, `share_replaced`, `share_score`), and any other
   `inference()` refuses it with return code 198.
@@ -78,6 +77,21 @@ plugins `inference(split)` returns point estimates and says why.
   outcomes through the fitted coefficients. On simulated panels of realistic
   shape the split-sample standard errors move by at most 0.002 per cent in
   the mean; without controls they do not change.
+- Under `stayernoise(bound)` a variance estimate that is not positive is
+  now recognized from the movers' part alone, which is replaced on its own
+  before the stayers' part is added; the matrix behind the q = 1 interval
+  follows the same rule. The stayers' part could hide such a value, and the
+  reported variance was then far too small (a median of 0.23 of the true
+  variance in 2.9 per cent of the draws of a sparse simulated panel, now
+  1.54). The line under the table now names a component also where only the
+  estimate behind the choice of the interval was not positive, as `estat
+  inference` does. `stayernoise(independent)` is unchanged.
+- The documentation now states the limits of `stayernoise(bound)` with
+  controls: it is established where the controls are constant within every
+  mover's match or under `nuisance(fixedoffset)`, and approximate in the
+  joint fit otherwise; the movers' part is no bound given the stayers
+  when a few of them carry much of a control's variation. The option can
+  also change the kind of interval, though seldom.
 - Split-sample standard errors are usually larger than repeat-measurement
   ones, and each of the four variances is bounded on its own. The
   off-diagonal elements of `e(V)` are first-order approximations, set so

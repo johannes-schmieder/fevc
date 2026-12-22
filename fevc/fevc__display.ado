@@ -662,7 +662,7 @@ program define _fevc_display_inference_details
     if `split' & ("`e(stayernoise)'"=="bound" | "`e(twomatch)'"=="bound") {
         di as txt "{p 0 2 2}The share and the test for a replaced estimate use the "  ///
             "variances under stayernoise(independent) and twomatch(symmetric), so "  ///
-            "neither option decides the kind of interval.{p_end}"
+            "the options seldom change the kind of interval.{p_end}"
     }
     if !`split' _fevc_display_residual_se
     // Warnings about the components as reported.
@@ -776,15 +776,24 @@ program define _fevc_display_split_notes
             matrix `table' = e(inference_intervals)
             local intervals 1
         }
+        // Column 11 is what the choice of the interval rests on, as in estat
+        // inference: the estimate under stayernoise(independent) and
+        // twomatch(symmetric) was not positive. Column 7 says it of the
+        // reported estimate: with stayers as blocks, of the movers' part.
         forvalues row = 1/4 {
-            if `panel'[`row',7]>0 {
+            if `panel'[`row',7]>0 | `panel'[`row',11]>0 {
                 if `row' == 1 local row_label "Worker variance"
                 else if `row' == 2 local row_label "Firm variance"
                 else if `row' == 3 local row_label "Worker-firm cov."
                 else local row_label "Total worker-firm"
                 local q1 0
                 if `intervals' local q1 = (`table'[`row',7]==1)
-                if `q1' di as txt "{p 0 2 2}`row_label': its variance estimate was not positive; the q = 1 interval is shown.{p_end}"
+                if `panel'[`row',7]==0 {
+                    local shown
+                    if `q1' local shown "; the q = 1 interval is shown"
+                    di as txt "{p 0 2 2}`row_label': its variance estimate is positive as reported, but not under stayernoise(independent) and twomatch(symmetric)`shown'.{p_end}"
+                }
+                else if `q1' di as txt "{p 0 2 2}`row_label': its variance estimate was not positive; the q = 1 interval is shown.{p_end}"
                 else if `panel'[`row',7]==1 di as txt "{p 0 2 2}`row_label': its variance estimate was not positive; its first term is shown.{p_end}"
                 else di as txt "{p 0 2 2}`row_label': its variance estimate was not positive; a larger bound is shown.{p_end}"
             }

@@ -51,8 +51,9 @@ struct BlockDraw {
     residual: Vec<f64>,
     effect: Vec<f64>,
     /// Separable sum of the movers alone, estimate, fallback, sum of the stayers' squares, the
-    /// pair sum left out, its part of two stayers' records, and the estimate with independent records.
-    expected: Vec<[f64; 7]>,
+    /// pair sum left out, its part of two stayers' records, the estimate with independent records,
+    /// and the reported variance with what replaced the movers' part.
+    expected: Vec<[f64; 9]>,
     /// As `Draw::leading`, without the loads.
     leading: Vec<[f64; 7]>,
 }
@@ -269,9 +270,13 @@ fn exact_entries_reproduce_the_dense_reference() {
 /// The stayers as blocks against the dense reference: the estimate and its bound, the sum of the
 /// stayers' squares, the pairs of two stayers' records in the pair sum left out, the estimate with
 /// independent records that the lead shares rest on, and the covariance of the leading score with the
-/// remainder. The panel with controls has flagged units of every kind.
+/// remainder. The panel with controls has flagged units of every kind. And the reported variances:
+/// one draw has a movers' part of the covariance's estimate that is not positive while the
+/// estimate is, for the stayers' squares.
 #[test]
 fn stayers_as_blocks_reproduce_the_dense_reference() {
+    // Estimates that are positive for the stayers' squares alone, by target.
+    let mut replaced = [0; 4];
     for name in ["dense", "medium", "sparse", "controls", "pairs"] {
         let x = Fixture::read(name);
         let none = vec![false; x.mass.len()];
@@ -323,9 +328,19 @@ fn stayers_as_blocks_reproduce_the_dense_reference() {
                 centered: false,
                 controls: None,
             });
-            let out = panel
-                .evaluate(input, [0, 1, 2, 3].map(|t| block.expected[t][0]))
-                .unwrap();
+            let separable = [0, 1, 2, 3].map(|t| block.expected[t][0]);
+            let out = panel.evaluate(input, separable).unwrap();
+            // Where the movers' part is not positive it is replaced on its own.
+            let report = panel.report(input, separable, [0.0; 4]).unwrap();
+            for (t, want) in block.expected.iter().enumerate() {
+                let label = format!("{name} target {t}: {:?} {want:?}", report.terms[t]);
+                assert_eq!(f64::from(report.replaced[t]), want[8], "{label}");
+                let (got, terms) = (report.covariance[5 * t], &report.terms[t]);
+                assert!(close(got, want[7], want[2]), "{label}");
+                assert!(got >= terms.stayers, "{label}");
+                assert!(want[8] == 0.0 || got >= terms.first(), "{label}");
+                replaced[t] += usize::from(report.replaced[t] > 0 && want[1] > 0.0);
+            }
             for (t, (got, want)) in out.iter().zip(&block.expected).enumerate() {
                 let scale = want[1].abs() + want[2].abs();
                 let first = records[t][1] + records[t][2] + records[t][3];
@@ -388,6 +403,7 @@ fn stayers_as_blocks_reproduce_the_dense_reference() {
             }
         }
     }
+    assert!(replaced[2] > 0, "{replaced:?}");
 }
 
 /// Every match of a two-match worker, and each of two independent records of a stayer, with its own

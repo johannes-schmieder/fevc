@@ -177,7 +177,10 @@ estimate before any replacement, the first term less the pair sum),
 `first_split`, `first_single` and `first_contrast` (the three parts of the
 first term), `pair`, `fallback` (the bound on every unit), `replaced` (0 the
 estimate; 1 not positive, replaced by its first term; 2 replaced by the
-bound), `numerical_error` (of the pair sum: its pseudo-noise draws, the
+bound; under `stayernoise(bound)` the rule looks at each of the three less
+`stayers`, the movers' part, so a replaced variance is never below
+`stayers`, and `variance` can be positive where `replaced` is not zero),
+`numerical_error` (of the pair sum: its pseudo-noise draws, the
 sampled pairs of units and their projected kernel entries), `stayers` (the
 sum of the stayers' squares under `stayernoise(bound)`, a fourth part of the
 first term and part of the bound; zero under `stayernoise(independent)`),

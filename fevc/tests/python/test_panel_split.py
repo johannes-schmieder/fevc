@@ -779,6 +779,55 @@ def test_a_control_that_absorbs_a_stayers_shock_does_not_lower_the_bound(nuisanc
     assert p @ out["estimate"] >= variance > 0.0
 
 
+def test_a_movers_part_that_is_not_positive_is_replaced_beside_the_blocks():
+    # A sparse panel whose stayers' errors are correlated within a job. In some draws the movers' part
+    # of the covariance's estimate is not positive while the stayers' squares make the sum positive.
+    # The sum was reported then: less than the squares alone, and far too small.
+    w, f, _ = PD.synthetic_panel(3, 90, 22)
+    units = PS.collapse(w, f)
+    X, _, kernels, P = PS.design(w, f, units)
+    plan, maker, root = PS.build_plan(units, X, P), 1.0 - np.diag(P), np.sqrt(units.mass)
+    rng, W, R = np.random.RandomState(9), int(w.max()) + 1, 120
+    mu = (0.3 * rng.standard_normal(W)[units.worker] + 0.15 * rng.standard_normal(22)[units.firm]) * root
+    e = rng.standard_normal((R, units.n)) * root ** 0.5
+    for g in PS.stayer_groups(units):
+        e[:, g] = np.sqrt(0.5) * (rng.standard_normal((R, 1)) + rng.standard_normal((R, len(g))))
+    Y = mu + 0.17 * e
+    residual = Y - Y @ P.T
+    fit = REF.pinv_sym(X.T @ X) @ X.T
+    d = PS.stayer_deviations(units, residual, (Y @ fit.T)[:, :W])
+    lead = X[:, W:] @ fit[W:, 0]                             # a direction with weight on stayers too
+    for k in ("sorting", "worker"):
+        options = dict(left_out=(residual / maker, maker))
+        out = PS.estimate(Y, kernels[k], plan, np.zeros(units.n), units.mass, blocks=d, **options)
+        value, code = PS.reported_variance(out)
+        movers = out["estimate"] - out["stayers"]
+        first = out["first_E"] + out["first_N"] + out["first_D"] + out["stayers"]
+        masked = (movers <= 0) & (out["estimate"] > 0)
+        assert masked.sum() >= 2 and np.array_equal(code > 0, movers <= 0)
+        assert np.array_equal(value[code == 0], movers[code == 0] + out["stayers"][code == 0])
+        assert np.all(value[masked] >= first[masked]) and np.all(value >= out["stayers"])
+        assert np.all(out["estimate"][masked] < out["stayers"][masked] + 1e-15)
+        assert np.all(value[masked] > out["estimate"][masked])
+        # Independent records have no squares, and the rule is the one before.
+        records = PS.estimate(Y, kernels[k], plan, np.zeros(units.n), units.mass, **options)
+        value, code = PS.reported_variance(records)
+        first = records["first_E"] + records["first_N"] + records["first_D"]
+        assert np.array_equal(value, np.where(records["estimate"] > 0, records["estimate"],
+                                              np.where(first > 0, first, records["conservative"])))
+        # The matrix with a leading score: judged for the movers' part, the stayers' part added.
+        q = PS.estimate(Y, kernels[k], plan, np.zeros(units.n), units.mass, blocks=d, lead=lead, **options)
+        leave_out = np.sum(np.where(units.mover, lead**2, 0.0) * Y * residual / maker, axis=1)
+        matrix, code = PS.leading_matrix(q, leave_out)
+        stayers = np.stack([q["g11"], q["g12"], q["stayers"]])
+        assert np.all(code[q["estimate"] <= q["stayers"]] == 2) and (code == 2).any() and (code == 0).any()
+        part = matrix - stayers
+        assert np.all(part[0] >= -1e-12 * matrix[0]) and np.all(part[2] > 0)
+        bound = code == 2
+        assert np.allclose(matrix[1:, bound], np.stack([q["f12"], q["f22"]])[:, bound], rtol=1e-12)
+        assert np.allclose(matrix[0, code == 0], (leave_out + q["g11"])[code == 0], rtol=1e-12)
+
+
 # --------------------------------------------------------------------------------------------
 # Two-match workers and two-record stayers without a condition on the errors' moments
 # --------------------------------------------------------------------------------------------

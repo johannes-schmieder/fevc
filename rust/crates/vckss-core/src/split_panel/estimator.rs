@@ -428,7 +428,8 @@ pub struct PanelReport {
     pub stayer_solves: u32,
     /// The rule of `PanelOptions::two_match_squares`.
     pub two_match_squares: bool,
-    /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the fallback.
+    /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the fallback. With the
+    /// stayers as blocks these say it of the movers' part, beside the stayers' squares.
     pub replaced: [u8; TARGETS],
     /// The variances with independent records of the stayers and the contrast rule for two-match
     /// workers, and what replaced them, as in `covariance` and `replaced`. The lead shares, and
@@ -552,8 +553,9 @@ pub struct LeadingCovariance {
     /// Linear and pair parts of the remainder variance in the estimate.
     pub first: f64,
     pub pair: f64,
-    /// What the stayers add to entry 11 of both matrices when every stayer is one block.
-    pub stayer_score: f64,
+    /// What the stayers add to entries 11, 12 and 22 of both matrices when every stayer is one
+    /// block: the outer products of the changes of the score and of the remainder.
+    pub stayers: [f64; 3],
 }
 
 /// What a model with controls adds. The loads are then those of the joint estimate, summed over
@@ -1878,7 +1880,8 @@ impl SplitPanel {
     }
 
     /// The estimates with replacements for values that are not positive: the first term, as in
-    /// KSS's replication code, and then the bound on every unit.
+    /// KSS's replication code, and then the bound on every unit. With the stayers as blocks the
+    /// movers' part is replaced, and the stayers' squares are added to it.
     pub fn report(
         &self,
         input: PanelOutcome<'_>,
@@ -1894,18 +1897,21 @@ impl SplitPanel {
                 self.influence_products(input, &products),
             ))
         })?;
-        let positive = |[variance, first, fallback]: [f64; 3]| -> (f64, u8) {
-            if variance > 0.0 {
+        // All three hold the squares of the stayers in blocks. The rule looks at the movers' part
+        // alone: that is an estimate of the variance given the stayers, about which the squares say
+        // nothing, and they would hide a value that is not positive.
+        let positive = |[variance, first, fallback]: [f64; 3], stayers: f64| -> (f64, u8) {
+            if variance > stayers {
                 (variance, 0)
-            } else if first > 0.0 {
+            } else if first > stayers {
                 (first, 1)
             } else {
                 (fallback, 2)
             }
         };
-        let chosen = terms.map(|x| positive([x.variance, x.first(), x.fallback]));
+        let chosen = terms.map(|x| positive([x.variance, x.first(), x.fallback], x.stayers));
         let (variance, replaced) = (chosen.map(|x| x.0), chosen.map(|x| x.1));
-        let share = terms.map(|x| positive(x.records));
+        let share = terms.map(|x| positive(x.records, 0.0));
         let joint = joint_covariance(&variance, &influence);
         let covariance = joint.unwrap_or_else(|| {
             core::array::from_fn(|k| {
@@ -1984,7 +1990,7 @@ impl SplitPanel {
                     bound: y.bound,
                     first,
                     pair: x.pair,
-                    stayer_score: y.stayers,
+                    stayers: y.stayers,
                 }
             }))
         })
@@ -3584,8 +3590,8 @@ struct LeadingSum {
     /// What N adds to the 22 entry over the rule of the larger load.
     excess: f64,
     bound: [f64; 3],
-    /// The part of the stayers as blocks in entry 11.
-    stayers: f64,
+    /// The part of the stayers as blocks in entries 11, 12 and 22.
+    stayers: [f64; 3],
 }
 
 type Vector = [f64; 2];
@@ -3613,8 +3619,8 @@ impl LeadingSums<'_> {
                 total.excess += x.excess;
                 for k in 0..3 {
                     total.bound[k] += x.bound[k];
+                    total.stayers[k] += x.stayers[k];
                 }
-                total.stayers += x.stayers;
             };
             for e in 0..contrasts {
                 take(self.contrast(&leading, t, metric, e));
@@ -3691,7 +3697,7 @@ impl LeadingSums<'_> {
             estimate,
             excess: 0.0,
             bound: [z[0] * z[0], z[0] * z[1], z[1] * z[1]],
-            stayers: 0.0,
+            stayers: [0.0; 3],
         }
     }
 
@@ -3711,11 +3717,12 @@ impl LeadingSums<'_> {
             .map(|&u| leading.weight[t][u as usize] * blocks.deviation[u as usize])
             .sum();
         let remainder = stayer_change(&self.input, blocks, (k, group))[t];
+        let outer = [score * score, score * remainder, remainder * remainder];
         LeadingSum {
-            estimate: [score * score, score * remainder],
+            estimate: [outer[0], outer[1]],
             excess: 0.0,
-            bound: [score * score, score * remainder, remainder * remainder],
-            stayers: score * score,
+            bound: outer,
+            stayers: outer,
         }
     }
 
@@ -3742,7 +3749,7 @@ impl LeadingSums<'_> {
             estimate: [n[0] * first, n[1] * first],
             excess: (n[2] - (loads[0] * loads[0]).max(loads[1] * loads[1])) * first,
             bound: m.map(|x| x * square),
-            stayers: 0.0,
+            stayers: [0.0; 3],
         }
     }
 
@@ -3771,7 +3778,7 @@ impl LeadingSums<'_> {
                 },
                 excess: 0.0,
                 bound: [0, 1, 2].map(|k| a.bound[k] + b.bound[k]),
-                stayers: 0.0,
+                stayers: [0.0; 3],
             };
         }
         let g = [0, 1].map(|x| parts[x].0.map(|v| root[x] * v));
@@ -3831,7 +3838,7 @@ impl LeadingSums<'_> {
                         ],
                         excess: 0.0,
                         bound: unit_bound(&g, tau),
-                        stayers: 0.0,
+                        stayers: [0.0; 3],
                     };
                 }
                 let mut out = Self::pair(metric, g, [g[0][1] + shift, g[1][1] - shift], (tau, tau));

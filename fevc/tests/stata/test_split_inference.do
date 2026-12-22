@@ -219,14 +219,16 @@ program define _split_check
 end
 
 * The display of a fit whose sum carries a replacement code in column 7 of
-* e(split_panel) (1 its first term, 2 the larger bound), and whether a line
+* e(split_panel) (1 its first term, 2 the larger bound) and another in column
+* 11, that of the estimate behind the lead share, and whether a line
 * of the display shows a text or, with a third argument, is that text. The
 * sum always keeps the normal interval.
 program define _split_replaced_display, eclass
-    args code notes
+    args code share notes
     tempname panel
     matrix `panel' = e(split_panel)
     matrix `panel'[4,7] = `code'
+    matrix `panel'[4,11] = `share'
     ereturn matrix split_panel = `panel'
     quietly log using `"`notes'"', text replace name(_split_notes)
     capture noisily fevc__display
@@ -498,12 +500,19 @@ if `native' {
     local caller_linesize = c(linesize)
     set linesize 120
     tempfile notes
-    _split_replaced_display 1 `"`notes'"'
+    _split_replaced_display 1 1 `"`notes'"'
     _split_note_shown `"`notes'"' "Total worker-firm: its variance estimate was not positive; its first term is shown."
-    _split_replaced_display 2 `"`notes'"'
+    _split_replaced_display 2 1 `"`notes'"'
     _split_note_shown `"`notes'"' "Total worker-firm: its variance estimate was not positive; a larger bound is shown."
+    * What the choice of the interval rests on can be replaced alone, and the
+    * line says so; without either there is none.
+    set linesize 200
+    _split_replaced_display 0 1 `"`notes'"'
+    _split_note_shown `"`notes'"' "Total worker-firm: its variance estimate is positive as reported, but not under stayernoise(independent) and twomatch(symmetric)."
+    _split_replaced_display 0 0 `"`notes'"'
+    _split_note_absent `"`notes'"' "Total worker-firm: its variance estimate"
     set linesize 80
-    _split_replaced_display 1 `"`notes'"'
+    _split_replaced_display 1 0 `"`notes'"'
     _split_note_shown `"`notes'"' "Total worker-firm: its variance estimate was not positive; its first term is" whole
     _split_note_shown `"`notes'"' "  shown." whole
     set linesize `caller_linesize'

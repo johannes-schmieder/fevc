@@ -1934,11 +1934,7 @@ fn finish_leading(
     for t in 0..TARGETS {
         let found = &state.direction[t];
         let x = &covariance[t];
-        let selected = leading_covariance(
-            x,
-            score_leave_out[t] + x.stayer_score,
-            prepared.options.psd_tolerance,
-        );
+        let selected = leading_covariance(x, score_leave_out[t], prepared.options.psd_tolerance);
         fitted[t] = selected.fitted;
         let (status, chosen) = (selected.status, selected.covariance);
         let [leading, cross, remaining] = chosen;
@@ -1947,10 +1943,10 @@ fn finish_leading(
         share_score[t] = if input.blocks.is_none() {
             leading
         } else {
-            let own = if leading == score_leave_out[t] + x.stayer_score {
+            let own = if leading == score_leave_out[t] + x.stayers[0] {
                 score_records[t]
             } else {
-                leading - x.stayer_score + (score_records[t] - score_leave_out[t])
+                leading - x.stayers[0] + (score_records[t] - score_leave_out[t])
             };
             if own > 0.0 {
                 own
@@ -2031,6 +2027,7 @@ fn finish_leading(
         q1,
         leading_variance_fitted: fitted,
         remainder_pair_term: covariance.map(|x| x.pair),
+        stayer_products: covariance.map(|x| x.stayers),
         direction_solves: state.direction_solves,
         influence_solves: REPORTED_TARGETS as u32,
         kernel_solves: draws * REPORTED_TARGETS as u32,
@@ -2105,6 +2102,11 @@ struct LeadingSelection {
 /// with known truth the leave-out one alone covers at the nominal level with the shorter
 /// interval (docs/DECISIONS.md, December 20, 2026). `fitted` stays the pass's own value: the 11
 /// entry of the estimate, or of the bound where the estimate is not positive definite.
+///
+/// With the stayers as blocks `leave_out` is the movers' part, and which matrix is usable is
+/// judged for the movers' part alone, as for the variance of a component: the stayers' outer products,
+/// which are part of the estimate and of the bound, are positive semidefinite and would hide a
+/// movers' part that is not. They are added to `leave_out` afterwards.
 fn leading_covariance(
     x: &crate::split_panel::LeadingCovariance,
     leave_out: f64,
@@ -2112,16 +2114,17 @@ fn leading_covariance(
 ) -> LeadingSelection {
     let definite =
         |x: [f64; 3]| x[0] > 0.0 && x[2] > 0.0 && standardized_determinant(x) > tolerance;
-    let [fitted, cross, remaining] = if definite(x.estimate) {
+    let movers: [f64; 3] = core::array::from_fn(|k| x.estimate[k] - x.stayers[k]);
+    let [fitted, cross, remaining] = if definite(movers) {
         x.estimate
     } else {
         x.bound
     };
-    let with_leave_out = [leave_out, x.estimate[1], x.estimate[2]];
-    let covariance = if definite(with_leave_out) {
-        with_leave_out
+    let score = leave_out + x.stayers[0];
+    let covariance = if definite([leave_out, movers[1], movers[2]]) {
+        [score, x.estimate[1], x.estimate[2]]
     } else {
-        [fitted.max(leave_out), cross, remaining]
+        [fitted.max(score), cross, remaining]
     };
     let [leading, _, remaining] = covariance;
     let status = if leading.is_nan() || leading <= 0.0 || remaining.is_nan() || remaining <= 0.0 {
@@ -2158,7 +2161,7 @@ mod tests {
             bound,
             first: 0.0,
             pair: 0.0,
-            stayer_score: 0.0,
+            stayers: [0.0; 3],
         };
         let bits = |x: [f64; 3]| x.map(f64::to_bits);
         // Below the estimate: taken, and the pass's own value is still reported.
@@ -2202,6 +2205,18 @@ mod tests {
         let bound = leading_covariance(&x, 0.2, tolerance);
         assert_eq!(bits(bound.covariance), bits([0.3, 0.1, 0.8]));
         assert_eq!(bound.fitted, 0.3);
+        // With the stayers' outer products in both matrices the movers' part decides. Here the
+        // estimate as a whole is positive definite and its movers' part is not: the bound is taken,
+        // and the movers' leave-out value enters beside the stayers' square.
+        let mut x = of([0.5, 0.3, 0.4], [0.9, 0.3, 1.2]);
+        x.stayers = [0.3, 0.3, 0.5];
+        let masked = leading_covariance(&x, 0.1, tolerance);
+        assert_eq!(bits(masked.covariance), bits(x.bound));
+        assert_eq!(masked.fitted, 0.9);
+        x.stayers = [0.3, 0.3, 0.2];
+        let kept = leading_covariance(&x, 0.1, tolerance);
+        assert_eq!(bits(kept.covariance), bits([0.4, 0.3, 0.4]));
+        assert_eq!(kept.fitted, 0.5);
         // A leave-out value that is not positive or not a number changes nothing.
         let x = of([0.5, 0.2, 0.4], [0.9, 0.1, 0.8]);
         for unusable in [f64::NAN, 0.0, -0.3] {

@@ -66,7 +66,7 @@ __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_desi
            "stayer_deviations", "stayer_deviations_controls", "block_kernel",
            "coefficients_without_worker", "contrast_choice", "StayerSplits",
            "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
-           "true_variance", "second_order_terms", "COMPONENTS"]
+           "reported_variance", "leading_matrix", "true_variance", "second_order_terms", "COMPONENTS"]
 
 COMPONENTS = ("firm", "sorting", "worker", "sum")
 ZERO_TOL = 1e-10          # a within-pair coefficient below this share of max |C| is zero
@@ -1278,7 +1278,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     exact_share = len(direct["bid"]) / max(len(direct["bid"]) + int(np.sum(kk < 0)) + len(kk), 1)
     out = {k: np.zeros(R) for k in ("estimate", "first_E", "first_N", "first_D", "pair",
                                     "branch_a_share", "first_D_raw", "first_D_unbiased_only",
-                                    "pair_unbiased", "pair_addback", "conservative", "stayers", "s11", "s12", "f11", "f12", "f22")}
+                                    "pair_unbiased", "pair_addback", "conservative", "stayers", "g11", "g12", "s11", "s12", "f11", "f12", "f22")}
     out["blocks"], out["changes"] = stayer_blocks, np.zeros((R, len(stayer_blocks)))
     m1, m2, m3 = case == 1, case == 2, case == 3
     m4, m5, m6 = (case == 4), (case == 5), (case == 6)
@@ -1464,7 +1464,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
             out["changes"][r, j] = change
             if lead is not None:
                 score = float(lead[g] @ d)
-                for name, x in (("s11", score**2), ("s12", score * change),
+                for name, x in (("g11", score**2), ("g12", score * change), ("s11", score**2), ("s12", score * change),
                                 ("f11", score**2), ("f12", score * change), ("f22", change**2)):
                     out[name][r] += x
         out["conservative"][r] += out["stayers"][r]
@@ -1472,6 +1472,42 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         out["pair"][r], out["branch_a_share"][r] = pair, share
         out["estimate"][r] = fE + fN + fD + out["stayers"][r] - pair
     return out
+
+
+def reported_variance(out):
+    """The variances the command reports for the estimates of `estimate` and what replaced them: 0 the
+    estimate, 1 its first term where it is not positive, 2 the bound on every unit where that is not
+    positive either.
+
+    With the stayers as blocks the rule looks at the movers' part alone, and the stayers' squares are
+    added to what it gives. The movers' part estimates the variance given the stayers; the squares
+    are no evidence about it and would hide a value that is not positive.
+    """
+    movers = out["estimate"] - out["stayers"]
+    first = out["first_E"] + out["first_N"] + out["first_D"]
+    code = np.where(movers > 0, 0, np.where(first > 0, 1, 2))
+    bound = out["conservative"] - out["stayers"]
+    return np.choose(code, [movers, first, bound]) + out["stayers"], code
+
+
+def leading_matrix(out, leave_out, tol: float = 1e-8):
+    """The matrix (11, 12, 22) of the leading score and the remainder that the q = 1 interval uses, for
+    the estimates of `estimate` with lead, and which it is: 0 the estimate with the leave-out variance
+    `leave_out` of the score in its 11 entry, 1 the estimate, 2 the bound, the last two with the 11
+    entry raised to `leave_out`. The first that is positive definite is taken, judged for the movers' part
+    alone (leave_out is theirs); the stayers' outer products are added afterwards."""
+    stayers = np.stack([out["g11"], out["g12"], out["stayers"]])
+    estimate = np.stack([out["s11"], out["s12"], out["estimate"]]) - stayers
+    bound = np.stack([out["f11"], out["f12"], out["f22"]]) - stayers
+
+    def definite(m):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return (m[0] > 0) & (m[2] > 0) & (1.0 - m[1] ** 2 / (m[0] * m[2]) > tol)
+
+    mixed = np.stack([leave_out + 0.0 * estimate[0], estimate[1], estimate[2]])
+    code = np.where(definite(mixed), 0, np.where(definite(estimate), 1, 2))
+    raised = [np.stack([np.fmax(m[0], leave_out), m[1], m[2]]) for m in (estimate, bound)]
+    return np.where(code == 0, mixed, np.where(code == 1, raised[0], raised[1])) + stayers, code
 
 
 def true_variance(C, mu, v):
