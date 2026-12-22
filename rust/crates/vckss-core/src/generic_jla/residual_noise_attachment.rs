@@ -501,9 +501,22 @@ pub(super) fn peak_bytes(
         checked_sum(&[
             split_plan_allowance(problem, prepared)?,
             checked_product(&[units, 24, 8], "split-sample unit state")?,
-            // The joint fit's outcome and ratios, and what they add to the loads.
+            // The joint fit's outcome and ratios, and what they add to the loads. And by record of a
+            // match within which a control varies, 112 bytes of the joint correction's actions and
+            // up to 88 of what follows from them by match. Such a match has two or more records, so
+            // these records are at most twice the records less the units.
             if offset_pass {
-                checked_product(&[units, 20, 8], "split-sample joint loads")?
+                let repeated = checked_product(
+                    &[stored.saturating_sub(units), 2],
+                    "split-sample repeated records",
+                )?;
+                checked_sum(&[
+                    checked_product(&[units, 20, 8], "split-sample joint loads")?,
+                    checked_product(
+                        &[repeated.min(stored), 200],
+                        "split-sample joint correction",
+                    )?,
+                ])?
             } else {
                 0
             },

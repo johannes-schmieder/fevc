@@ -24,7 +24,7 @@ use crate::split_panel::TARGETS;
 
 /// The smallest pivot of I - Z_g (Z'M_0 Z)^-1 Z_g' for which the records other than the stayer's
 /// identify the coefficients.
-const RANK_TOLERANCE: f64 = 1.0e-8;
+pub(super) const RANK_TOLERANCE: f64 = 1.0e-8;
 
 /// What the closed forms need of the panel.
 pub(super) struct Inputs<'a> {
@@ -116,10 +116,10 @@ fn inner(left: &[f64], right: &[f64]) -> f64 {
     left.iter().zip(right).map(|(x, y)| x * y).sum()
 }
 
-/// Cholesky solution of (I - F F') x = y for the rows F of length `width`, in place of y. False
-/// when a pivot shows that the matrix is singular.
-pub(super) fn solve_complement(rows: &[f64], width: usize, y: &mut [f64]) -> bool {
-    let n = y.len();
+/// Cholesky solution of (I - F F') x = y for the rows F of length `width` and every column of y, in
+/// place of y. False when a pivot below `tolerance` shows that the matrix is singular.
+pub(super) fn solve_complement(rows: &[f64], width: usize, tolerance: f64, y: &mut [f64]) -> bool {
+    let n = rows.len() / width;
     let mut l = vec![0.0; n * n];
     for i in 0..n {
         for j in 0..=i {
@@ -129,7 +129,7 @@ pub(super) fn solve_complement(rows: &[f64], width: usize, y: &mut [f64]) -> boo
             );
             let rest = f64::from(i == j) - own - inner(&l[i * n..i * n + j], &l[j * n..j * n + j]);
             l[i * n + j] = if i == j {
-                if rest.is_nan() || rest < RANK_TOLERANCE {
+                if rest.is_nan() || rest < tolerance {
                     return false;
                 }
                 rest.sqrt()
@@ -138,12 +138,14 @@ pub(super) fn solve_complement(rows: &[f64], width: usize, y: &mut [f64]) -> boo
             };
         }
     }
-    for i in 0..n {
-        y[i] = (y[i] - inner(&l[i * n..i * n + i], &y[..i])) / l[i * n + i];
-    }
-    for i in (0..n).rev() {
-        let below: f64 = (i + 1..n).map(|k| l[k * n + i] * y[k]).sum();
-        y[i] = (y[i] - below) / l[i * n + i];
+    for y in y.chunks_mut(n) {
+        for i in 0..n {
+            y[i] = (y[i] - inner(&l[i * n..i * n + i], &y[..i])) / l[i * n + i];
+        }
+        for i in (0..n).rev() {
+            let below: f64 = (i + 1..n).map(|k| l[k * n + i] * y[k]).sum();
+            y[i] = (y[i] - below) / l[i * n + i];
+        }
     }
     true
 }
@@ -210,14 +212,14 @@ impl Stayers {
                     // F'(I - F F')^-1 e = (I - F'F)^-1 F'e, F the rows of the basis.
                     let moved = if n <= q {
                         let mut x = error;
-                        solve_complement(&basis, q, &mut x).then(|| transposed(&x))
+                        solve_complement(&basis, q, RANK_TOLERANCE, &mut x).then(|| transposed(&x))
                     } else {
                         let columns: Vec<f64> = (0..q)
                             .flat_map(|j| (0..n).map(move |i| (i, j)))
                             .map(|(i, j)| basis[i * q + j])
                             .collect();
                         let mut x = transposed(&error);
-                        solve_complement(&columns, n, &mut x).then_some(x)
+                        solve_complement(&columns, n, RANK_TOLERANCE, &mut x).then_some(x)
                     };
                     let d: Vec<f64> = match moved {
                         Some(x) => {
@@ -278,20 +280,28 @@ impl Stayers {
 
     /// d'C_gg d of the estimate less that of the two-way kernel with the ratios `own`. With `joint`,
     /// the ratios of the joint estimate, the kernel is that of the joint estimate,
-    ///     C = R'B_0 R - (1/2)(K D_J M_J + M_J D_J K),
+    ///     C = R'B_0 R - (1/2)(K D_J M_J + M_J D_J'K),
     /// and otherwise that of the two-way estimate of the outcome net of the fitted controls,
     ///     C = R'(B_0 - (1/2)(K D M_0 + M_0 D K))R,
     /// with R = I - Z (Z'M_0 Z)^-1 Z'M_0, M_J = M_0 R, D the ratios on the unit sums and K the
-    /// centring of the correction's outcome.
+    /// centring of the correction's outcome. The ratios of the movers' units within which a control
+    /// varies are zero in `joint`: D_J is a matrix there, and beside the ratios stands
+    /// what these units add to 1'D_J M_0 Z.
     pub(super) fn estimate(
         &self,
         problem: &CompressedProblem,
         inputs: &Inputs<'_>,
         own: &[Vec<f64>; TARGETS],
-        joint: Option<&[Vec<f64>; TARGETS]>,
+        joint: Option<(&[Vec<f64>; TARGETS], Option<&[Vec<f64>; TARGETS]>)>,
     ) -> Result<[Vec<f64>; TARGETS]> {
+        let (joint, blocks) = (joint.map(|x| x.0), joint.and_then(|x| x.1));
         self.collect(inputs, |t| {
-            let moments = inputs.moments(&joint.unwrap_or(own)[t], joint.is_none());
+            let mut moments = inputs.moments(&joint.unwrap_or(own)[t], joint.is_none());
+            if let Some(blocks) = blocks {
+                for (level, add) in moments.level.iter_mut().zip(&blocks[t]) {
+                    *level += add;
+                }
+            }
             let level = self.level(inputs);
             move |g: usize| {
                 let kernel = self.kernel(problem, inputs, t, g);

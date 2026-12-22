@@ -505,9 +505,11 @@ $B^{\rm f}_{ii}(M^{\rm f}_{ii})^{-1}$. Then
 The loads of the fixed-offset estimate have $\kappa(Ry)$ in place of $\kappa(y)$, the two-way ratios
 in place of $\Delta$, and $R'\kappa(\Delta\hat e)$ in place of $\kappa(\Delta\hat e)$. The first two
 differences are the terms of the last item; the third has mean zero. Each target needs one more solve, for
-the residual maker. The native version takes $\Delta$ as one ratio per unit, on the sum of its records.
-This is exact for units of one record and where the controls are constant within a unit; with year
-dummies in two small panels it leaves an error of at most 1.5 per cent of the largest load.
+the residual maker. For a unit of one record, or one within which no control varies, $\Delta$ is one ratio on
+the sum of its records. For the other matches the native version forms $\Delta\hat e$ and $\Delta'\kappa(y)$ by record: the
+projections that estimate the correction give $B^{\rm f}_{ii}$ applied to the leave-out residuals and to
+$\kappa(y)$, and $(M^{\rm f}_{ii})^{-1}$ needs a system of the size of the match or of the number of controls. The loads
+are then the derivative of the reported estimate, projections included, to rounding.
 For the firm variance the two terms of the maximum in \eqref{eq:rule} are no longer equal once
 the loads are shifted, so the two-unit rule is conservative there as well.
 
@@ -699,14 +701,13 @@ of records, and with $R=I-ZS^{-1}\tilde Z'$
  d_g'(R'B_0R)_{gg}d_g=d_g'B_{0,gg}d_g-2(1'd_g)(B_0Z)_gu+u'\gamma'A\gamma\,u .
 \]
 The terms of the leave-out ratios and of the centring of the correction need only sums over the records of
-products of the ratios, $Z$ and $\tilde Z$. The computation takes one linear solve per control, for $\gamma$. In the
+products of the ratios, $Z$ and $\tilde Z$, with $\Delta'$ applied to a vector of ones in place of the ratio on the
+matches within which a control varies. The computation takes one linear solve per control, for $\gamma$. In the
 dense reference $D_g$ equals the literal replacement and re-evaluation to rounding, for the joint and
-the fixed-offset estimate, and both examples come out above the variance. The native version has the kernel of the
-joint estimate where the controls are constant within every mover's match, and always for the fixed offset. For the joint
-fit with controls that vary within movers' matches it takes one leave-out ratio per match, and $D_g$ is
-approximate: off by up to 0.14 per cent on a panel of 290 units, while on panels with 4 to 9 movers the mean
-variance estimate was below the variance in 3.7 per cent of the cases, with 20 movers in 1.5 and with 40 in 0.1 per cent
-(lowest ratios 0.11, 0.83 and 0.97). The movers' part keeps the
+the fixed-offset estimate, and both examples come out above the variance. The native $D_g$ equals the change of the
+native estimate at the centre to rounding, for either estimate and also where the controls vary within movers'
+matches. (An earlier version took one leave-out ratio for such a match. On panels with 4 to 9 movers the mean variance
+estimate was then below the variance in 3.7 per cent of the cases, at worst 0.11 of it.) The movers' part keeps the
 qualifications of Section~\ref{sec:controls}: with fitted controls it has no bound in general, and none given the
 stayers. A stayer's outcomes move $\hat\delta$, and the leave-out products of all movers share that error. Where two
 stayers hold 72 per cent of the residual variation of a control and only they are random, the mean of $\hat V_M$ is

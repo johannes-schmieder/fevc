@@ -296,16 +296,20 @@ def one_prediction():
 
 def joint_loads():
     """joint_loads.txt: the inputs from which the native pass forms the loads with controls and
-    the loads it must form, for the fixed-offset and the joint estimate. Three cases: the outside
+    the loads it must form, for the fixed-offset and the joint estimate. Four cases: the outside
     review's case of finding 3 (three AB movers and two stayers at A, two records each, one
-    control) with and without centring, and the panel with year dummies and tenure whose controls
-    vary across the records of a match. All by unit: the unit's mass, worker and firm; per control
+    control) and the panel with year dummies and tenure whose controls vary across the records of a
+    match, each with and without centring. All by unit: the unit's mass, worker and firm; per control
     its unit sums, those net of the two-way effects and the sums of products of its deviations
     from the unit mean with those of the outcome net of the fitted controls and with the leave-out
     residuals of the joint fit; the inverse of Z'M_0 Z; the sums of these residuals; the outcome
     net of the fitted controls u, the joint estimate's correction outcome and its residuals; per
-    primitive target the two-way loads of u, the two-way ratios and the joint ratios; and per
-    reported target the unit loads, within terms and bounds of either estimate."""
+    primitive target the two-way loads of u, the two-way ratios and the joint ratios; the number of units
+    within which a control varies and, for each of them, the unit, its number of records, its two-way
+    leverage and joint leave-out factor, and by record the controls, the leave-out residual, u, the
+    correction outcome and per primitive target the unit's joint B_gg times the leave-out residuals, the
+    correction outcomes and a vector of ones; and per reported target the unit loads, within terms and
+    bounds of either estimate."""
     w0 = np.array([0, 0, 1, 1, 2, 2, 3, 3, 4, 4])
     f0 = np.array([0, 1, 0, 1, 0, 1, 0, 0, 0, 0])
     z0 = np.array([1, -1, 2, -2, -3, 3, 1, -1, 1, -1.0])[:, None]
@@ -321,7 +325,7 @@ def joint_loads():
     psi = 0.15 * rng.standard_normal(int(f.max()) + 1)
     alpha = 0.30 * rng.standard_normal(int(w.max()) + 1)
     y = alpha[w] + psi[f] + Z @ (0.3 * np.arange(1, Z.shape[1] + 1)) + 0.2 * rng.standard_normal(len(w))
-    cases = [(w0, f0, z0, y0, True), (w0, f0, z0, y0, False), (w, f, Z, y, True)]
+    cases = [(w0, f0, z0, y0, True), (w0, f0, z0, y0, False), (w, f, Z, y, True), (w, f, Z, y + 2.0, False)]
     primitive = ("worker", "firm", "sorting")
     lines = [str(len(cases))]
     row = lambda x: " ".join(f"{v:.17g}" for v in x)
@@ -343,7 +347,7 @@ def joint_loads():
         dev = lambda x: x - (E.T @ x / root)[units.rec_unit]       # deviation from the unit mean
         sinv = pinv_sym(X.T @ X)
         Mu = np.eye(n) - P
-        rJ = PS.joint_ratios(rec, units)
+        rJ, DJ = PS.joint_ratios(rec, units), PS.joint_blocks(rec, units)
         lines.append(f"{n} {q} {int(center)}")
         for x in (units.mass, units.worker, units.firm):
             lines.append(row(x))
@@ -363,9 +367,23 @@ def joint_loads():
             g0 = Bu @ uu - 0.5 * cen_u(r0 * eu) - 0.5 * Mu @ (r0 * uu)
             for x in (g0, r0, rJ[k]):
                 lines.append(row(x))
+        MJ = M0 @ (np.eye(N) - Z @ rec.H.T)
+        XJ = np.hstack([Xr, Z])
+        half = (XJ @ pinv_sym(XJ.T @ XJ))[:, : Xr.shape[1]]
+        varying = [g for g in range(n) if (np.ptp(Z[member[:, g]], axis=0) != 0).any()]
+        lines.append(str(len(varying)))
+        for g in varying:
+            own = np.flatnonzero(member[:, g])
+            c = np.full(len(own), 1.0 / np.sqrt(len(own)))
+            lines.append(row([g, len(own), P[g, g], c @ np.linalg.solve(MJ[np.ix_(own, own)], c)]))
+            acted = [half[own] @ targets[k] @ half[own].T @ np.column_stack([left[own], zc[own], np.ones(len(own))])
+                     for k in primitive]
+            for i, r in enumerate(own):
+                lines.append(row(np.r_[Z[r], left[r], u[r], zc[r], [x for A in acted for x in A[i]]]))
         for kind in ("fixedoffset", "joint"):
             for k in (*primitive, "sum"):
-                L = y @ fo.kernels[k] if kind == "fixedoffset" else PS.joint_loads(y, rec, k, rJ[k], center)[0]
+                L = y @ fo.kernels[k] if kind == "fixedoffset" else PS.joint_loads(y, rec, k, DJ[k], center)[0]
+                assert kind == "fixedoffset" or np.allclose(L, y @ rec.kernels[k], rtol=1e-9, atol=1e-10)
                 for x in (E.T @ L, L * dev(u) @ member, L * left @ member):
                     lines.append(row(x))
     (OUT / "joint_loads.txt").write_text("\n".join(lines) + "\n")

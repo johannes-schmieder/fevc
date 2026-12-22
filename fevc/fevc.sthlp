@@ -627,14 +627,8 @@ the square of the change of the estimate when the stayer's outcomes are
 replaced by a value that does not depend on them, the firm's effect plus
 the average effect of the other workers, with controls plus their fitted
 part, all fitted to the other observations. The mean of this sum is at least
-what the stayers add to the sampling variance. With controls this is
-established where the controls are constant within every mover's match, or
-under {cmd:nuisance(fixedoffset)}. In the joint fit with controls that vary
-within movers' matches the stayers' part is approximate: in small test
-panels the mean variance estimate was below the true variance in 3.7 percent
-of cases with 4 to 9 movers and in 0.1 percent with 40, and on a panel of
-290 units the stayers' part was off by up to 0.14 percent (more under
-{cmd:centering(none)}). Fitted controls also
+what the stayers add to the sampling variance, with or without controls.
+Fitted controls also
 affect the movers' part, under either value of the option: where a few stayers
 carry much of the variation of a control it is not a bound given the
 stayers' outcomes. The option widens

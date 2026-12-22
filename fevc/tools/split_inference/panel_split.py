@@ -62,7 +62,7 @@ from . import match_bounds as MB
 from .reference import SplitSupport, ctilde, pinv_sym, target_kernel, variance_estimate
 
 __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_design",
-           "record_terms", "efron_stein_bound", "stayer_groups",
+           "joint_ratios", "joint_blocks", "joint_loads", "record_terms", "efron_stein_bound", "stayer_groups",
            "stayer_deviations", "stayer_deviations_controls", "block_kernel",
            "coefficients_without_worker", "contrast_choice", "StayerSplits",
            "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
@@ -202,11 +202,11 @@ def record_design(worker_rec, firm_rec, units: Units, Z, targets, nuisance: str 
 
 
 def joint_ratios(rec: Records, units: Units):
-    """Ratios of fevc's joint estimate by unit, as the native pass forms them: the sum of the
-    joint B_rr over the unit's records times c'(M_gg)^{-1} c, with M the joint residual maker,
-    g the unit's records and c = 1 / sqrt(f) on them. For a unit of one record this is
-    B_ii / M_ii; on a unit whose controls vary across its records it describes the correction
-    of the unit sum alone."""
+    """Ratios of fevc's joint estimate by unit: the sum of the joint B_rr over the unit's records times
+    c'(M_gg)^{-1} c, with M the joint residual maker, g the unit's records and c = 1 / sqrt(f) on
+    them. For a unit of one record this is B_ii / M_ii. The native pass takes its loads from these
+    ratios on the units within which no control varies; on the others the correction is a matrix,
+    not a multiple of c c' (joint_blocks)."""
     Xr, N = rec.X0, rec.Z.shape[0]
     XJ = np.hstack([Xr, rec.Z])
     SJ = pinv_sym(XJ.T @ XJ)
@@ -225,19 +225,39 @@ def joint_ratios(rec: Records, units: Units):
     return out
 
 
-def joint_loads(Yrec, rec: Records, k, ratio, center: bool = True):
-    """Record loads C y of fevc's joint estimate with one ratio per unit (joint_ratios), for
-    outcome rows Yrec (R, N).
+def joint_blocks(rec: Records, units: Units):
+    """The matrices D of fevc's joint correction, sum_g z_g' D_gg e_g with e the joint residuals and z
+    the correction outcome: D_gg = B_gg M_gg^{-1} on the records g of every unit, B and M those of the
+    joint fit, zero between units. Where a control varies within a unit D_gg is not symmetric. For a
+    unit within which none varies it acts on the unit sum as r c c', r the unit's joint_ratios."""
+    Xr, N = rec.X0, rec.Z.shape[0]
+    XJ = np.hstack([Xr, rec.Z])
+    SJ = pinv_sym(XJ.T @ XJ)
+    MJ = np.eye(N) - XJ @ SJ @ XJ.T
+    members = [np.flatnonzero(units.rec_unit == g) for g in range(units.n)]
+    out = {}
+    for k in COMPONENTS:
+        half = (XJ @ SJ)[:, : Xr.shape[1]]
+        out[k] = np.zeros((N, N))
+        for idx in members:
+            block = np.ix_(idx, idx)
+            out[k][block] = np.linalg.solve(MJ[block], half[idx] @ rec.targets[k] @ half[idx].T).T
+    return out
 
-    With R = I - Z H' (R y = y - Z delta_hat), M_J = M_0 R the joint residual maker, B_0 the
-    two-way plug-in matrix and D the ratio of each unit on its unit sum (blocks r c c'),
-        C y = R'B_0 R y - (1/2) c(D M_J y) - (1/2) M_J D c(y),
-    c the centring of the correction outcome (fevc's centering(mean); none without it). This is
-    fevc's kernel where every unit's records enter its correction through their sum, so it is
-    the kernel of fevc's joint estimate on units of one record and on units whose controls do
-    not vary across their records. The loads of the fixed-offset estimate, R'C_0 R y, lack the
-    last term's part along the fitted controls, -(1/2) M_J D c(Z delta_hat), and the
-    difference between the joint and the two-way ratios.
+
+def joint_loads(Yrec, rec: Records, k, D, center: bool = True):
+    """Record loads C y of fevc's joint estimate with the matrix D of its correction (joint_blocks),
+    for outcome rows Yrec (R, N).
+
+    With R = I - Z H' (R y = y - Z delta_hat), M_J = M_0 R the joint residual maker and B_0 the
+    two-way plug-in matrix,
+        C y = R'B_0 R y - (1/2) c(D M_J y) - (1/2) M_J D' c(y),
+    c the centring of the correction outcome (fevc's centering(mean); none without it): the
+    derivative of the estimate, by record. The loads of the fixed-offset estimate, R'C_0 R y, lack the
+    last term's part along the fitted controls, -(1/2) M_J D' c(Z delta_hat), and the
+    difference between the joint and the two-way corrections. With blocks r c c' from one ratio per
+    unit in place of D, as the native pass had them until December 21, 2026, the loads are not those of
+    the estimate where a control varies within a unit.
     """
     Yrec = np.atleast_2d(Yrec)
     Xr, Z, N = rec.X0, rec.Z, rec.Z.shape[0]
@@ -246,9 +266,8 @@ def joint_loads(Yrec, rec: Records, k, ratio, center: bool = True):
     M0 = np.eye(N) - Xr @ S0 @ Xr.T
     R = np.eye(N) - Z @ rec.H.T
     MJ = M0 @ R
-    D = rec.E @ np.diag(ratio) @ rec.E.T
     cen = (lambda V: V - V.mean(axis=1, keepdims=True)) if center else (lambda V: V)
-    return (Yrec @ R.T @ B0 @ R - 0.5 * cen(Yrec @ MJ.T @ D.T) - 0.5 * cen(Yrec) @ D.T @ MJ.T)
+    return Yrec @ R.T @ B0 @ R - 0.5 * cen(Yrec @ MJ.T @ D.T) - 0.5 * cen(Yrec) @ D @ MJ.T
 
 
 def efron_stein_bound(Yrec, C, rec: Records, unit):

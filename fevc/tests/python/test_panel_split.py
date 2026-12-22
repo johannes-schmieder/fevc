@@ -414,39 +414,112 @@ def _finding_three():
 
 @pytest.mark.parametrize("center", [True, False])
 def test_joint_loads_are_the_joint_kernel_on_units_of_one_record(center):
-    # With one record per unit the loads from the two-way objects and one joint ratio per unit
-    # are those of fevc's joint kernel, built with the controls in every deleted fit; the loads
+    # With one record per unit the loads from the two-way objects and the joint blocks, one ratio per
+    # unit, are those of fevc's joint kernel, built with the controls in every deleted fit; the loads
     # of the fixed-offset estimate are not.
     w, f, z, units, targets = _finding_three()
     rec = PS.record_design(w, f, units, z[:, None], targets, "joint", center=center)
     fo = PS.record_design(w, f, units, z[:, None], targets, "fixedoffset", center=center)
-    ratio = PS.joint_ratios(rec, units)
+    ratio, blocks = PS.joint_ratios(rec, units), PS.joint_blocks(rec, units)
     Y = 2.0 + 3.0 * z + np.random.RandomState(15).standard_normal((3, len(w)))
     for k in PS.COMPONENTS:
         exact = Y @ rec.kernels[k]
         scale = np.abs(exact).max()
-        assert np.abs(PS.joint_loads(Y, rec, k, ratio[k], center) - exact).max() < 1e-10 * scale, k
+        assert np.abs(blocks[k] - np.diag(ratio[k][units.rec_unit])).max() < 1e-10 * np.abs(ratio[k]).max(), k
+        assert np.abs(PS.joint_loads(Y, rec, k, blocks[k], center) - exact).max() < 1e-10 * scale, k
         assert np.abs(Y @ fo.kernels[k] - exact).max() > 0.3 * scale, k
 
 
+def _reported_joint_estimate(w, f, Z, targets, unit, center):
+    """fevc's joint point estimate as a function of the outcome, component by component, from least
+    squares alone: beta'A beta - sum_g z_g'B_gg (y_g - fit of g without g), z the outcome, centred or
+    not. No residual maker and no block inverse enters."""
+    W, J = int(w.max()) + 1, int(f.max()) + 1
+    X = np.hstack([np.eye(W)[w], np.eye(J)[f], Z])
+    full = np.linalg.pinv(X)
+    left = np.zeros((len(w), len(w)))
+    for g in np.unique(unit):
+        own, rest = unit == g, unit != g
+        left[np.ix_(own, rest)] = X[own] @ np.linalg.pinv(X[rest])
+    out = {}
+    for k in PS.COMPONENTS:
+        A = np.zeros((X.shape[1], X.shape[1]))
+        A[: W + J, : W + J] = targets[k]
+        B = full.T @ A @ full * (unit[:, None] == unit[None, :])
+
+        def estimate(y, A=A, B=B):
+            beta = full @ y
+            return beta @ A @ beta - (y - y.mean() if center else y) @ B @ (y - left @ y)
+        out[k] = estimate
+    return out
+
+
+@pytest.mark.parametrize("center", [True, False])
+def test_joint_loads_are_the_derivative_of_the_reported_estimate(center):
+    # Controls that vary across the records of a match, matches of two to four records. The estimate is
+    # a quadratic form, so half its symmetric difference in a record's outcome is that record's load.
+    # The loads from one ratio per match are not.
+    w = np.repeat(np.arange(9), [5, 4, 6, 4, 5, 4, 4, 3, 2])
+    f = np.array([0, 0, 0, 1, 1, 1, 1, 2, 2, 0, 0, 0, 0, 2, 2, 0, 0, 1, 1, 1, 1, 2, 2, 2,
+                  0, 0, 2, 2, 0, 1, 1, 1, 1, 1, 1, 2, 2])
+    rng = np.random.RandomState(16)
+    Z = np.column_stack([rng.standard_normal(len(w)), np.arange(len(w)) % 3 == 1])
+    units = PS.collapse(w, f)
+    targets = PS.design(w, f, units)[1]
+    rec = PS.record_design(w, f, units, Z, targets, "joint", center=center)
+    ratio, blocks = PS.joint_ratios(rec, units), PS.joint_blocks(rec, units)
+    estimates = _reported_joint_estimate(w, f, Z, targets, units.rec_unit, center)
+    y = 1.0 + Z @ [0.5, -1.0] + 0.3 * rng.standard_normal(len(w))
+    step = np.eye(len(w))
+    for k in PS.COMPONENTS:
+        literal = np.array([(estimates[k](y + e) - estimates[k](y - e)) / 4.0 for e in step])
+        scale = np.abs(literal).max()
+        assert np.abs(PS.joint_loads(y, rec, k, blocks[k], center)[0] - literal).max() < 1e-10 * scale, k
+        assert np.abs(rec.kernels[k] @ y - literal).max() < 1e-10 * scale, k
+        scalar = PS.joint_loads(y, rec, k, rec.E @ np.diag(ratio[k]) @ rec.E.T, center)[0]
+        assert np.abs(scalar - literal).max() > 0.01 * scale, k
+
+
 def test_joint_loads_with_controls_that_vary_within_a_match(controls):
-    # Year dummies vary across the records of a match, and one ratio per unit describes the
-    # correction of the unit sum alone: the loads are within 2 per cent of the joint kernel's and
-    # have its sum of squares within 1 per cent. The fixed-offset loads lack the part along the
-    # fitted controls.
+    # Year dummies vary across the records of a match. One ratio per unit, as the native pass had
+    # until the second outside review, describes the correction of the unit sum alone: its loads are
+    # within 2 per cent of the joint kernel's and have its sum of squares within 1 per cent. The
+    # fixed-offset loads lack the part along the fitted controls.
     c = controls
     units = c["units"]
     rec = PS.record_design(c["w"], c["f"], units, c["Z"], c["targets"])
     fo = PS.record_design(c["w"], c["f"], units, c["Z"], c["targets"], "fixedoffset")
-    ratio = PS.joint_ratios(rec, units)
+    ratio, blocks = PS.joint_ratios(rec, units), PS.joint_blocks(rec, units)
     mu = c["mu0"] + 7.0 + c["Z"] @ (3.0 * c["delta"])
     for k in PS.COMPONENTS:
         exact = rec.kernels[k] @ mu
-        mine = PS.joint_loads(mu, rec, k, ratio[k])[0]
         scale = np.abs(exact).max()
-        assert np.abs(mine - exact).max() < 0.02 * scale, k
-        assert abs(mine @ mine / (exact @ exact) - 1.0) < 0.01, k
+        assert np.abs(PS.joint_loads(mu, rec, k, blocks[k])[0] - exact).max() < 1e-10 * scale, k
+        scalar = PS.joint_loads(mu, rec, k, rec.E @ np.diag(ratio[k]) @ rec.E.T)[0]
+        assert 1e-4 * scale < np.abs(scalar - exact).max() < 0.02 * scale, k
+        assert abs(scalar @ scalar / (exact @ exact) - 1.0) < 0.01, k
         assert np.abs(fo.kernels[k] @ mu - exact).max() > 0.2 * scale, k
+
+
+def test_the_outside_reviews_three_workers_get_the_loads_of_their_estimate():
+    # Records AABB, a control of a worker-specific offset 1, 0, -1 plus (1, -1, 1, -1), wages 5 z and a
+    # shock (S, -S) on the middle worker's records at A. The joint worker variance is -S/9 plus a
+    # constant, and every unit takes its bound 4 F^2. One ratio per match gives an eighth of the truth.
+    w, f = np.repeat(np.arange(3), 4), np.tile([0, 0, 1, 1], 3)
+    z = np.repeat([1.0, 0.0, -1.0], 4) + np.tile([1.0, -1.0], 6)
+    units = PS.collapse(w, f)
+    targets = PS.design(w, f, units)[1]
+    rec = PS.record_design(w, f, units, z[:, None], targets)
+    shock = np.zeros(12)
+    shock[4:6] = [1.0, -1.0]
+    Y = 5.0 * z + np.array([[-1.0], [1.0]]) * shock
+    T = np.sum(Y * (Y @ rec.kernels["worker"]), axis=1)
+    assert np.isclose((T[0] - T[1]) ** 2 / 4.0, 1.0 / 81.0)
+    ratio, blocks = PS.joint_ratios(rec, units)["worker"], PS.joint_blocks(rec, units)["worker"]
+    member, left = rec.E != 0, Y @ rec.R.T
+    bound = lambda D: 4.0 * np.sum(((PS.joint_loads(Y, rec, "worker", D) * left) @ member) ** 2, axis=1)
+    assert np.allclose(bound(rec.E @ np.diag(ratio) @ rec.E.T), 0.00164609, atol=1e-8)
+    assert np.allclose(np.sort(bound(blocks)), [0.0133333, 0.0141235], atol=1e-7)
 
 
 def test_the_bound_of_the_joint_estimate_moves_with_the_fitted_controls():
@@ -459,7 +532,7 @@ def test_the_bound_of_the_joint_estimate_moves_with_the_fitted_controls():
     w, f, z, units, targets = _finding_three()
     rec = PS.record_design(w, f, units, z[:, None], targets, "joint")
     fo = PS.record_design(w, f, units, z[:, None], targets, "fixedoffset")
-    ratio = PS.joint_ratios(rec, units)
+    blocks = PS.joint_blocks(rec, units)
 
     def expected_bound(A, mu):
         # E[(a'y)^2 (b'y)^2] for y ~ N(mu, I), a and b the rows of A and of the leave-out map.
@@ -474,7 +547,7 @@ def test_the_bound_of_the_joint_estimate_moves_with_the_fitted_controls():
     for k in PS.COMPONENTS:
         CJ = rec.kernels[k]
         # The loads as the pass forms them are linear in y: their matrix, row by row.
-        loads = PS.joint_loads(np.eye(len(w)), rec, k, ratio[k]).T
+        loads = PS.joint_loads(np.eye(len(w)), rec, k, blocks[k]).T
         assert np.abs(loads - CJ).max() < 1e-10 * np.abs(CJ).max()
         for d in (0.0, 1.0, 3.0, 10.0):
             mu = d * z
@@ -1024,7 +1097,7 @@ def test_a_choice_that_leaks_through_the_controls_keeps_the_bound_no_more(movers
     prob = np.array([1.0 - p, p])
     T = np.sum((Y @ rec.kernels["firm"]) * Y, axis=1)
     variance = p * (1.0 - p) * (T[0] - T[1]) ** 2
-    loads = PS.joint_loads(Y, rec, "firm", PS.joint_ratios(rec, units)["firm"])
+    loads = PS.joint_loads(Y, rec, "firm", PS.joint_blocks(rec, units)["firm"])
     Yu, a, within = PS.record_terms(Y, loads, rec, center="sample")
     # The BC movers whose control takes the whole variation are flagged for its leverage.
     flagged = np.repeat(np.r_[False, False, np.full(movers, movers == 3)], 2)

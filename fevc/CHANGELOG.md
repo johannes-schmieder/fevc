@@ -86,12 +86,22 @@ plugins `inference(split)` returns point estimates and says why.
   1.54). The line under the table now names a component also where only the
   estimate behind the choice of the interval was not positive, as `estat
   inference` does. `stayernoise(independent)` is unchanged.
-- The documentation now states the limits of `stayernoise(bound)` with
-  controls: it is established where the controls are constant within every
-  mover's match or under `nuisance(fixedoffset)`, and approximate in the
-  joint fit otherwise; the movers' part is no bound given the stayers
-  when a few of them carry much of a control's variation. The option can
-  also change the kind of interval, though seldom.
+- With controls that vary within a mover's match, split-sample standard
+  errors under `nuisance(joint)` now take the correction of the point
+  estimate record by record. One leave-out ratio per match stood in for it,
+  and on very small panels the variance estimate could then miss most of the
+  true variance (0.13 of it in a three-worker example of an outside review,
+  now 1.1; 0.10 to 0.20 for the firm variance on three panels of four movers,
+  now 2.2 or more). On simulated panels of about 2,600 records the standard
+  errors move by at most 0.7 per cent in the mean, and on one of 816 by 1.2,
+  nearly always down. `stayernoise(bound)` now covers what the stayers add also
+  where controls vary within movers' matches. No linear solve is added.
+  Without controls, with `nuisance(fixedoffset)`, and where no control
+  varies within a match, nothing changes.
+- The documentation now states a limit of split-sample standard errors with
+  controls: the movers' part is no bound given the stayers
+  when a few of them carry much of a control's variation. And
+  `stayernoise()` can change the kind of interval, though seldom.
 - Split-sample standard errors are usually larger than repeat-measurement
   ones, and each of the four variances is bounded on its own. The
   off-diagonal elements of `e(V)` are first-order approximations, set so

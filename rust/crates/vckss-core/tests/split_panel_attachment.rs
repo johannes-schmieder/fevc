@@ -9,6 +9,7 @@ use vckss_core::component_inference::{
     ComponentReferenceDistribution,
 };
 use vckss_core::error::{BackendError, ErrorCode};
+use vckss_core::exact_estimator::ExactStayerHybridPlan;
 use vckss_core::full_cmg::FullCmgPlanOptions;
 use vckss_core::generic_jla::{
     run_generic_jla_with_direct_attachments_interrupt,
@@ -17,7 +18,7 @@ use vckss_core::generic_jla::{
 };
 use vckss_core::interrupt::{InterruptCheck, NeverInterrupt};
 use vckss_core::model_solver::ModelSolverRoute;
-use vckss_core::problem::CanonicalInput;
+use vckss_core::problem::{CanonicalInput, CompressedProblem};
 use vckss_core::split_inference::driver::bridges;
 use vckss_core::split_panel::{PanelOptions, PanelUnits, SplitPanel};
 use vckss_core::stayer_hybrid::{
@@ -1523,14 +1524,18 @@ fn stayers_as_blocks_through_the_engine() {
 #[test]
 fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
     let p = panel(20_261_217);
-    // The pass takes the correction of the joint estimate from the unit sums, with one ratio per
-    // unit. That is the estimate's own correction where the controls do not vary within a mover's
-    // match (`varying` false); otherwise the squares are close to the literal ones, not equal.
-    for (own, varying, nuisance, tolerance) in [
-        (false, false, NuisanceMode::Joint, 1e-8),
-        (true, false, NuisanceMode::Joint, 1e-8),
-        (false, true, NuisanceMode::FixedOffset, 1e-8),
-        (false, true, NuisanceMode::Joint, 2e-3),
+    // The correction of the joint estimate has one ratio per unit where the controls do not vary
+    // within a mover's match (`varying` false) and is a matrix by unit where they do. Without
+    // centring the correction holds the level of the outcomes.
+    let (joint, offset) = (NuisanceMode::Joint, NuisanceMode::FixedOffset);
+    let tolerance = 1e-8;
+    for (own, varying, nuisance, centering) in [
+        (false, false, joint, Centering::Mean),
+        (true, false, joint, Centering::Mean),
+        (false, true, offset, Centering::Mean),
+        (false, true, joint, Centering::Mean),
+        (false, true, joint, Centering::None),
+        (true, true, joint, Centering::Mean),
     ] {
         // The records of the movers, then of the stayers, with their controls.
         let mut rng = Rng(20_261_221);
@@ -1602,7 +1607,7 @@ fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
                 .compress(&vec![true; mover_rows])
                 .unwrap();
             let hybrid = prepare_exact_stayer_hybrid(&problem, stayer).unwrap();
-            engine_nuisance(&hybrid, 7, 8, inference, nuisance)
+            engine_centered(&hybrid, 7, 8, (inference, false), (nuisance, centering))
         };
         let y: Vec<f64> = rows.iter().map(|x| x.2).collect();
         let reported = run(&y, true);
@@ -1772,6 +1777,156 @@ fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
     }
 }
 
+/// Three small panels of the review of the stayer bound: three or four movers without noise, a
+/// control drawn per record, and one stayer whose outcomes take one of two vectors with equal
+/// probability. The variance of the reported joint estimate is then the square of half its change,
+/// and the stayer's square has at least this mean when it is the change of that estimate. With one
+/// ratio per match in the loads the mean was 0.0001, 0.03 and 0.02 of the firm variance's.
+#[test]
+fn the_stayers_squares_cover_the_variance_on_the_reviews_small_panels() {
+    // Firms by record, the control, the movers' outcomes and the stayer's two vectors. Every mover
+    // has four records.
+    type Case = (
+        &'static str,
+        &'static [f64],
+        &'static [f64],
+        [&'static [f64]; 2],
+    );
+    let cases: [Case; 3] = [
+        (
+            "BBAABBAAAABBBBAABBBB",
+            &[
+                -0.363, -0.004, 2.917, 1.754, -0.344, -0.976, -2.456, 1.46, 0.127, 2.096, -0.926,
+                1.064, -0.47, -0.647, 0.145, 0.708, -1.325, -0.979, 0.507, 0.036,
+            ],
+            &[
+                -2.427, -0.633, 14.199, 8.384, -2.351, -5.513, -12.687, 6.894, 0.501, 10.35, -4.99,
+                4.963, -2.294, -3.182, 1.005, 3.82,
+            ],
+            [
+                &[-8.799, -6.754, 0.92, -0.419],
+                &[-6.195, -4.781, 2.41, -0.96],
+            ],
+        ),
+        (
+            "AABBAABBAABBAABBBB",
+            &[
+                0.102, 0.039, 0.867, 0.933, 0.465, -0.702, 0.625, -1.628, 0.033, -0.406, 0.693,
+                0.864, 0.007, 0.367, 0.196, 0.811, 1.605, 0.296,
+            ],
+            &[
+                0.67, 0.351, 4.582, 4.913, 2.359, -3.475, 3.246, -8.019, 0.275, -1.918, 3.665,
+                4.516, 0.198, 1.997, 1.232, 4.31,
+            ],
+            [&[8.479, 2.656], &[8.348, 1.087]],
+        ),
+        (
+            "BBAAAABBAABBAABBBBB",
+            &[
+                -0.184, -1.35, 1.596, 0.707, 0.558, 0.93, -0.176, -0.971, 1.345, -1.654, 0.683,
+                -0.006, -0.248, 0.073, -0.56, -0.376, -0.097, 0.175, 0.758,
+            ],
+            &[
+                -0.579, -6.405, 8.589, 4.143, 2.656, 4.516, -1.282, -5.253, 6.874, -8.124, 3.296,
+                -0.148, -1.343, 0.26, -3.166, -2.251,
+            ],
+            [&[-0.69, 0.687, 2.983], &[-0.645, 0.699, 4.24]],
+        ),
+    ];
+    for (case, (firms, control, movers, stayer)) in cases.into_iter().enumerate() {
+        let firm: Vec<u64> = firms.bytes().map(|x| u64::from(x - b'A') + 1).collect();
+        let rows = movers.len();
+        let mover = InputColumns {
+            worker: (0..rows).map(|r| r as u64 / 4 + 1).collect(),
+            firm: firm[..rows].to_vec(),
+            deletion: (0..rows).map(|r| r as u64 / 2 + 1).collect(),
+            outcome: movers.to_vec(),
+            frequency: vec![1; rows],
+            target_weight: vec![1.0; rows],
+            controls: vec![control[..rows].to_vec()],
+        };
+        let problem = CanonicalInput::from_validated(mover.validate().unwrap())
+            .unwrap()
+            .compress(&vec![true; rows])
+            .unwrap();
+        let runs = stayer.map(|outcome| {
+            let stayer = StayerAugmentationInput {
+                worker: vec![1; outcome.len()],
+                firm: firm[rows..].to_vec(),
+                outcome: outcome.to_vec(),
+                frequency: vec![1; outcome.len()],
+                target_weight: vec![1.0; outcome.len()],
+                controls: vec![control[rows..].to_vec()],
+            };
+            let hybrid = prepare_exact_stayer_hybrid(&problem, stayer).unwrap();
+            let rules = (NuisanceMode::Joint, Centering::Mean);
+            let result = engine_centered(&hybrid, 7, 8, (true, true), rules);
+            let inference = result.component_inference.unwrap();
+            let terms = inference.split_panel.unwrap().terms;
+            let x = result.corrected;
+            (
+                [x.worker, x.firm, x.covariance, x.total],
+                terms.map(|x| x.stayers),
+                core::array::from_fn::<f64, 4, _>(|t| inference.covariance[5 * t]),
+            )
+        });
+        for t in 0..4 {
+            let truth = ((runs[0].0[t] - runs[1].0[t]) / 2.0).powi(2);
+            let squares = (runs[0].1[t] + runs[1].1[t]) / 2.0;
+            let reported = (runs[0].2[t] + runs[1].2[t]) / 2.0;
+            eprintln!(
+                "case {case} target {t}: variance {truth:e}, squares {:.4}, reported {:.4}",
+                squares / truth,
+                reported / truth
+            );
+            assert!(truth > 0.0);
+            assert!(squares >= (1.0 - 1e-9) * truth, "case {case} target {t}");
+            assert!(reported >= squares, "case {case} target {t}");
+        }
+    }
+}
+
+/// The outside review's three movers with records AABB, a control of a worker-specific offset 1, 0,
+/// -1 plus (1, -1, 1, -1), outcomes five times the control and a shock (S, -S) on the middle one's
+/// records at A. The joint worker variance is -S/9 plus a constant, so its variance is 1/81.
+/// Every unit is flagged and takes its bound. One ratio per match gave 0.00164609.
+#[test]
+fn a_shock_within_a_match_enters_the_loads_of_the_joint_estimate() {
+    let mut found = [-1.0, 1.0].map(|shock| {
+        let z = |r: usize| 1.0 - (r / 4) as f64 + 1.0 - 2.0 * (r % 2) as f64;
+        let y = |r: usize| match r {
+            4 => 5.0 * z(r) + shock,
+            5 => 5.0 * z(r) - shock,
+            _ => 5.0 * z(r),
+        };
+        let mover = InputColumns {
+            worker: (0..12).map(|r| r / 4 + 1).collect(),
+            firm: (0..12).map(|r| r / 2 % 2 + 1).collect(),
+            deletion: (0..12).map(|r| r / 2 + 1).collect(),
+            outcome: (0..12).map(y).collect(),
+            frequency: vec![1; 12],
+            target_weight: vec![1.0; 12],
+            controls: vec![(0..12).map(z).collect()],
+        };
+        let problem = CanonicalInput::from_validated(mover.validate().unwrap())
+            .unwrap()
+            .compress(&[true; 12])
+            .unwrap();
+        let rules = (NuisanceMode::Joint, Centering::Mean);
+        let result = engine_problem(&problem, None, 1_000, 8, (false, false), rules);
+        let inference = result.component_inference.unwrap();
+        (result.corrected.worker, inference.covariance[0])
+    });
+    // The two estimates over the truth are 1.08 and 1.144 with exact kernel entries; these are the
+    // projected estimate and its own variance.
+    let truth = ((found[0].0 - found[1].0) / 2.0).powi(2);
+    assert!((81.0 * truth - 1.0).abs() < 0.3, "{truth}");
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let ratio = found.map(|x| x.1 / truth);
+    eprintln!("variance {truth:e}, estimates over it {ratio:?}");
+    assert!(ratio[0] >= 1.0 && ratio[1] < 1.3, "{ratio:?}");
+}
+
 /// The command's engine with the q = 1 reference and 32 draws.
 fn engine_q1(hybrid: &PreparedExactStayerHybrid, seed: u64) -> ComponentInferenceResult {
     engine_with(hybrid, seed, 32, false)
@@ -1804,12 +1959,41 @@ fn engine_rules(
     hybrid: &PreparedExactStayerHybrid,
     seed: u64,
     draws: u32,
-    (blocks, squares): (bool, bool),
+    rules: (bool, bool),
     nuisance: NuisanceMode,
+) -> GenericJlaResult {
+    engine_centered(hybrid, seed, draws, rules, (nuisance, Centering::Mean))
+}
+
+fn engine_centered(
+    hybrid: &PreparedExactStayerHybrid,
+    seed: u64,
+    draws: u32,
+    rules: (bool, bool),
+    estimate: (NuisanceMode, Centering),
+) -> GenericJlaResult {
+    engine_problem(
+        &hybrid.problem,
+        Some(&hybrid.plan),
+        seed,
+        draws,
+        rules,
+        estimate,
+    )
+}
+
+/// The same on a panel with or without stayers.
+fn engine_problem(
+    problem: &CompressedProblem,
+    stayers: Option<&ExactStayerHybridPlan>,
+    seed: u64,
+    draws: u32,
+    (blocks, squares): (bool, bool),
+    (nuisance, centering): (NuisanceMode, Centering),
 ) -> GenericJlaResult {
     let execution = GenericJlaExecutionOptions {
         estimator: GenericJlaOptions {
-            centering: Centering::Mean,
+            centering,
             deletion: DeletionMode::Match,
             nuisance,
             probes: 200,
@@ -1831,15 +2015,15 @@ fn engine_rules(
         ..ComponentInferenceOptions::default()
     };
     let mut component =
-        prepare_split_sample_with_interrupt(&hybrid.problem, options, &mut NeverInterrupt).unwrap();
+        prepare_split_sample_with_interrupt(problem, options, &mut NeverInterrupt).unwrap();
     component.stayer_blocks = blocks;
     component.two_match_squares = squares;
     run_generic_jla_with_resolved_execution_interrupt(
-        &hybrid.problem,
+        problem,
         execution,
         None,
         Some(&component),
-        Some(&hybrid.plan),
+        stayers,
         THREADS,
         cmg,
         &mut NeverInterrupt,

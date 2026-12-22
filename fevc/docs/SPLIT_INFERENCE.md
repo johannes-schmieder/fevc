@@ -166,7 +166,8 @@ square (`twomatch(bound)`; see finding 1 of the second outside review). The firm
 KSS's pair rules, as in their first-difference design. A unit with one prediction, and the bound on
 every unit, use the residual from the fit without the unit, or the contrast itself where its expected
 square is smaller, judged from averages over the contrasts whose predictions do not use it. With controls the loads are those of the point estimate that is
-reported: of the joint estimate under the default `nuisance(joint)` (see finding 3 below), of the
+reported: of the joint estimate under the default `nuisance(joint)` (see finding 3 below, and finding 7 of the
+second outside review for controls that vary within a match), of the
 fixed-offset estimate under `nuisance(fixedoffset)`. The kernel of the pair term is the two-way one in
 both cases (in the panels of the note the variance this describes is 0.996 to 1.000 times the joint
 estimate's). A unit on whose products the fitted controls have a leverage above 0.05 (on its residuals or on its records' deviations from their match mean)
@@ -194,11 +195,9 @@ centre must be free of all of the stayer's outcomes: it is the firm effect plus 
 the other workers' effects, with controls plus their fitted part, from the fit to all other records (a
 downdate of the q × q cross product of the q controls), or the mean outcome of the other records where these
 do not identify the coefficients. And D_g must be the change of the estimate that is reported, so with
-controls C_gg is the block of the joint or the fixed-offset kernel, centring included. The pass meets the second
-condition where the controls are constant within every mover's match and under `nuisance(fixedoffset)`. In the joint
-fit with controls that vary within movers' matches its loads take one ratio per match, and the squares are
-approximate (sizes under *Checks*). Under `centering(corrected)` the change is that of the mean-centred
-statistic, off by up to 6e-4 of the squares, and 6e-3 for the firm variance with controls that vary within matches.
+controls C_gg is the block of the joint or the fixed-offset kernel, centring included. The pass meets both, also
+where a control varies within movers' matches (finding 1 of the review of this bound, below). Under `centering(corrected)` the change is that of the mean-centred
+statistic, off by up to 6e-4 of the squares, and 7e-3 for the firm variance with controls that vary within matches.
 `stayernoise(independent)` takes every record of a stayer as a unit, as this branch did until December 21.
 The bound widens the standard errors because d holds the stayer's own effect, not only its error. Without
 controls its part in the firm variance is zero with exact leave-out ratios and negligible with projected ones
@@ -218,14 +217,8 @@ correct the worker variance and the sum with products within a stayer, which dep
 squares to 1e-12 relative for the joint and the fixed-offset estimate, also where one stayer alone
 identifies a control (`a_stayers_square_with_controls_is_the_change_of_the_reported_estimate`). The same test
 compares the changes of the leading score and of the remainder with the engine's, and the score's variance with the
-movers' leave-out part plus the squares. Where a
-control varies within a mover's match the loads of the joint estimate take one ratio per match, as before,
-and the squares are off by up to 0.14 per cent on a panel of 290 units with controls drawn per record and the
-default centring; with `centering(none)`, for the firm variance, by 2.1 per cent where the outcome's level is 2 and 9.6 per
-cent where it is 10. On small panels this can cost the bound. In the review's dense runs with these loads the mean
-variance estimate was below the true variance in 3.7 per cent of the cases with 4 to 9 movers (lowest 0.11 of it), 1.5 per
-cent with 20 movers (0.83) and 0.1 per cent with 40 (0.97); with the exact joint kernel it never was (4,554 cases).
-The repair is the exact block action per mover match (open, see the review below). Two
+movers' leave-out part plus the squares. It holds as closely (1e-10) with controls drawn per record, which vary
+within movers' matches, with the default centring and with none. Two
 examples of an outside review, in which an earlier version with full-sample controls and the two-way block
 returned 0.00 and 0.04 of the true variance, are regressions of the dense reference and come out at 1.01 or
 above.
@@ -474,8 +467,8 @@ keep a mean-zero term of the control fit. The term along the fitted controls, -(
 is of first order. The ratios matter as well where the controls have leverage: in the reviewer's case the
 two-way ratios give 4 per cent of the slope of the firm variance's true variance in d^2. The correction costs three
 solves, one per primitive target. The remainder of the q = 1 interval, which is the estimate less the
-recentred leading square, gets the same correction. The joint ratios enter as one number per
-unit, for the sum of its records: exact for units of one record; with year dummies that vary within a match
+recentred leading square, gets the same correction. The joint ratios entered as one number per
+unit, for the sum of its records (until finding 7 of the second outside review, below): exact for units of one record; with year dummies that vary within a match
 the largest error is 1.5 per cent of the largest load on two small panels (centred outcome), and on a dense six-year panel of 1,800
 records the variance the loads describe is 0.9999 to 1.0005 times the joint estimate's (0.76 to 0.92 with the
 fixed-offset loads). The pair term keeps the two-way kernel. Under `nuisance(fixedoffset)`, and without
@@ -549,7 +542,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 4 | Controls partialled out on the same outcomes miscentre the restriction statistic | a shift of 0.01 to 0.05 standard deviations with common year dummies, 0.12 with year-by-group dummies on two periods | dense reference only |
 | 5 | Tests across components with `e(V)` can reject far too often (22 per cent for one contrast) | matrix variance 0.99 to 4.4 times the true one for the correlation, the shares and differences of components; coverage 90 to 100 per cent | documented as an approximation; a direct standard error for a combination is open |
 | 6 | The leave-out variance of the leading score with controls uses the two-way deletion geometry | 0.1 to 6.6 per cent low, most with about 50 dummies on two periods | open |
-| 7 | One joint ratio per match in the loads with controls | at most -1.2 per cent of the standard error, usually too large | open |
+| 7 | One joint ratio per match in the loads with controls | at most -1.2 per cent of the standard error, usually too large | fixed: the exact correction by record on matches within which a control varies (see below) |
 | 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | open |
 | 9 | The bound of a flagged unit is none with fitted controls, and the flag depended on the basis of the controls | within 1.2 per cent for the joint estimate; with 20 to 50 dummies the old flag caught 14 to 96 per cent of the units and about doubled the standard error | the flag: fixed, 5dab32b6; the bound: open |
 | 10 | The choice of the smaller square for a contrast with one prediction sees the contrast's own outcome through the fitted controls (22 and 2 per cent of the truth in an example) | no detectable effect | fixed: the choice is made at the coefficients of the fit without the contrast's worker (see below) |
@@ -636,6 +629,55 @@ check (two periods and six years; a trend, year dummies, age squared, 47 and 51 
 contrasts, 60 draws each; two dense panels have none) the choice changes for at most 0.3 per cent of these contrasts and the standard errors move by at most 0.002 per
 cent in the mean and 0.11 per cent in one draw. Without controls nothing changes.
 
+**Finding 7, the fix.** The joint point estimate subtracts, for every mover's match g, z_g' B_gg T_g e_g with z the
+outcome of the correction, e the joint residuals, B_gg the mean over the target probes of the products of their two
+predictions on the match's records, and T_g the inverse of the match's residual maker with the terms for the finite
+number of leverage probes. The estimate itself uses the full matrices; only the loads took B_gg T_g as a multiple of the
+projector on the match mean. The loads now hold the two vectors B_gg T_g e_g and T_g B_gg z_g on every match within
+which a control varies. The target probes accumulate B_gg on the leave-out residuals, on z_g and on a vector
+of ones (for the centring term of the stayers' kernel), and T_g is then applied by a Cholesky factorization of the size of
+the match or of one more than the number of controls, whichever is smaller. The parts of the two vectors along the match
+mean take the place of the ratios; the rest enters the loads record by record and the fit of the controls to the loads.
+The remainder of the q = 1 interval and the kernel of the stayers' changes use the same vectors. Matches of one record,
+or without variation of a control, keep the ratio, which is exact for them.
+
+No solve is added. The memory is at most 200 bytes per record of such a match.
+
+*Checks.* The dense reference has the matrices (`joint_blocks`), and its loads equal the symmetric differences of an estimate
+computed from least-squares fits without each match, for controls that vary within matches of two to four records, with
+and without centring (1e-10 relative). The native loads equal the reference on the fixture with year dummies and
+tenure, now also without centring. In the engine the products of the loads that the pass uses equal the change of the
+engine's own estimate, and of its remainder, when a unit's outcomes move along the match mean, along their deviations or
+along the leave-out residuals: to 1e-12 of the largest over all units, on matches of one to six rows, some of
+frequency two, with centring and without. In the reviewer's three-worker case the
+dense estimates are 0.0133333 and 0.0141235 against a variance of 0.0123457 (0.00164609 before); the native ones
+are 1.07 and 1.18 times the variance of the projected estimate with 200 probes and 1.07 and 1.15 times with 16,000 (0.17
+and 0.13 before). Where no control varies within a match, without controls and under `nuisance(fixedoffset)` every
+number is the same bit for bit.
+
+*Development runs.* The native pass before and after on the same draws (panels of the kind the second review was checked
+on, 200 projections, 8 pseudo-noise draws, 100 draws of normal errors; no registered protocol). The entries are the
+change of the root of the mean variance estimate in per cent, with `stayernoise(independent)` and `twomatch(symmetric)`,
+and in parentheses with the defaults:
+
+| Panel, controls | Records | Worker variance | Firm variance | Covariance | Sum |
+|---|---:|---|---|---|---|
+| six years, year dummies | 2,605 | -0.01 (-0.01) | -0.01 (-0.01) | -0.02 (-0.01) | -0.00 (-0.00) |
+| six years, trend | 2,605 | -0.01 (-0.00) | -0.01 (-0.01) | -0.01 (-0.01) | -0.00 (-0.00) |
+| six years, year dummies and age squared | 2,605 | -0.15 (-0.06) | -0.01 (-0.01) | -0.03 (-0.01) | -0.20 (-0.03) |
+| six years, 23 occupation-by-year dummies | 2,605 | -0.26 (-0.07) | -0.00 (-0.00) | -0.04 (-0.02) | -0.24 (-0.03) |
+| sparse six years, year dummies | 2,743 | 0.00 (-0.01) | 0.00 (0.00) | 0.01 (0.01) | 0.00 (-0.00) |
+| sparse six years, year dummies and age squared | 2,743 | -0.08 (-0.10) | -0.02 (-0.02) | 0.01 (0.01) | -0.29 (-0.10) |
+| sparse six years, 29 occupation-by-year dummies | 2,743 | -0.36 (-0.19) | -0.09 (-0.09) | -0.11 (-0.09) | -0.71 (-0.13) |
+| small six years, year dummies and age squared | 816 | -0.77 (-0.19) | -0.01 (-0.01) | -0.03 (-0.01) | -1.18 (-0.12) |
+| two years, age squared; 19 dummies | 2,500 | 0 | 0 | 0 | 0 |
+
+On two years every match has one record and the numbers are the same. The changes without parentheses agree with the dense
+measurements of the check of finding 7 on the same panels (-0.14, 0.00, -0.03 and -0.21 with age squared, -0.21, 0.00, -0.02 and
+-0.21 with 23 dummies). A single draw moves by up to 7 per cent of its standard error. The
+mean variance estimate over the exact variance of the joint estimate stays as it was, for the firm variance 0.98 to 1.01 on
+the dense six-year panels with up to 6 controls and larger elsewhere.
+
 ### Review of the stayer bound (December 21, 2026)
 
 A separate review read commit 5dab32b6, which brought `stayernoise(bound)`. It confirmed the change D_g without controls
@@ -644,12 +686,33 @@ movers' matches or the offset is fixed.
 
 | # | Finding | State |
 |---|---|---|
-| 1 | In the joint fit with a control that varies within a mover's match, D_g is not the change of the reported estimate, and on small panels the variance estimate can be too small | open; the texts now limit the claim. The repair is the exact block action B_gg M_gg⁻¹ of every mover match in the joint loads (finding 7 above). The test that belongs to it, the native stayers' squares on a small panel (4 movers, one stayer with 4 records, one control) against the true variance, fails today and is not in the suite |
+| 1 | In the joint fit with a control that varies within a mover's match, D_g is not the change of the reported estimate, and on small panels the variance estimate can be too small | fixed with finding 7 above (see below) |
 | 2 | A movers' part that is not positive was hidden by the stayers' squares | fixed, see below |
 | 3 | With fitted controls the movers' part is no bound given the stayers | documented; a flag for a stayer with a large leverage on the controls is open |
 | 4 | The q = 1 matrix is not an upper bound in its usual form | documented |
 | 5 | The treatment of the stayers can change the kind of interval | documented |
 | 6 | Smaller statements on the firm variance, the ranges, `centering(corrected)` and the cost | corrected |
+
+**Finding 1, the fix.** With the exact correction of finding 7 the loads and the kernel behind D_g are those of the
+reported estimate also where a control varies within movers' matches. On the test panel of about 290 units with
+controls drawn per record the sum of the squares equals the literal changes to 1e-10 (it was off by up to 0.14 per cent, and for
+the firm variance without centring by 2.1 per cent at an outcome level of 2 and 9.6 at 10). On three of the review's small panels
+(four movers without noise, one stayer with 2 to 4 records and two equiprobable outcome vectors, one control) the
+native stayers' squares over the true variance are, before and after, with the reported variance in parentheses:
+
+| Panel | Worker variance | Firm variance | Covariance | Sum |
+|---|---|---|---|---|
+| 115 before | 2.28 (2.55) | 0.0001 (0.10) | 1.00 (1.30) | 0.57 (0.63) |
+| 115 after | 2.36 (2.46) | 1.0001 (2.71) | 1.07 (1.41) | 1.25 (1.57) |
+| 117 before | 0.70 (0.78) | 0.03 (0.15) | 0.10 (0.50) | 9.90 (13.21) |
+| 117 after | 1.01 (1.08) | 1.0001 (2.23) | 1.02 (2.45) | 1.31 (9.74) |
+| 147 before | 0.01 (1.77) | 0.02 (0.20) | 0.29 (0.36) | 0.04 (0.73) |
+| 147 after | 1.01 (3.48) | 1.0001 (2.77) | 1.00 (1.57) | 1.01 (3.89) |
+
+`the_stayers_squares_cover_the_variance_on_the_reviews_small_panels` holds them there; it fails on the code before.
+Without the fix the mean variance estimate was below the true one in 3.7 per cent of the review's dense runs with 4 to 9 movers
+(lowest 0.11 of it), 1.5 per cent with 20 movers (0.83) and 0.1 per cent with 40 (0.97); with the exact joint kernel it
+never was (4,554 cases).
 
 **Finding 2, the fix.** The test for a value that is not positive looked at the movers' part plus the stayers' squares.
 It now looks at the movers' part alone, V_M if positive, else its first term, else the bound on every mover unit, and

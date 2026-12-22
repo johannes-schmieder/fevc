@@ -26,6 +26,9 @@ pub(crate) mod residual_moment_attachment;
 mod residual_noise_attachment;
 mod spectrum_batches;
 mod split_panel_attachment;
+mod split_panel_blocks;
+#[cfg(test)]
+mod split_panel_loads_tests;
 mod split_panel_stayers;
 mod statistical_batches;
 pub use numerical::{NumericalMcResult, NumericalReplayRhs, NumericalRhsPhase};
@@ -2981,6 +2984,21 @@ fn run_generic_jla_with_execution_interrupt(
     } else {
         None
     };
+    // The split pass takes the loads of the joint estimate, whose correction is a matrix on the
+    // matches within which a control varies; the joint target probes accumulate its two actions.
+    let mut split_blocks = match match_rows_for_target.as_ref() {
+        Some(plan) if offset_pass && split_panel.is_some() => {
+            split_panel_blocks::BlockActions::new(
+                problem,
+                plan,
+                &canonical.columns,
+                &working_y,
+                &deleted_adjusted,
+                interrupt,
+            )?
+        }
+        _ => None,
+    };
     drop(geometry);
     drop(row_rank);
 
@@ -3022,6 +3040,7 @@ fn run_generic_jla_with_execution_interrupt(
             split_panel.as_mut()
         },
         record_plan.as_ref().map(|record| &record.plan),
+        split_blocks.as_mut(),
         interrupt,
     )?;
     let mut offset_receipts = Vec::new();
@@ -3047,6 +3066,7 @@ fn run_generic_jla_with_execution_interrupt(
             None,
             split_panel.as_mut(),
             record_plan.as_ref().map(|record| &record.plan),
+            None,
             interrupt,
         )?),
         (None, None) => None,
@@ -3167,6 +3187,7 @@ fn run_generic_jla_with_execution_interrupt(
                             &residual,
                             &deleted_adjusted,
                             (joint.0, &pooled_component::by_record(record, joint.1)),
+                            None,
                             interrupt,
                         )?);
                     }
@@ -3245,7 +3266,7 @@ fn run_generic_jla_with_execution_interrupt(
                         "grouped component inference lost its match plan",
                     )
                 })?;
-                let joint = (diagonal, maker_inverse);
+                let (joint, joint_leverage) = ((diagonal, maker_inverse), leverage);
                 // With an offset pass, every unit quantity below is the
                 // fixed-offset one; otherwise it is the run's own.
                 let offset_coefficients;
@@ -3312,7 +3333,26 @@ fn run_generic_jla_with_execution_interrupt(
                         interrupt,
                     )?;
                 }
-                if let (Some(_), Some(left_out)) = (&offset_y, split_left_out.as_mut()) {
+                if let (Some(net), Some(left_out)) = (&offset_y, split_left_out.as_mut()) {
+                    #[cfg(test)]
+                    split_panel_attachment::TAKEN.with_borrow_mut(|x| x.net.clone_from(net));
+                    let blocks = match (
+                        split_blocks.take(),
+                        split_panel.as_ref(),
+                        residual_control_adjustment.as_ref(),
+                    ) {
+                        (Some(blocks), Some(panel), Some(control)) => {
+                            let inputs = split_panel_blocks::BlockInputs {
+                                controls: &canonical.columns,
+                                control,
+                                leverage: joint_leverage,
+                                maker_inverse: joint.1,
+                                net,
+                            };
+                            Some(panel.install(|| blocks.finish(&inputs))?)
+                        }
+                        _ => None,
+                    };
                     left_out.set_joint_fit(split_joint_fit(
                         problem,
                         match_plan,
@@ -3321,6 +3361,7 @@ fn run_generic_jla_with_execution_interrupt(
                         &residual,
                         &deleted_adjusted,
                         (joint.0, joint.1.as_slice()),
+                        blocks,
                         interrupt,
                     )?);
                 }
@@ -6955,7 +6996,8 @@ fn collapse_match_component_data(
 
 /// The joint point estimate's correction outcome and ratios by unit, for the loads of the
 /// split pass, which runs on the offset pass when the controls are fitted jointly. `diagonal`
-/// is by stored row and `maker_inverse` by unit, both of the joint fit.
+/// is by stored row and `maker_inverse` by unit, both of the joint fit. The units of `blocks` have
+/// their correction there and no ratio.
 #[allow(clippy::too_many_arguments)]
 fn split_joint_fit(
     problem: &CompressedProblem,
@@ -6965,6 +7007,7 @@ fn split_joint_fit(
     residual: &[f64],
     deleted_adjusted: &[f64],
     (diagonal, maker_inverse): (&[Vec<f64>; PRIMITIVE_TARGETS], &[f64]),
+    blocks: Option<split_panel_blocks::BlockParts>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<split_panel_attachment::JointFit> {
     let mut data = collapse_match_component_data(
@@ -6987,9 +7030,16 @@ fn split_joint_fit(
             interrupt,
         )?;
     }
+    let mut ratio = target_ratios(&data.target_diagonal, maker_inverse)?;
+    for block in blocks.iter().flat_map(|x| &x.block) {
+        for ratio in &mut ratio {
+            ratio[block.unit] = 0.0;
+        }
+    }
     Ok(split_panel_attachment::JointFit {
-        ratio: target_ratios(&data.target_diagonal, maker_inverse)?,
+        ratio,
         outcome: data.outcome,
+        blocks,
     })
 }
 
@@ -8993,6 +9043,7 @@ fn target_correction(
     mut split: Option<&mut SplitPanel>,
     // Units of the split pass when they are not the matches of `match_plan_for_numerical`.
     split_plan: Option<&MatchPlan>,
+    mut split_blocks: Option<&mut split_panel_blocks::BlockActions>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<TargetCorrection> {
     let _profile = ProfileScope::new(ProfilePhase::Target);
@@ -9303,6 +9354,9 @@ fn target_correction(
                 &solved.solution,
                 (first, probes),
             )?;
+        }
+        if let Some(blocks) = split_blocks.as_deref_mut() {
+            blocks.record(solver, &solved.solution, interrupt)?;
         }
         if let Some(diagonal) = diagonal_sum.as_mut() {
             statistical_batches::target_diagonal(solver, &solved.solution, diagonal, interrupt)?;
