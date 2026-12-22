@@ -30,9 +30,22 @@ Status (December 21, after the second outside review; development measurements, 
   reported estimate. Through the native pass the standard error is 1.34 to 2.01 times the independent one
   for the worker variance, 1.84 to 3.16 times for the sum, 1.07 to 1.32 times for the covariance, and equal
   for the firm variance; no measurable time or memory on a million records.
-- **Next, in this order.** An assumption-free rule for two-match workers as the default, the present rule
-  an option that states its conditions; the choice of the smaller square without the worker's own outcome;
-  the exact joint block actions, the netted score variance and a search of the operative kernel for the
+- **Done since, second part** (37010d24, b25e29f5, 037f4404). `twomatch(bound|symmetric)`, default `bound`:
+  where the kernel joins the two matches of a two-match worker (worker variance, sum, the q = 1 remainder of
+  the covariance), each match enters with the squared change of the estimate when its outcome is replaced by
+  its leave-out prediction, which needs no condition on the errors' third and fourth moments; `symmetric`
+  keeps the earlier rule to the bit. In development runs the lowest mean variance estimate over the truth
+  under `symmetric` was 0.53 (sum, two periods, skewed two-point errors); under `bound` none was below 1.80.
+  The price: beside stayers as blocks the standard error of the sum widens by 2 to 5 per cent and that of
+  the worker variance by 4 to 13 (16 to 31 and 38 to 45 with four times the error variance); on a panel of
+  movers only by 36 to 66 and 37 to 60 per cent. The choice of the smaller square of a contrast with one
+  prediction is made at control coefficients fitted without the contrast's worker (the review's examples
+  return to 1.12 and 1.01 of the truth; no visible change on realistic panels). An independent review of the
+  stayer bound found one bug, fixed: a movers' part that is not positive was hidden by the stayers' squares
+  (4.6 per cent of covariance draws changed, all upwards); its other findings are worked into the texts,
+  and one is open (the joint loads where a control varies within a mover's match, next item).
+- **Next, in this order.** The exact joint block actions (in work), the flagged unit's bound as a literal
+  replacement, the netted score variance and a search of the operative kernel for the
   leading direction; a numerical error that captures seed variation, and exact geometry on small panels; a
   direct standard error for a user's combination of components beside `e(V)`; the restriction test (KSS's
   statistic, controls in both fits, no variance under the null); the labelled sensitivity rows (imputed
@@ -42,9 +55,15 @@ Status (December 21, after the second outside review; development measurements, 
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
   prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
   cent and the gap of 17 per cent sits in the pair term, that is in the prediction sets and the rule for
-  pairs without an unbiased product. The younger sample's gap is not traced yet.
-- **Checks at 5dab32b6.** 1,297 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (666 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
+  pairs without an unbiased product. On the younger sample our arithmetic with their weights reproduces
+  their standard error (ratio 1.000; every stored pair record agrees), two short paths with exact entries
+  give 0.924 and `inference(split)` 0.862; there 93 per cent of the difference is in the first term, that
+  is in which movers predict which. On 200 simulated draws on the younger network (development; the design
+  approximates the real wages) the replay of their weights averages 1.06 times the true standard deviation
+  and covers 96 per cent; their real-sample value lies at the 88th percentile of that distribution and ours
+  would lie at the 31st. The paired comparison, the final code on the same draws, is not run yet.
+- **Checks at 037f4404.** 1,341 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (672 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
   path passes on a development plugin built from the commit. Not run: the full Stata suite, an MSVC build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
