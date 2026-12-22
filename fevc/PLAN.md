@@ -88,9 +88,21 @@ Status (December 21, after the second outside review; development measurements, 
   (shifts of 2e-5 to 2.4e-4 when one stayer record passes another; no effect on unbiasedness over the
   projections). The default's own check of the remainder has the same form as the one relaxed for the
   split pass and was left alone.
-- **Next, in this order.** A
-  direct standard error for a user's combination of components beside `e(V)`, with the correlation and
-  the shares (in work); the restriction test (KSS's
+- **Done since, sixth part** (d96e3d6e, 5d687ee9, 9a386390). `combinations()` gives split-sample standard
+  errors of up to four linear combinations of the three primitive components, of the correlation of
+  worker and firm effects and of the shares of the sum (the last two by the delta method at the reported
+  estimates), each as one quadratic form with the rules of the sum; no solve is added and one to four
+  combinations cost about 9 per cent more work on a million records. (1, 1, 2) equals the sum and
+  (1, 0, 0), (0, 1, 0), (0, 0, 1) the three components. In development runs the mean variance estimate was
+  at or above the truth in every cell (lowest 1.01) and often wide: 1.7 to 6 times the truth for the
+  correlation and the shares with stayers as blocks, where `e(V)` was usually closer. On the outside
+  review's contrast W - 4C the direct interval covers 96 per cent where `e(V)` covers 82 (`symmetric`) or
+  93 (`bound`). Weak spots: F - 2C under `stayernoise(independent)` on panels of 14 and 22 firms covers
+  89 to 94 per cent; the delta method fails for the correlation where the firm variance is weakly
+  identified; a combination whose loads cancel can have a variance far above the truth. The texts now
+  say what `e(V)` holds under split and point to the option; `e(V)` itself is unchanged. Found and fixed:
+  the C shim's transport test had not compiled since 5dab32b6.
+- **Next, in this order.** The restriction test as a command of its own (in work; KSS's
   statistic, controls in both fits, no variance under the null); the labelled sensitivity rows (imputed
   standard error, imputed point estimate); `inference(split)` under `algorithm(exact)` and `auto`, and the
   q = 1 interval for the sum where its lead share is large. Then a
@@ -115,8 +127,9 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 554ec379.** 1,353 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (690 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
+- **Checks at 9a386390.** 1,358 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (694 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean, and the C shim's own
+  three checks; the Stata test of the split
   path passes on a development plugin built from the commit. Not run: the full Stata suite, an MSVC build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
