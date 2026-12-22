@@ -140,6 +140,14 @@ plugins `inference(split)` returns point estimates and says why.
   `algorithm(auto)` still return point estimates only.
   `e(split_panel_design)` has the new column `exact_geometry`, and the plugin
   interface moves to `component_split_api` 8.
+- The planning work of split-sample standard errors has a limit. On a network
+  whose moves have very long detours only, as a ring of firms, this work grows
+  with a high power of their length. Beyond the limit `inference(split)`
+  returns the point estimates and says that the standard errors "need more
+  planning work than allowed (long detours)", before the first projection. No path is cut
+  and no other method is used. A ring with one mover between neighbours passes up to about 880 firms; simulated
+  panels of the usual shape, with up to 6 million workers, stay well below
+  the limit, and no number changes where the plan is allowed.
 - `stayernoise()` can change the kind of interval, though seldom, and the
   help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement

@@ -163,6 +163,7 @@ fn main() {
         paths: paths_max,
         parallel,
         cap,
+        ..PredictionOptions::default()
     };
     let paths = predictions(&net.graph, options).unwrap();
     let plan_s = t.elapsed().as_secs_f64();

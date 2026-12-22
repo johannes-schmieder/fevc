@@ -202,6 +202,49 @@ is 0.013, 0.026, 0.025 and 0.007. The first seconds below are with 200 projectio
 
 At 1,980 coefficients the peak memory is 0.16 to 0.18 GB against 0.04. The command's forecast holds the matrices.
 
+**A limit on the planning work.** A prediction uses a whole path between the two firms of a move. Where the only
+detours are long, as on a ring of firms, the fit of a prediction costs the cube of its length, and so do the
+searches that the evaluation repeats for pairs of moves that use each other. A path is never cut: a prediction from a
+part of it would not have the mean of the match it predicts, and the products built on it would be biased. The plan
+therefore counts its steps (edges visited by the searches, and a sixth of the cube of a set's size for its fit) and is
+refused where
+
+- the steps of the predictions, with one more search and fit for every edge in the sets of a move with two
+  predictions (of the size of the larger set), exceed 1e11 plus 500,000 for every move of the network (a two-match
+  worker, or a match of a worker with more);
+- one prediction needs more than 2,000 matches, whose matrix alone takes 32 MB per thread; or
+- the pairs of units whose kernel entries the projections fill exceed 20 million plus 500 for every move.
+
+The rule looks at the network and nothing else, so the outcomes, the seeds and the number of threads do not matter.
+It applies before the first projection. `inference(split)` then returns the point estimates with the reason "the
+calculation that carried them needs more planning work than allowed (long detours)"; it does not change the method or the
+predictions. The limits are far from panels of the usual shape:
+
+*Development runs* (simulated panels, 16 threads on a machine with other work on it).
+
+| Network (moves) | Steps per move: predictions, further searches | Listed pairs per move | Plan |
+|---|---|---|---|
+| 2,000 workers, 200 firms (1,322) | 300, 3,100 | 100 | 0.01 s |
+| 215,000 workers, 17,000 firms (137,805) | 5,600, 6,700 | 71 | 0.3 s |
+| 2 million workers, 200,000 firms (1.27 million) | 24,600, 7,200 | 48 | 3.8 s |
+| 6 million workers, 400,000 firms (3.86 million) | 46,000, 7,900 | 50 | 17 s |
+| ring of 400 firms, one mover between neighbours | 10.7 million, 0 | 1,600 | 0.5 s |
+| ring of 880 firms, about the largest that passes | 114 million, 0 | 3,500 | 11 s |
+| ring of 950 firms | refused | | 8 s; 95 s on one thread |
+| ring of 170 firms, two movers between neighbours | passes | | 0.1 s |
+| ring of 180 firms, two movers between neighbours | refused for the further searches | | 0.1 s |
+
+A refusal for the steps of the predictions comes only once they are spent, so it can take as long as the limit
+lets a plan run. The number of further searches is an upper bound, so some networks are refused whose searches would
+have ended sooner. By its running time on 8 threads (90 seconds on a loaded machine) the evaluation of a ring of 300 firms with
+two movers between neighbours took roughly half its forecast; that ring is now refused.
+
+`fevc_split`, the development tool for two periods, has a limit of its own, 200 million pairs of moves that share a
+move in their predictions (`max_pair_frame`). It is an error, not an exclusion: the command stops with return code 198
+and the message "shared-support pair frame ... exceeds the budget 200000000", and returns no numbers. A harness that
+drops failed runs therefore drops those networks. `inference(split)` does not use that list; it samples the pairs of
+each kind to two million.
+
 | Piece | Path |
 |---|---|
 | Exact ratios and entries of a small panel | `rust/crates/vckss-core/src/generic_jla/split_panel_exact.rs` |
@@ -444,7 +487,7 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 | 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; a check of the eigenvalue itself: open, shared with the default |
 | 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | the reported error: fixed (finding 12 of the second outside review, below); the bias: none up to 2,000 coefficients, where the ratios and entries are exact, and open above |
 | 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; `e(V)`: fixed 6a118def, its off-diagonal entries are calibrated to the reported variance of the sum (see below) |
-| 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; the ratio: fixed with `stayernoise()`, every record keeps its own; the paths open |
+| 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; the ratio: fixed with `stayernoise()`, every record keeps its own; the paths: a limit on the planning work, beyond which the command returns point estimates (see "A limit on the planning work" above) |
 
 No finding lowers a standard error on the realistic panels; 2 and 8 raise the variance estimate by a few per
 cent. The coverage results of campaigns 5 and 6 are those of the versions they ran. A build of a4606a04 with
@@ -618,7 +661,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 18 | Production issues of the restriction reference | its sample rule agrees with the production rule on 70 of 120 thin panels | dense reference only |
 | 19 | The chi-square reference of the variance in 3 has no general justification, and its power can vanish | | not offered |
 | 20 | The search takes the leading direction of the plug-in matrix without the controls | no miss in 447 searches; with age squared on two periods the sum's leading share rises from 0.002 to 0.75 | open |
-| 21 | A stayer took the leave-out ratio of its first record, and first paths have no cap on their length | 0.003 to 0.03 per cent of the variance estimate with six records | the ratio: fixed, 5dab32b6; the cap: open |
+| 21 | A stayer took the leave-out ratio of its first record, and first paths have no cap on their length | 0.003 to 0.03 per cent of the variance estimate with six records | the ratio: fixed, 5dab32b6; the paths: a limit on the planning work, never a cut path |
 
 **Finding 1, the fix.** For the worker variance and the sum, and for the q = 1 remainder of the covariance, the
 kernel joins the two matches of a two-match worker. Under `twomatch(bound)`, the default, each of the two then

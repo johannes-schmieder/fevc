@@ -288,6 +288,16 @@ def test_stata_front_end_routes_and_posts_split():
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
     assert "(`se_split' & r(component_split_api)!=8)" in route
+    # The command knows the plugin's refusal of a plan with too much work by its first words.
+    command = read("fevc/fevc.ado")
+    refusal = "planning the split-sample standard errors"
+    assert f'"{refusal}")' in command
+    assert f'format!("{refusal} {{what}}")' in read(
+        "rust/crates/vckss-core/src/split_panel/predictions.rs"
+    )
+    reason = "more planning work than allowed (long detours)"
+    assert f"need {reason}" in command
+    assert f"needs {reason}" in _words("fevc/docs/FAILURES_AND_RETURNS.md")
     # Every reason names the option; algorithm(auto) is resolved after the route.
     for reason in (
         '"need the native backend"',

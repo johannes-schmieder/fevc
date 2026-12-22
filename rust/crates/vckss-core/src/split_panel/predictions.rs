@@ -10,12 +10,18 @@
 //!
 //! An edge that enters many sets makes many pairs of predictions dependent. The parallel edges
 //! are therefore taken in cyclic order from the focal edge, and their number is capped.
+//!
+//! A path is never cut short: a prediction from a part of one would not have the mean of the focal
+//! value. Where the network has long detours only, as on a ring of firms, the work grows with a high
+//! power of their length, so the searches and fits count their steps and stop with an error
+//! at a limit, which depends on the number of edges alone.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use rayon::prelude::*;
 
-use crate::error::{BackendError, Result};
+use crate::error::{BackendError, ErrorCode, Result};
 use crate::split_inference::graph::{
     cut_pair_classes, witnesses_search, PathTelemetry, Scratch as FlowScratch,
 };
@@ -27,6 +33,53 @@ const BALL_VISITS: usize = 64;
 const SEARCH_VISITS: usize = 4_000;
 /// A general search is cheap where one more level around the root takes fewer edge visits.
 const LARGE_LEVEL: usize = 4 * SEARCH_VISITS;
+/// Edges of a set beyond which its fit, with a matrix over its nodes, is refused.
+const LONGEST: usize = 2_000;
+/// Steps that a thread keeps before it adds them to the common count.
+const SHARE: u64 = 1 << 22;
+
+/// The refusal of a network whose plan takes too much work. The command reads the first words.
+pub(super) fn too_much(what: &str) -> BackendError {
+    BackendError::new(
+        ErrorCode::ResourceLimit,
+        "split_panel_plan",
+        format!("planning the split-sample standard errors {what}"),
+    )
+}
+
+/// Steps of the fit of a set of `edges` edges: the factor of a matrix over at most as many nodes.
+pub(super) fn fit_steps(edges: usize) -> u64 {
+    (edges as u64 + 1).saturating_pow(3) / 6
+}
+
+/// Edges visited and steps of the fits, over all threads.
+pub(super) struct Steps {
+    limit: u64,
+    spent: AtomicU64,
+}
+
+impl Steps {
+    pub fn new([fixed, by_edge]: [u64; 2], edges: usize, spent: u64) -> Self {
+        Self {
+            limit: fixed.saturating_add(by_edge.saturating_mul(edges as u64)),
+            spent: AtomicU64::new(spent),
+        }
+    }
+
+    /// Whether this fails anywhere depends on the total alone, not on the order of the threads.
+    pub fn add(&self, steps: u64) -> Result<()> {
+        let add = |x: u64| Some(x.saturating_add(steps));
+        let (set, get) = (Ordering::Relaxed, Ordering::Relaxed);
+        let before = self.spent.fetch_update(set, get, add).unwrap_or(u64::MAX);
+        if before.saturating_add(steps) > self.limit {
+            return Err(too_much(&format!(
+                "takes more than {} steps on this network",
+                self.limit
+            )));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PredictionOptions {
@@ -36,6 +89,10 @@ pub struct PredictionOptions {
     pub parallel: usize,
     /// A set is not enlarged beyond this many edges.
     pub cap: usize,
+    /// Steps allowed, and those allowed besides for every edge of the network. A step takes about a
+    /// nanosecond of one thread. Panels of the usual shape need 300 to 100,000 per edge, more
+    /// on larger ones.
+    pub steps: [u64; 2],
 }
 
 impl Default for PredictionOptions {
@@ -44,6 +101,7 @@ impl Default for PredictionOptions {
             paths: 6,
             parallel: 3,
             cap: 40,
+            steps: [100_000_000_000, 500_000],
         }
     }
 }
@@ -109,6 +167,8 @@ struct Ball {
     /// Nodes of the last level, and the edge visits of adding the next one.
     level: Vec<u32>,
     cost: usize,
+    /// Edge visits since they were last counted.
+    steps: u64,
 }
 
 /// Result of a search towards the surroundings of a root.
@@ -147,6 +207,7 @@ impl Ball {
     /// Adds the next level.
     fn extend(&mut self, graph: &MoverGraph) {
         self.levels += 1;
+        self.steps += self.cost as u64;
         let mut next = Vec::new();
         for &x in &self.level {
             for &(y, e) in graph.neighbours(x as usize) {
@@ -189,6 +250,8 @@ pub(super) struct Scratch {
     local: Vec<u32>,
     matrix: Vec<f64>,
     potential: Vec<f64>,
+    /// Edges visited and steps of the fits since they were last counted.
+    steps: u64,
 }
 
 impl Scratch {
@@ -207,7 +270,17 @@ impl Scratch {
             local: vec![u32::MAX; nodes],
             matrix: Vec::new(),
             potential: Vec::new(),
+            steps: 0,
         }
+    }
+
+    /// Adds the steps to the common count: once they are many, or `now`.
+    fn count(&mut self, steps: &Steps, now: bool) -> Result<()> {
+        if now || self.steps + self.ball.steps >= SHARE {
+            steps.add(self.steps + self.ball.steps)?;
+            (self.steps, self.ball.steps) = (0, 0);
+        }
+        Ok(())
     }
 
     fn ban(&mut self, e: u32) -> bool {
@@ -292,6 +365,7 @@ impl Scratch {
             'level: for &x in &frontier {
                 let near = graph.neighbours(x as usize);
                 let d = near.len();
+                self.steps += d as u64;
                 let off = if d > 0 { rotate % d } else { 0 };
                 for j in 0..d {
                     visits += 1;
@@ -376,6 +450,7 @@ impl Scratch {
             for &x in &frontier {
                 let near = graph.neighbours(x as usize);
                 let d = near.len();
+                self.steps += d as u64;
                 let off = if d > 0 { rotate % d } else { 0 };
                 for j in 0..d {
                     let (y, e) = near[if j + off < d { j + off } else { j + off - d }];
@@ -504,9 +579,22 @@ struct Plan<'a> {
     /// 1 where the network allows one prediction only.
     class: Vec<u8>,
     options: PredictionOptions,
+    steps: Steps,
 }
 
 impl Plan<'_> {
+    /// The fit of a set, unless its matrix would be too large. The steps are counted first.
+    fn fit(&self, sc: &mut Scratch, i: usize, set: &[u32]) -> Result<Vec<(u32, f64)>> {
+        if set.len() > LONGEST {
+            return Err(too_much(&format!(
+                "needs a prediction from more than {LONGEST} matches"
+            )));
+        }
+        sc.steps += fit_steps(set.len());
+        sc.count(&self.steps, false)?;
+        sc.fit(self.graph, i, set)
+    }
+
     /// A path between the ends of the focal edge over unused edges, which it then bans.
     fn path(&self, sc: &mut Scratch, i: usize, root: u32, found: &mut Vec<u32>) -> bool {
         let (tail, head) = (self.graph.tail()[i], self.graph.head()[i]);
@@ -562,7 +650,7 @@ impl Plan<'_> {
         }
         set[0].extend_from_slice(found);
         if single {
-            return Ok([sc.fit(self.graph, i, &set[0])?, Vec::new()]);
+            return Ok([self.fit(sc, i, &set[0])?, Vec::new()]);
         }
         if self.path(sc, i, root, found) {
             set[1].extend_from_slice(found);
@@ -574,7 +662,8 @@ impl Plan<'_> {
             let flow = flow.get_or_insert_with(|| {
                 FlowScratch::new(self.graph.n_firms(), self.graph.n_edges())
             });
-            let mut paths = witnesses_search(self.graph, i as u32, flow, 2, true).0;
+            let (mut paths, visits) = witnesses_search(self.graph, i as u32, flow, 2, true);
+            sc.steps += visits;
             paths.sort_by_key(Vec::len);
             set = [0, 1].map(|s| {
                 paths
@@ -585,7 +674,7 @@ impl Plan<'_> {
                 sc.ban(e);
             }
             if set[1].is_empty() {
-                return Ok([sc.fit(self.graph, i, &set[0])?, Vec::new()]);
+                return Ok([self.fit(sc, i, &set[0])?, Vec::new()]);
             }
         }
         for set in &mut set {
@@ -603,14 +692,12 @@ impl Plan<'_> {
             set.extend_from_slice(found);
             self.widen(sc, set, from);
         }
-        Ok([
-            sc.fit(self.graph, i, &set[0])?,
-            sc.fit(self.graph, i, &set[1])?,
-        ])
+        Ok([self.fit(sc, i, &set[0])?, self.fit(sc, i, &set[1])?])
     }
 }
 
-/// Predictions of every edge of the network, as weights on other edges.
+/// Predictions of every edge of the network, as weights on other edges. The steps they took are
+/// `total_scanned` of the telemetry.
 pub fn predictions(graph: &MoverGraph, options: PredictionOptions) -> Result<SplitPaths> {
     let n = graph.n_edges();
     let plan = Plan {
@@ -618,6 +705,7 @@ pub fn predictions(graph: &MoverGraph, options: PredictionOptions) -> Result<Spl
         parallel: Parallel::new(graph),
         class: cut_pair_classes(graph, 0x5EED_CAFE_F00D),
         options,
+        steps: Steps::new(options.steps, n, 0),
     };
     // Focal edges are handled together at their end with more edges.
     let degree = |x: u32| graph.neighbours(x as usize).len();
@@ -654,11 +742,14 @@ pub fn predictions(graph: &MoverGraph, options: PredictionOptions) -> Result<Spl
                 block.weights.extend(first.into_iter().chain(second));
             }
             block.weights.shrink_to_fit();
+            scratch.0.count(&plan.steps, true)?;
             idle.lock().expect("no search panics").push(scratch);
             Ok(block)
         })
         .collect();
-    assemble(found?, n)
+    let mut paths = assemble(found?, n)?;
+    paths.telemetry.total_scanned = plan.steps.spent.into_inner();
+    Ok(paths)
 }
 
 /// Predictions of some edges, one after the other: edge, sizes of its two sets, weights.

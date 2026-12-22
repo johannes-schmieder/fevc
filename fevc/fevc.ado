@@ -57,10 +57,11 @@ program define fevc, eclass
     // The reason that split-sample standard errors under deletion(observation)
     // cannot be carried; the same text as the plugin's refusal.
     global VCKSS_SPLIT_UNITS_REASON "split-sample standard errors under deletion(observation) need every mover match to have one observation"
-    // A native refusal under memory_gib(): the forecast of the attempt with
-    // standard errors exceeds the budget. _fevc_command prints no failure
-    // block for it, since one of the reruns below follows.
-    global VCKSS_SE_MEMORY_REASON "need more memory than memory_gib() allows"
+    // A native refusal under memory_gib(), where the forecast of the attempt
+    // with standard errors exceeds the budget, or of the plan of the
+    // split-sample pass, which has a limit of its own. _fevc_command sets
+    // VCKSS_SE_MEMORY_STOP and VCKSS_SE_MEMORY_REASON and prints no failure
+    // block, since one of the reruns below follows.
     capture noisily _fevc_command `0'
     local command_rc = _rc
     if `command_rc' & `command_rc'!=1 & "$VCKSS_SE_SEARCH_ATTACHED"=="1" & ///
@@ -142,7 +143,7 @@ program define fevc, eclass
             }
             local se_stop "the run with standard errors stopped (`se_failure')"
             if "$VCKSS_SE_MEMORY_STOP"=="1" {
-                global VCKSS_SE_SUPPRESS_REASON "the calculation that carried them needs more memory than memory_gib() allows"
+                global VCKSS_SE_SUPPRESS_REASON "the calculation that carried them needs`=substr("$VCKSS_SE_MEMORY_REASON",5,.)'"
                 local se_stop "the standard errors $VCKSS_SE_MEMORY_REASON"
             }
             capture macro drop VCKSS_SE_MEMORY_STOP
@@ -369,12 +370,20 @@ program define _fevc_command, eclass
     // its reason; it prints no failure block.
     // The same for a memory refusal of an attempt with standard errors:
     // fevc reruns it, as for any failure after the native executor started.
+    // And for a network on which the plan of the split-sample pass takes more
+    // work than its limit.
     capture macro drop VCKSS_SE_MEMORY_STOP
     if `command_rc' & `command_rc'!=1 & "$VCKSS_SE_PHASE"=="1" &           ///
         ("$VCKSS_SE_SPLIT_ATTACHED"=="1" | "$VCKSS_SE_ATTACHED"=="1") &    ///
-        `"`e(withholding_status)'"'=="RESOURCE_LIMIT" &                    ///
-        strpos(`"`e(withholding_detail)'"',"exceeds the declared budget") {
-        global VCKSS_SE_MEMORY_STOP 1
+        `"`e(withholding_status)'"'=="RESOURCE_LIMIT" {
+        if strpos(`"`e(withholding_detail)'"',"exceeds the declared budget") {
+            global VCKSS_SE_MEMORY_STOP 1
+            global VCKSS_SE_MEMORY_REASON "need more memory than memory_gib() allows"
+        }
+        if strpos(`"`e(withholding_detail)'"',"planning the split-sample standard errors") {
+            global VCKSS_SE_MEMORY_STOP 1
+            global VCKSS_SE_MEMORY_REASON "need more planning work than allowed (long detours)"
+        }
     }
     if `command_rc' & `"`e(status)'"' == "WITHHELD" &                    ///
         `"`e(withholding_status)'"' != "INFERENCE_SPLIT_UNITS" &          ///

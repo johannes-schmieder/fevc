@@ -21,7 +21,7 @@ use rayon::prelude::*;
 use super::entries::{leverage_batch, target_batch, zeroed, Carry, Leverage, Target, PROBE_BLOCK};
 use super::network::{Network, PanelUnits, NONE};
 use super::pairs::{exceptional_pairs, inverted, EdgePair, FrameSize, Sizes, Supports};
-use super::predictions::{predictions, PredictionOptions, Scratch};
+use super::predictions::{fit_steps, predictions, too_much, PredictionOptions, Scratch, Steps};
 use super::replicates::{Groups, Without};
 use crate::error::{BackendError, ErrorCode, Result};
 use crate::split_inference::SplitPaths;
@@ -42,6 +42,9 @@ pub struct PanelOptions {
     pub predictions: PredictionOptions,
     /// Sampled pairs of each exceptional class.
     pub pairs: usize,
+    /// Pairs of units whose kernel entries the projections may fill, and those allowed besides for
+    /// every edge of the network. Panels of the usual shape have 45 to 130 per edge.
+    pub listed: [u64; 2],
     pub seed: u64,
     /// Pair rules may use either leave-out product of a match of a two-match worker.
     pub alternatives: bool,
@@ -62,6 +65,7 @@ impl Default for PanelOptions {
         Self {
             predictions: PredictionOptions::default(),
             pairs: 2_000_000,
+            listed: [20_000_000, 500],
             seed: 8_675_309,
             alternatives: true,
             reroute: true,
@@ -884,6 +888,23 @@ impl SplitPanel {
             ));
         }
         support_positions(paths.edges.each_ref().map(Vec::len))?;
+        // With the steps of the first predictions, those of the searches that the evaluation can
+        // ask for: at most one for every edge in the sets of an edge with two predictions, with a
+        // fit of about the size of the larger set.
+        let steps = Steps::new(
+            options.predictions.steps,
+            edges,
+            paths.telemetry.total_scanned,
+        );
+        let mut searches = 0_u64;
+        for e in 0..edges {
+            let [first, second] = [0, 1].map(|s| paths.offsets[s][e + 1] - paths.offsets[s][e]);
+            if options.reroute && second > 0 {
+                let fit = fit_steps(first.max(second));
+                searches = searches.saturating_add(fit.saturating_mul((first + second) as u64));
+            }
+        }
+        steps.add(searches)?;
         let contrasts = network.contrasts;
         let sup = |paths| Supports {
             paths,
@@ -927,6 +948,13 @@ impl SplitPanel {
                 .filter(|pair| listed(pair).is_none())
                 .map(|pair| width(pair.i as usize) * width(pair.l as usize))
                 .sum::<usize>();
+        let [fixed, by_edge] = options.listed;
+        let most = fixed.saturating_add(by_edge.saturating_mul(edges as u64));
+        if count as u64 > most {
+            return Err(too_much(&format!(
+                "lists more than {most} pairs of units on this network"
+            )));
+        }
         let leverage = entries::<Leverage>(count)?;
         let mut runs: Vec<Run> = (0..units.movers)
             .step_by(RUN)

@@ -595,6 +595,12 @@ and otherwise states why the request returned
 point estimates only; that outcome is not a failure and keeps the
 point-estimate status. If the run that carried them stops, the command runs
 once more without them and the reason names the status of the stopped run.
+Two refusals of a run with status `RESOURCE_LIMIT` have reasons of their own:
+"the calculation that carried them needs more memory than memory_gib()
+allows", and under `inference(split)` "the calculation that carried them needs
+more planning work than allowed (long detours)", where the predictions of the
+split-sample pass exceed a limit that depends on the network alone
+([`SPLIT_INFERENCE.md`](SPLIT_INFERENCE.md), "A limit on the planning work").
 `e(inference_split_reason)` is posted only under the test switch
 `FEVC_DEFAULT_INFERENCE=split_first` ([`INFERENCE.md`](INFERENCE.md)), and
 is empty without it. Under the switch it holds, in one line, why

@@ -80,6 +80,14 @@ units runs with exact geometry and with projections, and
 `test_split_inference.do` has a block on it; its other panels set
 `exact_limit(2)`.
 
+Limit on the planning work. In `tests/split_panel.rs`,
+`a_plan_beyond_its_steps_is_refused_and_no_path_is_cut` plans rings of firms
+at the number of steps they take and one below it, with one and three
+threads, and checks that a detour of 149 matches is used whole;
+`a_list_of_pairs_beyond_its_limit_is_refused` does the same for the listed
+pairs. `test_split_memory.do` runs `inference(split)` on a ring that passes
+and on one that is refused and checks the point estimates and the reason.
+
 Loads beside jointly fitted controls. `generic_jla/split_panel_loads_tests.rs`
 runs the engine again with a unit's outcomes moved and compares the change of
 its own estimate with the loads of the pass, with the kernel in the bound of

@@ -69,6 +69,45 @@ assert "`e(inference_auto_reason)'"=="the calculation that carried them needs mo
 mata: _l = cat(st_local("shown"))
 mata: assert(!any(strpos(_l, "could not compute the requested decomposition")))
 mata: assert(any(strpos(_l, "Note: the standard errors need more memory than memory_gib() allows.")))
+
+* A ring of firms with one mover between neighbours: the only detour of a move
+* is the rest of the ring. On 60 firms the pass runs. On 2,100 a prediction
+* would need more matches than the plan allows, and the command returns the
+* point estimates with the reason, by the same rule for inference(split) and,
+* under the switch, for the attempt of inference(auto).
+foreach firms in 60 2100 {
+    clear
+    set seed 20261222
+    quietly set obs `firms'
+    generate long worker_id = _n
+    quietly expand 2
+    bysort worker_id: generate byte year = _n
+    generate int firm_id = 1+mod(worker_id-1+(year==2),`firms')
+    generate double log_wage = rnormal()
+    local request log_wage, worker(worker_id) firm(firm_id) nodisplay
+    quietly fevc `request' inference(none)
+    matrix point = e(b)
+    quietly log using `"`shown'"', text replace name(_split_memory)
+    fevc `request' inference(split)
+    quietly log close _split_memory
+    matrix b = e(b)
+    assert mreldif(b,point)<1e-8
+    if `firms'==60 {
+        assert "`e(inference_variance_fit)'"=="split_sample"
+        assert "`e(inference_auto_reason)'"==""
+        continue
+    }
+    assert "`e(inference_variance_fit)'"==""
+    assert "`e(inference_auto_reason)'"=="the calculation that carried them needs more planning work than allowed (long detours)"
+    mata: _l = cat(st_local("shown"))
+    mata: assert(!any(strpos(_l, "could not compute the requested decomposition")))
+    mata: assert(any(strpos(_l, "Note: the standard errors need more planning work than allowed (long detours).")))
+    global FEVC_DEFAULT_INFERENCE "split_first"
+    capture noisily fevc `request' inference(auto)
+    assert !_rc
+    macro drop FEVC_DEFAULT_INFERENCE
+    assert "`e(inference_split_reason)'"=="split-sample standard errors need more planning work than allowed (long detours)"
+}
 mata: mata drop _l
 
 set processors `caller_processors'

@@ -505,7 +505,11 @@ split-sample calculation needs more memory than the repeat-measurement one
 and can stop under a budget that the other runs under. When
 {cmd:memorycheck(error)} refuses it by its forecast, a note replaces the
 error and the reason says that the standard errors need more memory than
-{cmd:memory_gib()} allows.
+{cmd:memory_gib()} allows. The same happens on a network whose moves have
+very long detours only, as on a ring of many hundred firms: planning the
+predictions would take too much work, and the reason says that the standard
+errors need more planning work than allowed. The limit depends on the
+network alone, and no prediction is shortened to stay within it.
 
 {pstd}
 {it:The other requests.} {cmd:inference(model)} reports

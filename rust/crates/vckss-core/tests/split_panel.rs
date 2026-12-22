@@ -3,10 +3,11 @@
 //! The general-panel split variance against the dense reference
 //! (`fevc/tools/split_inference/make_panel_fixtures.py`) and properties of its plan.
 
+use vckss_core::error::{ErrorCode, Result};
 use vckss_core::split_inference::{certify_paths, SplitPaths};
 use vckss_core::split_panel::{
-    ControlOutcome, Leading, Network, PanelOptions, PanelOutcome, PanelUnits, SplitPanel,
-    StayerBlocks,
+    ControlOutcome, Leading, Network, PanelOptions, PanelOutcome, PanelUnits, PredictionOptions,
+    SplitPanel, StayerBlocks,
 };
 
 struct Fixture {
@@ -1413,6 +1414,114 @@ fn a_contrast_with_one_prediction_keeps_the_bound() {
     }
     let truth = square - point * point;
     assert!(estimate >= truth, "{estimate} against {truth}");
+}
+
+/// `layers` movers between any two neighbours on a ring of `firms` firms, and the plan of their
+/// panel. With one layer the only detour of a move is the rest of the ring.
+fn ring(firms: u32, layers: u32, options: PanelOptions) -> Result<SplitPanel> {
+    let workers = firms * layers;
+    let worker: Vec<u32> = (0..workers).flat_map(|w| [w, w]).collect();
+    let firm: Vec<u32> = (0..workers)
+        .flat_map(|w| [w % firms, (w + 1) % firms])
+        .collect();
+    let mass = vec![1.0; worker.len()];
+    SplitPanel::plan(
+        PanelUnits {
+            worker: &worker,
+            firm: &firm,
+            mass: &mass,
+            outcome: &[],
+            movers: worker.len(),
+            workers: workers as usize,
+            firms: firms as usize,
+        },
+        options,
+    )
+}
+
+/// The plan is refused when the searches and fits take more steps than allowed, whatever the
+/// number of threads, and otherwise it is the plan without a limit. On a ring the long detour is
+/// used whole: every one of its moves has weight one, so that the prediction has the mean of the
+/// focal value.
+#[test]
+fn a_plan_beyond_its_steps_is_refused_and_no_path_is_cut() {
+    let steps = |steps: u64, threads: usize| PanelOptions {
+        predictions: PredictionOptions {
+            steps: [steps, 0],
+            ..PredictionOptions::default()
+        },
+        threads,
+        ..PanelOptions::default()
+    };
+    let firms = 150;
+    let free = ring(firms, 1, PanelOptions::default()).unwrap();
+    let paths = free.predictions();
+    let taken = paths.telemetry.total_scanned;
+    // One fit of 149 edges for each of the 150 moves, and the visits of the searches.
+    assert!((150 * 150_u64.pow(3) / 6..151 * 150_u64.pow(3) / 6).contains(&taken));
+    for e in 0..firms as usize {
+        assert_eq!(paths.offsets[0][e + 1] - paths.offsets[0][e], 149);
+    }
+    let one = |w: &f64| (w.abs() - 1.0).abs() < 1e-9;
+    assert!(paths.weights[0].iter().all(one));
+    certify_paths(&free.network().graph, paths).unwrap();
+    for threads in [1, 3] {
+        let same = ring(firms, 1, steps(taken, threads)).unwrap();
+        assert_eq!(same.predictions().edges, paths.edges);
+        assert_eq!(same.predictions().weights, paths.weights);
+        assert_eq!(same.predictions().telemetry.total_scanned, taken);
+        for limit in [taken - 1, taken / 7] {
+            let error = ring(firms, 1, steps(limit, threads)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::ResourceLimit);
+            assert_eq!(
+                error.message,
+                format!(
+                    "planning the split-sample standard errors takes more than {limit} steps on \
+                     this network"
+                )
+            );
+        }
+    }
+
+    // With two movers between neighbours the evaluation can search again for every move in a
+    // set, and these searches are counted in advance.
+    let double = ring(100, 2, PanelOptions::default()).unwrap();
+    let paths = double.predictions();
+    let first = paths.telemetry.total_scanned;
+    let later: u64 = (0..200)
+        .map(|e| {
+            let size = |s: usize| paths.offsets[s][e + 1] - paths.offsets[s][e];
+            assert!(size(1) > 0);
+            let largest = size(0).max(size(1)) as u64;
+            (size(0) + size(1)) as u64 * ((largest + 1).pow(3) / 6)
+        })
+        .sum();
+    assert!(later > 50 * first);
+    assert!(ring(100, 2, steps(first + later, 2)).is_ok());
+    for limit in [first, first + later - 1] {
+        let error = ring(100, 2, steps(limit, 2)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ResourceLimit);
+    }
+
+    // The default: a fit of more than 2,000 matches is never begun.
+    let error = ring(2_100, 1, PanelOptions::default()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::ResourceLimit);
+    assert!(error.message.contains("more than 2000 matches"));
+}
+
+/// The list of pairs whose kernel entries the projections fill has a limit as well.
+#[test]
+fn a_list_of_pairs_beyond_its_limit_is_refused() {
+    let listed = |listed: u64| PanelOptions {
+        listed: [listed, 0],
+        ..PanelOptions::default()
+    };
+    let free = ring(60, 2, PanelOptions::default()).unwrap();
+    let pairs = free.listed_pairs() as u64;
+    assert!(ring(60, 2, listed(pairs)).is_ok());
+    let error = ring(60, 2, listed(pairs - 1)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::ResourceLimit);
+    assert!(error.message.contains("lists more than"));
 }
 
 /// A flagged unit enters with its bound alone. With every unit flagged and no leave-out products
