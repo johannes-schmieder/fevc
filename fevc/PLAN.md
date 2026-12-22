@@ -4,6 +4,49 @@ Owner's goal (December 16): the split-sample SEs become the default of `fevc`, a
 the model-based SEs, for any two-way panel and all four components. The default changes only on the
 owner's decision after the paper's benchmarks.
 
+Status (December 21, after the second outside review; development measurements, not a campaign):
+- **Second outside review of 84a262fd** and of the designs for the stayer bound, the imputed standard error
+  and the restriction test. Its recommendation: keep `inference(split)` an option and do not make it the
+  default yet. It confirms the part taken from KSS (units with two predictions, no controls), the
+  order-independent treatment of a stayer's records, the restriction statistic without estimated controls
+  and the stayer bound in its ideal form. It shows by counterexample that the extensions can fail: the rule
+  for a worker with exactly two matches needs zero third moments and tails at least as heavy as the
+  normal; with fitted controls the scalar joint ratio, the two-way pair kernel, the flagged unit's bound,
+  the choice of the smaller square and the leading score's variance have no one-sided guarantee; the
+  off-diagonal entries of `e(V)` can be wrong to first order; a variance under the null for the restriction
+  test can reject a third of true nulls; the reported numerical error can miss most of the seed variation.
+- **Verification.** Three independent checks reproduced every counterexample. On dense panels calibrated to
+  the application the failures are small or absent except three: the two-match rule on two-period panels
+  with skewness against the wage level or light tails (the sum's variance estimate down to 0.85 of the
+  truth at moderate skewness); the reported numerical error (the standard error moves 9 to 15 per cent by
+  seed on 2,684 units at 200 projections); and the leverage flag, which with 20 to 50 dummies catches 14 to
+  96 per cent of the units and about doubles the standard error. The control-related failures stay within
+  about 1 per cent of the standard error there and have exact remedies without further solves. `e(V)` did
+  not understate for the correlation, the shares and differences of components. KSS's own restriction test
+  rejected 0.6 to 4.4 per cent at a nominal 5 on 56 cells.
+- **Done since** (5dab32b6). `stayernoise(bound|independent)`, default `bound`: a stayer is one block with
+  the squared change of the reported estimate when its outcomes are replaced by a centre free of all of
+  them; with controls the centre comes from a fit without the stayer and the change uses the kernel of the
+  reported estimate. Through the native pass the standard error is 1.34 to 2.01 times the independent one
+  for the worker variance, 1.84 to 3.16 times for the sum, 1.07 to 1.32 times for the covariance, and equal
+  for the firm variance; no measurable time or memory on a million records.
+- **Next, in this order.** An assumption-free rule for two-match workers as the default, the present rule
+  an option that states its conditions; the choice of the smaller square without the worker's own outcome;
+  the exact joint block actions, the netted score variance and a search of the operative kernel for the
+  leading direction; a numerical error that captures seed variation, and exact geometry on small panels; a
+  direct standard error for a user's combination of components beside `e(V)`; the restriction test (KSS's
+  statistic, controls in both fits, no variance under the null); the labelled sensitivity rows (imputed
+  standard error, imputed point estimate). Then a third outside review and a newly registered campaign
+  that includes skewed and light-tailed errors and designs with many controls, before any decision on the
+  default.
+- **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
+  prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
+  cent and the gap of 17 per cent sits in the pair term, that is in the prediction sets and the rule for
+  pairs without an unbiased product. The younger sample's gap is not traced yet.
+- **Checks at 5dab32b6.** 1,297 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (666 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
+  path passes on a development plugin built from the commit. Not run: the full Stata suite, an MSVC build.
+
 Status (December 21, after the outside review; the owner's statements of December 21 are in
 [docs/DECISIONS.md](docs/DECISIONS.md)):
 - **Direction.** The owner wants split-sample standard errors as the default again once the implementation
