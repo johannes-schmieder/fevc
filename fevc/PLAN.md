@@ -61,7 +61,15 @@ Status (December 21, after the second outside review; development measurements, 
   is in which movers predict which. On 200 simulated draws on the younger network (development; the design
   approximates the real wages) the replay of their weights averages 1.06 times the true standard deviation
   and covers 96 per cent; their real-sample value lies at the 88th percentile of that distribution and ours
-  would lie at the 31st. The paired comparison, the final code on the same draws, is not run yet.
+  would lie at the 31st. The paired comparison on the same 200 draws with the code of ce5e2171 (development;
+  to be repeated on the final code): our standard error of the firm variance averages 0.993 of the replay's
+  by draw (standard error 0.006; 5th to 95th percentile 0.87 to 1.11), 1.05 times the true standard
+  deviation and 1.02 times the standard deviation of our 200 estimates; the reported interval covers in 96.0
+  per cent and the plain normal one in 94.5 (163 q = 1 intervals, 37 normal; no draw failed, none replaced).
+  The two methods therefore agree on average on this network, and the real-sample ratio of 0.86 lies at the
+  4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
+  errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
+  stayers no noise, so the bounds guard against noise that is absent there.
 - **Checks at 037f4404.** 1,341 Python tests and the CMG assembly check pass; the Rust core suite passes
   (672 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
   path passes on a development plugin built from the commit. Not run: the full Stata suite, an MSVC build.
