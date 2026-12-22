@@ -2,7 +2,7 @@
 
 //! Additive individual-result transport. Legacy result ABIs remain strict.
 use super::*;
-use vckss_core::component_inference::{ComponentJointStatus, ComponentQ0Status};
+use vckss_core::component_inference::{ComponentJointStatus, ComponentQ0Status, SplitCombinations};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
@@ -781,6 +781,148 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
                 reserved: 0,
             },
         );
+        Ok(())
+    })
+}
+
+/// Linear combinations of the components for which a generation with split-sample standard errors
+/// reports a standard error of its own: `count` rows of weights on the worker variance, the firm
+/// variance and the covariance, one to four, none of them all zero. The request comes between the
+/// attachment of the standard errors and the solve, and replaces an earlier one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct VckssSplitCombinationsRequestV1 {
+    pub struct_size: u32,
+    pub schema_version: u32,
+    pub count: u32,
+    pub reserved: u32,
+    pub weights: [[f64; 3]; 4],
+}
+
+/// One of them: the combination of the point estimates, its split-sample variance, estimated for the
+/// combination itself, the numerical standard error of that variance, and what replaced it, as in
+/// `VckssSplitPanelTargetV1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct VckssSplitCombinationV1 {
+    pub weights: [f64; 3],
+    pub estimate: f64,
+    pub variance: f64,
+    pub numerical_error: f64,
+    pub replaced: u32,
+    pub reserved: u32,
+}
+
+/// The combinations of a solved generation in the order of the request; the places beyond `count`
+/// are zero, and `count` is zero without a request.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct VckssSplitCombinationsV1 {
+    pub struct_size: u32,
+    pub schema_version: u32,
+    pub generation: u64,
+    pub count: u32,
+    pub reserved: u32,
+    pub combination: [VckssSplitCombinationV1; 4],
+}
+
+const _: [(); 112] = [(); size_of::<VckssSplitCombinationsRequestV1>()];
+const _: [(); 56] = [(); size_of::<VckssSplitCombinationV1>()];
+const _: [(); 248] = [(); size_of::<VckssSplitCombinationsV1>()];
+
+#[no_mangle]
+pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
+    generation: u64,
+    request: *const VckssSplitCombinationsRequestV1,
+) -> i32 {
+    ffi_status(|| {
+        const PHASE: &str = "engine_split_combinations_request";
+        let request = copy_sized_struct(request, "split-sample combinations request")?;
+        if request.schema_version != 1 || request.reserved != 0 || !(1..=4).contains(&request.count)
+        {
+            return Err(BackendError::invalid(
+                PHASE,
+                "the split-sample combinations request is malformed",
+            ));
+        }
+        let combinations = SplitCombinations {
+            weights: request.weights[..request.count as usize].to_vec(),
+        };
+        combinations.validate()?;
+        let handle = ContextHandle::from_generation(generation)?;
+        let mut state = lock_engine(PHASE)?;
+        state.registry.augment_prepared(handle, |prepared| {
+            let component = prepared
+                .component_inference
+                .as_mut()
+                .filter(|x| x.core.split_sample)
+                .ok_or_else(|| {
+                    BackendError::new(
+                        ErrorCode::UnsupportedFeature,
+                        PHASE,
+                        "combinations of the components need split-sample standard errors",
+                    )
+                })?;
+            component.core.combinations = combinations;
+            Ok(())
+        })
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn vckss_rust_engine_split_combinations_v1(
+    generation: u64,
+    output: *mut VckssSplitCombinationsV1,
+    output_capacity_bytes: u32,
+) -> i32 {
+    ffi_status(|| {
+        const PHASE: &str = "engine_split_combinations";
+        require_output_capacity::<VckssSplitCombinationsV1>(
+            output.cast::<u8>(),
+            output_capacity_bytes,
+            "split-sample combinations",
+        )?;
+        let handle = ContextHandle::from_generation(generation)?;
+        let state = lock_engine(PHASE)?;
+        let solved = state.registry.result(handle)?;
+        let result = match &solved.result {
+            EngineEstimate::GenericJla(generic) => generic.component_inference.as_ref(),
+            _ => None,
+        };
+        let found = result
+            .filter(|x| x.split_panel.is_some())
+            .map(|x| x.split_combinations.as_slice())
+            .ok_or_else(|| {
+                BackendError::new(
+                    ErrorCode::UnsupportedFeature,
+                    PHASE,
+                    "the generation has no split-sample standard errors",
+                )
+            })?;
+        let mut out = VckssSplitCombinationsV1 {
+            struct_size: struct_size_u32::<VckssSplitCombinationsV1>()?,
+            schema_version: 1,
+            generation,
+            count: found.len() as u32,
+            ..VckssSplitCombinationsV1::default()
+        };
+        if found.len() > out.combination.len() {
+            return Err(BackendError::invariant(
+                PHASE,
+                "the generation has more combinations than its request holds",
+            ));
+        }
+        for (out, x) in out.combination.iter_mut().zip(found) {
+            *out = VckssSplitCombinationV1 {
+                weights: x.weights,
+                estimate: x.estimate,
+                variance: x.variance,
+                numerical_error: x.numerical_error,
+                replaced: u32::from(x.replaced),
+                reserved: 0,
+            };
+        }
+        write_output(output, out);
         Ok(())
     })
 }

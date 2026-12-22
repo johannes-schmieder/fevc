@@ -42,7 +42,7 @@ program define fevc__component_model_route, rclass
         inferencesimulations inferencebins inferenceseed backend rng  ///
         algorithm engine preconditioner batch stayers deletionid     ///
         targetweight deletion nuisance weighted inferencegramprobes ///
-        inferencedraws stayernoise twomatch
+        inferencedraws stayernoise twomatch combinations
     if "`inferencedraws'"=="" local inferencedraws = 8
     // inferencemodel() is empty or repeat_measurement here, and
     // inferencegramprobes() was not supplied (the removed action above). The
@@ -151,6 +151,46 @@ program define fevc__component_model_route, rclass
             "twomatch() requires inference(split)."
         di as error "twomatch() requires inference(split)"
         exit 198
+    }
+    // combinations(): linear combinations of the components that get a
+    // split-sample standard error of their own. Rows of three weights, on
+    // the first three components of e(b), are separated by backslashes; the
+    // weights are kept as typed.
+    local combination_rows ""
+    if strtrim(`"`combinations'"')!="" {
+        local rest `"`combinations'"'
+        local count 0
+        local ok 1
+        while `"`rest'"'!="" & `ok' {
+            gettoken one rest : rest, parse("\")
+            if `"`one'"'=="\" | strtrim(`"`one'"')=="" continue
+            local ++count
+            local row ""
+            local nonzero 0
+            foreach weight in `one' {
+                capture confirm number `weight'
+                if _rc | missing(real("`weight'")) local ok 0
+                else {
+                    if real("`weight'")!=0 local nonzero 1
+                    local row "`row' `weight'"
+                }
+            }
+            if `: word count `row''!=3 | !`nonzero' local ok 0
+            local combination_rows = "`combination_rows'"+cond(`count'==1,"","\")+strtrim("`row'")
+        }
+        if !`ok' | !inrange(`count',1,4) {
+            quietly _fevc_component_route_failure "INVALID_COMBINATIONS"   ///
+                "combinations() takes one to four rows of three weights (worker variance, firm variance, covariance), separated by backslashes."
+            di as error "combinations() takes one to four rows of three weights (worker variance,"
+            di as error "firm variance, covariance), as in combinations(1 -1 0 \ 0 1 -2)"
+            exit 198
+        }
+        if !`se_split' & !`split_auto' {
+            quietly _fevc_component_route_failure "COMBINATIONS_WITHOUT_SPLIT" ///
+                "combinations() requires inference(split)."
+            di as error "combinations() requires inference(split)"
+            exit 198
+        }
     }
     local split_skip ""
     if `split_auto' {
@@ -353,10 +393,10 @@ program define fevc__component_model_route, rclass
         local residual_rc = _rc
         if !`residual_rc' {
             // Read now: the version call below replaces r().
-            local split_api = (r(component_split_api)==10)
+            local split_api = (r(component_split_api)==11)
             if r(component_residual_api)!=1 | r(component_mixed_api)!=1 | ///
                 (`repeat' & r(component_repeat_api)!=1) |                ///
-                (`se_split' & r(component_split_api)!=10) {
+                (`se_split' & r(component_split_api)!=11) {
                 local residual_native = 0
                 local residual_reason "the installed native plugin predates them; reinstall the matching plugin"
             }
@@ -453,6 +493,7 @@ program define fevc__component_model_route, rclass
     // where it is posted, for split-sample standard errors only.
     global VCKSS_SE_STAYERNOISE "`stayernoise'"
     global VCKSS_SE_TWOMATCH "`twomatch'"
+    global VCKSS_SE_COMBINATIONS "`combination_rows'"
     // auto, highrank or q1 when the leading directions are computed; the
     // search is capped at this many linear solves per component.
     global VCKSS_SE_LEADING = cond(`residual' &                         ///

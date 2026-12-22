@@ -6,7 +6,7 @@
 use vckss_core::batch_plan::BatchRequest;
 use vckss_core::component_inference::{
     prepare_split_sample_with_interrupt, ComponentInferenceOptions, ComponentInferenceResult,
-    ComponentReferenceDistribution,
+    ComponentReferenceDistribution, PreparedComponentInference,
 };
 use vckss_core::error::{BackendError, ErrorCode};
 use vckss_core::exact_estimator::ExactStayerHybridPlan;
@@ -2073,9 +2073,28 @@ fn engine_limit(
     (projections, seed): (u64, u64),
     (draws, probes): (u32, u32),
     (blocks, squares): (bool, bool),
-    (nuisance, centering): (NuisanceMode, Centering),
+    estimate: (NuisanceMode, Centering),
     exact_limit: usize,
 ) -> GenericJlaResult {
+    let seeds = (projections, seed);
+    let set = |component: &mut PreparedComponentInference| {
+        component.stayer_blocks = blocks;
+        component.two_match_squares = squares;
+        component.exact_limit = exact_limit;
+    };
+    engine_set(problem, stayers, seeds, (draws, probes), estimate, &set).unwrap()
+}
+
+/// The same with the rules and the further combinations of the components that `set` puts into the
+/// request.
+fn engine_set(
+    problem: &CompressedProblem,
+    stayers: Option<&ExactStayerHybridPlan>,
+    (projections, seed): (u64, u64),
+    (draws, probes): (u32, u32),
+    (nuisance, centering): (NuisanceMode, Centering),
+    set: &dyn Fn(&mut PreparedComponentInference),
+) -> vckss_core::error::Result<GenericJlaResult> {
     let execution = GenericJlaExecutionOptions {
         estimator: GenericJlaOptions {
             centering,
@@ -2102,9 +2121,7 @@ fn engine_limit(
     };
     let mut component =
         prepare_split_sample_with_interrupt(problem, options, &mut NeverInterrupt).unwrap();
-    component.stayer_blocks = blocks;
-    component.two_match_squares = squares;
-    component.exact_limit = exact_limit;
+    set(&mut component);
     run_generic_jla_with_resolved_execution_interrupt(
         problem,
         execution,
@@ -2115,7 +2132,104 @@ fn engine_limit(
         cmg,
         &mut NeverInterrupt,
     )
-    .unwrap()
+}
+
+/// Further linear combinations of the components beside the four targets: the numbers of the pass
+/// stay as they are and it makes no solve more. The combination (1, 1, 2) is the sum and
+/// (1, 0, 0) the worker variance to the last bit, with their numerical errors and replacements; (0, 0, 1)
+/// is the covariance and (0, 1, 0) the firm variance likewise, but for the rounding of the numerical
+/// error of the first. A multiple of a combination has the square of its factor times the variance.
+/// With and without a control that varies within matches, under either nuisance rule, both rules for
+/// the stayers and for two matches, and with exact or projected geometry.
+#[test]
+fn combinations_that_are_targets_have_their_variances() {
+    let targets = [
+        (3, [1.0, 1.0, 2.0]),
+        (0, [1.0, 0.0, 0.0]),
+        (2, [0.0, 0.0, 1.0]),
+        (1, [0.0, 1.0, 0.0]),
+    ];
+    let others = [[1.0, -1.0, 0.0], [0.0, 1.0, -2.0], [1.0, 0.0, -4.0]];
+    for (control, estimate) in [
+        (false, (NuisanceMode::Joint, Centering::Mean)),
+        (false, (NuisanceMode::Joint, Centering::None)),
+        (true, (NuisanceMode::Joint, Centering::Mean)),
+        (true, (NuisanceMode::FixedOffset, Centering::Mean)),
+    ] {
+        let hybrid = prepare_with(&panel(20_261_217), control);
+        for (rules, exact) in [
+            ((true, true), 0),
+            ((true, false), 0),
+            ((false, true), 0),
+            ((false, false), 0),
+            ((true, true), usize::MAX),
+            ((false, true), usize::MAX),
+        ] {
+            let label = format!("control {control} {estimate:?} rules {rules:?} exact {exact}");
+            let run = |weights: Vec<[f64; 3]>| {
+                let set = |component: &mut PreparedComponentInference| {
+                    (component.stayer_blocks, component.two_match_squares) = rules;
+                    component.exact_limit = exact;
+                    component.combinations.weights.clone_from(&weights);
+                };
+                let plan = Some(&hybrid.plan);
+                let seeds = (8_675_309, 7);
+                engine_set(&hybrid.problem, plan, seeds, (8, 200), estimate, &set).unwrap()
+            };
+            let plain = run(Vec::new());
+            let with = run(targets.map(|x| x.1).to_vec());
+            assert_eq!(
+                format!("{:?}", plain.corrected),
+                format!("{:?}", with.corrected)
+            );
+            let point = [
+                plain.corrected.worker,
+                plain.corrected.firm,
+                plain.corrected.covariance,
+            ];
+            let [plain, with] = [plain, with].map(|x| x.component_inference.unwrap());
+            assert!(plain.split_combinations.is_empty());
+            let same = |a: &ComponentInferenceResult, b: &ComponentInferenceResult| {
+                let of = |x: &ComponentInferenceResult| {
+                    let mut report = x.split_panel.unwrap();
+                    report.seconds = Default::default();
+                    format!("{report:?} {:?} {:?}", x.split_leading, x.solve_receipts)
+                };
+                assert_eq!(of(a), of(b), "{label}");
+            };
+            same(&plain, &with);
+            let report = with.split_panel.unwrap();
+            assert_eq!(report.exact, exact > 0, "{label}");
+            assert_eq!(with.split_combinations.len(), 4);
+            for ((t, weights), found) in targets.into_iter().zip(&with.split_combinations) {
+                assert_eq!(found.weights, weights);
+                let estimate: f64 = weights.iter().zip(point).map(|(w, x)| w * x).sum();
+                assert_eq!(found.estimate, estimate, "{label} target {t}");
+                let variance = report.covariance[5 * t];
+                assert!(variance > 0.0);
+                assert_eq!(found.variance.to_bits(), variance.to_bits(), "{label} {t}");
+                assert_eq!(found.replaced, report.replaced[t], "{label} {t}");
+                let (a, b) = (found.numerical_error, report.numerical_error[t]);
+                assert_eq!(b > 0.0, exact == 0, "{label} {t}");
+                if t == 2 {
+                    assert!((a - b).abs() <= 1e-12 * b, "{label}: {a:e} {b:e}");
+                } else {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{label} {t}: {a:e} {b:e}");
+                }
+            }
+            let of = |scale: f64| run(others.map(|x| x.map(|x| scale * x)).to_vec());
+            // A power of two: some vectors of the pass are kept in single precision.
+            let [one, four] = [of(1.0), of(-4.0)].map(|x| x.component_inference.unwrap());
+            same(&plain, &one);
+            for (a, b) in one.split_combinations.iter().zip(&four.split_combinations) {
+                assert!(a.variance > 0.0, "{label} {a:?}");
+                assert_eq!(a.replaced, b.replaced);
+                assert_eq!(16.0 * a.variance, b.variance, "{label} {a:?} {b:?}");
+                let gap = 16.0 * a.numerical_error - b.numerical_error;
+                assert!(gap.abs() <= 1e-9 * b.numerical_error, "{label} {a:?} {b:?}");
+            }
+        }
+    }
 }
 
 /// The reported numerical error against the spread of the variance estimates over 60 seeds of the
@@ -2123,38 +2237,53 @@ fn engine_limit(
 /// within matches under either nuisance rule. The spread has a sampling error of 9 per cent, and one
 /// report seven degrees of freedom for the first term, so the mean report is asked to be within a
 /// factor of 1.6. The error of the pair sum alone falls short of half the spread for the worker variance.
+/// The same for three further combinations of the components. That of the difference of the two variances
+/// is not among them: on this small panel with the control its estimate is not positive for a part of
+/// the seeds, and the jump to the bound that replaces it is no small change.
 #[test]
 fn the_numerical_error_is_the_spread_over_the_seeds() {
     const RUNS: u64 = 60;
+    let weights = vec![[1.0, 1.0, 0.0], [0.0, 1.0, -2.0], [1.0, 0.0, -4.0]];
     for (control, nuisance) in [
         (false, NuisanceMode::Joint),
         (true, NuisanceMode::Joint),
         (true, NuisanceMode::FixedOffset),
     ] {
         let hybrid = prepare_with(&panel(20_261_217), control);
-        let reports: Vec<_> = (0..RUNS)
+        let set = |component: &mut PreparedComponentInference| {
+            (component.stayer_blocks, component.two_match_squares) = (true, true);
+            component.combinations.weights.clone_from(&weights);
+        };
+        let results: Vec<_> = (0..RUNS)
             .map(|k| {
-                engine_seeds(
+                engine_set(
                     &hybrid.problem,
                     Some(&hybrid.plan),
                     (1_000_003 * (k + 1), 5_000 + k),
                     (8, 200),
-                    (true, true),
                     (nuisance, Centering::Mean),
+                    &set,
                 )
-                .component_inference
                 .unwrap()
-                .split_panel
+                .component_inference
                 .unwrap()
             })
             .collect();
-        for t in 0..4 {
+        let reports: Vec<_> = results.iter().map(|x| x.split_panel.unwrap()).collect();
+        for t in 0..4 + weights.len() {
             let mean = |x: &dyn Fn(usize) -> f64| (0..reports.len()).map(x).sum::<f64>() / 60.0;
-            let variance = |k: usize| reports[k].covariance[5 * t];
+            let of = |k: usize| match t {
+                0..4 => (reports[k].covariance[5 * t], reports[k].numerical_error[t]),
+                _ => {
+                    let x = &results[k].split_combinations[t - 4];
+                    (x.variance, x.numerical_error)
+                }
+            };
+            let variance = |k: usize| of(k).0;
             let center = mean(&variance);
             let spread = (mean(&|k| (variance(k) - center).powi(2)) * 60.0 / 59.0).sqrt();
-            let reported = mean(&|k| reports[k].numerical_error[t]) / spread;
-            let pair = mean(&|k| reports[k].pair_error[t]) / spread;
+            let reported = mean(&|k| of(k).1) / spread;
+            let pair = mean(&|k| reports[k].pair_error.get(t).copied().unwrap_or(0.0)) / spread;
             eprintln!(
                 "control {control} {nuisance:?} target {t}: spread {:.3} of the variance, reported \
                  {reported:.2} of it, pair sum {pair:.2}",

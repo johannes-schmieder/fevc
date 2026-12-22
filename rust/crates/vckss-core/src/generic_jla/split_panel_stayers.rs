@@ -20,7 +20,7 @@ use super::residual_noise_attachment::LeadingState;
 use super::split_panel_attachment::Deferred;
 use super::*;
 use crate::residual_noise::ControlAdjustment;
-use crate::split_panel::TARGETS;
+use crate::split_panel::{combine, Weights, TARGETS};
 
 /// The smallest pivot of I - Z_g (Z'M_0 Z)^-1 Z_g' for which the records other than the stayer's
 /// identify the coefficients.
@@ -276,11 +276,13 @@ impl<'a> Stayers<'a> {
     /// with R = I - Z (Z'M_0 Z)^-1 Z'M_0, M_J = M_0 R, D the ratios on the unit sums and K the
     /// centring of the correction's outcome. The ratios of the movers' units within which a control
     /// varies are zero in `joint`: D_J is a matrix there, and beside the ratios stands
-    /// what these units add to 1'D_J M_0 Z.
+    /// what these units add to 1'D_J M_0 Z. The targets are the combinations `weights` of the primitive
+    /// ones, and the ratios theirs.
     pub(super) fn estimate(
         &self,
         problem: &CompressedProblem,
         inputs: &Inputs<'_>,
+        weights: &[Weights; TARGETS],
         own: &[Vec<f64>; TARGETS],
         joint: Option<(&[Vec<f64>; TARGETS], Option<&[Vec<f64>; TARGETS]>)>,
     ) -> Result<[Vec<f64>; TARGETS]> {
@@ -294,7 +296,7 @@ impl<'a> Stayers<'a> {
             }
             let level = self.level(inputs);
             move |g: usize| {
-                let kernel = self.kernel(problem, inputs, t, g);
+                let kernel = self.kernel(problem, inputs, &weights[t], g);
                 let correction = match joint {
                     Some(joint) => self.joint(inputs, &joint[t], &moments, g),
                     None => self.offset(inputs, &own[t], &moments, &level, g),
@@ -402,7 +404,13 @@ impl<'a> Stayers<'a> {
     /// A gamma at its effect over its number of records: the controls' coefficient on its
     /// effect in the worker variance and half that on its firm's in the covariance, both
     /// centred and over all records.
-    fn kernel(&self, problem: &CompressedProblem, inputs: &Inputs<'_>, t: usize, g: usize) -> f64 {
+    fn kernel(
+        &self,
+        problem: &CompressedProblem,
+        inputs: &Inputs<'_>,
+        weights: &Weights,
+        g: usize,
+    ) -> f64 {
         let u = self.fitted(inputs, g);
         let group = inputs.panel.stayer(g);
         let sum: f64 = group.iter().map(|&u| self.deviation[u as usize]).sum();
@@ -423,14 +431,15 @@ impl<'a> Stayers<'a> {
             problem.firms(),
             problem.cell_firm[cell],
         );
-        let row = [worker, 0.0, 0.5 * firm, worker + firm][t] / inputs.records;
-        let square = |t: usize| product(&self.coefficients.moment[t], u, u);
-        let square = if t < PRIMITIVE_TARGETS {
-            square(t)
-        } else {
-            square(0) + square(1) + 2.0 * square(2)
-        };
-        square - 2.0 * sum * row
+        let row = combine(weights, [worker, 0.0, 0.5 * firm]) / inputs.records;
+        let square = core::array::from_fn(|t| {
+            if weights[t] == 0.0 {
+                0.0
+            } else {
+                product(&self.coefficients.moment[t], u, u)
+            }
+        });
+        combine(weights, square) - 2.0 * sum * row
     }
 
     /// (K d)'D M_0 d.

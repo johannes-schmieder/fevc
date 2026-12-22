@@ -394,6 +394,89 @@ program define _fevc_display_intervals
         }
     }
     di as txt "{hline 78}"
+    _fevc_display_combinations
+end
+
+// A linear combination of the components in letters, as W - 4C, from row
+// `row' of the matrix `table'. Left in the caller's local combination_label.
+program define _fevc_combination_label
+    version 15.0
+    args table row
+    local label ""
+    forvalues column = 1/3 {
+        local weight = `table'[`row',`column']
+        if `weight'==0 continue
+        local size = abs(`weight')
+        local size = cond(`size'==1,"",strtrim(string(`size',"%9.0g")))
+        if "`label'"=="" local label = cond(`weight'<0,"-","")
+        else local label = "`label'"+cond(`weight'<0," - "," + ")
+        local label = "`label'`size'"+substr("WFC",`column',1)
+    }
+    c_local combination_label "`label'"
+end
+
+// combinations(): rows under the table of the components, with the same
+// columns. A label that does not fit is written out below the rows.
+program define _fevc_display_combinations
+    version 15.0
+    capture confirm matrix e(combinations)
+    if _rc exit
+    tempname table
+    matrix `table' = e(combinations)
+    local long ""
+    di as txt "Combinations of the components (W worker variance, F firm variance,"
+    di as txt "C worker-firm covariance), each with a standard error of its own"
+    forvalues row = 1/`=rowsof(`table')' {
+        _fevc_combination_label `table' `row'
+        if strlen("`combination_label'")>17 {
+            local long `"`long' "(`row') = `combination_label'""'
+            local combination_label "(`row')"
+        }
+        local kind = cond(missing(`table'[`row',5]),"none","normal")
+        di as txt %-17s "`combination_label'" as result                 ///
+            "  " %9.0g `table'[`row',4] "  " %9.0g `table'[`row',5]     ///
+            "  " %9.0g `table'[`row',6] "  " %9.0g `table'[`row',7]     ///
+            as txt %10s "`kind'"
+    }
+    di as txt "{hline 78}"
+    foreach label of local long {
+        di as txt "{p 0 2 2}`label'{p_end}"
+    }
+end
+
+// What a user should know of the combinations: a variance estimate that was
+// replaced, and a component with a q = 1 interval among those they load on.
+program define _fevc_display_combination_notes
+    version 15.0
+    capture confirm matrix e(combinations)
+    if _rc exit
+    tempname table intervals
+    matrix `table' = e(combinations)
+    capture confirm matrix e(inference_intervals)
+    local decided = (_rc==0)
+    if `decided' matrix `intervals' = e(inference_intervals)
+    local guide ""
+    forvalues row = 1/`=rowsof(`table')' {
+        _fevc_combination_label `table' `row'
+        if missing(`table'[`row',5]) {
+            di as txt "{p 0 2 2}`combination_label': no standard error; its variance estimate is zero.{p_end}"
+        }
+        else if `table'[`row',8]>0 {
+            local shown = cond(`table'[`row',8]==1,"its first term","a larger bound")
+            di as txt "{p 0 2 2}`combination_label': its variance estimate was not positive; `shown' is shown.{p_end}"
+        }
+        local q1 0
+        if `decided' {
+            forvalues column = 1/3 {
+                if `table'[`row',`column']!=0 & `intervals'[`column',7]==1 local q1 1
+            }
+        }
+        if `q1' local guide `"`guide'`=cond(`"`guide'"'=="","",", ")'`combination_label'"'
+    }
+    if `"`guide'"'!="" {
+        di as txt `"{p 0 2 2}`guide': a component in it has a q = 1 interval, so its estimate "' ///
+            "may be far from normal; the normal interval is a guide only.{p_end}"
+    }
 end
 
 // Under the test switch FEVC_DEFAULT_INFERENCE=split_first, inference(auto)
@@ -841,10 +924,25 @@ program define _fevc_display_split_notes
                 local noisy `"`noisy'`=cond(`"`noisy'"'=="","",", ")'`name' `=strtrim("`share'")'"'
             }
         }
+        capture confirm matrix e(combinations)
+        if !_rc {
+            tempname combined
+            matrix `combined' = e(combinations)
+            forvalues row = 1/`=rowsof(`combined')' {
+                local shown = `combined'[`row',5]^2
+                if missing(`shown') continue
+                if `combined'[`row',9]>0.10*`shown' {
+                    _fevc_combination_label `combined' `row'
+                    local share : display %3.0f 50*`combined'[`row',9]/`shown'
+                    local noisy `"`noisy'`=cond(`"`noisy'"'=="","",", ")'`combination_label' `=strtrim("`share'")'"'
+                }
+            }
+        }
         if `"`noisy'"'!="" di as txt "{p 0 2 2}Numerical error, in per cent of " ///
             `"the normal-form standard error: `noisy'. Larger "'              ///
             "probes() and inferencedraws() reduce it.{p_end}"
     }
+    _fevc_display_combination_notes
     // A match or a stayer that holds much of what identifies a control moves
     // the leave-out products of all movers together: the variance estimate is
     // then no bound. Panels of ordinary shape stay below a tenth.
@@ -914,6 +1012,38 @@ program define _fevc_display_split_details
     di as txt "       sampled pairs of units and their projected entries)."
     di as txt "Repl.: 0 the estimate; 1 not positive, replaced by its first term;"
     di as txt "       2 replaced by the bound 4 sum (load times leave-out residual)^2."
+    capture confirm matrix e(combinations)
+    if !_rc {
+        tempname combined
+        matrix `combined' = e(combinations)
+        local level : display %9.0g e(level)
+        local level = strtrim("`level'")
+        di as txt _newline "Combinations of the components: W worker variance, F firm variance,"
+        di as txt "C worker-firm covariance; weights and results as in e(combinations)"
+        di as txt "{hline 78}"
+        di as txt %-23s "Combination" %11s "Estimate" %11s "Std. err."    ///
+            %22s "[`level'% conf. interval]" %5s "Num." %6s "Repl."
+        di as txt "{hline 78}"
+        forvalues row = 1/`=rowsof(`combined')' {
+            _fevc_combination_label `combined' `row'
+            // The numerical error of the standard error, in per cent of it.
+            local noise "."
+            if !missing(`combined'[`row',5]) {
+                local noise : display %4.1f 50*`combined'[`row',9]/`combined'[`row',5]^2
+            }
+            if strlen("`combination_label'")>23 local combination_label = ///
+                substr("`combination_label'",1,20)+"..."
+            di as txt %-23s "`combination_label'" as result             ///
+                "  " %9.0g `combined'[`row',4] "  " %9.0g `combined'[`row',5]  ///
+                "  " %9.0g `combined'[`row',6] "  " %9.0g `combined'[`row',7]  ///
+                %5s strtrim("`noise'") %6.0f `combined'[`row',8]
+        }
+        di as txt "{hline 78}"
+        di as txt "{p 0 2 2}Each standard error is estimated for the combination itself, as that "  ///
+            "of the sum is; e(V) gives another number, with no guarantee. The intervals are "       ///
+            "normal. Num.: numerical error of the standard error, in per cent of it.{p_end}"
+        _fevc_display_combination_notes
+    }
     local units : display %15.0fc `design'[1,6]
     local stayers : display %15.0fc `design'[1,9]
     local pairs : display %15.0fc `design'[1,5]

@@ -669,7 +669,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 2 | The proposed stayer bound with controls: the centre came from the fit to all records, and the change from the two-way kernel | the design only, never in a commit | avoided in 5dab32b6: a centre free of all the stayer's outcomes and the kernel of the reported estimate |
 | 3 | A variance under the null for the restriction test is biased down through a third-moment term (34 per cent rejection at a nominal 5) | 4.1 to 6.1 per cent rejection on 56 cells; fails with rare one-sided shocks | not offered; open with the restriction test |
 | 4 | Controls partialled out on the same outcomes miscentre the restriction statistic | a shift of 0.01 to 0.05 standard deviations with common year dummies, 0.12 with year-by-group dummies on two periods | dense reference only |
-| 5 | Tests across components with `e(V)` can reject far too often (22 per cent for one contrast) | matrix variance 0.99 to 4.4 times the true one for the correlation, the shares and differences of components; coverage 90 to 100 per cent | documented as an approximation; a direct standard error for a combination is open |
+| 5 | Tests across components with `e(V)` can reject far too often (22 per cent for one contrast) | matrix variance 0.99 to 4.4 times the true one for the correlation, the shares and differences of components; coverage 90 to 100 per cent | `e(V)` stays an approximation; a combination has a standard error of its own with `combinations()` (see below) |
 | 6 | The leave-out variance of the leading score with controls uses the two-way deletion geometry, and the remainder is recentred with a third number | 0.1 to 6.6 per cent low, most with about 50 dummies on two periods; the centre off by at most 0.036 standard errors | fixed for the joint estimate: the variance from the joint fit without each unit, which also recentres the square (see below); as before under `nuisance(fixedoffset)` |
 | 7 | One joint ratio per match in the loads with controls | at most -1.2 per cent of the standard error, usually too large | fixed: the exact correction by record on matches within which a control varies (see below) |
 | 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | documented: it stays the two-way kernel (see below) |
@@ -742,6 +742,44 @@ On the simulated panel of 1.06 million records of the first section, with 16 thr
 long as before (medians of five interleaved runs: 14.6 seconds before, 14.4 with `symmetric` and 14.1 with `bound`; 23.2, 22.8
 and 22.9 with year dummies; peak memory 3.9 to 4.0 and 4.4 to 4.5 GB), and the standard error of the worker variance is
 7 per cent larger than with `symmetric` and that of the sum 4 per cent.
+
+**Finding 5, standard errors of combinations.** The estimate of a_W W + a_F F + a_C C, with W the worker variance, F the
+firm variance and C the covariance, is one quadratic form in the outcomes. Its kernel, its loads and its leave-out ratios are the
+same combination of those of the three components, so the split-sample estimate of its variance is made as that of any
+component. The variance of the sum has always been computed this way, as the combination (1, 1, 2). `combinations()` gives
+up to four others. The rules follow from the kernel. With a weight on W the kernel joins the two matches of a two-match worker and
+the records of a stayer, and the combination takes the rules of the sum: `twomatch()`, `stayernoise()`, the replacement of
+an estimate that is not positive, and the bound of a flagged unit. Without one the kernel has no such entry, and the combination
+keeps the contrast of the two matches as the covariance does, which has no condition on the errors and is the tighter of the two
+rules. A combination of F alone is a multiple of it and takes its variance times the square of the weight.
+The numerical error is made as for the components: the draws, the sampled pairs and the projected entries of the pair sum, and
+the eight evaluations of the first term without a group of projections.
+
+A second evaluation of the pass's formulas takes the combinations, four at a time, beside the evaluation of the four components.
+It adds no solve: loads, kernel images of the pseudo-noise and exact rows of the kernel of the primitive components are at hand, and a
+combination is formed unit by unit. Which units get exact entries is decided for the four components alone, so that no number of theirs
+depends on the option. The alternative, a longer list of targets in one evaluation, was not taken: it could share no more than the
+network's part of the pair loops, a fraction of the 0.3 seconds that the second evaluation takes on the panel below,
+and every run without the option would carry the longer arrays. (1, 1, 2) gives the sum's variance, replacement and numerical error to the last
+bit, and (1, 0, 0) those of the worker variance. (0, 0, 1) gives the variance of the covariance to the last bit, and its numerical error to rounding.
+
+*Development runs* (native pass, 8 pseudo-noise draws; no registered protocol). On the reviewer's design (64 movers between
+four firms, 64 stayers with two records, normal errors, 1,000 draws) with `twomatch(symmetric)`, as in the review, the matrix gives W - 4C
+0.45 of its true variance and an interval that covers 81.6 per cent; the direct standard error gives 1.03 and
+95.9. With `twomatch(bound)` the matrix gives 0.79 and 92.7 per cent, the direct one 1.09 and 96.5. The direct one can also be much too
+large: for W - F on this design the estimate is some 400 times the true variance, and the matrix 300 times. There the loads of W and F cancel on the matches with the
+large errors, but only the sum of the two error variances of a worker with two matches is identified, and the bound sets it against the other match.
+
+*Cost* on the simulated six-year panel of 1.06 million records, 16 threads, 200 projections, stayers as blocks, two interleaved runs on a machine with other load:
+
+| | no option, before | no option | one combination | four |
+|---|---|---|---|---|
+| no controls: seconds | 17.1, 17.2 | 17.2, 18.3 | 18.2, 19.3 | 17.7, 18.7 |
+| instructions, 10^12 | 1.023 | 1.028 | 1.123 | 1.123 |
+| peak memory, GB | 3.9 to 4.0 | 3.9 to 4.0 | 4.0 | 4.0 |
+| year dummies: seconds | 27.9, 27.6 | 28.0, 29.0 | 29.8, 30.0 | 29.5, 29.1 |
+| instructions, 10^12 | 1.634 | 1.638 | 1.750 | 1.749 |
+| peak memory, GB | 4.3 to 4.4 | 4.5 to 4.6 | 4.5 | 4.4 to 4.5 |
 
 **Finding 10, the fix.** With fitted controls the averages that choose between the two squares of a contrast with
 one prediction run over the other contrasts, but the wages in them are net of controls whose coefficients hold

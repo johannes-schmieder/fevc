@@ -945,8 +945,10 @@ static int vckss_probe(void)
              * 9: the leading square is recentred with the leave-out variance
              * of the joint fit, and the report counts the solves for it.
              * 10: the leading directions beside controls are those of the
-             * matrix with their fit, and a second search confirms them. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 10u : 0u)) != 0 ||
+             * matrix with their fit, and a second search confirms them.
+             * 11: a request can name linear combinations of the components,
+             * and the results hold their standard errors. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 11u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -2319,6 +2321,55 @@ static int vckss_augment_component_inference(int argc, char *argv[], int match, 
         generation, &request);
     if (status != 0) return vckss_rust_failure(status);
     return vckss_export_component_inference_augmentation(generation);
+}
+
+/* splitcombinations generation matrix: the rows of the matrix are weights on
+ * the worker variance, the firm variance and the covariance. They come in a
+ * Stata matrix, since the plugin tokenizer splits negative numbers. */
+static int vckss_split_combinations(int argc, char *argv[])
+{
+    VckssSplitCombinationsRequestV1 request;
+    uint64_t generation = 0;
+    ST_int row;
+    ST_int column;
+    int status;
+
+    if (argc != 3 || vckss_parse_u64(argv[1], &generation) != 0 || generation == 0)
+        return vckss_usage("Rust splitcombinations requires a generation and a matrix");
+    memset(&request, 0, sizeof(request));
+    if (SF_col(argv[2]) != 3 || SF_row(argv[2]) < 1 || SF_row(argv[2]) > 4)
+        return vckss_usage("Rust splitcombinations requires one to four rows of three weights");
+    request.struct_size = (uint32_t)sizeof(request);
+    request.schema_version = 1u;
+    request.count = (uint32_t)SF_row(argv[2]);
+    for (row = 0; row < (ST_int)request.count; ++row) {
+        for (column = 0; column < 3; ++column) {
+            double value = 0.0;
+            if (SF_mat_el(argv[2], row + 1, column + 1, &value) != 0 || SF_is_missing(value))
+                return vckss_usage("Rust splitcombinations received an invalid weight");
+            request.weights[row][column] = value;
+        }
+    }
+    status = vckss_rust_engine_split_combinations_request_v1(generation, &request);
+    return status != 0 ? vckss_rust_failure(status) : 0;
+}
+
+/* The combinations of a solved generation beside its split-sample report. */
+static int vckss_check_combinations(const VckssSplitCombinationsV1 *found, uint64_t generation)
+{
+    uint32_t i;
+    uint32_t j;
+
+    if (found->struct_size != sizeof(*found) || found->schema_version != 1u ||
+        found->generation != generation || found->count > 4u || found->reserved != 0u) return 1;
+    for (i = 0; i < found->count; ++i) {
+        const VckssSplitCombinationV1 *x = &found->combination[i];
+        for (j = 0; j < 3u; ++j) if (!isfinite(x->weights[j])) return 1;
+        if (!isfinite(x->estimate) || !isfinite(x->variance) || x->variance < 0.0 ||
+            !isfinite(x->numerical_error) || x->numerical_error < 0.0 ||
+            x->replaced > 2u || x->reserved != 0u) return 1;
+    }
+    return 0;
 }
 
 static int vckss_solve_with_legacy_execution(int argc, char *argv[], int legacy_execution, int numerical)
@@ -3913,6 +3964,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
     VckssRepeatMeasurementLeadingV1 leading;
     VckssSplitPanelReportV1 split;
     VckssSplitPanelSolvesV1 split_solves;
+    VckssSplitCombinationsV1 combined;
     uint64_t leading_solves = 0u;
     VckssComponentInferenceResultReceiptV2 *base = &receipt.v3.v2;
     uint64_t generation = 0;
@@ -3942,6 +3994,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
     memset(&leading, 0, sizeof(leading));
     memset(&split, 0, sizeof(split));
     memset(&split_solves, 0, sizeof(split_solves));
+    memset(&combined, 0, sizeof(combined));
 
     if ((base_argc != 10 && base_argc != 11) ||
         vckss_parse_u64(argv[1], &generation) != 0 || generation == 0 ||
@@ -4366,6 +4419,11 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 status = vckss_rust_engine_split_panel_solves_v1(
                     generation, &split_solves, (uint32_t)sizeof(split_solves));
             }
+            memset(&combined, 0, sizeof(combined));
+            if (status == 0) {
+                status = vckss_rust_engine_split_combinations_v1(
+                    generation, &combined, (uint32_t)sizeof(combined));
+            }
             memset(&leading, 0, sizeof(leading));
             if (status == 0) {
                 status = vckss_rust_engine_repeat_measurement_leading_v1(
@@ -4453,6 +4511,9 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                         split_solves.accurate_residual != 0.0) :
                     !(split_solves.deferred_residual > base->full_residual_tolerance))) {
                 free(storage); return vckss_usage("split-sample solves did not reconcile");
+            }
+            if (vckss_check_combinations(&combined, generation) != 0) {
+                free(storage); return vckss_usage("invalid split-sample combination");
             }
             for (i = 0; i < 4u; ++i) scale = fmax(scale, fabs(split.covariance[5u * i]));
             for (i = 0; i < 16u; ++i) {
@@ -4643,6 +4704,20 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
             for (index = 0; index < 24u; ++index) {
                 snprintf(name, sizeof(name), "__vckss_sp_d_%u", index + 1u);
                 if ((status = vckss_save_double(name, design[index])) != 0) return status;
+            }
+            /* Per combination: the three weights, estimate, variance,
+             * replaced, numerical_error. */
+            if ((status = vckss_save_u64("__vckss_sc_count", combined.count)) != 0) return status;
+            for (target_index = 0; target_index < combined.count; ++target_index) {
+                const VckssSplitCombinationV1 *x = &combined.combination[target_index];
+                const double values[7] = {
+                    x->weights[0], x->weights[1], x->weights[2], x->estimate, x->variance,
+                    (double)x->replaced, x->numerical_error
+                };
+                for (index = 0; index < 7u; ++index) {
+                    snprintf(name, sizeof(name), "__vckss_sc_%u_%u", target_index + 1u, index + 1u);
+                    if ((status = vckss_save_double(name, values[index])) != 0) return status;
+                }
             }
         }
         if (receipt5.variance_fit == 3u || receipt5.variance_fit == 4u) {
@@ -5054,6 +5129,7 @@ ST_retcode vckss_stata_call_impl(int argc, char *argv[])
     if (strcmp(argv[0], "augmentcomponentv5") == 0) return vckss_augment_component_inference(argc, argv, 0, 4);
     if (strcmp(argv[0], "augmentcomponentmatchv5") == 0) return vckss_augment_component_inference(argc, argv, 1, 4);
     if (strcmp(argv[0], "augmentcomponentmatchv3") == 0) return vckss_augment_component_inference(argc, argv, 1, 2);
+    if (strcmp(argv[0], "splitcombinations") == 0) return vckss_split_combinations(argc, argv);
     if (strcmp(argv[0], "componentversion") == 0 && argc == 1) {
         return vckss_save_u64("__vckss_comp_interface", vckss_rust_component_inference_interface_version());
     }

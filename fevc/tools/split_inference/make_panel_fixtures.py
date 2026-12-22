@@ -24,6 +24,12 @@ the estimate and the bound on every unit, with independent records and then with
 (with the flags of the panel with controls); and without controls the 11, 12 and 22 entries of
 the leading covariance, likewise for both. Nearly every mover of the panel "pairs" has two matches.
 
+Last in every draw come four further linear combinations of the components (COMBINATIONS), each
+estimated as one quadratic form with its own kernel: for every one, with twomatch "symmetric" and then
+"bound", with independent records and then with the stayers as blocks, the separable pair sum of its
+units, the three first terms, the pair term, the estimate, the bound on every unit and the sum of the
+stayers' squares (with the flags of the panel with controls).
+
 one_prediction.txt is a panel of four two-match workers (firms AB, BC, AC, AC with 1, 1, 3 and 1
 records per match) whose contrasts AB and BC have one prediction: the design, the exact entries
 of the firm variance, its kernel, the four equiprobable outcomes of the case and the reference's
@@ -52,6 +58,8 @@ PANELS = [("dense", 5, 60, 6), ("medium", 2, 110, 16), ("sparse", 3, 90, 22), ("
 # Shares of workers with one to four matches: nearly every mover of "pairs" has two.
 SHARES = {"pairs": [0.35, 0.62, 0.02, 0.01]}
 VENETO = PD.MATCH_SHARES
+# Weights on the worker variance, the firm variance and the covariance.
+COMBINATIONS = [(1.0, -1.0, 0.0), (0.0, 1.0, -2.0), (0.5, 2.0, -3.0), (0.0, 1.0, 0.0)]
 
 
 def edges_of(units):
@@ -254,7 +262,22 @@ def main():
                     lines.append(" ".join(f"{x:.17g}" for x in bound))
                 for row in flagged_rows:
                     lines.append(" ".join(f"{x:.17g}" for x in row))
-            for row in block_rows + single_rows:
+            # Further linear combinations of the components, each a kernel of its own.
+            combined_rows = []
+            for weights in COMBINATIONS:
+                C = sum(w * kernels[k] for w, k in zip(weights, primitive))
+                load, within = (sum(w * terms[k][part] for w, k in zip(weights, primitive)) for part in (0, 1))
+                flags = dict(flagged=flag, bound=(load * left_out + within)[None]) if with_controls else {}
+                for twomatch in ("symmetric", "bound"):
+                    for blocks in (None, deviation):
+                        est = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None],
+                                          within=within[None], left_out=(left_out[None], maker), blocks=blocks,
+                                          twomatch=twomatch, **flags)
+                        first = np.where(flag, 0.0, a) if with_controls else a
+                        first = first if blocks is None else first * units.mover
+                        combined_rows.append([float(first @ (C * C) @ first)] + [float(est[key][0]) for key in (
+                            "first_E", "first_N", "first_D", "pair", "estimate", "conservative", "stayers")])
+            for row in block_rows + single_rows + combined_rows:
                 lines.append(" ".join(f"{x:.17g}" for x in row))
         (OUT / f"{name}.txt").write_text("\n".join(lines) + "\n")
         print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})

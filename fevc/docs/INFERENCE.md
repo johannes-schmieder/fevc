@@ -60,13 +60,18 @@ repeat-measurement method of the released versions 0.6.0 and 0.6.1.
   `deletion(observation)` the model has `nuisance(joint)` and every mover
   match of the estimation sample has one observation (checked before the
   network is pruned; the plugin checks the retained sample again); and the
-  native plugin loads and carries them (`r(component_split_api) == 10` from
+  native plugin loads and carries them (`r(component_split_api) == 11` from
   `fevc_rust probe`, interface version 4). `stayernoise(bound)`, its default,
   allows any dependence among the observations of a stayer;
   `stayernoise(independent)` takes each as a unit of its own.
   `twomatch(bound)`, its default, needs no condition on the distribution of
   the errors; `twomatch(symmetric)` needs zero third moments and tails at
   least as heavy as the normal distribution's for workers with two matches.
+  `combinations()` adds a standard error for each of up to four linear
+  combinations of the worker variance, the firm variance and the covariance,
+  estimated for the combination itself as that of the sum is
+  ([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), finding 5 of the second outside
+  review).
   For any other request it
   returns point estimates with a reason that names the option, for example
   `split-sample standard errors do not support weights`; it never reports

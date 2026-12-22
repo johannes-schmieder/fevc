@@ -76,5 +76,27 @@ program define fevc__rust_component_attach, rclass
     matrix colnames `receipt' = schema rows model reference          ///
         augmentation_peak persistent prepared
     matrix `receiptout' = `receipt'
+    // combinations(): the weights go to the attached request, one row each.
+    if "`model'"=="split_sample" & "$VCKSS_SE_COMBINATIONS"!="" {
+        tempname weights
+        local rows 0
+        local rest "$VCKSS_SE_COMBINATIONS"
+        while "`rest'"!="" {
+            gettoken one rest : rest, parse("\")
+            if "`one'"=="\" continue
+            local ++rows
+            matrix `weights' = nullmat(`weights') \ J(1,3,.)
+            forvalues column = 1/3 {
+                matrix `weights'[`rows',`column'] = real("`: word `column' of `one''")
+            }
+        }
+        capture noisily fevc__rust_public_call splitcombinations `handle', weights(`weights')
+        if _rc {
+            local failure_rc = _rc
+            capture noisily fevc__rust_abort, rc(`failure_rc') handle(`handle') ///
+                phase(component_augmentation)
+            exit `failure_rc'
+        }
+    }
     return scalar peak = `expected_peak'
 end

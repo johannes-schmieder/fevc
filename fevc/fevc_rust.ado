@@ -695,6 +695,26 @@ program define fevc_rust, rclass
         exit
     }
 
+    // Weights of linear combinations of the components for an attached
+    // request for split-sample standard errors: one to four rows of three. The
+    // matrix is read by the plugin, element by element, without rounding.
+    if "`subcommand'" == "splitcombinations" {
+        gettoken handle 0 : 0, parse(" ,")
+        capture confirm integer number `handle'
+        if _rc | real("`handle'") <= 0 {
+            di as err "splitcombinations requires one positive integer native generation"
+            exit 198
+        }
+        syntax, WEIGHTS(name)
+        confirm matrix `weights'
+        capture noisily fevc__rust_plugin_call `plugin', splitcombinations `handle' `weights'
+        if _rc exit _rc
+        return scalar handle = real("`handle'")
+        return local backend "rust"
+        return local subcommand "splitcombinations"
+        exit
+    }
+
     if "`subcommand'" == "projectionresult" {
         gettoken handle 0 : 0, parse(" ,")
         capture confirm integer number `handle'
@@ -796,6 +816,7 @@ program define fevc_rust, rclass
         capture scalar drop __vckss_comp_unit_stayers
         capture scalar drop __vckss_rse_draws
         capture scalar drop __vckss_sp_draws
+        capture scalar drop __vckss_sc_count
         if "`reference'" == "q1" {
             fevc__rust_plugin_call `plugin', `result_command' `handle' q1       ///
                 `primitive' `covariance' `mcse' `spectrum' `q1'              ///
@@ -909,6 +930,28 @@ program define fevc_rust, rclass
             return matrix split_panel_design = `split_design'
             capture scalar drop __vckss_sp_draws
             capture scalar drop __vckss_sp_offset_solves
+            // Combinations of the components: one row each with the three
+            // weights, the estimate, its variance, what replaced the variance,
+            // and the numerical error of the variance.
+            capture confirm scalar __vckss_sc_count
+            if !_rc {
+                local combinations = scalar(__vckss_sc_count)
+                capture scalar drop __vckss_sc_count
+                return scalar split_combinations_count = `combinations'
+                if `combinations'>0 {
+                    tempname combined
+                    matrix `combined' = J(`combinations',7,.)
+                    forvalues row = 1/`combinations' {
+                        forvalues column = 1/7 {
+                            matrix `combined'[`row',`column'] = scalar(__vckss_sc_`row'_`column')
+                            capture scalar drop __vckss_sc_`row'_`column'
+                        }
+                    }
+                    matrix colnames `combined' = w_worker w_firm w_covariance estimate ///
+                        variance replaced numerical_error
+                    return matrix split_combinations = `combined'
+                }
+            }
         }
         // Leading directions: one row per reported target, 28 values in the
         // order of the native export; the solves they added.

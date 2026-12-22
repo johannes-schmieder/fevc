@@ -415,6 +415,7 @@ controls are not silently dropped. See the
     {cmd:inferencemodel(repeat_measurement)}{col 40}names the variance model; see below
     {cmd:stayernoise(bound|independent)}{col 40}stayers under split; default bound
     {cmd:twomatch(bound|symmetric)}{col 40}two-match workers under split; default bound
+    {cmd:combinations(}{it:weights}{cmd:)}{col 40}standard errors of combinations, under split
     {cmd:inferencedraws(}{it:#}{cmd:)}{col 40}pseudo-noise draws; default 8
     {cmd:level(}{it:#}{cmd:)}{col 40}confidence level; default 95
     {cmd:inferenceseed(}{it:#}{cmd:)}{col 40}inference seed; default 8675309
@@ -713,6 +714,37 @@ estimates do not change with the option, and the lead
 shares are formed as under {cmd:symmetric} with either value. It cannot be
 combined with another {cmd:inference()}: the command stops with return code
 198.
+
+{marker combinations}{...}
+{pstd}
+{it:Combinations of the components.} {opt combinations(weights)} asks for split-sample
+standard errors of linear combinations of the components. Each
+combination is a row of three numbers, the weights on the worker variance,
+the firm variance and the covariance, in the order of {cmd:e(b)}; a backslash
+separates the rows, of which there can be four.
+{cmd:combinations(1 -1 0 \ 0 1 -2)} asks for the worker variance less the firm
+variance, and for the firm variance less twice the covariance. The covariance has
+the weight 2 in the variance of the sum, which is the combination
+{cmd:1 1 2}. For example, on the data of Example 4:
+
+{p 8 12 2}{cmd:. fevc, simulate_data(ex4) clear}{p_end}
+{p 8 12 2}{cmd:. fevc log_wage, worker(worker_id) firm(firm_id) inference(split) combinations(1 -1 0 \ 0 1 -2)}{p_end}
+{p 8 12 2}{cmd:. matrix list e(combinations)}{p_end}
+
+{pstd}
+The estimate of a combination is one quadratic form in the outcomes, like that of a
+component, and its variance is estimated for that form itself, by the method
+of the variance of the sum: the same treatment of stayers and of workers
+with two matches, the same replacement of an estimate that is not positive, and
+a numerical error of its own. Its standard error therefore has the same standing as the four
+reported ones, which a standard error computed from {cmd:e(V)} has not
+({help fevc##split_V:below}). A combination always gets a normal interval. A line
+under the table names those that load on a component with a q = 1 interval: the
+estimate may then be far from normal, and the interval is a guide only. The combinations are listed under
+the table, in {cmd:estat inference} and in {cmd:e(combinations)}. The option
+changes no other result, adds no linear solve, and costs a few percent of
+the time of the command, the same for one combination as for four. It cannot be combined
+with another {cmd:inference()}: the command stops with return code 198.
 
 {marker split_V}{...}
 {pstd}
@@ -1477,7 +1509,12 @@ the leading score with independent observations of the stayers and the rule of
 {cmd:twomatch(symmetric)}, and {cmd:pair_error}, the part of the numerical
 error that comes from the pair sum.
 {cmd:e(stayernoise)} is {cmd:bound} or {cmd:independent}, and
-{cmd:e(twomatch)} is {cmd:bound} or {cmd:symmetric}. {cmd:e(split_panel_design)} has one row: the numbers
+{cmd:e(twomatch)} is {cmd:bound} or {cmd:symmetric}. With {opt combinations()}
+{cmd:e(combinations)} has one row per combination and the columns
+{cmd:w_worker}, {cmd:w_firm} and {cmd:w_covariance} (the weights),
+{cmd:estimate}, {cmd:se}, {cmd:lb} and {cmd:ub} (the normal interval),
+{cmd:replaced} and {cmd:numerical_error} (as in {cmd:e(split_panel)}, of
+the variance of the combination). {cmd:e(split_panel_design)} has one row: the numbers
 of pairs of units of the two kinds whose products are not independent
 ({cmd:direct}, {cmd:shared}) and how many of each were sampled, the listed
 pairs, the mover units, the two-match workers, the units or two-match

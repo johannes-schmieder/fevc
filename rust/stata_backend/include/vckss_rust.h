@@ -1166,6 +1166,42 @@ typedef struct VckssSplitPanelSolvesV1 {
     double accurate_residual;
 } VckssSplitPanelSolvesV1;
 
+/* Linear combinations of the components for which split-sample standard
+ * errors give a standard error of the combination itself: count rows, one
+ * to four, of weights on the worker variance, the firm variance and the
+ * covariance, none of them all zero. The request comes between the attachment
+ * of the standard errors and the solve. */
+typedef struct VckssSplitCombinationsRequestV1 {
+    uint32_t struct_size;
+    uint32_t schema_version;
+    uint32_t count;
+    uint32_t reserved;
+    double weights[4][3];
+} VckssSplitCombinationsRequestV1;
+
+/* One of them: the combination of the point estimates, its variance, the
+ * numerical standard error of the variance, and what replaced a variance
+ * that was not positive, as in VckssSplitPanelTargetV1. */
+typedef struct VckssSplitCombinationV1 {
+    double weights[3];
+    double estimate;
+    double variance;
+    double numerical_error;
+    uint32_t replaced;
+    uint32_t reserved;
+} VckssSplitCombinationV1;
+
+/* The combinations of a solved generation, in the order of the request;
+ * count is zero without one. */
+typedef struct VckssSplitCombinationsV1 {
+    uint32_t struct_size;
+    uint32_t schema_version;
+    uint64_t generation;
+    uint32_t count;
+    uint32_t reserved;
+    VckssSplitCombinationV1 combination[4];
+} VckssSplitCombinationsV1;
+
 typedef struct VckssComponentVectorV1 {
     double worker;
     double firm;
@@ -2000,6 +2036,15 @@ int32_t vckss_rust_engine_split_panel_report_v1(
 int32_t vckss_rust_engine_split_panel_solves_v1(
     uint64_t generation,
     VckssSplitPanelSolvesV1 *output,
+    uint32_t output_capacity_bytes
+);
+int32_t vckss_rust_engine_split_combinations_request_v1(
+    uint64_t generation,
+    const VckssSplitCombinationsRequestV1 *request
+);
+int32_t vckss_rust_engine_split_combinations_v1(
+    uint64_t generation,
+    VckssSplitCombinationsV1 *output,
     uint32_t output_capacity_bytes
 );
 /* V2 changes policy, not the frozen V1 tuning-request layout. */

@@ -163,7 +163,7 @@ restore
 local help_split 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api) == 10 local help_split 1
+    if r(component_split_api) == 11 local help_split 1
 }
 if `help_split' {
     preserve
@@ -173,6 +173,10 @@ if `help_split' {
     forvalues target = 1/4 {
         assert el(e(component_inference),`target',2) > el(`help_model',`target',2)
     }
+    * The example of combinations().
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(split) combinations(1 -1 0 \ 0 1 -2)
+    matrix list e(combinations)
+    assert rowsof(e(combinations))==2 & !missing(el(e(combinations),1,5),el(e(combinations),2,5))
     restore
 }
 matrix drop `help_model'

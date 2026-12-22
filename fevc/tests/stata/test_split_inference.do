@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==10 local native 1
+    if r(component_split_api)==11 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -526,7 +526,63 @@ if `native' {
         assert `values'[1,3]>1e-6*`values'[1,1]
         quietly lincom worker_variance+firm_variance+2*worker_firm_covariance
         assert reldif(r(se),`ci'[4,2])<1e-8
+        * combinations(): every other result stays as it is. The rows that
+        * are components have their standard errors to the last bit, and
+        * every estimate is the combination of those in e(b).
+        capture confirm matrix e(combinations)
+        assert _rc
+        foreach treatment in "" "stayernoise(independent) twomatch(symmetric)" "exact_limit(2)" {
+            quietly fevc wage `controls', worker(worker_id) firm(firm_id) inference(split) nodisplay `treatment'
+            tempname C b panel lincom
+            matrix `ci' = e(component_inference)
+            matrix `b' = e(b)
+            matrix `panel' = e(split_panel)
+            quietly lincom worker_variance-firm_variance
+            scalar `lincom' = r(se)
+            _split_same_save
+            quietly fevc wage `controls', worker(worker_id) firm(firm_id) inference(split) nodisplay ///
+                `treatment' combinations(1 1 2 \ 1 0 0 \ 0 -0.5 0 \ 1 -1 0)
+            _split_same_check
+            matrix `C' = e(combinations)
+            assert rowsof(`C')==4 & colsof(`C')==9
+            assert "`: colnames `C''"=="w_worker w_firm w_covariance estimate se lb ub replaced numerical_error"
+            assert `C'[1,5]==`ci'[4,2] & `C'[2,5]==`ci'[1,2]
+            assert `C'[1,9]==`panel'[4,8] & `C'[2,9]==`panel'[1,8]
+            assert abs(`C'[3,5]-0.5*`ci'[2,2])<1e-12*`ci'[2,2] & ///
+                abs(`C'[3,9]-0.25*`panel'[2,8])<=1e-12*`panel'[2,8]
+            assert `C'[3,2]==-0.5 & `C'[4,1]==1 & `C'[4,2]==-1 & `C'[4,3]==0
+            forvalues row = 1/4 {
+                assert reldif(`C'[`row',4],`C'[`row',1]*`b'[1,1]+`C'[`row',2]*`b'[1,2]+ ///
+                    `C'[`row',3]*`b'[1,3])<1e-12
+                assert reldif(`C'[`row',6],`C'[`row',4]-invnormal(.975)*`C'[`row',5])<1e-12
+                assert reldif(`C'[`row',7],`C'[`row',4]+invnormal(.975)*`C'[`row',5])<1e-12
+                assert inlist(`C'[`row',8],0,1,2)
+                * Exact leave-out ratios leave no numerical error.
+                if "`treatment'"=="exact_limit(2)" assert `C'[`row',9]>0
+                else assert `C'[`row',9]==0
+            }
+            * lincom through e(V) gives another number.
+            assert `C'[4,5]>0 & abs(`C'[4,5]/scalar(`lincom')-1)>.005
+        }
     }
+    * Their rows in the display, in a replay and in estat inference; a
+    * component in them with a q = 1 interval is on the two joined groups below.
+    tempfile rows
+    quietly fevc wage, worker(worker_id) firm(firm_id) inference(split) level(90) ///
+        combinations(1 -1 0 \ 0 1 -2 \ .25 -1.75 0.125)
+    matrix `C' = e(combinations)
+    assert reldif(`C'[1,7],`C'[1,4]+invnormal(.95)*`C'[1,5])<1e-12
+    quietly log using `"`rows'"', text replace name(_split_rows)
+    fevc
+    estat inference
+    quietly log close _split_rows
+    foreach line in "W - F  " "F - 2C  " "(3)  " {
+        _split_note_shown `"`rows'"' "`line'"
+    }
+    _split_note_shown `"`rows'"' "(3) = .25W - 1.75F + .125C" whole
+    _split_note_shown `"`rows'"' ".25W - 1.75F + .125C  "
+    _split_note_shown `"`rows'"' "Each standard error is estimated for the combination itself"
+    _split_note_absent `"`rows'"' "a guide only"
     restore
     * An explicit native route and stayers(movers).
     quietly fevc log_wage, `common' inference(none) stayers(movers)
@@ -566,6 +622,27 @@ if `native' {
     assert e(inference_q1_components)>=1
     fevc__display
     estat inference
+    * A combination has a normal interval beside a component with a q = 1
+    * interval, and one line names all of those and says that it is a guide
+    * only; one of the other components alone is not named.
+    tempname kind
+    matrix `kind' = e(inference_intervals)
+    local with ""
+    forvalues t = 1/3 {
+        if `kind'[`t',7]==1 local with = "`with'"+cond("`with'"=="","",", ")+"2"+substr("WFC",`t',1)
+    }
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) inferenceseed(4711) ///
+        inference(split) nodisplay combinations(2 0 0 \ 0 2 0 \ 0 0 2)
+    assert mreldif(e(inference_intervals),`kind')==0
+    matrix `kind' = e(combinations)
+    assert !missing(`kind'[1,5],`kind'[2,5],`kind'[3,5],`kind'[1,6],`kind'[2,6],`kind'[3,6])
+    tempfile guide
+    quietly log using `"`guide'"', text replace name(_split_guide)
+    fevc__display
+    quietly log close _split_guide
+    display "combinations with a q = 1 component: `with'"
+    _split_note_shown `"`guide'"' "`with': a component in it has a q = 1 interval, so its"
+    assert strpos("`with'","2")==1
     * A variance estimate that is not positive: the line under the table
     * says what replaced it, its first term or the larger bound. It is
     * longer than 80 columns and breaks there between words.
@@ -795,6 +872,15 @@ foreach mode in auto model highrank q1 none {
     capture fevc log_wage, `common' inference(`mode') twomatch(bound)
     assert _rc==198 & "`e(withholding_status)'"=="TWOMATCH_WITHOUT_SPLIT"
     assert strpos(`"`e(withholding_detail)'"',"twomatch() requires inference(split)")>0
+    capture fevc log_wage, `common' inference(`mode') combinations(1 -1 0)
+    assert _rc==198 & "`e(withholding_status)'"=="COMBINATIONS_WITHOUT_SPLIT"
+    assert strpos(`"`e(withholding_detail)'"',"combinations() requires inference(split)")>0
+}
+* combinations() takes one to four rows of three numbers, none all zero.
+foreach weights in "1 -1" "1 2 3 4" "0 0 0" "1 x 0" "1 . 0" "1,-1,0" "\" ///
+    "1 0 0 \ 0 1" "1 0 0\0 1 0\0 0 1\1 1 0\1 1 1" {
+    capture fevc log_wage, `common' inference(split) combinations(`weights')
+    assert _rc==198 & "`e(withholding_status)'"=="INVALID_COMBINATIONS"
 }
 quietly fevc log_wage, `common' inference(model)
 assert "`e(stayernoise)'"=="" & "`e(twomatch)'"==""
@@ -804,6 +890,11 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 quietly fevc log_wage, `common' inference(split) stayernoise(independent) twomatch(symmetric) backend(mata)
 _split_point_only "native backend"
 assert "`e(stayernoise)'"=="" & "`e(twomatch)'"==""
+quietly fevc log_wage, `common' inference(split) combinations(1 -1 0) backend(mata)
+_split_point_only "native backend"
+capture confirm matrix e(combinations)
+assert _rc
+assert "$VCKSS_SE_COMBINATIONS"==""
 
 * An inferenceseed() outside its range stops every mode with standard errors
 * with the range error, the default included. In the modes that fall back to

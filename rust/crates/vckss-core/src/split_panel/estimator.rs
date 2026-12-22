@@ -29,6 +29,25 @@ use crate::split_inference::SplitPaths;
 /// Worker variance, firm variance, covariance, variance of the sum.
 pub const TARGETS: usize = 4;
 
+/// Weights of a linear combination of the worker variance, the firm variance and the covariance.
+/// Its estimate is one quadratic form in the outcomes, whose kernel, loads and leave-out ratios are
+/// the same combination of theirs.
+pub type Weights = [f64; 3];
+
+/// The four targets as such combinations.
+pub const REPORTED: [Weights; TARGETS] = [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [1.0, 1.0, 2.0],
+];
+
+/// The combination of three numbers. For the weights (1, 1, 2) it is the sum's w + f + 2 c bit for
+/// bit, and with one weight of one and zeros the number itself.
+pub fn combine(weights: &Weights, [w, f, c]: [f64; 3]) -> f64 {
+    weights[0] * w + weights[1] * f + weights[2] * c
+}
+
 /// Exact kernel entries are solved for until the noise of the others is below this share of the
 /// first term for every target, which is one per cent of the standard error ...
 const ENTRY_NOISE: f64 = 0.02;
@@ -487,6 +506,30 @@ pub struct PanelReport {
 
 impl PanelReport {
     /// Adds the numerical standard error of the first term, or of what replaced the estimate.
+    pub fn add_first_term_error(&mut self, error: [f64; TARGETS]) {
+        for (total, error) in self.numerical_error.iter_mut().zip(error) {
+            *total = total.hypot(error);
+        }
+    }
+}
+
+/// The variances of further linear combinations of the components, as many at a time as there are
+/// targets: `SplitPanel::combined`.
+#[derive(Debug)]
+pub struct Combined {
+    pub weights: [Weights; TARGETS],
+    /// The variances with the replacements of `PanelReport::replaced`, and what replaced them.
+    pub variance: [f64; TARGETS],
+    pub replaced: [u8; TARGETS],
+    /// Numerical standard error of the variances: of the pair sum where they hold it, and with that
+    /// of the first term once the pass has added it.
+    pub numerical_error: [f64; TARGETS],
+    pub terms: [TargetVariance; TARGETS],
+    /// As `SplitPanel::corrections`, for the replicates.
+    corrections: Vec<OnceLock<Corrections>>,
+}
+
+impl Combined {
     pub fn add_first_term_error(&mut self, error: [f64; TARGETS]) {
         for (total, error) in self.numerical_error.iter_mut().zip(error) {
             *total = total.hypot(error);
@@ -1443,14 +1486,22 @@ impl SplitPanel {
             if kept.len() == self.network.contrasts {
                 evaluation.overlap = Overlap::Take(&kept);
             }
-            let [first, fallback, stayers] = evaluation.first_term()?;
-            Ok(core::array::from_fn(|t| {
-                positive(
-                    [first[t] - report.terms[t].pair, first[t], fallback[t]],
-                    stayers[t],
-                )
-                .0
-            }))
+            evaluation.replicated(&report.terms)
+        })
+    }
+
+    /// The same for the variances of `combined`.
+    pub fn replicate_combined(
+        &self,
+        input: PanelOutcome<'_>,
+        combined: &Combined,
+    ) -> Result<[f64; TARGETS]> {
+        within(&self.pool, || {
+            self.check_lengths(&input)?;
+            let products = self.products(&input);
+            let mut evaluation = self.evaluation_of(input, &products, &combined.weights);
+            evaluation.overlap = Overlap::Take(&combined.corrections);
+            evaluation.replicated(&combined.terms)
         })
     }
 
@@ -1620,25 +1671,32 @@ impl SplitPanel {
 
     /// P_uv and the entries of B of all targets, in both halves.
     fn raw(&self, slot: usize) -> ([f64; 2], [[f64; 2]; TARGETS]) {
-        let expand = |b: [[f64; 2]; 3]| {
+        let (p, b) = self.primitive(slot);
+        (
+            p,
             [
                 b[0],
                 b[1],
                 b[2],
                 [0, 1].map(|h| b[0][h] + b[1][h] + 2.0 * b[2][h]),
-            ]
-        };
+            ],
+        )
+    }
+
+    /// P_uv and the entries of B of the three primitive targets.
+    #[inline]
+    fn primitive(&self, slot: usize) -> ([f64; 2], [[f64; 2]; 3]) {
         match &self.values {
             Values::Exact(x) => {
                 let x = x[slot];
-                ([x[0]; 2], expand([[x[1]; 2], [x[2]; 2], [x[3]; 2]]))
+                ([x[0]; 2], [[x[1]; 2], [x[2]; 2], [x[3]; 2]])
             }
             Values::Projected(x, y) => {
                 let (x, y) = (&x[slot], &y[slot]);
                 let [p, b] = self.scale;
                 (
                     [0, 1].map(|h| f64::from(x[h]) * p[h]),
-                    expand(y.map(|value| [0, 1].map(|h| f64::from(value[h]) * b[h]))),
+                    y.map(|value| [0, 1].map(|h| f64::from(value[h]) * b[h])),
                 )
             }
         }
@@ -1974,7 +2032,7 @@ impl SplitPanel {
     pub fn stayer_pairs(&self, input: &PanelOutcome<'_>, product: &[Vec<f64>; 2]) -> Each {
         let [within, total, square] = sum_each(0..self.stayers.len(), |k| {
             let group = self.stayer(k);
-            let kernel = StayerKernel::new(input, group);
+            let kernel = StayerKernel::new(input, &WORKER, group);
             let value = |t: usize, u: u32| product[usize::from(t == FIRM)][u as usize];
             let mut within = [0.0; TARGETS];
             for &u in group {
@@ -2016,16 +2074,11 @@ impl SplitPanel {
         let (terms, (influence, concentration)) = within(&self.pool, || -> Result<_> {
             self.check_lengths(&input)?;
             let products = self.products(&input);
-            let contrasts = self.network.contrasts;
-            let kept: Vec<_> = (0..contrasts).map(|_| OnceLock::new()).collect();
-            let mut evaluation = self.evaluation(input, &products);
-            evaluation.overlap = Overlap::Keep(&kept);
-            let terms = Self::finite(evaluation.run(separable)?)?;
+            let (terms, kept) = self.estimated(self.evaluation(input, &products), separable)?;
             *self.corrections() = Arc::new(kept);
             Ok((terms, self.influence_products(input, &products)))
         })?;
-        let chosen = terms.map(|x| positive([x.variance, x.first(), x.fallback], x.stayers));
-        let (variance, replaced) = (chosen.map(|x| x.0), chosen.map(|x| x.1));
+        let (variance, replaced) = usable(&terms);
         let share = terms.map(|x| positive(x.records, 0.0));
         let joint = joint_covariance(&variance, &influence);
         let covariance = joint.unwrap_or_else(|| {
@@ -2039,11 +2092,7 @@ impl SplitPanel {
         });
         let edges = self.network.edges();
         let one = (0..edges).filter(|&e| self.supports().one(e)).count();
-        let pair_error = core::array::from_fn(|t| {
-            (2.0 * separable_error[t])
-                .hypot(terms[t].sampling_error)
-                .hypot(terms[t].entry_error)
-        });
+        let pair_error = pair_error(&terms, &separable_error);
         let mut seconds = self.seconds;
         seconds.evaluate = start.elapsed().as_secs_f64();
         Ok(PanelReport {
@@ -2062,14 +2111,7 @@ impl SplitPanel {
             share_replaced: share.map(|x| x.1),
             share_score: [0.0; TARGETS],
             concentration,
-            // A variance that was replaced holds no pair sum.
-            numerical_error: core::array::from_fn(|t| {
-                if replaced[t] == 0 {
-                    pair_error[t]
-                } else {
-                    0.0
-                }
-            }),
+            numerical_error: reported_error(&pair_error, &replaced),
             pair_error,
             replicate_solves: 0,
             exact: matches!(self.values, Values::Exact(_)),
@@ -2088,6 +2130,64 @@ impl SplitPanel {
             },
             seconds,
         })
+    }
+
+    /// The variances of the linear combinations `weights` of the components. `input` holds the loads,
+    /// ratios and control terms of the combinations in place of those of the targets, and `separable`
+    /// their separable pair sums with the first of `leave_out_products` in every place; neither has a
+    /// leading direction, and `StayerBlocks::pairs` is not used.
+    ///
+    /// A combination takes the rules of the sum where it has a weight on the worker variance, and
+    /// otherwise those of the covariance: its kernel then has no entry between the two matches of a
+    /// two-match worker, or between the records of a stayer. A combination of the firm variance
+    /// alone is a multiple of it, whose variance is known already; here it takes the products of the
+    /// covariance, which hold for it as well.
+    pub fn combined(
+        &self,
+        weights: [Weights; TARGETS],
+        input: PanelOutcome<'_>,
+        separable: [f64; TARGETS],
+        separable_error: [f64; TARGETS],
+    ) -> Result<Combined> {
+        if input.leading.is_some() || weights.iter().flatten().any(|x| !x.is_finite()) {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "a combination of the components needs finite weights and no leading direction",
+            ));
+        }
+        let (terms, corrections) = within(&self.pool, || {
+            self.check_lengths(&input)?;
+            let products = self.products(&input);
+            self.estimated(self.evaluation_of(input, &products, &weights), separable)
+        })?;
+        let (variance, replaced) = usable(&terms);
+        Ok(Combined {
+            weights,
+            variance,
+            replaced,
+            numerical_error: reported_error(&pair_error(&terms, &separable_error), &replaced),
+            terms,
+            corrections,
+        })
+    }
+
+    /// The terms of an evaluation, with the corrections of the two-match workers for its replicates.
+    #[allow(clippy::type_complexity)]
+    fn estimated(
+        &self,
+        evaluation: Evaluation<'_>,
+        separable: Each,
+    ) -> Result<([TargetVariance; TARGETS], Vec<OnceLock<Corrections>>)> {
+        let kept: Vec<_> = (0..self.network.contrasts)
+            .map(|_| OnceLock::new())
+            .collect();
+        let evaluation = Evaluation {
+            overlap: Overlap::Keep(&kept),
+            ..evaluation
+        };
+        let terms = Self::finite(evaluation.run(separable)?)?;
+        drop(evaluation);
+        Ok((terms, kept))
     }
 
     /// Covariances of the leading scores with the remainders. `input` holds the remainders and
@@ -2150,7 +2250,8 @@ impl SplitPanel {
         }
         if let Some(blocks) = input.blocks {
             for k in 0..self.stayers.len() {
-                take(stayer_change(&input, &blocks, (k, self.stayer(k))).map(|x| 0.5 * x));
+                let change = stayer_change(&input, &WORKER, &blocks, (k, self.stayer(k)));
+                take(change.map(|x| 0.5 * x));
             }
         }
         let share = core::array::from_fn(|t| {
@@ -2244,8 +2345,45 @@ impl SplitPanel {
             level: input.leading.map_or(LEVEL, |_| LEADING_LEVEL),
             metric: input.metric(products),
             overlap: Overlap::Compute,
+            weights: None,
+            worker: WORKER,
         }
     }
+
+    /// The evaluation of the linear combinations `weights` of the components.
+    fn evaluation_of<'a>(
+        &'a self,
+        input: PanelOutcome<'a>,
+        products: &'a Products,
+        weights: &'a [Weights; TARGETS],
+    ) -> Evaluation<'a> {
+        Evaluation {
+            level: weights.map(|x| x[0] != 0.0),
+            weights: Some(weights),
+            worker: weights.map(|x| x[0]),
+            ..self.evaluation(input, products)
+        }
+    }
+}
+
+/// The reported variances of these terms, and what replaced the estimates.
+fn usable(terms: &[TargetVariance; TARGETS]) -> (Each, [u8; TARGETS]) {
+    let chosen = terms.map(|x| positive([x.variance, x.first(), x.fallback], x.stayers));
+    (chosen.map(|x| x.0), chosen.map(|x| x.1))
+}
+
+/// Numerical standard error of the pair sums.
+fn pair_error(terms: &[TargetVariance; TARGETS], separable_error: &Each) -> Each {
+    core::array::from_fn(|t| {
+        (2.0 * separable_error[t])
+            .hypot(terms[t].sampling_error)
+            .hypot(terms[t].entry_error)
+    })
+}
+
+/// That of the reported variances: one that was replaced holds no pair sum.
+fn reported_error(pair_error: &Each, replaced: &[u8; TARGETS]) -> Each {
+    core::array::from_fn(|t| if replaced[t] == 0 { pair_error[t] } else { 0.0 })
 }
 
 /// The first of the variance, its first term and its fallback whose movers' part is positive, and
@@ -2318,8 +2456,9 @@ fn stayer_product(size: usize, zi: f64, (yl, zl): (f64, f64), square: f64) -> f6
 
 /// Entries of B between the records of one stayer, all equal, for the full estimate or for a
 /// remainder. They are known: a record has leverage 1/T, and only the targets with the worker
-/// effect have entries between the records of one worker.
-fn stayer_entry(input: &PanelOutcome<'_>, group: &[u32]) -> Each {
+/// effect have entries between the records of one worker, in proportion to their weight `worker` on
+/// the worker variance.
+fn stayer_entry(input: &PanelOutcome<'_>, worker: &Each, group: &[u32]) -> Each {
     let t = group.len() as f64;
     let n = input.records;
     let b = 1.0 / (n * t) - 1.0 / (n * n);
@@ -2328,7 +2467,7 @@ fn stayer_entry(input: &PanelOutcome<'_>, group: &[u32]) -> Each {
             let w = x.mode[k][group[0] as usize];
             x.value[k] * w * w
         });
-        (if LEVEL[k] { b } else { 0.0 }) - direction
+        worker[k] * b - direction
     })
 }
 
@@ -2343,10 +2482,10 @@ struct StayerKernel<'a> {
 }
 
 impl<'a> StayerKernel<'a> {
-    fn new(input: &PanelOutcome<'a>, group: &[u32]) -> Self {
+    fn new(input: &PanelOutcome<'a>, worker: &Each, group: &[u32]) -> Self {
         Self {
             ratio: input.ratio,
-            entry: stayer_entry(input, group),
+            entry: stayer_entry(input, worker, group),
             size: group.len() as f64,
         }
     }
@@ -2378,10 +2517,11 @@ impl<'a> StayerKernel<'a> {
 /// (sum d / N)(sum r d - (sum d)(sum r) / t), and fitted controls add their own part.
 fn stayer_change(
     input: &PanelOutcome<'_>,
+    worker: &Each,
     blocks: &StayerBlocks<'_>,
     (k, group): (usize, &[u32]),
 ) -> Each {
-    let entry = stayer_entry(input, group);
+    let entry = stayer_entry(input, worker, group);
     let mut sum = 0.0;
     let [mut linear, mut ratio, mut square, mut total] = [[0.0; TARGETS]; 4];
     for &u in group {
@@ -2413,8 +2553,13 @@ fn stayer_change(
 /// The changes of the estimate, or of a remainder, when either record of a stayer with two
 /// independent records is replaced by the other: 2 d (Cy)_u - C_uu d^2 with d its difference from
 /// the other record, `difference` for the first.
-fn record_changes(input: &PanelOutcome<'_>, [p, q]: [u32; 2], difference: f64) -> [Each; 2] {
-    let kernel = StayerKernel::new(input, &[p, q]);
+fn record_changes(
+    input: &PanelOutcome<'_>,
+    worker: &Each,
+    [p, q]: [u32; 2],
+    difference: f64,
+) -> [Each; 2] {
+    let kernel = StayerKernel::new(input, worker, &[p, q]);
     [(p, difference), (q, -difference)].map(|(u, d)| {
         let own = kernel.diagonal(u);
         core::array::from_fn(|t| 2.0 * d * input.load[t][u as usize] - own[t] * d * d)
@@ -2429,7 +2574,9 @@ pub const FIRM: usize = 1;
 /// Targets with the worker effect: the two matches of a two-match worker, and the records of a
 /// stayer, have a nonzero kernel entry (A_ww > 0).
 const LEVEL: [bool; TARGETS] = [true, false, false, true];
-/// The same once a leading direction is taken out. The direction of the firm variance is
+/// Their weights on the worker variance, to which that entry is in proportion.
+const WORKER: [f64; TARGETS] = [1.0, 0.0, 0.0, 1.0];
+/// `LEVEL` once a leading direction is taken out. The direction of the firm variance is
 /// proportional to the contrast within a worker, like its kernel, and leaves the zero.
 const LEADING_LEVEL: [bool; TARGETS] = [true, false, true, true];
 
@@ -2494,6 +2641,11 @@ struct Evaluation<'a> {
     /// Standard deviation of the leading score over that of the remainder.
     metric: Each,
     overlap: Overlap<'a>,
+    /// The targets as combinations of the primitive components where they are not the four reported
+    /// ones. None of them then is the firm variance, with its products of wage changes.
+    weights: Option<&'a [Weights; TARGETS]>,
+    /// The targets' weights on the worker variance.
+    worker: Each,
 }
 
 /// The corrections of the two branches of a two-match worker for what its two predictions share, by
@@ -2511,9 +2663,48 @@ enum Overlap<'a> {
 }
 
 impl Evaluation<'_> {
+    /// `SplitPanel::raw` for the targets of this evaluation.
+    #[inline]
+    fn raw(&self, slot: usize) -> ([f64; 2], Entries) {
+        let Some(weights) = self.weights else {
+            return self.panel.raw(slot);
+        };
+        let (p, b) = self.panel.primitive(slot);
+        let of = |w: &Weights| [0, 1].map(|h| combine(w, [b[0][h], b[1][h], b[2][h]]));
+        (p, weights.each_ref().map(of))
+    }
+
+    /// Target `t` is the firm variance, which takes a two-match worker as one unit.
+    #[inline]
+    fn is_firm(&self, t: usize) -> bool {
+        t == FIRM && self.weights.is_none()
+    }
+
+    /// `Products::first` for the targets of this evaluation.
+    fn first_products(&self, t: usize) -> &[f64] {
+        if self.is_firm(t) {
+            self.products.first(t)
+        } else {
+            &self.products.single[0]
+        }
+    }
+
+    /// The reported variances with the pair sums of `terms` and the first terms and fallbacks of this
+    /// evaluation.
+    fn replicated(&self, terms: &[TargetVariance; TARGETS]) -> Result<Each> {
+        let [first, fallback, stayers] = self.first_term()?;
+        Ok(core::array::from_fn(|t| {
+            positive(
+                [first[t] - terms[t].pair, first[t], fallback[t]],
+                stayers[t],
+            )
+            .0
+        }))
+    }
+
     /// C_uv of a listed pair.
     fn kernel(&self, Listed { slot, u, v }: Listed) -> Entries {
-        let (p, b) = self.panel.raw(slot);
+        let (p, b) = self.raw(slot);
         let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
         core::array::from_fn(|t| {
             let direction = self.input.leading.map_or(0.0, |x| {
@@ -2533,7 +2724,7 @@ impl Evaluation<'_> {
     /// the worker effect. It is the error of B_uv and of the leverages behind the ratios.
     fn leftover(&self, pair: Listed) -> Each {
         let Listed { slot, u, v } = pair;
-        let (p, b) = self.panel.raw(slot);
+        let (p, b) = self.raw(slot);
         let exact = |u: u32| self.panel.exact.binary_search(&u).is_ok();
         let probes = match self.panel.leverage_probes() {
             Some(probes) if !exact(u) && !exact(v) => probes,
@@ -2829,7 +3020,8 @@ impl Evaluation<'_> {
                     [add(x[0], x[5]), x[2], [0.0; TARGETS]]
                 }
                 Some(blocks) => {
-                    let change = stayer_change(&self.input, &blocks, (k, panel.stayer(k)));
+                    let group = (k, panel.stayer(k));
+                    let change = stayer_change(&self.input, &self.worker, &blocks, group);
                     [change.map(|x| x * x); 3]
                 }
             });
@@ -2845,7 +3037,7 @@ impl Evaluation<'_> {
     /// is left out of the pair term, as `separable` leaves out its leave-out products.
     fn run(&self, separable: Each) -> Result<[TargetVariance; TARGETS]> {
         let panel = self.panel;
-        let single: [&[f64]; TARGETS] = core::array::from_fn(|t| self.products.first(t));
+        let single: [&[f64]; TARGETS] = core::array::from_fn(|t| self.first_products(t));
         let [diagonal] = sum_each(0..panel.movers, |u| {
             if self.dropped(u) {
                 return [[0.0; TARGETS]];
@@ -2870,7 +3062,8 @@ impl Evaluation<'_> {
             [first, one, fallback, h]
         });
         // The contrasts are units with two predictions for the firm variance.
-        let [firm_h_term] = sum_each(0..contrasts, |e| {
+        let units = if self.is_firm(FIRM) { contrasts } else { 0 };
+        let [firm_h_term] = sum_each(0..units, |e| {
             let mut h = [0.0; TARGETS];
             if !panel.supports().one(e) && !self.dropped(self.units(e)[0] as usize) {
                 h[FIRM] = self.dependence(e)[FIRM];
@@ -2897,14 +3090,18 @@ impl Evaluation<'_> {
             let [value, noise] = self.own(e, None);
             [value, noise.map(|x| x * x)]
         });
-        // As blocks the stayers' records have no part of their own, and as single units no block.
-        let records = sum_each(0..panel.stayers.len(), |k| self.stayer(panel.stayer(k)));
+        // As blocks the stayers' records have no part of their own, and as single units no block. The
+        // lead shares take the estimate with independent records, of the reported targets only.
+        let independent = self.input.blocks.is_none() || self.weights.is_none();
+        let units = if independent { panel.stayers.len() } else { 0 };
+        let records = sum_each(0..units, |k| self.stayer(panel.stayer(k)));
         let (stayers, [block]) = match self.input.blocks {
             None => (records, [[0.0; TARGETS]]),
             Some(blocks) => (
                 [[0.0; TARGETS]; 6],
                 sum_each(0..panel.stayers.len(), |k| {
-                    let change = stayer_change(&self.input, &blocks, (k, panel.stayer(k)));
+                    let group = (k, panel.stayer(k));
+                    let change = stayer_change(&self.input, &self.worker, &blocks, group);
                     [change.map(|x| x * x)]
                 }),
             ),
@@ -2963,7 +3160,7 @@ impl Evaluation<'_> {
         );
         let mut out = [[0.0; TARGETS]; 2];
         for t in 0..TARGETS {
-            let single = self.products.first(t);
+            let single = self.first_products(t);
             let product = -2.0 * single[a as usize] * single[b as usize];
             if self.level[t] {
                 out[0][t] = entry[t][0] * entry[t][1] * product;
@@ -2988,9 +3185,23 @@ impl Evaluation<'_> {
         if matches!(panel.values, Values::Exact(_)) || exact(u) || exact(v) {
             return [0.0; TARGETS];
         }
-        let [(pu, bu), (pv, bv), (p, b)] = [u as usize, v as usize, slot].map(|x| {
-            let (p, b) = panel.raw(x);
+        let slots = [u as usize, v as usize, slot];
+        let [(pu, bu), (pv, bv), (p, b)] = slots.map(|x| {
+            let (p, b) = self.raw(x);
             (mean(p), b.map(mean))
+        });
+        // A probe gives a combination of the components the form X_u' A X_v in its two sides, with A the
+        // weights (a_W, a_C / 2; a_C / 2, a_F). With S the covariances of the sides, the variance of the
+        // form is tr(A S_u A S_v) + tr(A S_uv A S_uv), and for two by two matrices tr(A S A T) =
+        // tr(A S) tr(A T) - det(A) (S_11 T_22 + S_22 T_11 - 2 S_12 T_12).
+        let mixed = self.weights.map(|weights| {
+            let [x, y, z] = slots.map(|slot| panel.primitive(slot).1.map(mean));
+            let of = |s: [f64; 3], t: [f64; 3]| s[0] * t[1] + s[1] * t[0] - 2.0 * s[2] * t[2];
+            let (own, pair) = (of(x, y), of(z, z));
+            weights.map(|w| {
+                let determinant = w[0] * w[1] - 0.25 * w[2] * w[2];
+                [determinant * own, determinant * pair]
+            })
         });
         let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
         let [leverage, target] = panel.scale.map(mean);
@@ -2999,7 +3210,10 @@ impl Evaluation<'_> {
             let ratio = 0.5 * (ru[t] + rv[t]);
             // Variance of the product of the two sides of one target probe, and of one leverage
             // probe: the part from the diagonals and that from the entries of the pair.
-            let (own, pair) = if t == 2 {
+            let (own, pair) = if let Some(mixed) = &mixed {
+                let [own, pair] = mixed[t];
+                (bu[t] * bv[t] - own, b[t] * b[t] - pair)
+            } else if t == 2 {
                 (
                     0.25 * (bu[0] * bv[1] + bu[1] * bv[0] + 2.0 * bu[2] * bv[2]),
                     0.5 * (b[2] * b[2] + b[0] * b[1]),
@@ -3067,7 +3281,7 @@ impl Evaluation<'_> {
                 }
                 let c = self.kernel(pair);
                 for (t, sum) in sum.iter_mut().enumerate() {
-                    let scale = weight * self.products.first(t)[pair.v as usize];
+                    let scale = weight * self.first_products(t)[pair.v as usize];
                     for h in 0..2 {
                         sum[h] += c[t][h] * scale;
                     }
@@ -3285,7 +3499,7 @@ impl Evaluation<'_> {
                         let right = &entries[1][at[1] + b];
                         for x in 0..2 {
                             // The pair term holds this part for the firm variance.
-                            for t in (0..TARGETS).filter(|&t| t != FIRM) {
+                            for t in (0..TARGETS).filter(|&t| !self.is_firm(t)) {
                                 for (h, product) in
                                     versions(left[x][t], right[x][t]).into_iter().enumerate()
                                 {
@@ -3538,7 +3752,7 @@ impl Evaluation<'_> {
                         let f = panel.mass[self.units(m)[0] as usize];
                         // A contrast is a unit with two predictions for the firm variance only.
                         let targets = if panel.network.is_contrast(m) {
-                            FIRM..FIRM + 1
+                            FIRM..FIRM + usize::from(self.is_firm(FIRM))
                         } else {
                             0..TARGETS
                         };
@@ -3574,12 +3788,17 @@ impl Evaluation<'_> {
             .fold([0.0; TARGETS], |sum, c| add(sum, c.map(f64::abs)));
         let single = &self.products.single[0];
         let weight = f64::from(pair.weight);
-        let firm = weight * self.exceptional_firm(scratch, (e, l), (&coefficient, &sign))?;
-        for c in coefficient.iter_mut().flatten() {
-            c[FIRM] = 0.0;
-        }
+        let firm = if self.is_firm(FIRM) {
+            let firm = weight * self.exceptional_firm(scratch, (e, l), (&coefficient, &sign))?;
+            for c in coefficient.iter_mut().flatten() {
+                c[FIRM] = 0.0;
+            }
+            Some(firm)
+        } else {
+            None
+        };
         let with_firm = |mut sum: Each| {
-            sum[FIRM] = firm;
+            sum[FIRM] = firm.unwrap_or(sum[FIRM]);
             sum
         };
         // Contrast product: the variance of the contrast of a two-match worker times the
@@ -3692,7 +3911,7 @@ impl Evaluation<'_> {
         let single = &self.products.single;
         let size = group.len();
         let t = size as f64;
-        let kernel = StayerKernel::new(&self.input, group);
+        let kernel = StayerKernel::new(&self.input, &self.worker, group);
         let load = |u: u32| -> Each {
             let (g, diagonal) = (self.load(u as usize), kernel.diagonal(u));
             core::array::from_fn(|k| g[k] - diagonal[k] * y[u as usize])
@@ -3724,7 +3943,7 @@ impl Evaluation<'_> {
             }
             out[5] = out[1];
             if self.panel.options.two_match_squares {
-                let [a, b] = record_changes(&self.input, [p, q], difference);
+                let [a, b] = record_changes(&self.input, &self.worker, [p, q], difference);
                 for k in (0..TARGETS).filter(|&k| self.level[k]) {
                     out[5][k] = a[k] * a[k] + b[k] * b[k];
                 }
@@ -3935,7 +4154,7 @@ impl LeadingSums<'_> {
             .iter()
             .map(|&u| leading.weight[t][u as usize] * blocks.deviation[u as usize])
             .sum();
-        let remainder = stayer_change(&self.input, blocks, (k, group))[t];
+        let remainder = stayer_change(&self.input, &WORKER, blocks, (k, group))[t];
         let outer = [score * score, score * remainder, remainder * remainder];
         LeadingSum {
             estimate: [outer[0], outer[1]],
@@ -4048,7 +4267,8 @@ impl LeadingSums<'_> {
                 let tau = difference * difference;
                 if panel.options.two_match_squares && LEADING_LEVEL[t] {
                     // Each record with its own changes; `Evaluation::stayer` has the 22 entry.
-                    let change = record_changes(&self.input, [p, q], difference).map(|x| x[t]);
+                    let change = record_changes(&self.input, &WORKER, [p, q], difference);
+                    let change = change.map(|x| x[t]);
                     let score = [g[0][0] * difference, -g[1][0] * difference];
                     return LeadingSum {
                         estimate: [
@@ -4602,6 +4822,8 @@ mod tests {
                 searches: Arc::new(Searches::new(0)),
                 level: LEVEL,
                 metric: [1.0; TARGETS],
+                weights: None,
+                worker: WORKER,
             };
             let graph = &panel.network.graph;
             let mut scratch = Scratch::new(graph.n_firms(), graph.n_edges());

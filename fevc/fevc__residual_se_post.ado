@@ -15,6 +15,7 @@ program define fevc__residual_se_post, eclass
         capture matrix drop __fevc_se_intervals
         capture matrix drop __fevc_split_panel
         capture matrix drop __fevc_split_design
+        capture matrix drop __fevc_split_combinations
         capture macro drop VCKSS_SE_ANY_Q1
         exit
     }
@@ -563,6 +564,9 @@ program define _fevc_split_se_post, eclass
         }
         ereturn matrix split_panel_design = __fevc_split_design
     }
+    // combinations(): one row per combination.
+    capture confirm matrix __fevc_split_combinations
+    if !_rc ereturn matrix combinations = __fevc_split_combinations
     ereturn local status "FEVC_SPLIT_SAMPLE_SE"
     if e(inference_computed_targets)<4 ereturn local status "FEVC_SPLIT_SAMPLE_SE_PARTIAL"
     if e(inference_computed_targets)==0 ereturn local status "FEVC_STRUCTURED_INFERENCE_UNAVAILABLE"

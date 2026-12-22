@@ -875,6 +875,32 @@ static ST_int mock_matrix_columns(char *name)
     return matrix_columns;
 }
 
+/* Element (i, j) is 10 i + j, with a minus sign in the third column. */
+static int missing_element;
+static ST_retcode mock_matrix_element(char *name, ST_int row, ST_int column, ST_double *value)
+{
+    assert(strcmp(name, "R") == 0);
+    *value = (column == 3 ? -1.0 : 1.0) * (10.0 * row + column);
+    return 0;
+}
+
+static ST_boolean mock_is_missing(ST_double value)
+{
+    (void)value;
+    return (ST_boolean)missing_element;
+}
+
+static VckssSplitCombinationsRequestV1 split_request;
+static int split_request_calls;
+int32_t vckss_rust_engine_split_combinations_request_v1(uint64_t generation,
+    const VckssSplitCombinationsRequestV1 *request)
+{
+    assert(generation == 705u);
+    split_request = *request;
+    ++split_request_calls;
+    return 0;
+}
+
 static int mock_cleanup_release(uint64_t generation)
 {
     ++release_calls;
@@ -1081,27 +1107,29 @@ static void test_leading_variance_floor(void)
         lead->leading_variance_leave_out = i < 2u ? 0.5 : 0.125;
         lead->leading_variance = i < 2u ? 0.5 : 0.25;
     }
-    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 0);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 0, &solves) == 0);
     assert(solves == 40u);
-    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 0);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, 0, &solves) == 0);
     /* The split-sample record with the leave-out estimate below its own
      * estimate; the repeat-measurement record never goes below its fit. */
     leading.target[2].leading_variance = 0.125;
-    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 0);
-    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 2);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 0, &solves) == 0);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, 0, &solves) == 2);
     leading.target[2].leading_variance = 0.25;
     /* The split-sample record that kept its own estimate below the
      * leave-out one. */
     leading.target[0].leading_variance = 0.25;
-    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 2);
-    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 0);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 0, &solves) == 2);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, 0, &solves) == 0);
     /* A variance above both. */
     leading.target[0].leading_variance = 0.75;
-    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 2);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 0, &solves) == 2);
     /* A variance that is neither estimate. */
     leading.target[0].leading_variance = 0.125;
-    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, &solves) == 2);
-    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, &solves) == 2);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 0, &solves) == 2);
+    /* With the stayers as blocks it holds their squares and is no such one. */
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 1, &solves) == 0);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, 0, &solves) == 2);
 }
 
 int main(void)
@@ -1263,12 +1291,63 @@ int main(void)
     assert(vckss_probe() == 0 && saved_component_repeat_api == 0 && saved_component_residual_api == 1);
 
     /* Split-sample standard errors have their own core bit as well; the
-     * transport reports the tenth version of the report. */
+     * transport reports the eleventh version of the report. */
     reset_transport();
-    assert(vckss_probe() == 0 && saved_component_split_api == 10 && saved_component_repeat_api == 1);
+    assert(vckss_probe() == 0 && saved_component_split_api == 11 && saved_component_repeat_api == 1);
     reset_transport();
     mock_component_split_ready = 0;
     assert(vckss_probe() == 0 && saved_component_split_api == 0 && saved_component_repeat_api == 1);
+
+    /* The weights of combinations of the components cross in a matrix, row by
+     * row; another shape, a missing weight or a bad generation is refused
+     * before the core sees it. */
+    reset_transport();
+    {
+        char *request[] = {"splitcombinations", "705", "R"};
+        plugin.safematel = mock_matrix_element;
+        plugin.matel = mock_matrix_element;
+        plugin.ismissing = mock_is_missing;
+        matrix_rows = 2;
+        matrix_columns = 3;
+        assert(vckss_split_combinations(3, request) == 0 && split_request_calls == 1);
+        assert(split_request.struct_size == 112u && split_request.schema_version == 1u);
+        assert(split_request.count == 2u && split_request.reserved == 0u);
+        assert(split_request.weights[0][0] == 11.0 && split_request.weights[0][2] == -13.0);
+        assert(split_request.weights[1][1] == 22.0 && split_request.weights[2][0] == 0.0);
+        matrix_columns = 4;
+        assert(vckss_split_combinations(3, request) == 198);
+        matrix_columns = 3;
+        matrix_rows = 5;
+        assert(vckss_split_combinations(3, request) == 198);
+        matrix_rows = 0;
+        assert(vckss_split_combinations(3, request) == 198);
+        matrix_rows = 1;
+        missing_element = 1;
+        assert(vckss_split_combinations(3, request) == 198);
+        missing_element = 0;
+        assert(vckss_split_combinations(2, request) == 198);
+        request[1] = "0";
+        assert(vckss_split_combinations(3, request) == 198 && split_request_calls == 1);
+    }
+    /* And a result that holds an impossible number is refused. */
+    {
+        VckssSplitCombinationsV1 found;
+        memset(&found, 0, sizeof(found));
+        found.struct_size = (uint32_t)sizeof(found);
+        found.schema_version = 1u;
+        found.generation = 705u;
+        assert(vckss_check_combinations(&found, 705u) == 0);
+        assert(vckss_check_combinations(&found, 706u) != 0);
+        found.count = 5u;
+        assert(vckss_check_combinations(&found, 705u) != 0);
+        found.count = 4u;
+        assert(vckss_check_combinations(&found, 705u) == 0);
+        found.combination[3].variance = -1.0;
+        assert(vckss_check_combinations(&found, 705u) != 0);
+        found.combination[3].variance = 1.0;
+        found.combination[3].replaced = 3u;
+        assert(vckss_check_combinations(&found, 705u) != 0);
+    }
 
     for (int numerical = 0; numerical <= 1; ++numerical) {
     for (int mode = 1; mode <= 2; ++mode) {

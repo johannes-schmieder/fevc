@@ -4787,7 +4787,9 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE, VCKSS_CORE_SPLIT_SE_V1_READY,
     };
     use vckss_plugin::ffi_engine::{
+        vckss_rust_engine_split_combinations_request_v1, vckss_rust_engine_split_combinations_v1,
         vckss_rust_engine_split_panel_report_v1, vckss_rust_engine_split_panel_solves_v1,
+        VckssSplitCombinationV1, VckssSplitCombinationsRequestV1, VckssSplitCombinationsV1,
         VckssSplitPanelReportV1, VckssSplitPanelSolvesV1,
     };
     let _guard = TEST_LOCK.lock().expect("test lock");
@@ -5184,9 +5186,122 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     }
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);
 
-    // A repeat-measurement generation has no split-sample report.
+    // Combinations of the components: none without a request; with one their estimates and variances
+    // in its order, that of (1, 1, 2) with the numbers of the sum. The request comes after the attachment
+    // and before the solve, and a malformed one is refused.
+    let mut weights = VckssSplitCombinationsRequestV1 {
+        struct_size: 112,
+        schema_version: 1,
+        count: 2,
+        reserved: 0,
+        weights: [[1.0, 1.0, 2.0], [1.0, -1.0, 0.0], [0.0; 3], [0.0; 3]],
+    };
+    let mut combined = VckssSplitCombinationsV1::default();
+    for named in [false, true] {
+        let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
+        assert_eq!(
+            vckss_rust_engine_augment_match_component_inference_interrupt_v4(
+                generation,
+                &augmentation,
+                512
+            ),
+            0
+        );
+        if named {
+            assert_eq!(
+                vckss_rust_engine_split_combinations_request_v1(generation, &weights),
+                0
+            );
+        }
+        assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
+        assert_eq!(
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
+            0
+        );
+        assert_eq!(
+            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 248),
+            0
+        );
+        assert_eq!(
+            (
+                combined.struct_size,
+                combined.schema_version,
+                combined.generation
+            ),
+            (248, 1, generation)
+        );
+        if named {
+            let [sum, other, ..] = combined.combination;
+            assert_eq!((combined.count, combined.reserved), (2, 0));
+            assert_eq!(
+                (sum.weights, other.weights),
+                (weights.weights[0], weights.weights[1])
+            );
+            assert_eq!(
+                (sum.variance, sum.numerical_error, sum.replaced),
+                (
+                    report.covariance[15],
+                    report.target[3].numerical_error,
+                    report.target[3].replaced
+                )
+            );
+            assert!(other.variance > 0.0 && other.numerical_error > 0.0);
+            assert_ne!(other.variance, sum.variance);
+            assert!(sum.estimate.is_finite() && other.estimate.is_finite());
+            assert_eq!(
+                combined.combination[2..],
+                [VckssSplitCombinationV1::default(); 2]
+            );
+        } else {
+            assert_eq!(combined.count, 0);
+        }
+        assert_eq!(
+            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 247),
+            ErrorCode::AbiMismatch as i32
+        );
+        assert_ne!(
+            vckss_rust_engine_split_combinations_request_v1(generation, &weights),
+            0
+        );
+        assert_eq!(vckss_rust_engine_release_v1(generation), 0);
+    }
+    for (count, row) in [
+        (0, [1.0, 0.0, 0.0]),
+        (5, [1.0, 0.0, 0.0]),
+        (1, [0.0; 3]),
+        (1, [f64::NAN, 0.0, 0.0]),
+    ] {
+        (weights.count, weights.weights[0]) = (count, row);
+        let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
+        assert_eq!(
+            vckss_rust_engine_augment_match_component_inference_interrupt_v4(
+                generation,
+                &augmentation,
+                512
+            ),
+            0
+        );
+        assert_eq!(
+            vckss_rust_engine_split_combinations_request_v1(generation, &weights),
+            ErrorCode::InvalidInput as i32
+        );
+        assert_eq!(vckss_rust_engine_release_v1(generation), 0);
+    }
+    (weights.count, weights.weights[0]) = (1, [1.0, 0.0, 0.0]);
+
+    // A repeat-measurement generation has no split-sample report and takes no combinations.
     request = augmentation;
     request.options.variance_source = VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT;
+    let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
+    assert_eq!(
+        vckss_rust_engine_augment_match_component_inference_interrupt_v4(generation, &request, 512),
+        0
+    );
+    assert_eq!(
+        vckss_rust_engine_split_combinations_request_v1(generation, &weights),
+        ErrorCode::UnsupportedFeature as i32
+    );
+    assert_eq!(vckss_rust_engine_release_v1(generation), 0);
     let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
     assert_eq!(
         vckss_rust_engine_augment_match_component_inference_interrupt_v4(generation, &request, 512),

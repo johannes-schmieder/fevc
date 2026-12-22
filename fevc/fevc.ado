@@ -265,7 +265,7 @@ program define _fevc_command, eclass
     capture macro drop VCKSS_INFERENCE_ERROR VCKSS_INFERENCE_DETAIL
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
-    capture macro drop VCKSS_SE_TWOMATCH VCKSS_DISPLAY_DEFERRED
+    capture macro drop VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS VCKSS_DISPLAY_DEFERRED
     capture noisily _vckss_impl `0'
     local command_rc = _rc
     if `command_rc' & "$VCKSS_INFERENCE_ERROR"!="" {
@@ -282,7 +282,7 @@ program define _fevc_command, eclass
     }
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
-    capture macro drop VCKSS_SE_TWOMATCH
+    capture macro drop VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS
     if !`command_rc' {
         capture noisily fevc__numerical post
         local command_rc = _rc
@@ -4477,6 +4477,7 @@ program define _vckss_impl, eclass sortpreserve
         INFERENCEGRAMProbes(string)                               ///
         INFERENCEBins(string)                                     ///
         INFERENCEDraws(integer 8) STAYERNOISE(string) TWOMATCH(string) ///
+        COMBinations(string)                                      ///
         PROJECT(varlist numeric) PROJECTEffect(string)            ///
         PROJECTWeight(string) NODISPlay NOLOG VERBOSE                           ///
     ]
@@ -4508,7 +4509,7 @@ program define _vckss_impl, eclass sortpreserve
         `"`preconditioner'"' `"`batch'"' `"`stayers'"'            ///
         `"`deletionid'"' `"`targetweight'"' `"`deletion'"'       ///
         `"`nuisance'"' `"`weight'"' `"`inferencegramprobes'"' `inferencedraws' ///
-        `"`stayernoise'"' `"`twomatch'"'
+        `"`stayernoise'"' `"`twomatch'"' `"`combinations'"'
     local backend_fallback = 0
     local backend_fallback_reason ""
     local backend_fallback_phase ""
@@ -4893,26 +4894,26 @@ program define _vckss_impl, eclass sortpreserve
             exit 198
         }
         local rust_legacy_jla_supported =                      ///
-            `algorithm_supplied' & "`algorithm'" == "jla" & ///
+            `algorithm_supplied' & "`algorithm'"=="jla" &   ///
             `preconditioner_supplied' &                        ///
-            "`preconditioner'" == "diagonal" &              ///
-            `batch_supplied' & "`batch_requested'" != "auto" & ///
-            "`deletion'" == "match" & "`nuisance'" == "joint" & ///
-            "`stayers'" == "movers" & strtrim(`"`controls'"') == "" & ///
-            "`probeorder'" == "" & !`wallseconds_supplied' & ///
-            inlist("`engine_requested'", "auto", "compressed") & ///
-            `rank_tolerance' == 1e-10 & `block_tolerance' == 1e-10 & ///
-            `exact_limit' == 500 & `blocksize_limit' == 5000 & ///
-            `physical_limit' == 50000000
+            "`preconditioner'"=="diagonal" &                ///
+            `batch_supplied' & "`batch_requested'"!="auto" & ///
+            "`deletion'"=="match" & "`nuisance'"=="joint" & ///
+            "`stayers'"=="movers" & strtrim(`"`controls'"')=="" & ///
+            "`probeorder'"=="" & !`wallseconds_supplied' & ///
+            inlist("`engine_requested'","auto","compressed") & ///
+            `rank_tolerance'==1e-10 & `block_tolerance'==1e-10 & ///
+            `exact_limit'==500 & `blocksize_limit'==5000 & ///
+            `physical_limit'==50000000
         local rust_generic_supported =                         ///
-            `algorithm_supplied' & "`algorithm'" == "jla" & ///
-            `engine_supplied' & "`engine_requested'" == "generic" & ///
+            `algorithm_supplied' & "`algorithm'"=="jla" &   ///
+            `engine_supplied' & "`engine_requested'"=="generic" & ///
             `preconditioner_supplied' &                        ///
-            "`preconditioner'" == "diagonal" &              ///
-            `batch_supplied' & "`batch_requested'" != "auto" & ///
-            `rng_supplied' & "`rng_requested'" == "counter_v1" & ///
-            "`stayers'" == "movers" &                          ///
-            "`probeorder'" == "" & !`wallseconds_supplied'
+            "`preconditioner'"=="diagonal" &                ///
+            `batch_supplied' & "`batch_requested'"!="auto" & ///
+            `rng_supplied' & "`rng_requested'"=="counter_v1" & ///
+            "`stayers'"=="movers" &                            ///
+            "`probeorder'"=="" & !`wallseconds_supplied'
         local rust_auto_engine_generic =                        ///
             "`engine_requested'"=="auto" &                         ///
             ("`deletion'"=="observation" |                        ///

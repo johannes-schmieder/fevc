@@ -19,6 +19,7 @@ use crate::model_operator::zeroed_f64_with_interrupt;
 use crate::model_solver::ModelCoefficients;
 use crate::problem::CompressedProblem;
 use crate::rng::{CounterRng, ProbeDomain};
+use crate::split_panel::Weights;
 use crate::structured_variance::{
     StructuredVarianceModel, StructuredVarianceOptions, StructuredVarianceResult,
 };
@@ -234,6 +235,50 @@ pub struct ComponentQ1TargetResult {
     pub remainder_influence_concentration: f64,
 }
 
+/// Linear combinations of the components for which the split-sample pass gives a standard error, each
+/// estimated for the combination itself as the variance of the sum is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SplitCombinations {
+    /// Weights on the worker variance, the firm variance and the covariance.
+    pub weights: Vec<Weights>,
+}
+
+impl SplitCombinations {
+    /// The most combinations of one request.
+    pub const LIMIT: usize = 4;
+
+    pub fn validate(&self) -> Result<()> {
+        let usable = |w: &Weights| w.iter().all(|x| x.is_finite()) && w.iter().any(|&x| x != 0.0);
+        if self.weights.len() > Self::LIMIT || !self.weights.iter().all(usable) {
+            return Err(BackendError::new(
+                ErrorCode::InvalidInput,
+                "split_combinations",
+                "a request holds at most four combinations, each with finite weights that are not all zero",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The number of combinations, for the memory of the pass.
+    pub(crate) fn len(&self) -> usize {
+        self.weights.len()
+    }
+}
+
+/// The split-sample variance of one combination.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SplitCombination {
+    pub weights: Weights,
+    /// The combination of the point estimates.
+    pub estimate: f64,
+    /// Its variance; zero where every one of its leave-out products vanishes, and then no estimate.
+    pub variance: f64,
+    /// 0: the split-sample estimate; 1: not positive, replaced by its first term; 2: by the bound.
+    pub replaced: u8,
+    /// Numerical standard error of the variance.
+    pub numerical_error: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct PreparedComponentInference {
     pub schema_version: u32,
@@ -268,6 +313,8 @@ pub struct PreparedComponentInference {
     /// at most this many coefficients: the worker and firm effects less one, and the controls. Zero:
     /// the point estimate's projections on every panel.
     pub exact_limit: usize,
+    /// Quantities beside the four components for which the split-sample pass gives a standard error.
+    pub combinations: SplitCombinations,
     pub variance: Vec<f64>,
     pub options: ComponentInferenceOptions,
     pub structured_options: StructuredVarianceOptions,
@@ -308,6 +355,8 @@ pub struct ComponentInferenceResult {
     pub split_panel: Option<crate::split_panel::PanelReport>,
     /// Leading directions of the split-sample pass, when requested.
     pub split_leading: Option<crate::residual_noise::RepeatLeading>,
+    /// The further quantities of `PreparedComponentInference::combinations`, in their order.
+    pub split_combinations: Vec<SplitCombination>,
     /// Row-major covariance; diagnostic raw values only when joint_status fails.
     pub primitive_covariance: [f64; PRIMITIVE_TARGETS * PRIMITIVE_TARGETS],
     /// Exact structural map of `primitive_covariance` to the four public
@@ -425,6 +474,7 @@ pub fn prepare_oracle_component_inference_with_interrupt(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        combinations: SplitCombinations::default(),
         variance: owned_variance,
         options,
         structured_options: StructuredVarianceOptions::default(),
@@ -489,6 +539,7 @@ pub fn prepare_structured_component_inference_with_interrupt(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        combinations: SplitCombinations::default(),
         variance: Vec::new(),
         options,
         structured_options,
@@ -545,6 +596,7 @@ pub fn prepare_residual_noise_with_interrupt(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        combinations: SplitCombinations::default(),
         variance: Vec::new(),
         options,
         structured_options,
@@ -813,6 +865,7 @@ pub(crate) fn residual_noise_result(
         residual_noise: Some(diagnostic),
         split_panel: None,
         split_leading: None,
+        split_combinations: Vec::new(),
         primitive_covariance: covariance.primitive,
         covariance: reported,
         influence_term: covariance.signal,
@@ -875,6 +928,7 @@ pub fn prepare_grouped_structured_component_inference(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        combinations: SplitCombinations::default(),
         variance: Vec::new(),
         options,
         structured_options,
@@ -913,6 +967,7 @@ pub fn prepare_grouped_oracle_component_inference(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        combinations: SplitCombinations::default(),
         variance: variance.to_vec(),
         options,
         structured_options: StructuredVarianceOptions::default(),
@@ -2083,6 +2138,7 @@ pub fn finish_component_covariance_with_reporting(
         residual_noise: None,
         split_panel: None,
         split_leading: None,
+        split_combinations: Vec::new(),
         primitive_covariance: primitive,
         covariance,
         influence_term,

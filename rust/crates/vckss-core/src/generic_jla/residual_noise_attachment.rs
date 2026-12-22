@@ -518,6 +518,20 @@ pub(super) fn peak_bytes(
         checked_sum(&[
             split_plan_allowance(problem, prepared)?,
             checked_product(&[units, 24, 8], "split-sample unit state")?,
+            // For every four further combinations of the components their ratios, joint loads, flagged
+            // units' kernels, centring images and the corrections of the two-match workers; and while
+            // some are evaluated their loads and control terms.
+            match prepared
+                .combinations
+                .len()
+                .div_ceil(crate::split_panel::TARGETS) as u64
+            {
+                0 => 0,
+                batches => checked_product(
+                    &[units, 21 * batches + 20, 8],
+                    "split-sample combinations of the components",
+                )?,
+            },
             // The joint fit's outcome and ratios, and what they add to the loads. And by record of a
             // match within which a control varies, 112 bytes of the joint correction's actions and
             // up to 112 of what follows from them by match. Such a match has two or more records, so

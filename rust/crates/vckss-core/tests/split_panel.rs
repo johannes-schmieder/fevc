@@ -6,8 +6,8 @@
 use vckss_core::error::{ErrorCode, Result};
 use vckss_core::split_inference::{certify_paths, SplitPaths};
 use vckss_core::split_panel::{
-    ControlOutcome, Leading, Network, PanelOptions, PanelOutcome, PanelUnits, PredictionOptions,
-    SplitPanel, StayerBlocks,
+    combine, ControlOutcome, Leading, Network, PanelOptions, PanelOutcome, PanelUnits,
+    PredictionOptions, SplitPanel, StayerBlocks, Weights,
 };
 
 struct Fixture {
@@ -45,7 +45,20 @@ struct Draw {
     /// stayers and then with the stayers as blocks, and the flags in place: contrast first term,
     /// estimate and fallback; and the 11, 12 and 22 entries with the leading score.
     single: Vec<([f64; 6], Option<[f64; 6]>)>,
+    /// For each of `COMBINATIONS`, with the contrast rule and then with every match's own square, with
+    /// independent records and then with the stayers as blocks: the separable sum, the split, single
+    /// and contrast first terms, the pair term, the estimate, the fallback and the stayers' squares.
+    combined: Vec<[f64; 8]>,
 }
+
+/// The further linear combinations of the components in the fixtures: weights on the worker variance, the firm
+/// variance and the covariance.
+const COMBINATIONS: [Weights; 4] = [
+    [1.0, -1.0, 0.0],
+    [0.0, 1.0, -2.0],
+    [0.5, 2.0, -3.0],
+    [0.0, 1.0, 0.0],
+];
 
 /// The stayers as blocks, with the flags of the panel with controls in place.
 struct BlockDraw {
@@ -150,6 +163,9 @@ impl Fixture {
                 let mut row = || lines.next().unwrap().try_into().unwrap();
                 single.push((row(), (directions > 0).then(&mut row)));
             }
+            let combined = (0..4 * COMBINATIONS.len())
+                .map(|_| lines.next().unwrap().try_into().unwrap())
+                .collect();
             draws.push(Draw {
                 outcome,
                 left_out,
@@ -160,6 +176,7 @@ impl Fixture {
                 flagged,
                 blocks,
                 single,
+                combined,
             });
         }
         Self {
@@ -544,6 +561,114 @@ fn single_matches_reproduce_the_dense_reference() {
             }
         }
     }
+}
+
+/// Further linear combinations of the components against the dense reference, which takes the
+/// combination of the kernels as a kernel like any other: every term, with either rule for two
+/// matches, independent records of the stayers and the stayers as blocks, and with flagged units on the
+/// panel with controls. A combination without the worker variance has no entry between the two matches
+/// of a worker, and keeps the contrast rule, which has no condition on the errors; with it the
+/// rule matters.
+#[test]
+fn combinations_reproduce_the_dense_reference() {
+    for name in ["dense", "medium", "sparse", "controls", "pairs"] {
+        let x = Fixture::read(name);
+        let ratio = combined(&x.ratio);
+        let mut variance = Vec::new();
+        for squares in [false, true] {
+            let network = Network::new(x.units()).unwrap();
+            let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+            let options = PanelOptions {
+                pairs: usize::MAX >> 1,
+                alternatives: false,
+                reroute: false,
+                two_match_squares: squares,
+                ..PanelOptions::default()
+            };
+            let mut panel =
+                SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+            panel.set_exact(|u, v| x.exact(u, v));
+            for (draw, blocks) in x.draws.iter().flat_map(|x| [(x, false), (x, true)]) {
+                let deviation = panel
+                    .stayer_deviations(&draw.blocks.residual, &draw.blocks.effect)
+                    .unwrap();
+                let none = vec![false; x.mass.len()];
+                let (flagged, bound) = match &draw.flagged {
+                    Some((flags, bound, _)) => (flags, bound),
+                    None => (&none, &draw.within),
+                };
+                let [load, within, bound] = [&draw.load, &draw.within, bound].map(combined);
+                let input = PanelOutcome {
+                    outcome: &draw.outcome,
+                    load: slices(&load),
+                    ratio: slices(&ratio),
+                    left_out: &draw.left_out,
+                    maker_inverse: &x.maker_inverse,
+                    records: x.records,
+                    controls: (name == "controls").then(|| ControlOutcome {
+                        within: slices(&within),
+                        flagged,
+                        bound: slices(&bound),
+                        own_square: None,
+                    }),
+                    blocks: blocks.then(|| StayerBlocks {
+                        deviation: &deviation,
+                        pairs: [0.0; 4],
+                        centered: false,
+                        controls: None,
+                    }),
+                    leading: None,
+                };
+                let place = |k: usize| 4 * k + 2 * usize::from(squares) + usize::from(blocks);
+                let want = [0, 1, 2, 3].map(|k| draw.combined[place(k)]);
+                let separable = want.map(|x| x[0]);
+                let found = panel
+                    .combined(COMBINATIONS, input, separable, [0.0; 4])
+                    .unwrap();
+                for (k, (got, want)) in found.terms.iter().zip(&want).enumerate() {
+                    let scale: f64 = want[1..5].iter().map(|x| x.abs()).sum::<f64>() + want[7];
+                    let terms = [
+                        got.first_split,
+                        got.first_single,
+                        got.first_contrast,
+                        got.pair,
+                        got.variance,
+                        got.fallback,
+                        got.stayers,
+                    ];
+                    for (term, (a, b)) in terms.into_iter().zip(&want[1..]).enumerate() {
+                        assert!(
+                            close(a, *b, scale),
+                            "{name} {squares} {blocks} {k} term {term}: {a} against {b}"
+                        );
+                    }
+                    variance.push((got.variance, scale));
+                }
+                // The same input is refused with weights that are no numbers.
+                let mut weights = COMBINATIONS;
+                weights[2][1] = f64::NAN;
+                let refused = panel.combined(weights, input, separable, [0.0; 4]);
+                assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
+            }
+        }
+        let (contrast, squares) = variance.split_at(variance.len() / 2);
+        for (k, (a, b)) in contrast.iter().zip(squares).enumerate() {
+            if COMBINATIONS[k % 4][0] == 0.0 {
+                assert_eq!(a.0.to_bits(), b.0.to_bits(), "{name} {k}");
+            } else {
+                assert!((a.0 - b.0).abs() > 1e-4 * a.1, "{name} {k}: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+/// The combinations of the fixtures of three vectors, the first of four.
+fn combined(x: &[Vec<f64>; 4]) -> [Vec<f64>; 4] {
+    COMBINATIONS.map(|weights| {
+        (0..x[0].len())
+            .map(|u| combine(&weights, [x[0][u], x[1][u], x[2][u]]))
+            .collect()
+    })
 }
 
 /// A projected leave-out ratio leaves an entry C_uu in the kernel of the estimate. Where the entries

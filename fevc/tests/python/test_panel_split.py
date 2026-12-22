@@ -1108,6 +1108,40 @@ def test_the_rule_for_two_matches_needs_no_condition_on_the_errors(name):
         assert lowest["symmetric"] < 0.8 and lowest["bound"] > 1.2, (blocks, lowest)
 
 
+# Weights on the worker variance, the firm variance and the covariance.
+_COMBINATIONS = [(1.0, -1.0, 0.0), (1.0, 0.0, -4.0), (0.0, 1.0, -2.0), (0.0, 1.0, 3.0)]
+
+
+@pytest.mark.parametrize("name", [*_LAWS, "three matches"])
+def test_a_combination_of_the_components_has_the_rules_of_the_sum(name):
+    # A linear combination of the components is one quadratic form with the combination of their
+    # kernels. The exact expectation of its variance estimate over two-point errors, under either
+    # rule for two matches and for the stayers, is at least the exact variance under "bound". A
+    # combination without the worker variance joins no two matches of a worker: it has one rule, which
+    # needs no condition on the errors. With it "symmetric" can fall short.
+    rows, seeds = _LAWS.get(name, ([[0, 1]] * 2 + [[0, 1, 2], [1, 2]] + [[0, 0]], (3, 4, 5)))
+    p, seeds = _Small(rows), seeds[:2]
+    primitive = [p.kernels[k] for k in ("worker", "firm", "sorting")]
+    lowest = {True: np.inf, False: np.inf}
+    for blocks in (False, True):
+        for weights in _COMBINATIONS:
+            C = sum(w * K for w, K in zip(weights, primitive))
+            for seed in seeds:
+                Y, prob = p.law(seed)
+                T = np.sum((Y @ C) * Y, axis=1)
+                variance = prob @ (T - prob @ T) ** 2
+                bound, symmetric = (prob @ p.estimate(Y, None, blocks, C=C, twomatch=rule)["estimate"] / variance
+                                    for rule in ("bound", "symmetric"))
+                assert bound >= 1.0 - 1e-10, (weights, blocks, seed, bound)
+                joins = weights[0] != 0.0
+                assert joins or bound == symmetric
+                lowest[joins] = min(lowest[joins], symmetric)
+    assert lowest[False] >= 1.0 - 1e-10
+    assert name == "three matches" or lowest[True] < 0.8, lowest
+    # And the combination (1, 1, 2) is the sum.
+    assert np.allclose(sum(w * K for w, K in zip((1.0, 1.0, 2.0), primitive)), p.kernels["sum"], atol=1e-14)
+
+
 def test_the_matrix_with_a_leading_score_needs_no_condition_either():
     # The same expectations for the covariance matrix of a score w'y and y'Cy: the mean of the
     # estimate less the matrix is positive semidefinite under "bound", not under "symmetric".

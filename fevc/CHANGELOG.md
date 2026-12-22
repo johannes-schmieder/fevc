@@ -72,6 +72,24 @@ plugins `inference(split)` returns point estimates and says why.
   point estimates and the lead shares do not change; the q = 1 interval of the
   covariance can. The option is returned in `e(twomatch)`, named under
   the table, and refused with return code 198 by any other `inference()`.
+- New option `combinations()` for `inference(split)`: standard errors of up
+  to four linear combinations of the components, given as rows of weights on
+  the worker variance, the firm variance and the covariance, for example
+  `combinations(1 -1 0 \ 0 1 -2)`. The estimate of a combination is one
+  quadratic form in the outcomes, and its variance is estimated for that form
+  as the variance of the sum is, with the same rules, replacements and
+  numerical error. A standard error through `e(V)` is an approximation
+  that can be far off for a contrast across components: in the design of an
+  outside review, where it is too small, the interval of worker variance less
+  four times the covariance covers 82 per cent through `e(V)` and 96 with
+  the direct standard error (1,000 draws, `twomatch(symmetric)`). The combinations are listed
+  under the table with normal intervals, with a line for those that load on
+  a component with a q = 1 interval, in `estat inference` and in
+  `e(combinations)`. No other number changes and no linear solve is added; on
+  a million records the option takes about 10 per cent more instructions,
+  the same for one combination as for four. Any other `inference()` refuses
+  it with return code 198. The plugin interface moves to
+  `component_split_api` 11.
 - With controls, the choice between two squares for a two-match worker whose
   match difference has a single prediction no longer sees the worker's own
   outcomes through the fitted coefficients. On simulated panels of realistic

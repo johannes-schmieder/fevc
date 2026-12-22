@@ -21,6 +21,7 @@ program define fevc__rust_component_fetch, rclass
     local referencecode = ("`reference'"=="q1")
     capture matrix drop __fevc_split_panel
     capture matrix drop __fevc_split_design
+    capture matrix drop __fevc_split_combinations
     capture noisily fevc__rust_public_call componentresultv5 `handle', reference(`reference')
     // The owning fevc program releases the prepared generation on any error;
     // its private abort routine is not visible from an autoloaded helper.
@@ -66,6 +67,13 @@ program define fevc__rust_component_fetch, rclass
                 __fevc_split_design[1,15]+__fevc_split_design[1,20]+ ///
                 __fevc_split_design[1,22]+__fevc_split_design[1,24]
         }
+    }
+    // The combinations of the components that the request named, or none.
+    tempname combined
+    local combined_rows = 0
+    if r(split_combinations_count)>0 & !missing(r(split_combinations_count)) {
+        matrix `combined' = r(split_combinations)
+        local combined_rows = rowsof(`combined')
     }
     tempname repeat_shape
     local repeat_present = 0
@@ -301,6 +309,30 @@ program define fevc__rust_component_fetch, rclass
             if missing(__fevc_split_design[1,`column']) | ///
                 __fevc_split_design[1,`column']<0 local ok = 0
         }
+        // combinations(): a row for each one named, in its order, with its
+        // weights, the same combination of the posted estimates, and a
+        // variance that is not negative; zero says that there is none.
+        local named 0
+        local rest "$VCKSS_SE_COMBINATIONS"
+        while "`rest'"!="" {
+            gettoken one rest : rest, parse("\")
+            if "`one'"=="\" continue
+            local ++named
+            if `named'>`combined_rows' continue
+            local estimate = 0
+            local size = 0
+            forvalues column = 1/3 {
+                local weight = real("`: word `column' of `one''")
+                if `combined'[`named',`column']!=`weight' local ok = 0
+                local estimate = `estimate'+`weight'*`posted'[1,`column']
+                local size = `size'+abs(`weight'*`posted'[1,`column'])
+            }
+            if abs(`combined'[`named',4]-`estimate')>1e-10*max(1,`size') local ok = 0
+            if missing(`combined'[`named',5]) | `combined'[`named',5]<0 |  ///
+                !inlist(`combined'[`named',6],0,1,2) |                     ///
+                missing(`combined'[`named',7]) | `combined'[`named',7]<0 local ok = 0
+        }
+        if `named'!=`combined_rows' local ok = 0
     }
     // Why the results are refused, for the line that the user reads.
     local refusal "the standard errors returned by the plugin failed a check of their receipts"
@@ -467,6 +499,27 @@ program define fevc__rust_component_fetch, rclass
         matrix `inputs' = __fevc_split_panel[1..4,10..12]
         fevc__residual_se_post regime_decide `computed' `posted' `level' `inputs'
         if "$VCKSS_SE_ANY_Q1"=="1" matrix `receipt'[1,24] = 3
+    }
+    // The combinations with standard errors and normal intervals, kept under
+    // a fixed name for the posting helper.
+    if `variance_fit'==5 & `combined_rows'>0 {
+        matrix __fevc_split_combinations = J(`combined_rows',9,.)
+        local combined_names ""
+        forvalues row = 1/`combined_rows' {
+            local combined_names "`combined_names' combination_`row'"
+            local se = cond(`combined'[`row',5]>0,sqrt(`combined'[`row',5]),.)
+            forvalues column = 1/4 {
+                matrix __fevc_split_combinations[`row',`column'] = `combined'[`row',`column']
+            }
+            matrix __fevc_split_combinations[`row',5] = `se'
+            matrix __fevc_split_combinations[`row',6] = `combined'[`row',4]-`zcrit'*`se'
+            matrix __fevc_split_combinations[`row',7] = `combined'[`row',4]+`zcrit'*`se'
+            matrix __fevc_split_combinations[`row',8] = `combined'[`row',6]
+            matrix __fevc_split_combinations[`row',9] = `combined'[`row',7]
+        }
+        matrix rownames __fevc_split_combinations = `combined_names'
+        matrix colnames __fevc_split_combinations = w_worker w_firm        ///
+            w_covariance estimate se lb ub replaced numerical_error
     }
     matrix `outreceipt' = `receipt'
     matrix `outunits' = `units'

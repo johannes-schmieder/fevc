@@ -29,6 +29,7 @@ mod residual_noise_attachment;
 mod spectrum_batches;
 mod split_panel_attachment;
 mod split_panel_blocks;
+mod split_panel_combinations;
 mod split_panel_exact;
 #[cfg(test)]
 mod split_panel_loads_tests;
@@ -3162,7 +3163,16 @@ fn run_generic_jla_with_execution_interrupt(
             ))
         }
     };
-    let split_inputs = (split_exact.as_ref(), canonical.columns.as_slice());
+    // The point estimates of the three primitive components, for combinations of them.
+    let split_inputs = (
+        split_exact.as_ref(),
+        canonical.columns.as_slice(),
+        [
+            plugin.worker - target.mean.worker,
+            plugin.firm - target.mean.firm,
+            plugin.covariance - target.mean.covariance,
+        ],
+    );
     let numerical_result = numerical_state
         .map(|state| {
             state.replay(
@@ -11143,6 +11153,7 @@ mod tests {
             stayer_blocks: false,
             two_match_squares: false,
             exact_limit: 0,
+            combinations: Default::default(),
             variance: Vec::new(),
             options: crate::component_inference::ComponentInferenceOptions {
                 probes: 7,

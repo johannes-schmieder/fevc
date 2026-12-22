@@ -8,11 +8,12 @@
 //! ratios, so each evaluation takes one solve for each primitive target.
 
 use super::split_panel_attachment::{
-    control_loads, slices, two_way_residuals, with_sum, Deferred, JointShift, LeftOut,
+    control_loads, slices, two_way_residuals, with_sum, with_weights, Deferred, JointShift, LeftOut,
 };
+use super::split_panel_combinations::Batch;
 use super::*;
 use crate::residual_noise::{center_units, ControlAdjustment};
-use crate::split_panel::{ControlOutcome, PanelOutcome, PanelReport, TARGETS};
+use crate::split_panel::{ControlOutcome, PanelOutcome, PanelReport, REPORTED, TARGETS};
 
 /// The least leave-out factor's denominator of a joint fit without a group, as a share of the
 /// full one: the change of the two-way leverage is an approximation there, which must not
@@ -22,6 +23,8 @@ const LEAST_SHARE: f64 = 0.1;
 pub(super) struct Inputs<'a> {
     pub(super) panel: &'a SplitPanel,
     pub(super) report: &'a PanelReport,
+    /// Further combinations of the components with their variances, which take the same solves.
+    pub(super) batches: &'a [Batch],
     /// Of the reported estimate, without leading directions.
     pub(super) input: PanelOutcome<'a>,
     /// Two-way loads and target diagonals of the primitive targets and the two-way residuals.
@@ -41,8 +44,9 @@ pub(super) struct Controls<'a> {
     pub(super) own: Option<&'a [Vec<f64>; TARGETS]>,
 }
 
-/// The standard error of the reported variances from the projected ratios and leave-out factors, and
-/// the number of solves. Zero with exact entries.
+/// The standard error of the reported variances from the projected ratios and leave-out factors, that
+/// of the variances of every batch of combinations, and the number of solves. Zero with exact entries.
+#[allow(clippy::type_complexity)]
 pub(super) fn first_term_error(
     problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
@@ -50,9 +54,10 @@ pub(super) fn first_term_error(
     inputs: &Inputs<'_>,
     (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
     interrupt: &mut dyn InterruptCheck,
-) -> Result<([f64; TARGETS], u32)> {
+) -> Result<([f64; TARGETS], Vec<[f64; TARGETS]>, u32)> {
     let groups = inputs.panel.replicates();
-    let mut found = Vec::with_capacity(groups);
+    // By group: for the four targets, and then for every batch.
+    let mut found: Vec<Vec<[f64; TARGETS]>> = Vec::with_capacity(groups);
     for g in 0..groups {
         interrupt.checkpoint("split_panel_replicate")?;
         found.push(replicate(
@@ -66,16 +71,19 @@ pub(super) fn first_term_error(
         )?);
     }
     let count = groups as f64;
-    let error = core::array::from_fn(|t| {
-        let mean = found.iter().map(|x| x[t]).sum::<f64>() / count;
-        let square: f64 = found.iter().map(|x| (x[t] - mean).powi(2)).sum();
-        if groups < 2 {
-            0.0
-        } else {
-            (square * (count - 1.0) / count).sqrt()
-        }
-    });
-    Ok((error, (groups * PRIMITIVE_TARGETS) as u32))
+    let error = |k: usize| -> [f64; TARGETS] {
+        core::array::from_fn(|t| {
+            let mean = found.iter().map(|x| x[k][t]).sum::<f64>() / count;
+            let square: f64 = found.iter().map(|x| (x[k][t] - mean).powi(2)).sum();
+            if groups < 2 {
+                0.0
+            } else {
+                (square * (count - 1.0) / count).sqrt()
+            }
+        })
+    };
+    let combined = (1..=inputs.batches.len()).map(error).collect();
+    Ok((error(0), combined, (groups * PRIMITIVE_TARGETS) as u32))
 }
 
 fn replicate(
@@ -86,7 +94,7 @@ fn replicate(
     g: usize,
     solves: (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
     interrupt: &mut dyn InterruptCheck,
-) -> Result<[f64; TARGETS]> {
+) -> Result<Vec<[f64; TARGETS]>> {
     let input = inputs.input;
     let without = inputs.panel.without(g);
     let movers = without.maker.len();
@@ -150,53 +158,69 @@ fn replicate(
             .map(|(load, (residual, solved))| load - 0.5 * residual - 0.5 * solved)
             .collect()
     });
-    let (loads, ratio) = (with_sum(&loads), with_sum(&ratio));
-    let of_controls = match (&inputs.control, input.controls) {
-        (Some(x), Some(_)) => {
-            let mut sum = x.left_out.sum.clone();
-            for (u, sum) in sum[..movers].iter_mut().enumerate() {
-                *sum *= joint_factor.as_ref().map_or(without.maker[u], |f| f[u]);
-            }
+    let (primitive, primitive_ratio) = (loads, ratio);
+    let (loads, ratio) = (with_sum(&primitive), with_sum(&primitive_ratio));
+    // The leave-out residuals of the units beside controls, over the root of the mass.
+    let sum = inputs.control.as_ref().map(|x| {
+        let mut sum = x.left_out.sum.clone();
+        for (u, sum) in sum[..movers].iter_mut().enumerate() {
+            *sum *= joint_factor.as_ref().map_or(without.maker[u], |f| f[u]);
+        }
+        sum
+    });
+    let of_controls = match (&inputs.control, &sum) {
+        (Some(x), Some(sum)) => {
             // The loads above hold the change of the joint loads' unit part whole. In the fit to the
             // controls the residuals' part of that change cancels (`JointParts`).
             let shift = x
                 .joint
-                .map(|joint| joint.with_residuals(x.adjustment, &of_residual));
+                .map(|joint| joint.with_residuals(x.adjustment, &of_residual, &REPORTED));
             let shift = shift.transpose()?;
             let mut out = inputs.panel.install(|| {
                 let residuals = (&sum[..], &x.left_out.within[..]);
                 control_loads(x.adjustment, residuals, slices(&loads), shift.as_ref())
             })?;
             if let Some(own) = x.own {
-                for (bound, own) in out.bound.iter_mut().zip(own) {
-                    for (bound, own) in bound.iter_mut().zip(own) {
-                        *bound -= 0.5 * own;
-                    }
-                }
+                out.subtract_half(own);
             }
             Some(out)
         }
         _ => None,
     };
-    let found = inputs.panel.replicate(
-        PanelOutcome {
-            load: slices(of_controls.as_ref().map_or(&loads, |x| &x.unit)),
-            ratio: slices(&ratio),
-            left_out: &left_out,
-            maker_inverse: &maker,
-            controls: of_controls
-                .as_ref()
-                .zip(input.controls)
-                .map(|(x, full)| ControlOutcome {
-                    within: slices(&x.within),
-                    bound: slices(&x.bound),
-                    ..full
-                }),
-            ..input
-        },
-        inputs.report,
-    )?;
-    if found.iter().any(|x| !x.is_finite()) {
+    let targets = PanelOutcome {
+        load: slices(of_controls.as_ref().map_or(&loads, |x| &x.unit)),
+        ratio: slices(&ratio),
+        left_out: &left_out,
+        maker_inverse: &maker,
+        controls: of_controls
+            .as_ref()
+            .zip(input.controls)
+            .map(|(x, full)| ControlOutcome {
+                within: slices(&x.within),
+                bound: slices(&x.bound),
+                ..full
+            }),
+        ..input
+    };
+    let mut found = vec![inputs.panel.replicate(targets, inputs.report)?];
+    for batch in inputs.batches {
+        let ratio = with_weights(&primitive_ratio, &batch.weights);
+        let controls = inputs.control.as_ref().zip(sum.as_ref());
+        let shift = controls
+            .and_then(|(x, _)| Some((x, batch.joint.as_ref()?)))
+            .map(|(x, joint)| joint.with_residuals(x.adjustment, &of_residual, &batch.weights))
+            .transpose()?;
+        let controls = controls.map(|(x, sum)| (x.adjustment, x.left_out, &sum[..]));
+        let loads = inputs
+            .panel
+            .install(|| batch.loads(&primitive, controls, shift.as_ref()))?;
+        let combined = batch.found.as_ref().ok_or_else(|| {
+            BackendError::invariant("split_combinations", "a combination has no variance yet")
+        })?;
+        let input = loads.input(batch, &ratio, targets);
+        found.push(inputs.panel.replicate_combined(input, combined)?);
+    }
+    if found.iter().flatten().any(|x| !x.is_finite()) {
         return Err(nonfinite("a replicate of the first term is nonfinite"));
     }
     Ok(found)
