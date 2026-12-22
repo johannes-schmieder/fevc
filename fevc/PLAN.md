@@ -44,9 +44,18 @@ Status (December 21, after the second outside review; development measurements, 
   stayer bound found one bug, fixed: a movers' part that is not positive was hidden by the stayers' squares
   (4.6 per cent of covariance draws changed, all upwards); its other findings are worked into the texts,
   and one is open (the joint loads where a control varies within a mover's match, next item).
-- **Next, in this order.** The exact joint block actions (in work), the flagged unit's bound as a literal
-  replacement, the netted score variance and a search of the operative kernel for the
-  leading direction; a numerical error that captures seed variation, and exact geometry on small panels; a
+- **Done since, third part** (53c64772, 549dbf56). Where a control varies within a mover's match the loads
+  of the joint estimate are now the derivative of the engine's own estimate (to 1e-12), in the estimate, the
+  q = 1 remainder and the stayers' changes; no solve is added. The reviews' examples return to the truth
+  (three-worker case: 0.0133 and 0.0141 against 0.0123, from 0.0016; stayers' squares over the truth 1.00
+  where they were 0.0001); on realistic small panels the standard errors move by at most 0.7 per cent in
+  the mean, nearly always downwards. A flagged unit takes the squared change of the joint estimate under
+  `nuisance(joint)` (three solves, only where a unit is flagged); under `nuisance(fixedoffset)` that would
+  cost three solves per control and is a documented limit. The largest share of a control direction held
+  by one match or stayer is reported, with a line above 0.10.
+- **Next, in this order.** A numerical error that captures seed variation, exact geometry on small panels
+  and a bound on the planning work (in work); the netted score variance and a search of the operative
+  kernel for the leading direction; a
   direct standard error for a user's combination of components beside `e(V)`; the restriction test (KSS's
   statistic, controls in both fits, no variance under the null); the labelled sensitivity rows (imputed
   standard error, imputed point estimate). Then a third outside review and a newly registered campaign
@@ -70,8 +79,8 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 037f4404.** 1,341 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (672 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
+- **Checks at 549dbf56.** 1,346 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (678 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean; the Stata test of the split
   path passes on a development plugin built from the commit. Not run: the full Stata suite, an MSVC build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
