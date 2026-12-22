@@ -252,6 +252,10 @@ pub struct PreparedComponentInference {
     /// Split-sample standard errors (KSS 2020, Lemma 5) in place of the variances of the
     /// repeat-measurement source, whose units, routing and solves they share.
     pub split_sample: bool,
+    /// Split-sample standard errors that take every stayer as one block: its records may depend
+    /// on each other, and one square per stayer covers what they add to the variance. False: the
+    /// records of a stayer are independent deletion units.
+    pub stayer_blocks: bool,
     pub variance: Vec<f64>,
     pub options: ComponentInferenceOptions,
     pub structured_options: StructuredVarianceOptions,
@@ -406,6 +410,7 @@ pub fn prepare_oracle_component_inference_with_interrupt(
         leave_out_residual: false,
         repeat_measurement: false,
         split_sample: false,
+        stayer_blocks: false,
         variance: owned_variance,
         options,
         structured_options: StructuredVarianceOptions::default(),
@@ -467,6 +472,7 @@ pub fn prepare_structured_component_inference_with_interrupt(
         leave_out_residual: false,
         repeat_measurement: false,
         split_sample: false,
+        stayer_blocks: false,
         variance: Vec::new(),
         options,
         structured_options,
@@ -520,6 +526,7 @@ pub fn prepare_residual_noise_with_interrupt(
         leave_out_residual: true,
         repeat_measurement: false,
         split_sample: false,
+        stayer_blocks: false,
         variance: Vec::new(),
         options,
         structured_options,
@@ -847,6 +854,7 @@ pub fn prepare_grouped_structured_component_inference(
         leave_out_residual: false,
         repeat_measurement: false,
         split_sample: false,
+        stayer_blocks: false,
         variance: Vec::new(),
         options,
         structured_options,
@@ -882,6 +890,7 @@ pub fn prepare_grouped_oracle_component_inference(
         leave_out_residual: false,
         repeat_measurement: false,
         split_sample: false,
+        stayer_blocks: false,
         variance: variance.to_vec(),
         options,
         structured_options: StructuredVarianceOptions::default(),

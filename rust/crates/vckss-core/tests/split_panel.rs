@@ -6,6 +6,7 @@
 use vckss_core::split_inference::{certify_paths, SplitPaths};
 use vckss_core::split_panel::{
     ControlOutcome, Leading, Network, PanelOptions, PanelOutcome, PanelUnits, SplitPanel,
+    StayerBlocks,
 };
 
 struct Fixture {
@@ -38,6 +39,18 @@ struct Draw {
     /// With controls: units flagged for the leverage of the controls, the numbers whose squares
     /// replace their parts, and the terms with these flags.
     flagged: Option<(Vec<bool>, [Vec<f64>; 4], [[f64; 7]; 4])>,
+    blocks: BlockDraw,
+}
+
+/// The stayers as blocks, with the flags of the panel with controls in place.
+struct BlockDraw {
+    residual: Vec<f64>,
+    effect: Vec<f64>,
+    /// Separable sum of the movers alone, estimate, fallback, sum of the stayers' squares, the
+    /// pair sum left out, its part of two stayers' records, and the estimate with independent records.
+    expected: Vec<[f64; 7]>,
+    /// As `Draw::leading`, without the loads.
+    leading: Vec<[f64; 7]>,
 }
 
 fn with_sum(x: [Vec<f64>; 3]) -> [Vec<f64>; 4] {
@@ -110,6 +123,22 @@ impl Fixture {
                 let rows = [0; 4].map(|_| lines.next().unwrap().try_into().unwrap());
                 (flags, bound, rows)
             });
+            let mut blocks = BlockDraw {
+                residual: lines.next().unwrap(),
+                effect: lines.next().unwrap(),
+                expected: Vec::new(),
+                leading: Vec::new(),
+            };
+            for _ in 0..4 {
+                blocks
+                    .expected
+                    .push(lines.next().unwrap().try_into().unwrap());
+                if directions > 0 {
+                    blocks
+                        .leading
+                        .push(lines.next().unwrap().try_into().unwrap());
+                }
+            }
             draws.push(Draw {
                 outcome,
                 left_out,
@@ -118,6 +147,7 @@ impl Fixture {
                 expected,
                 leading,
                 flagged,
+                blocks,
             });
         }
         Self {
@@ -197,6 +227,7 @@ fn exact_entries_reproduce_the_dense_reference() {
                                 flagged,
                                 bound: slices(bound),
                             }),
+                            blocks: None,
                             leading: None,
                         },
                         [0, 1, 2, 3].map(|t| expected[t][0]),
@@ -216,6 +247,129 @@ fn exact_entries_reproduce_the_dense_reference() {
                         assert!(
                             close(*a, *b, scale),
                             "{name} target {t} term {k}: {a} against {b} (scale {scale})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The stayers as blocks against the dense reference: the estimate and its bound, the sum of the
+/// stayers' squares, the pairs of two stayers' records in the pair sum left out, the estimate with
+/// independent records that the lead shares rest on, and the covariance of the leading score with the
+/// remainder. The panel with controls has flagged units of every kind.
+#[test]
+fn stayers_as_blocks_reproduce_the_dense_reference() {
+    for name in ["dense", "medium", "sparse", "controls"] {
+        let x = Fixture::read(name);
+        let none = vec![false; x.mass.len()];
+        let network = Network::new(x.units()).unwrap();
+        let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+        let options = PanelOptions {
+            pairs: usize::MAX >> 1,
+            alternatives: false,
+            reroute: false,
+            ..PanelOptions::default()
+        };
+        let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+        panel.set_exact(|u, v| x.exact(u, v));
+        for draw in &x.draws {
+            let block = &draw.blocks;
+            let deviation = panel
+                .stayer_deviations(&block.residual, &block.effect)
+                .unwrap();
+            let (flagged, bound, records) = match &draw.flagged {
+                Some((flags, bound, rows)) => (flags, bound, rows),
+                None => (&none, &draw.within, &draw.expected),
+            };
+            let mut input = PanelOutcome {
+                outcome: &draw.outcome,
+                load: slices(&draw.load),
+                ratio: slices(&x.ratio),
+                left_out: &draw.left_out,
+                maker_inverse: &x.maker_inverse,
+                records: x.records,
+                controls: (name == "controls").then(|| ControlOutcome {
+                    within: slices(&draw.within),
+                    flagged,
+                    bound: slices(bound),
+                }),
+                blocks: None,
+                leading: None,
+            };
+            let mut product = panel.leave_out_products(&draw.outcome);
+            for a in &mut product {
+                for (a, _) in a.iter_mut().zip(flagged).filter(|x| *x.1) {
+                    *a = 0.0;
+                }
+            }
+            let own = panel.stayer_pairs(&input, &product);
+            input.blocks = Some(StayerBlocks {
+                deviation: &deviation,
+                pairs: [0, 1, 2, 3].map(|t| block.expected[t][4]),
+                centered: false,
+                controls: None,
+            });
+            let out = panel
+                .evaluate(input, [0, 1, 2, 3].map(|t| block.expected[t][0]))
+                .unwrap();
+            for (t, (got, want)) in out.iter().zip(&block.expected).enumerate() {
+                let scale = want[1].abs() + want[2].abs();
+                let first = records[t][1] + records[t][2] + records[t][3];
+                for (k, (a, b)) in [
+                    (got.variance, want[1]),
+                    (got.fallback, want[2]),
+                    (got.stayers, want[3]),
+                    (own[t], want[5]),
+                    (got.records[0], want[6]),
+                    (got.records[0], records[t][5]),
+                    (got.records[1], first),
+                    (got.records[2], records[t][6]),
+                    (got.first() - got.pair, got.variance),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    assert!(
+                        close(a, b, scale),
+                        "{name} target {t} term {k}: {a} against {b}"
+                    );
+                }
+                assert!(
+                    close(own[t], want[5], want[5].abs() + 1e-6 * scale),
+                    "{name} target {t}"
+                );
+            }
+            if block.leading.is_empty() {
+                continue;
+            }
+            let mode = [0, 1, 2, 3].map(|t| x.direction[t].1.as_slice());
+            let out = panel
+                .leading_covariance(
+                    PanelOutcome {
+                        load: [0, 1, 2, 3].map(|t| draw.leading[t].0.as_slice()),
+                        ratio: [0, 1, 2, 3].map(|t| x.direction[t].2.as_slice()),
+                        leading: Some(Leading {
+                            value: [0, 1, 2, 3].map(|t| x.direction[t].0),
+                            mode,
+                            weight: mode,
+                            within: None,
+                            bound: None,
+                        }),
+                        ..input
+                    },
+                    [0, 1, 2, 3].map(|t| block.leading[t][0]),
+                )
+                .unwrap();
+            for (t, (got, want)) in out.iter().zip(&block.leading).enumerate() {
+                let scale = [want[4].sqrt(), want[6].sqrt()];
+                for (k, (i, j)) in [(0, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                    for (got, want) in [(got.estimate[k], want[1 + k]), (got.bound[k], want[4 + k])]
+                    {
+                        assert!(
+                            close(got, want, scale[i] * scale[j]),
+                            "{name} target {t} entry {k}: {got} against {want}"
                         );
                     }
                 }
@@ -310,6 +464,7 @@ fn projected_entries_approach_the_exact_terms() {
                 maker_inverse: &x.maker_inverse,
                 records: x.records,
                 controls: None,
+                blocks: None,
                 leading: None,
             },
             [0, 1, 2, 3].map(|t| draw.expected[t][0]),
@@ -398,6 +553,7 @@ fn projection_noise_leaves_little_bias() {
                 maker_inverse: &x.maker_inverse,
                 records: x.records,
                 controls: None,
+                blocks: None,
                 leading: None,
             })
             .collect();
@@ -469,6 +625,7 @@ fn exact_units_replace_the_noise_of_the_projections() {
         maker_inverse: &x.maker_inverse,
         records: x.records,
         controls: None,
+        blocks: None,
         leading: None,
     };
     let separable = [0, 1, 2, 3].map(|t| draw.expected[t][0]);
@@ -516,6 +673,7 @@ fn sampled_pairs_are_unbiased() {
                     maker_inverse: &x.maker_inverse,
                     records: x.records,
                     controls: None,
+                    blocks: None,
                     leading: None,
                 },
                 [0, 1, 2, 3].map(|t| draw.expected[t][0]),
@@ -563,6 +721,7 @@ fn the_leading_covariance_matches_the_dense_reference() {
                 maker_inverse: &x.maker_inverse,
                 records: x.records,
                 controls: None,
+                blocks: None,
                 leading: None,
             };
             let mode = [0, 1, 2, 3].map(|t| x.direction[t].1.as_slice());
@@ -612,10 +771,13 @@ impl Uniform {
     }
 }
 
-/// Per-unit inputs of one evaluation that the test permutes within each stayer. The ratios, the
-/// leave-out factors and the leading modes are the same on every record of a stayer.
+/// Per-unit inputs of one evaluation that the test permutes within each stayer. The leave-out
+/// factors and the leading modes are the same on every record of a stayer; the ratios are not
+/// where the point estimate projects them.
 #[derive(Clone)]
 struct Inputs {
+    ratio: [Vec<f64>; 4],
+    remainder_ratio: [Vec<f64>; 4],
     outcome: Vec<f64>,
     left_out: Vec<f64>,
     load: [Vec<f64>; 4],
@@ -628,6 +790,7 @@ struct Inputs {
     weight_bound: [Vec<f64>; 4],
     control: Vec<Vec<f64>>,
     deviations: Vec<f64>,
+    residual: Vec<f64>,
 }
 
 impl Inputs {
@@ -648,6 +811,8 @@ impl Inputs {
             .map(|&x| f64::from(u8::from(x)))
             .collect();
         Self {
+            ratio: four(&self.ratio),
+            remainder_ratio: four(&self.remainder_ratio),
             outcome: apply(&self.outcome),
             left_out: apply(&self.left_out),
             load: four(&self.load),
@@ -660,6 +825,7 @@ impl Inputs {
             weight_bound: four(&self.weight_bound),
             control: self.control.iter().map(|x| apply(x)).collect(),
             deviations: apply(&self.deviations),
+            residual: apply(&self.residual),
         }
     }
 }
@@ -704,7 +870,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
                 "{name}: no stayer with {size} records"
             );
         }
-        // Leading modes, constant on the records of a stayer, and their ratios.
+        // Leading modes, constant on the records of a stayer.
         let constant = |rng: &mut Uniform| -> Vec<f64> {
             let mut v: Vec<f64> = (0..n).map(|_| rng.next() - 0.5).collect();
             for group in &stayers {
@@ -716,8 +882,6 @@ fn the_order_of_a_stayers_records_changes_nothing() {
             v
         };
         let mode: [Vec<f64>; 4] = [0; 4].map(|_| constant(&mut rng));
-        let mode_ratio: [Vec<f64>; 4] =
-            [0; 4].map(|_| constant(&mut rng).iter().map(|r| 0.1 * r).collect());
         let value = [0.3, 0.2, -0.1, 0.4];
         let draw = &x.draws[0];
         let mut noise = |base: &[f64], scale: f64| -> Vec<f64> {
@@ -731,6 +895,8 @@ fn the_order_of_a_stayers_records_changes_nothing() {
             };
         let zero: [Vec<f64>; 4] = Default::default();
         let base = Inputs {
+            ratio: four(&x.ratio, 1e-3, &mut noise),
+            remainder_ratio: four(&zero, 0.1, &mut noise),
             outcome: noise(&draw.outcome, 0.3),
             left_out: noise(&draw.left_out, 0.3),
             load: four(&draw.load, 0.01, &mut noise),
@@ -743,7 +909,9 @@ fn the_order_of_a_stayers_records_changes_nothing() {
             weight_bound: four(&zero, 0.01, &mut noise),
             control: (0..3).map(|_| noise(&[], 0.2)).collect(),
             deviations: noise(&[], 0.04).iter().map(|x| x + 0.02).collect(),
+            residual: noise(&[], 0.5),
         };
+        let effect = constant(&mut rng);
         // Flags as the pass sets them: the two records of a stayer with two share theirs.
         let mut flagged: Vec<bool> = (0..n).map(|_| controls && rng.next() < 0.1).collect();
         for group in stayers.iter().filter(|group| group.len() == 2) {
@@ -751,7 +919,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
             (flagged[group[0]], flagged[group[1]]) = (either, either);
         }
         let base = Inputs { flagged, ..base };
-        for reroute in [false, true] {
+        for (reroute, blocks) in [(false, false), (true, false), (true, true)] {
             let network = Network::new(PanelUnits {
                 workers: x.workers,
                 ..x.units()
@@ -771,10 +939,11 @@ fn the_order_of_a_stayers_records_changes_nothing() {
             panel.set_exact(|u, v| x.exact(u, v));
             let separable = [0, 1, 2, 3].map(|t| draw.expected[t][0]);
             let run = |inputs: &Inputs| {
+                let deviation = panel.stayer_deviations(&inputs.residual, &effect).unwrap();
                 let input = PanelOutcome {
                     outcome: &inputs.outcome,
                     load: slices(&inputs.load),
-                    ratio: slices(&x.ratio),
+                    ratio: slices(&inputs.ratio),
                     left_out: &inputs.left_out,
                     maker_inverse: &x.maker_inverse,
                     records: x.records,
@@ -783,6 +952,12 @@ fn the_order_of_a_stayers_records_changes_nothing() {
                         flagged: &inputs.flagged,
                         bound: slices(&inputs.bound),
                     }),
+                    blocks: blocks.then_some(StayerBlocks {
+                        deviation: &deviation,
+                        pairs: [0.0; 4],
+                        centered: true,
+                        controls: None,
+                    }),
                     leading: None,
                 };
                 let terms = panel.evaluate(input, separable).unwrap();
@@ -790,7 +965,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
                     .leading_covariance(
                         PanelOutcome {
                             load: slices(&inputs.remainder),
-                            ratio: slices(&mode_ratio),
+                            ratio: slices(&inputs.remainder_ratio),
                             leading: Some(Leading {
                                 value,
                                 mode: slices(&mode),
@@ -807,6 +982,24 @@ fn the_order_of_a_stayers_records_changes_nothing() {
                 (terms, leading, flags)
             };
             let (want, want_leading, want_flags) = run(&base);
+            // Another orthonormal basis of the controls, the first two turned by 45 degrees,
+            // gives the same flags. The largest square taken control by control did not.
+            let turned: Vec<Vec<f64>> = [(1.0, 1.0), (1.0, -1.0)]
+                .iter()
+                .map(|(p, q)| {
+                    let half = 0.5_f64.sqrt();
+                    let pair = base.control[0].iter().zip(&base.control[1]);
+                    pair.map(|(a, b)| half * (p * a + q * b)).collect()
+                })
+                .chain([base.control[2].clone()])
+                .collect();
+            for limit in [0.03, 0.05, 0.08, 0.12] {
+                assert_eq!(
+                    panel.control_leverage(&base.control, &base.deviations, limit),
+                    panel.control_leverage(&turned, &base.deviations, limit),
+                    "{name}: flags at {limit}"
+                );
+            }
             for _ in 0..4 {
                 let order: Vec<Vec<usize>> = stayers
                     .iter()
@@ -833,6 +1026,8 @@ fn the_order_of_a_stayers_records_changes_nothing() {
                         (a.first_contrast, b.first_contrast),
                         (a.pair, b.pair),
                         (a.fallback, b.fallback),
+                        (a.stayers, b.stayers),
+                        (a.records[0], b.records[0]),
                         (a.sampling_error, b.sampling_error),
                         (a.entry_error, b.entry_error),
                     ];
@@ -945,6 +1140,7 @@ fn a_contrast_with_one_prediction_keeps_the_bound() {
                     maker_inverse: &maker_inverse,
                     records,
                     controls: None,
+                    blocks: None,
                     leading: None,
                 },
                 separable,
@@ -994,6 +1190,7 @@ fn a_flagged_unit_has_no_pair_products() {
                         flagged: &all,
                         bound: slices(&draw.load),
                     }),
+                    blocks: None,
                     leading: None,
                 },
                 [0.0; 4],

@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==3 local native 1
+    if r(component_split_api)==4 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -179,7 +179,8 @@ program define _split_check
     matrix `ci' = e(component_inference)
     matrix `panel' = e(split_panel)
     matrix `design' = e(split_panel_design)
-    assert rowsof(`panel')==4 & colsof(`panel')==8
+    assert rowsof(`panel')==4 & colsof(`panel')==12
+    assert "`e(stayernoise)'"=="bound"
     assert rowsof(`design')==1 & colsof(`design')==19
     forvalues t = 1/4 {
         assert `ci'[`t',2]>0 & !missing(`ci'[`t',2])
@@ -306,7 +307,54 @@ if `native' {
         assert e(inference_offset_pass_solves)==cond("`controls'"=="",0,2*20)
         fevc__display
         estat inference
+        * stayernoise(): the default named, and independent records. The two
+        * share the point estimates and the kind of every interval. Under
+        * independent there are no stayers' squares and the shares are formed
+        * from the reported variances; the share's inputs agree up to the noise
+        * of the pseudo-noise draws.
+        quietly fevc log_wage `controls', `common' inference(split)
+        _split_same_save
+        quietly fevc log_wage `controls', `common' inference(split) stayernoise(bound)
+        assert "`e(stayernoise)'"=="bound"
+        _split_same_check
+        tempname blocks records table_blocks table_records
+        matrix `blocks' = e(split_panel)
+        matrix `table_blocks' = e(inference_intervals)
+        quietly fevc log_wage `controls', `common' inference(split) stayernoise(independent)
+        assert "`e(stayernoise)'"=="independent" & "`e(inference)'"=="split"
+        assert strpos("`e(inference_independence)'","independence across deletion units")==1
+        matrix `b' = e(b)
+        assert mreldif(`b',`model')==0
+        matrix `records' = e(split_panel)
+        matrix `table_records' = e(inference_intervals)
+        forvalues t = 1/4 {
+            assert `records'[`t',9]==0 & `records'[`t',11]==`records'[`t',7]
+            assert reldif(`records'[`t',10],el(e(component_inference),`t',2)^2)<1e-12
+            assert `table_records'[`t',7]==`table_blocks'[`t',7]
+            assert reldif(`records'[`t',10],`blocks'[`t',10])<.05
+            if `t'!=2 assert `blocks'[`t',9]>0
+        }
+        * Here the bound raises the variances of the components with the
+        * worker effect.
+        assert `table_blocks'[1,2]>`table_records'[1,2] & `table_blocks'[4,2]>`table_records'[4,2]
+        tempfile footer
+        quietly log using `"`footer'"', text replace name(_split_footer)
+        fevc__display
+        estat inference
+        quietly log close _split_footer
+        _split_note_shown `"`footer'"' "Stayers: records of one worker assumed independent (stayernoise(independent))." whole
     }
+    quietly fevc log_wage, `common' inference(split)
+    tempfile footer
+    quietly log using `"`footer'"', text replace name(_split_footer)
+    fevc__display
+    estat inference
+    quietly log close _split_footer
+    _split_note_shown `"`footer'"' "Stayers: any dependence among the records of one worker (stayernoise(bound))." whole
+    _split_note_shown `"`footer'"' "matches are assumed independent"
+    * With the test switch the option applies to inference(auto).
+    quietly fevc log_wage, `common' inference(auto) stayernoise(independent)
+    assert "`e(inference)'"=="split" & "`e(stayernoise)'"=="independent"
     * A dense network, on which every component has a normal interval: e(V)
     * holds the reported variances and adds up (total = worker + firm +
     * 2 covariance), so lincom gives the reported standard error of the sum.
@@ -585,6 +633,26 @@ else assert "`e(status)'"=="KSS_POINT_ESTIMATES_ONLY"
 capture fevc log_wage, `common' inference(split) inferencemodel(repeat_measurement)
 assert _rc==198
 
+* stayernoise() takes two values and belongs to split-sample standard errors:
+* every other request refuses it in one line. inference(auto) takes it only
+* under the test switch.
+capture fevc log_wage, `common' inference(split) stayernoise(none)
+assert _rc==198 & "`e(withholding_status)'"=="INVALID_STAYERNOISE"
+global FEVC_DEFAULT_INFERENCE ""
+foreach mode in auto model highrank q1 none {
+    capture fevc log_wage, `common' inference(`mode') stayernoise(independent)
+    assert _rc==198 & "`e(withholding_status)'"=="STAYERNOISE_WITHOUT_SPLIT"
+    assert strpos(`"`e(withholding_detail)'"',"stayernoise() requires inference(split)")>0
+}
+quietly fevc log_wage, `common' inference(model)
+assert "`e(stayernoise)'"==""
+global FEVC_DEFAULT_INFERENCE "split_first"
+* A request that split cannot carry gives point estimates and its reason, with
+* the option as without it, and names no treatment.
+quietly fevc log_wage, `common' inference(split) stayernoise(independent) backend(mata)
+_split_point_only "native backend"
+assert "`e(stayernoise)'"==""
+
 * An inferenceseed() outside its range stops every mode with standard errors
 * with the range error, the default included. In the modes that fall back to
 * point estimates the ends of the range run, and so does the default without
@@ -659,11 +727,13 @@ set linesize `caller_linesize'
 global S_ADO `"`caller_adopath'"'
 
 * The interval rule on a fixed leading table, without a plugin. Under
-* split-sample standard errors (the call with a replaced vector) a search that
-* stopped at its cap without converging gives no q = 1 interval: the
-* component keeps the normal interval and has q1_status 6. The default route
-* (the call without one) keeps the q = 1 interval of such a search.
-tempname split_V split_b split_replaced
+* split-sample standard errors (the call with the inputs of the share) a
+* search that stopped at its cap without converging gives no q = 1 interval:
+* the component keeps the normal interval and has q1_status 6. The share is
+* formed from the inputs, not from the reported variance, which is so large
+* here that the share would fall below the threshold. The default route
+* (the call without inputs) keeps the q = 1 interval of such a search.
+tempname split_V split_b split_inputs
 matrix __fevc_se_leading = J(4,28,0)
 forvalues t = 1/4 {
     matrix __fevc_se_leading[`t',2] = `t'!=1
@@ -676,13 +746,17 @@ forvalues t = 1/4 {
 }
 matrix `split_V' = I(4)
 matrix `split_b' = J(1,4,1)
-matrix `split_replaced' = J(4,1,0)
+matrix `split_inputs' = (J(4,1,1),J(4,1,0),J(4,1,1))
 local caller_leading "$VCKSS_SE_LEADING"
 global VCKSS_SE_LEADING auto
 foreach route in split default {
     matrix __fevc_se_leading_kept = __fevc_se_leading
     if "`route'"=="split" {
-        fevc__residual_se_post regime_decide `split_V' `split_b' 95 `split_replaced'
+        matrix `split_V' = 1000*I(4)
+        fevc__residual_se_post regime_decide `split_V' `split_b' 95 `split_inputs'
+        assert reldif(__fevc_se_intervals[2,2],sqrt(1000))<1e-12
+        assert reldif(__fevc_se_intervals[2,10],34)<1e-12
+        matrix `split_V' = I(4)
     }
     else fevc__residual_se_post regime_decide `split_V' `split_b' 95
     matrix __fevc_split_rule = __fevc_se_intervals

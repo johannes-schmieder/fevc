@@ -26,6 +26,7 @@ pub(crate) mod residual_moment_attachment;
 mod residual_noise_attachment;
 mod spectrum_batches;
 mod split_panel_attachment;
+mod split_panel_stayers;
 mod statistical_batches;
 pub use numerical::{NumericalMcResult, NumericalReplayRhs, NumericalRhsPhase};
 
@@ -1419,8 +1420,9 @@ fn run_generic_jla_with_execution_interrupt(
     } else {
         ModelSolverRoute::Cmg
     };
-    // The split-sample pass solves two systems more per draw than the model-based one, and three
-    // more for the loads of the joint estimate beside an offset pass. They do not enter the
+    // The split-sample pass solves two systems more per draw than the model-based one, three
+    // more for the loads of the joint estimate beside an offset pass, and one per control for
+    // stayers as blocks. They do not enter the
     // choice of the solver, so that both passes give the same point estimates.
     let planned_rhs = match component_inference {
         Some(prepared) if prepared.split_sample => {
@@ -1428,6 +1430,7 @@ fn run_generic_jla_with_execution_interrupt(
             planned_rhs
                 + (prepared.options.probes / 2) as usize
                 + if joint { PRIMITIVE_TARGETS } else { 0 }
+                + if prepared.stayer_blocks { controls } else { 0 }
         }
         _ => planned_rhs,
     };
@@ -10985,6 +10988,7 @@ mod tests {
             leave_out_residual: false,
             repeat_measurement: false,
             split_sample: false,
+            stayer_blocks: false,
             variance: Vec::new(),
             options: crate::component_inference::ComponentInferenceOptions {
                 probes: 7,

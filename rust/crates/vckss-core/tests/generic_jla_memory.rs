@@ -1766,6 +1766,7 @@ fn split_sample_forecast_covers_heap() {
             maker_inverse: &maker,
             records: mass.iter().sum(),
             controls: None,
+            blocks: None,
             leading: None,
         };
         let (found, evaluation) = measured(|| {

@@ -413,6 +413,7 @@ controls are not silently dropped. See the
     {cmd:inference(model)}{col 40}repeat-measurement standard errors
     {cmd:inference(highrank|q1)}{col 40}repeat-measurement, interval fixed
     {cmd:inferencemodel(repeat_measurement)}{col 40}names the variance model; see below
+    {cmd:stayernoise(bound|independent)}{col 40}stayers under split; default bound
     {cmd:inferencedraws(}{it:#}{cmd:)}{col 40}pseudo-noise draws; default 8
     {cmd:level(}{it:#}{cmd:)}{col 40}confidence level; default 95
     {cmd:inferenceseed(}{it:#}{cmd:)}{col 40}inference seed; default 8675309
@@ -450,7 +451,9 @@ for the firm variance and the covariance with independent errors of any
 distribution, for the worker variance and the sum when the errors also
 have zero third moments and tails at least as heavy as the normal
 distribution's. That is a statement about the expectation
-of the variance estimate, not a coverage guarantee. Units that the network
+of the variance estimate, not a coverage guarantee. By default it needs
+independent matches only: a worker's observations at one firm may depend on
+each other ({help fevc##stayernoise:stayernoise()}). Units that the network
 does not let the method split enter through a bound, so these standard
 errors are usually larger than the repeat-measurement ones, most so on
 sparse networks and for the worker variance and the covariance. Each of
@@ -607,6 +610,37 @@ standard error has a numerical
 error above 5 percent; larger {cmd:inferencedraws()} and {cmd:probes()}
 reduce it.
 
+{marker stayernoise}{...}
+{pstd}
+{it:Stayers.} {opt stayernoise(bound|independent)} says what split-sample
+standard errors assume about the observations of a stayer, a worker with one
+firm. The default, {cmd:stayernoise(bound)}, assumes nothing: the errors of one
+job may depend on each other in any way, as they may within a mover's match
+under {cmd:deletion(match)}. Each stayer then adds
+the square of the change of the estimate when the stayer's outcomes are
+replaced by a value that does not depend on them, the firm's effect plus
+the average effect of the other workers, with controls plus their fitted
+part, all fitted to the other observations. The mean of this sum is at least
+what the stayers add to the sampling variance. It is a bound, and it widens
+the standard errors of the worker variance and the sum, and to a smaller
+extent that of the covariance; stayers add to the firm variance only through
+controls, and little.
+{cmd:stayernoise(independent)} takes every observation of a stayer as an
+independent unit. Its standard errors are smaller, and too small for the
+sum, and possibly for the worker variance, when the errors within a job
+are positively correlated. The option does not change the estimates, and the
+lead shares are formed as under {cmd:independent} with either value, so that
+the option does not decide the kind of interval. It cannot be combined with
+another {cmd:inference()}: the command stops with return code 198.
+
+{pstd}
+Neither value repairs the point estimates. {cmd:fevc} removes the bias of
+the worker variance and the sum for stayers with products of different
+observations of one worker, which needs independent errors within a job. If
+they are positively correlated, the estimates of the worker variance and the
+sum are too large, and no standard error accounts for that.
+{cmd:stayers(movers)} leaves the stayers out.
+
 {marker split_V}{...}
 {pstd}
 {it:The covariance matrix with split-sample standard errors.} The method
@@ -663,7 +697,9 @@ controls and says what holds for either method:
 observation is its own unit, as in the point correction for stayers. The
 sample variance of a repeat-measurement set needs nothing else, and the
 split-sample variance estimates leave the variance of each unit
-unrestricted.{p_end}
+unrestricted. Under {cmd:stayernoise(bound)}, their default, they need
+independent matches only, not independent observations of a stayer; the point
+estimates of the worker variance and the sum still need those.{p_end}
 {phang2}2. With repeat-measurement standard errors, for units without
 repeat measurements (a mover's collapsed
 match; under observation deletion a mover's match of one observation) the
@@ -726,7 +762,9 @@ decomposition, {cmd:e(inference_effective_rank)} the effective ranks; in it,
 leading score, {cmd:var_b1_leaveout} the leave-out estimate and
 {cmd:var_b1} the value used: the larger of the two with repeat-measurement
 standard errors, and with split-sample standard errors the leave-out
-estimate where it is usable (otherwise the larger of the two). With
+estimate where it is usable (otherwise the larger of the two). Under
+{cmd:stayernoise(bound)} the stayers' part of that value is the sum of the
+squared changes of the score, one per stayer. With
 split-sample standard errors and fitted controls, that leave-out estimate
 has the score's control-adjusted weights, and {cmd:var_b1_leaveout}, which
 recentres the leading square, does not. With split-sample standard errors a
@@ -1325,8 +1363,14 @@ row per component and the columns {cmd:variance} (the estimate before any
 replacement: the first term less the pair sum), {cmd:first_split},
 {cmd:first_single} and {cmd:first_contrast} (the three parts of the first
 term), {cmd:pair} (the pair sum), {cmd:fallback} (the bound),
-{cmd:replaced} (0 not replaced; 1 by the first term; 2 by the bound) and
-{cmd:numerical_error}. {cmd:e(split_panel_design)} has one row: the numbers
+{cmd:replaced} (0 not replaced; 1 by the first term; 2 by the bound),
+{cmd:numerical_error}, {cmd:stayers} (the sum of the stayers' squares under
+{cmd:stayernoise(bound)}, a fourth part of the first term and part of the
+bound; zero under {cmd:stayernoise(independent)}), and what the lead share is
+formed from: {cmd:share_variance}, {cmd:share_replaced} and
+{cmd:share_score}, the variance, whether it was replaced, and the variance of
+the leading score with independent observations of the stayers.
+{cmd:e(stayernoise)} is {cmd:bound} or {cmd:independent}. {cmd:e(split_panel_design)} has one row: the numbers
 of pairs of units of the two kinds whose products are not independent
 ({cmd:direct}, {cmd:shared}) and how many of each were sampled, the listed
 pairs, the mover units, the two-match workers, the units or two-match

@@ -588,7 +588,7 @@ program define _fevc_display_inference_details
     forvalues t = 1/4 {
         local replaced`t' 0
         if `split' {
-            capture local replaced`t' = (el(e(split_panel),`t',7)>0)
+            capture local replaced`t' = (el(e(split_panel),`t',11)>0)
         }
     }
     forvalues t = 1/4 {
@@ -659,6 +659,11 @@ program define _fevc_display_inference_details
         "estimated sampling variance, (4 lambda1^2 max(b^2 - V[b], 0) V[b] + "      ///
         "2 lambda1^2 V[b]^2) / V, with b the leading score, V[b] its variance and " ///
         "V the normal-form variance; a ratio of two estimates, it can exceed one.{p_end}"
+    if `split' & "`e(stayernoise)'"=="bound" {
+        di as txt "{p 0 2 2}The share and the test for a replaced estimate use the "  ///
+            "variances under stayernoise(independent), so that option does not "      ///
+            "decide the kind of interval.{p_end}"
+    }
     if !`split' _fevc_display_residual_se
     // Warnings about the components as reported.
     local weighty 0
@@ -749,6 +754,12 @@ end
 program define _fevc_display_split_notes
     version 15.0
     di as txt "Split-sample standard errors (KSS 2020) without a variance model."
+    if "`e(stayernoise)'"=="bound" {
+        di as txt "Stayers: any dependence among the records of one worker (stayernoise(bound))."
+    }
+    else if "`e(stayernoise)'"=="independent" {
+        di as txt "Stayers: records of one worker assumed independent (stayernoise(independent))."
+    }
     capture confirm matrix e(split_panel)
     if !_rc {
         tempname panel table
@@ -824,12 +835,13 @@ program define _fevc_display_split_details
         else if `row' == 3 local row_label "Worker-firm cov."
         else local row_label "Total worker-firm"
         local replaced = `panel'[`row',7]
+        // Its three parts and the stayers' squares.
+        local first = `panel'[`row',2]+`panel'[`row',3]+`panel'[`row',4]+`panel'[`row',9]
         local reported = cond(`replaced'==0,`panel'[`row',1], ///
-            cond(`replaced'==1,`panel'[`row',2]+`panel'[`row',3]+`panel'[`row',4], ///
-            `panel'[`row',6]))
+            cond(`replaced'==1,`first',`panel'[`row',6]))
         di as txt %-17s "`row_label'" as result                    ///
             "  " %9.0g `reported' "  " %9.0g `panel'[`row',1]      ///
-            "  " %9.0g `panel'[`row',2]+`panel'[`row',3]+`panel'[`row',4] ///
+            "  " %9.0g `first'                                     ///
             "  " %9.0g `panel'[`row',5] "  " %9.0g `panel'[`row',8]   ///
             %6.0f `replaced'
     }
@@ -849,9 +861,13 @@ program define _fevc_display_split_details
         `design'[1,13]+`design'[1,14]
     di as txt "Time in the split-sample pass: " as result %9.2f `seconds' as txt " seconds"
     di as txt _newline "Method and assumptions"
+    local assumed "deletion units are assumed independent"
+    if "`e(stayernoise)'"=="bound" {
+        local assumed "matches are assumed independent, and the records of one worker at one firm may depend on each other"
+    }
     di as txt "{p 0 2 2}The variance of each component is estimated without a "  ///
         "model of the error variances, as in KSS (2020); "                       ///
-        "deletion units are assumed independent. Each component receives the "   ///
+        "`assumed'. Each component receives the "                                ///
         "normal interval or the q = 1 interval by the lead-share rule; "          ///
         "a component whose variance estimate was replaced by its first term "     ///
         "or, if that is not positive, a larger bound receives the q = 1 "         ///

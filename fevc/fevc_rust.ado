@@ -636,14 +636,16 @@ program define fevc_rust, rclass
         // probes per draw), and the normal reference unless the leading
         // directions are requested. Under observation deletion the plugin
         // carries them when every mover match is one observation.
-        if "`model'"=="split_sample" & (("`reference'"!="q0" &           ///
+        // split_sample_blocks takes every stayer as one block.
+        if inlist("`model'","split_sample","split_sample_blocks") & (("`reference'"!="q0" & ///
             "$VCKSS_SE_LEADING"=="") |                                   ///
             `probes' < 8 | mod(`probes',8) != 0) {
             di as err "invalid split-sample standard-error request"
             exit 198
         }
         if !inlist("`model'", "structured_common", "structured_leverage", ///
-            "leaveout_residual", "repeat_measurement", "split_sample") | ///
+            "leaveout_residual", "repeat_measurement", "split_sample",    ///
+            "split_sample_blocks") | ///
             !inlist("`reference'", "q0", "q1") | `probes' < 2 | ///
             (`batch' < 1 & "`subcommand'"!="augmentcomponentv5") | ///
             ("`subcommand'"=="augmentcomponentv5" & `batch'!=0) | ///
@@ -861,14 +863,17 @@ program define fevc_rust, rclass
         // Split-sample standard errors (KSS 2020) send their own report:
         // per component the estimate, the three parts of its first term,
         // the pair sum, the fallback bound, whether a nonpositive estimate
-        // was replaced, and the Monte Carlo error of the pair sum; then the
-        // design of the pair frame and the timings of the pass.
+        // was replaced, and the Monte Carlo error of the pair sum; the sum
+        // of the stayers' squares where every stayer is one block; and the
+        // variance, its replacement and the variance of the leading score
+        // with independent records, from which the lead shares are formed.
+        // Then the design of the pair frame and the timings of the pass.
         capture confirm scalar __vckss_sp_draws
         if !_rc {
             tempname split_panel split_design
-            matrix `split_panel' = J(4,8,.)
+            matrix `split_panel' = J(4,12,.)
             forvalues row = 1/4 {
-                forvalues column = 1/8 {
+                forvalues column = 1/12 {
                     matrix `split_panel'[`row',`column'] = scalar(__vckss_sp_`row'_`column')
                     capture scalar drop __vckss_sp_`row'_`column'
                 }
@@ -876,7 +881,8 @@ program define fevc_rust, rclass
             matrix rownames `split_panel' = worker_variance firm_variance ///
                 worker_firm_covariance total_variance
             matrix colnames `split_panel' = variance first_split first_single ///
-                first_contrast pair fallback replaced numerical_error
+                first_contrast pair fallback replaced numerical_error     ///
+                stayers share_variance share_replaced share_score
             matrix `split_design' = J(1,19,.)
             forvalues column = 1/19 {
                 matrix `split_design'[1,`column'] = scalar(__vckss_sp_d_`column')
@@ -890,6 +896,9 @@ program define fevc_rust, rclass
                 exact_units deferred_solves deferred_residual accurate_residual
             return scalar split_draws = scalar(__vckss_sp_draws)
             return scalar split_offset_solves = scalar(__vckss_sp_offset_solves)
+            return scalar split_blocks = scalar(__vckss_sp_blocks)
+            return scalar split_block_solves = scalar(__vckss_sp_block_solves)
+            capture scalar drop __vckss_sp_blocks __vckss_sp_block_solves
             return matrix split_panel = `split_panel'
             return matrix split_panel_design = `split_design'
             capture scalar drop __vckss_sp_draws
@@ -1262,6 +1271,8 @@ program define fevc_rust, rclass
             // draw is four probes): the firm variance has its own pseudo-noise.
             if `componentinference' & "$VCKSS_SE_MODEL"=="split_sample" {
                 local componentprobes = `componentprobes'+`component_draw_solves'/2
+                // Stayers as blocks take one solve per control.
+                if "$VCKSS_SE_STAYERNOISE"=="bound" local componentprobes = `componentprobes'+`generic_controls'
             }
             capture noisily fevc__rust_plan_receipt                      ///
                 `componentinference' `componentprobes' `componentgramprobes' `execution' ///

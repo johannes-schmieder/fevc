@@ -177,8 +177,16 @@ estimate before any replacement, the first term less the pair sum),
 `first_split`, `first_single` and `first_contrast` (the three parts of the
 first term), `pair`, `fallback` (the bound on every unit), `replaced` (0 the
 estimate; 1 not positive, replaced by its first term; 2 replaced by the
-bound) and `numerical_error` (of the pair sum: its pseudo-noise draws, the
-sampled pairs of units and their projected kernel entries), and in
+bound), `numerical_error` (of the pair sum: its pseudo-noise draws, the
+sampled pairs of units and their projected kernel entries), `stayers` (the
+sum of the stayers' squares under `stayernoise(bound)`, a fourth part of the
+first term and part of the bound; zero under `stayernoise(independent)`),
+and `share_variance`, `share_replaced` and `share_score`, the variance, its
+replacement code and the variance of the leading score with independent
+records of the stayers. The lead share and the test for a replaced estimate
+use these three under either `stayernoise()`; under `independent` they are
+the reported ones. `e(stayernoise)` is `bound` or `independent`; it is not
+posted without split-sample standard errors. Also in
 `e(split_panel_design)`, one row with the columns `direct`, `shared`,
 `sampled_direct`, `sampled_shared`, `listed_pairs`, `mover_units`,
 `two_match_workers`, `one_prediction`, `stayers`, `plan_seconds`,
@@ -674,6 +682,10 @@ estimand. The catalog includes:
   `PROJECTION_OPTIONS_INCOMPLETE` for malformed inference requests;
   `inferencemodel()` accepts only `repeat_measurement`, and any other
   unknown token fails as `INVALID_INFERENCE_MODEL`;
+- `STAYERNOISE_WITHOUT_SPLIT` (return code 198) for `stayernoise()` with an
+  `inference()` that does not ask for split-sample standard errors, and
+  `INVALID_STAYERNOISE` (return code 198) for a value other than `bound` or
+  `independent`;
 - `INFERENCE_MODEL_WITH_SPLIT` (return code 198) for `inference(split)`
   with `inferencemodel(repeat_measurement)`: "inferencemodel() cannot be
   combined with inference(split)." The split-sample standard errors have no

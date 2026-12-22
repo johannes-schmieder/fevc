@@ -42,6 +42,8 @@ program define fevc__rust_component_fetch, rclass
     local split_present = 0
     local split_draws = .
     local split_offset = .
+    // Solves for stayers as blocks, one per control.
+    local split_block_solves = .
     // Solves for exact rows of the kernel: four for each of a few units, and
     // those for the centering.
     local split_exact = 0
@@ -50,11 +52,13 @@ program define fevc__rust_component_fetch, rclass
         capture matrix __fevc_split_design = r(split_panel_design)
         if !_rc {
             capture local split_present = (rowsof(__fevc_split_panel)==4 & ///
-                colsof(__fevc_split_panel)==8 & rowsof(__fevc_split_design)==1 & ///
-                colsof(__fevc_split_design)==19)
+                colsof(__fevc_split_panel)==12 & rowsof(__fevc_split_design)==1 & ///
+                colsof(__fevc_split_design)==19 &                        ///
+                r(split_blocks)==("$VCKSS_SE_STAYERNOISE"=="bound"))
             if _rc local split_present = 0
             local split_draws = r(split_draws)
             local split_offset = r(split_offset_solves)
+            local split_block_solves = r(split_block_solves)
             if `split_present' local split_exact = __fevc_split_design[1,15]
         }
     }
@@ -191,7 +195,8 @@ program define fevc__rust_component_fetch, rclass
             `split_draws'==`simulations'/4 & `split_offset'>=0 &           ///
             mod(`split_offset',2)==0 &                                     ///
             `receipt'[1,22]==1.5*`simulations'+3+`split_offset'+           ///
-                3*(`split_offset'>0)+`leading_solves'+`split_exact' &      ///
+                3*(`split_offset'>0)+`leading_solves'+`split_exact'+       ///
+                `split_block_solves' &                                     ///
             "`reference'"=="q0" &                                          ///
             (`leading_solves'>0)==("$VCKSS_SE_LEADING"!="")
         else local ok = `ok' & `receipt'[1,26]==0 & `receipt'[1,27]==0 & ///
@@ -270,20 +275,21 @@ program define fevc__rust_component_fetch, rclass
     }
     if `ok' & `variance_fit'==5 {
         // Every reported variance is the split-sample estimate, or, when
-        // that is not positive (replaced 1 or 2), its first term or the
+        // that is not positive (replaced 1 or 2), its first term, with the
+        // stayers' squares where every stayer is one block, or the
         // fallback bound.
         forvalues row = 1/4 {
             local replaced = __fevc_split_panel[`row',7]
             local expected = cond(`replaced'==0,__fevc_split_panel[`row',1], ///
                 cond(`replaced'==1,__fevc_split_panel[`row',2]+              ///
-                __fevc_split_panel[`row',3]+__fevc_split_panel[`row',4],      ///
-                __fevc_split_panel[`row',6]))
+                __fevc_split_panel[`row',3]+__fevc_split_panel[`row',4]+      ///
+                __fevc_split_panel[`row',9],__fevc_split_panel[`row',6]))
             if !inlist(`replaced',0,1,2) | missing(`expected') | ///
                 reldif(`target_status'[`row',1],`expected')>1e-12 local ok = 0
-            forvalues column = 1/8 {
+            forvalues column = 1/12 {
                 if missing(__fevc_split_panel[`row',`column']) local ok = 0
             }
-            if __fevc_split_panel[`row',8]<0 local ok = 0
+            if __fevc_split_panel[`row',8]<0 | __fevc_split_panel[`row',9]<0 local ok = 0
         }
         forvalues column = 1/19 {
             if missing(__fevc_split_design[1,`column']) | ///
@@ -429,16 +435,18 @@ program define fevc__rust_component_fetch, rclass
     }
     // Split-sample standard errors with leading directions: the same rule,
     // on the reported variances, where a variance replaced by a larger
-    // bound does not count as a usable normal estimate.
+    // bound does not count as a usable normal estimate. The share and that
+    // test rest on the estimate with independent records of the stayers
+    // under either stayernoise(), so the option does not change the kind of
+    // interval; under stayernoise(independent) it is the reported estimate.
     if `variance_fit'==5 & "$VCKSS_SE_LEADING"!="" {
-        tempname computed replaced
+        tempname computed inputs
         matrix `computed' = J(4,4,.)
-        matrix `replaced' = J(4,1,0)
         forvalues row = 1/4 {
             matrix `computed'[`row',`row'] = `target_status'[`row',1]
-            matrix `replaced'[`row',1] = __fevc_split_panel[`row',7]
         }
-        fevc__residual_se_post regime_decide `computed' `posted' `level' `replaced'
+        matrix `inputs' = __fevc_split_panel[1..4,10..12]
+        fevc__residual_se_post regime_decide `computed' `posted' `level' `inputs'
         if "$VCKSS_SE_ANY_Q1"=="1" matrix `receipt'[1,24] = 3
     }
     matrix `outreceipt' = `receipt'

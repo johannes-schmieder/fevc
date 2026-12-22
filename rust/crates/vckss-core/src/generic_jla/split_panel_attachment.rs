@@ -12,6 +12,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use super::residual_noise_attachment::{prepare_leading, remainder_target_rhs, LeadingState};
+use super::split_panel_stayers::{Inputs, Stayers};
 use super::*;
 use crate::component_inference::{
     finish_q1_interval, residual_noise_result, ComponentJointStatus, ComponentQ0Status,
@@ -22,7 +23,7 @@ use crate::residual_noise::{
 };
 use crate::split_panel::estimator::PanelSolves;
 use crate::split_panel::{
-    ControlOutcome, Leading, PanelOptions, PanelOutcome, PanelUnits, FIRM, TARGETS,
+    ControlOutcome, Leading, PanelOptions, PanelOutcome, PanelUnits, StayerBlocks, FIRM, TARGETS,
 };
 
 /// Units whose prediction residuals the fitted controls can shrink by more than this share of
@@ -474,15 +475,10 @@ fn joint_shift(
     })
 }
 
-/// Units whose products the fitted controls influence too much.
-fn flagged_units(
-    panel: &SplitPanel,
-    control: &ControlAdjustment,
-    left_out: &LeftOut,
-    units: usize,
-) -> Result<Vec<bool>> {
+/// The lower triangle L with precision = L L': the residualized controls times L are orthonormal
+/// over the records.
+fn precision_factor(control: &ControlAdjustment) -> Result<Vec<f64>> {
     let q = control.controls;
-    // precision = L L', so the residualized controls times L are orthonormal.
     let mut factor = vec![0.0; q * q];
     for k in 0..q {
         for j in 0..=k {
@@ -502,6 +498,18 @@ fn flagged_units(
             "the control factor of the split pass is nonfinite",
         ));
     }
+    Ok(factor)
+}
+
+/// Units whose products the fitted controls influence too much.
+fn flagged_units(
+    panel: &SplitPanel,
+    control: &ControlAdjustment,
+    factor: &[f64],
+    left_out: &LeftOut,
+    units: usize,
+) -> Vec<bool> {
+    let q = control.controls;
     let orthonormal: Vec<Vec<f64>> = (0..q)
         .map(|j| {
             let mut x = vec![0.0; units];
@@ -514,7 +522,7 @@ fn flagged_units(
             x
         })
         .collect();
-    Ok(panel.control_leverage(&orthonormal, &left_out.deviations, CONTROL_LEVERAGE_LIMIT))
+    panel.control_leverage(&orthonormal, &left_out.deviations, CONTROL_LEVERAGE_LIMIT)
 }
 
 /// The three primitive vectors and their combination for the variance of the sum.
@@ -718,10 +726,14 @@ pub(super) fn run(
         _ => None,
     };
     let controls = match (control, &left_out) {
-        (Some(control), Some(left_out)) => Some((
-            control_loads(control, left_out, slices(&all_loads), joint.as_ref())?,
-            flagged_units(&panel, control, left_out, rows)?,
-        )),
+        (Some(control), Some(left_out)) => {
+            let factor = precision_factor(control)?;
+            Some((
+                control_loads(control, left_out, slices(&all_loads), joint.as_ref())?,
+                flagged_units(&panel, control, &factor, left_out, rows),
+                factor,
+            ))
+        }
         (None, None) => None,
         _ => {
             return Err(BackendError::invariant(
@@ -731,43 +743,131 @@ pub(super) fn run(
         }
     };
     // A flagged unit enters with its bound alone: none of its products is in the pair sums.
-    if let Some((_, flagged)) = &controls {
+    if let Some((_, flagged, _)) = &controls {
         for (u, _) in flagged.iter().enumerate().filter(|x| *x.1) {
             for product in &mut product {
                 product[u] = 0.0;
             }
         }
     }
-    let input = PanelOutcome {
+    let movers = match units {
+        ComponentInferenceRows::Match { mover_units, .. } => mover_units.unwrap_or(rows),
+        ComponentInferenceRows::Observation { .. } => 0,
+    };
+    // The solver takes at most `admitted` columns in one call, fewer than the planned width
+    // where a memory budget lowered its capacity.
+    let admitted = solver.owned_batch_capacity()?.unwrap_or(usize::MAX).max(1);
+    // Stayers as blocks: their records enter through the change of the estimate at the centre of
+    // each stayer. With controls the centre comes from the fit without the stayer, and the
+    // change takes the kernel of the reported estimate.
+    let mut deviation = if prepared.stayer_blocks {
+        let ComponentInferenceRows::Match { plan, .. } = units else {
+            return Err(BackendError::invariant(
+                "split_panel",
+                "the split pass needs deletion matches",
+            ));
+        };
+        let effect: Vec<f64> = plan
+            .cell
+            .iter()
+            .map(|&cell| coefficients.worker[problem.cell_worker[cell as usize] as usize])
+            .collect();
+        Some(panel.stayer_deviations(residual, &effect)?)
+    } else {
+        None
+    };
+    let mut block_controls = None;
+    let mut stayer_controls = None;
+    let mut stayer_solves = 0;
+    if let (Some(deviation), Some(control), Some((_, _, factor)), Some(left_out)) =
+        (deviation.as_mut(), control, &controls, &left_out)
+    {
+        let ComponentInferenceRows::Match { plan, .. } = units else {
+            return Err(BackendError::invariant(
+                "split_panel",
+                "the split pass needs deletion matches",
+            ));
+        };
+        let inputs = Inputs {
+            panel: &panel,
+            plan,
+            control,
+            factor,
+            centered,
+            records: problem.physical_total as f64,
+        };
+        let raw: Vec<f64> = plan
+            .rows
+            .iter()
+            .map(|rows| problem.outcome[rows[0]])
+            .collect();
+        let found = Stayers::new(
+            problem,
+            solver,
+            units,
+            &inputs,
+            core::mem::take(deviation),
+            (residual, &raw),
+            prepared.options.batch_width.min(admitted).max(1),
+            (&mut receipts, &mut deferred),
+            interrupt,
+        )?;
+        let ratio = left_out.joint.as_ref().map(|fit| with_sum(&fit.ratio));
+        let estimate = found.estimate(problem, &inputs, &all_ratios, ratio.as_ref())?;
+        if let Some(state) = &leading {
+            let modes = core::array::from_fn(|t| state.direction[t].mode.as_slice());
+            let weight = control_loads(control, left_out, modes, None)?.unit;
+            let own = &all_ratios;
+            stayer_controls =
+                Some(found.remainder(&inputs, &estimate, own, state, slices(&weight))?);
+        }
+        stayer_solves = control.controls as u32;
+        block_controls = Some(estimate);
+        *deviation = found.deviation;
+    }
+    let mut input = PanelOutcome {
         outcome: working_y,
         load: slices(controls.as_ref().map_or(&all_loads, |x| &x.0.unit)),
         ratio: slices(&all_ratios),
         left_out: deleted_adjusted,
         maker_inverse,
         records: problem.physical_total as f64,
-        controls: controls.as_ref().map(|(x, flagged)| ControlOutcome {
+        controls: controls.as_ref().map(|(x, flagged, _)| ControlOutcome {
             within: slices(&x.within),
             flagged,
             bound: slices(&x.bound),
         }),
+        blocks: deviation.as_deref().map(|deviation| StayerBlocks {
+            deviation,
+            pairs: [0.0; TARGETS],
+            centered,
+            controls: block_controls.as_ref().map(slices),
+        }),
         leading: None,
     };
+    // The records of a stayer in a block have no product in the pair sums. The lead shares rest on
+    // the estimate with independent records, whose pairs with a stayer's record are formed beside
+    // the sums: those of two stayers' records here, those of a mover's unit and a stayer's
+    // record from the kernel images of the movers' pseudo-noise and from the exact rows.
+    let stayers = deviation.as_ref().map(|_| {
+        let pairs = panel.stayer_pairs(&input, &product);
+        let own = product.each_mut().map(|x| {
+            let own = x[movers..].to_vec();
+            x[movers..].fill(0.0);
+            own
+        });
+        (own, pairs)
+    });
+    let mut beside = [0.0_f64; TARGETS];
     // Rows of the kernel by solves: for the entries with most of the noise of the projections, and
     // for the units with most of the noise of the sum over the draws. The pairs of all these units
     // are summed from their rows and left out of the draws.
     let mut wanted = panel.heavy_units(input)?;
-    let movers = match units {
-        ComponentInferenceRows::Match { mover_units, .. } => mover_units.unwrap_or(rows),
-        ComponentInferenceRows::Observation { .. } => 0,
-    };
     for unit in extreme_units(&product, ratios, leverage, movers) {
         if !wanted.contains(&unit) {
             wanted.push(unit);
         }
     }
-    // The solver takes at most `admitted` columns in one call, fewer than the planned width
-    // where a memory budget lowered its capacity.
-    let admitted = solver.owned_batch_capacity()?.unwrap_or(usize::MAX).max(1);
     let width_limit = prepared.options.batch_width.min(admitted).clamp(1, draws);
     let mut solved_part = [[0.0_f64; TARGETS]; 2];
     // These rows are a refinement. The matches that need them most bridge weakly joined parts of
@@ -808,6 +908,7 @@ pub(super) fn run(
             &mut panel,
             (some, &wanted),
             (&product, &all_ratios, leading.as_ref()),
+            stayers.as_ref().map(|x| &x.0),
             center.as_ref(),
             width_limit,
             (&mut receipts, &mut deferred),
@@ -831,6 +932,9 @@ pub(super) fn run(
             }
         }
         for (total, sum) in solved_part.iter_mut().flatten().zip(sum.iter().flatten()) {
+            *total += sum;
+        }
+        for (total, sum) in beside.iter_mut().zip(&row.stayers) {
             *total += sum;
         }
     }
@@ -944,7 +1048,8 @@ pub(super) fn run(
             None => None,
         };
         drop((worker, firm));
-        let mut sums = vec![[[0.0; TARGETS]; 2]; width];
+        // Of the kernels, of the remainder kernels, and of the kernels over the stayers' records.
+        let mut sums = vec![[[0.0; TARGETS]; 3]; width];
         admitted_work(
             solver,
             admitted,
@@ -984,6 +1089,19 @@ pub(super) fn run(
                     sum[3].add(a * total * total);
                 }
                 sums[0] = sum.map(|x| x.finish());
+                if let Some((stayer, _)) = &stayers {
+                    let mut sum = [StableAccumulator::default(); TARGETS];
+                    for row in movers..rows {
+                        let [w, f, c, own] = image.each_ref().map(|image| image[row]);
+                        let [a, b] = stayer.each_ref().map(|product| product[row - movers]);
+                        sum[0].add(a * w * w);
+                        sum[FIRM].add(b * own * own);
+                        sum[2].add(a * c * c);
+                        let total = w + f + 2.0 * c;
+                        sum[3].add(a * total * total);
+                    }
+                    sums[2] = sum.map(|x| x.finish());
+                }
                 if let (Some(state), Some(images)) = (&leading, &remainder_images) {
                     for (target, sum) in sums[1].iter_mut().enumerate() {
                         let which = vector_of(target);
@@ -1050,6 +1168,7 @@ pub(super) fn run(
             for target in 0..TARGETS {
                 separable[draw / 2][target] += sign * sums[local][0][target];
                 remainder[target] += sign * sums[local][1][target];
+                beside[target] += sign * sums[local][2][target] / (draws / 2) as f64;
             }
         }
     }
@@ -1064,6 +1183,13 @@ pub(super) fn run(
     let mean: [f64; TARGETS] = core::array::from_fn(|t| mean[t] + solved_part[0][t]);
     let remainder: [f64; TARGETS] =
         core::array::from_fn(|t| remainder[t] / pairs + solved_part[1][t]);
+    // Either order of a mover's unit and a stayer's record.
+    let pairs = stayers.map_or([0.0; TARGETS], |(_, own)| {
+        core::array::from_fn(|t| 2.0 * beside[t] + own[t])
+    });
+    if let Some(blocks) = &mut input.blocks {
+        blocks.pairs = pairs;
+    }
     let solves = started.elapsed().as_secs_f64();
     interrupt.checkpoint("split_panel_evaluate")?;
     let mut report = panel.report(input, mean, error)?;
@@ -1089,28 +1215,43 @@ pub(super) fn run(
         ));
     }
     report.seconds.solves = solves;
+    report.stayer_solves = stayer_solves;
     let split_leading = match leading {
-        Some(state) => Some(finish_leading(
-            score_leave_out(&state, control, (residual, maker_inverse, proxy), interrupt)?,
-            prepared,
-            &panel,
-            PanelOutcome {
-                outcome: working_y,
-                load: slices(&all_loads),
-                ratio: slices(&all_ratios),
-                left_out: deleted_adjusted,
-                maker_inverse,
-                records: problem.physical_total as f64,
-                controls: None,
-                leading: None,
-            },
-            &state,
-            control.zip(left_out.as_ref()),
-            joint.as_ref(),
-            controls.as_ref().map(|x| x.1.as_slice()),
-            (remainder, mean),
-            draws as u32,
-        )?),
+        Some(state) => {
+            let inputs = (residual, maker_inverse, proxy);
+            let all = score_leave_out(&state, control, inputs, None, interrupt)?;
+            let of_movers = match &deviation {
+                Some(_) => score_leave_out(&state, control, inputs, Some(movers), interrupt)?,
+                None => all,
+            };
+            let (found, score) = finish_leading(
+                (of_movers, all),
+                prepared,
+                &panel,
+                PanelOutcome {
+                    outcome: working_y,
+                    load: slices(&all_loads),
+                    ratio: slices(&all_ratios),
+                    left_out: deleted_adjusted,
+                    maker_inverse,
+                    records: problem.physical_total as f64,
+                    controls: None,
+                    blocks: input.blocks.map(|blocks| StayerBlocks {
+                        controls: stayer_controls.as_ref().map(slices),
+                        ..blocks
+                    }),
+                    leading: None,
+                },
+                &state,
+                control.zip(left_out.as_ref()),
+                joint.as_ref(),
+                controls.as_ref().map(|x| x.1.as_slice()),
+                (remainder, core::array::from_fn(|t| mean[t] + pairs[t])),
+                draws as u32,
+            )?;
+            report.share_score = score;
+            Some(found)
+        }
         None => None,
     };
 
@@ -1148,10 +1289,6 @@ pub(super) fn run(
         .mixed_units
         .filter(|_| matches)
         .map(|(movers, stayers)| (movers as u64, stayers as u64));
-    let movers = match units {
-        ComponentInferenceRows::Match { mover_units, .. } => mover_units.unwrap_or(rows),
-        ComponentInferenceRows::Observation { .. } => 0,
-    };
     residual_noise_attachment::match_diagnostics(
         &mut result,
         mass.filter(|_| matches),
@@ -1403,6 +1540,8 @@ fn solve_certified(
 /// kernels: twice their sum over the units v not in `wanted`, and each term of a unit of `wanted`,
 /// in its order.
 struct ExactRow {
+    /// The terms of the four targets with the stayers' records, where these are in blocks.
+    stayers: [f64; TARGETS],
     rest: [[f64; TARGETS]; 2],
     wanted: Vec<[[f64; TARGETS]; 2]>,
 }
@@ -1422,6 +1561,8 @@ fn exact_rows(
     panel: &mut SplitPanel,
     (some, wanted): (&[u32], &[u32]),
     (product, ratios, leading): (&[Vec<f64>; 2], &[Vec<f64>; TARGETS], Option<&LeadingState>),
+    // Leave-out products of the stayers' records, the last units, that `product` leaves out.
+    stayers: Option<&[Vec<f64>; 2]>,
     center: Option<&Center>,
     width: usize,
     (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
@@ -1559,14 +1700,17 @@ fn exact_rows(
         let shift = center.map(|center| {
             over(&|v| kernel(k, h, v).map(|c| c.map(|c| c * center.root[v] / center.total)))
         });
-        let term = |v: usize, times: f64| {
+        let centered = |v: usize| {
             let mut c = kernel(k, h, v);
             if let (Some(shift), Some(center)) = (&shift, center) {
                 for (c, shift) in c.iter_mut().flatten().zip(shift.iter().flatten()) {
                     *c -= shift * center.root[v];
                 }
             }
-            c.map(|c| {
+            c
+        };
+        let term = |v: usize, times: f64| {
+            centered(v).map(|c| {
                 core::array::from_fn(|t| {
                     let a = &product[usize::from(t == FIRM)];
                     times * a[h] * a[v] * c[t] * c[t]
@@ -1575,7 +1719,23 @@ fn exact_rows(
         };
         let elsewhere = |v: usize| f64::from(!wanted.contains(&(v as u32))) * 2.0;
         let rest = over(&|v| term(v, elsewhere(v)));
+        let beside = stayers.map_or([0.0; TARGETS], |own| {
+            let first = rows - own[0].len();
+            let sums = over(&|v| {
+                if v < first {
+                    return [[0.0; TARGETS]; 2];
+                }
+                let c = centered(v)[0];
+                let square = core::array::from_fn(|t| {
+                    let which = usize::from(t == FIRM);
+                    product[which][h] * own[which][v - first] * c[t] * c[t]
+                });
+                [square, [0.0; TARGETS]]
+            });
+            sums[0]
+        });
         out.push(ExactRow {
+            stayers: beside,
             rest,
             wanted: wanted.iter().map(|&v| term(v as usize, 1.0)).collect(),
         });
@@ -1587,8 +1747,13 @@ fn exact_rows(
 /// remainder, with the covariance of the score and the remainder from the split-sample terms.
 /// When that estimate is not positive definite, the bound with one squared residual per unit
 /// takes its place.
+///
+/// The leave-out variances of the scores come as the movers' part, to which the squared changes
+/// of the scores at the centres of stayers in blocks are added, and over all units. The two are the
+/// same without blocks. The second enters the lead shares, for which the function returns the
+/// variances of the scores with independent records, where positive.
 fn finish_leading(
-    score_leave_out: [f64; TARGETS],
+    (score_leave_out, score_records): ([f64; TARGETS], [f64; TARGETS]),
     prepared: &ComponentExecution<'_>,
     panel: &SplitPanel,
     input: PanelOutcome<'_>,
@@ -1600,7 +1765,7 @@ fn finish_leading(
     flagged: Option<&[bool]>,
     (separable, full): ([f64; TARGETS], [f64; TARGETS]),
     draws: u32,
-) -> Result<crate::residual_noise::RepeatLeading> {
+) -> Result<(crate::residual_noise::RepeatLeading, [f64; TARGETS])> {
     let modes: [&[f64]; TARGETS] = core::array::from_fn(|t| state.direction[t].mode.as_slice());
     let adjusted = control
         .map(|(control, left_out)| -> Result<_> {
@@ -1637,13 +1802,34 @@ fn finish_leading(
     let mut spectrum = [ComponentSpectrumDiagnostics::default(); REPORTED_TARGETS];
     let mut q1 = [ComponentQ1TargetResult::default(); REPORTED_TARGETS];
     let mut fitted = [0.0; REPORTED_TARGETS];
+    let mut share_score = [0.0; TARGETS];
     for t in 0..TARGETS {
         let found = &state.direction[t];
         let x = &covariance[t];
-        let selected = leading_covariance(x, score_leave_out[t], prepared.options.psd_tolerance);
+        let selected = leading_covariance(
+            x,
+            score_leave_out[t] + x.stayer_score,
+            prepared.options.psd_tolerance,
+        );
         fitted[t] = selected.fitted;
         let (status, chosen) = (selected.status, selected.covariance);
         let [leading, cross, remaining] = chosen;
+        // The variance chosen for the interval with the stayers' own leave-out part in place of
+        // their squares.
+        share_score[t] = if input.blocks.is_none() {
+            leading
+        } else {
+            let own = if leading == score_leave_out[t] + x.stayer_score {
+                score_records[t]
+            } else {
+                leading - x.stayer_score + (score_records[t] - score_leave_out[t])
+            };
+            if own > 0.0 {
+                own
+            } else {
+                leading
+            }
+        };
         let determinant = standardized_determinant(chosen);
         let score = state.leading_score[t];
         let recentered = found.eigenvalue * (score * score - state.leading_leave_out[t]);
@@ -1700,7 +1886,7 @@ fn finish_leading(
             trace_square_raw: full[t],
             trace_square: full[t],
             leading_share: if full[t] > 0.0 {
-                (found.eigenvalue * leading).powi(2) / full[t]
+                (found.eigenvalue * share_score[t]).powi(2) / full[t]
             } else {
                 f64::NAN
             },
@@ -1712,7 +1898,7 @@ fn finish_leading(
             ..ComponentSpectrumDiagnostics::default()
         };
     }
-    Ok(crate::residual_noise::RepeatLeading {
+    let out = crate::residual_noise::RepeatLeading {
         spectrum,
         q1,
         leading_variance_fitted: fitted,
@@ -1721,21 +1907,42 @@ fn finish_leading(
         influence_solves: REPORTED_TARGETS as u32,
         kernel_solves: draws * REPORTED_TARGETS as u32,
         critical_simulations: prepared.options.critical_simulations,
-    })
+    };
+    Ok((out, share_score))
 }
 
 /// The leave-out estimate of the variance of every leading score. With fitted controls the score
 /// is `mode'(y - Z delta)`, whose first-order variance has the control-adjusted direction and
 /// its within-unit part, as on the repeat-measurement route; the leave-out variance with `mode`
-/// itself still recentres the leading square.
+/// itself still recentres the leading square. With `movers` the sum runs over the first so many
+/// units, the movers': the leave-out product of a stayer's record needs independent records.
 fn score_leave_out(
     state: &LeadingState,
     control: Option<&ControlAdjustment>,
     (residual, maker_inverse, proxy): (&[f64], &[f64], &[f64]),
+    movers: Option<usize>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<[f64; TARGETS]> {
+    let mut kept = Vec::new();
+    let proxy = match movers {
+        Some(movers) => {
+            kept.extend_from_slice(proxy);
+            kept[movers..].fill(0.0);
+            kept.as_slice()
+        }
+        None => proxy,
+    };
     let Some(control) = control else {
-        return Ok(state.leading_leave_out);
+        if movers.is_none() {
+            return Ok(state.leading_leave_out);
+        }
+        return Ok(core::array::from_fn(|t| {
+            let mut sum = StableAccumulator::default();
+            for (w, a) in state.direction[t].mode.iter().zip(proxy) {
+                sum.add(w * w * a);
+            }
+            sum.finish()
+        }));
     };
     let parts = RepeatControl::new(control, residual, maker_inverse, interrupt)?;
     let mut out = [0.0; TARGETS];
@@ -1823,6 +2030,7 @@ mod tests {
             bound,
             first: 0.0,
             pair: 0.0,
+            stayer_score: 0.0,
         };
         let bits = |x: [f64; 3]| x.map(f64::to_bits);
         // Below the estimate: taken, and the pass's own value is still reported.

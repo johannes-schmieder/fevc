@@ -35,6 +35,24 @@ plugins `inference(split)` returns point estimates and says why.
   modes keep the same sample, and their standard errors agree to rounding
   only where both list the units alike; otherwise, as with real data in
   which a stayer's wage repeats, up to the noise of the random projections.
+- New option `stayernoise(bound|independent)` for `inference(split)`. The
+  default, `bound`, lets the observations of a stayer (a worker with one
+  firm) depend on each other in any way, as those of a mover's match may:
+  each stayer adds the square of the change of the estimate when its outcomes
+  are replaced by a value that does not depend on them. This widens the
+  standard errors of the worker variance and the sum, and to a smaller
+  extent that of the covariance. With controls the replacement value comes from
+  the fit without the stayer, at one linear solve per control.
+  `independent` takes every observation of a stayer as a unit of its own, as
+  this branch did before; its numbers move by the noise of the projections,
+  since each observation now keeps its own leave-out ratio. The point
+  estimates of the worker variance and the sum still use products within a
+  stayer for their bias correction, so under dependence within a job they
+  are biased with either value. The lead share and the choice of the
+  interval do not use the bound. The option is returned in
+  `e(stayernoise)`, `e(split_panel)` has four more columns (`stayers`,
+  `share_variance`, `share_replaced`, `share_score`), and any other
+  `inference()` refuses it with return code 198.
 - Split-sample standard errors are usually larger than repeat-measurement
   ones, and each of the four variances is bounded on its own. The
   off-diagonal elements of `e(V)` are first-order approximations, set so

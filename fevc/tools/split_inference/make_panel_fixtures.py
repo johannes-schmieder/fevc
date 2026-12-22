@@ -10,12 +10,19 @@ the three primitive targets; the sum's are w + f + 2c), and the four rows of ter
 component, the loads and ratios of the remainder, and the covariance of the leading score with the
 remainder (estimate and bound).
 
+Every draw ends with the stayers as blocks: the units' residuals from the full-sample fit, the fitted
+effect of every unit's worker, and per component the separable pair sum of the movers alone, the
+estimate, the bound on every unit, the sum of the stayers' squares, the pair sum left out and its part
+of two stayers' records (with the flags of the panel with controls in place, whose estimate with
+independent records follows). The panels without controls add the separable sum and the six
+entries of the leading covariance.
+
 one_prediction.txt is a panel of four two-match workers (firms AB, BC, AC, AC with 1, 1, 3 and 1
 records per match) whose contrasts AB and BC have one prediction: the design, the exact entries
 of the firm variance, its kernel, the four equiprobable outcomes of the case and the reference's
 firm-variance estimates on them.
 
-    ./.venv/bin/python fevc/tools/split_inference/make_panel_fixtures.py
+    ./.venv/bin/python fevc/tools/split_inference/make_panel_fixtures.py [output directory]
 """
 import sys
 from pathlib import Path
@@ -31,6 +38,8 @@ from split_inference.reference import pinv_sym, target_kernel  # noqa: E402
 import q1_reference as Q  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[3] / "rust/crates/vckss-core/tests/fixtures/split_panel"
+if __name__ == "__main__" and len(sys.argv) > 1:
+    OUT = Path(sys.argv[1])
 PANELS = [("dense", 5, 60, 6), ("medium", 2, 110, 16), ("sparse", 3, 90, 22), ("controls", 2, 110, 16)]
 
 
@@ -145,6 +154,9 @@ def main():
                 for k in primitive:
                     lines.append(" ".join(f"{x:.17g}" for x in terms[k][part]))
             a = y * PS.residuals(y, plan)[0]
+            effect = sinv @ (X.T @ y)
+            block_rows = [y - P @ y, effect[units.worker]]
+            deviation = PS.stayer_deviations(units, y - P @ y, effect[: int(units.worker.max()) + 1])
             flagged_rows, bounds = [], []
             for k in ("worker", "firm", "sorting", "sum"):
                 C = kernels[k]
@@ -165,6 +177,15 @@ def main():
                     flagged_rows.append([float(first @ (C * C) @ first)] + [float(est[key][0]) for key in (
                         "first_E", "first_N", "first_D", "pair", "estimate", "conservative")])
                     bounds.append(bound)
+                # The stayers as blocks.
+                flags = dict(flagged=flag, bound=bound[None]) if with_controls else {}
+                block = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None],
+                                    within=within[None], changes=changes, left_out=(left_out[None], maker),
+                                    blocks=deviation, **flags)
+                own = first * ~units.mover
+                pairs, movers_only = first @ (C * C) @ first, (first - own) @ (C * C) @ (first - own)
+                block_rows.append([movers_only] + [float(block[key][0]) for key in ("estimate", "conservative", "stayers")]
+                                  + [pairs - movers_only, own @ (C * C) @ own, float(est["estimate"][0])])
                 if not with_controls:
                     C1 = directions[k][2]
                     changes = PS.Changes(C1, plan, units) if k == "firm" else None
@@ -174,12 +195,19 @@ def main():
                     lines.append(" ".join(f"{x:.17g}" for x in C1 @ y))
                     lines.append(" ".join(f"{x:.17g}" for x in (float(first @ (C1 * C1) @ first), *(float(q[key][0]) for key in (
                         "s11", "s12", "estimate", "f11", "f12", "f22")))))
+                    q = PS.estimate(y, C1, plan, np.zeros(n), units.mass, lead=directions[k][1], changes=changes,
+                                    left_out=(left_out[None], maker), blocks=deviation)
+                    first = first * units.mover
+                    block_rows.append([first @ (C1 * C1) @ first] + [float(q[key][0]) for key in (
+                        "s11", "s12", "estimate", "f11", "f12", "f22")])
             if with_controls:
                 lines.append(" ".join(str(int(x)) for x in flag))
                 for bound in bounds[:3]:
                     lines.append(" ".join(f"{x:.17g}" for x in bound))
                 for row in flagged_rows:
                     lines.append(" ".join(f"{x:.17g}" for x in row))
+            for row in block_rows:
+                lines.append(" ".join(f"{x:.17g}" for x in row))
         (OUT / f"{name}.txt").write_text("\n".join(lines) + "\n")
         print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})
 

@@ -33,6 +33,10 @@ the others, which every pair of records of one stayer shares, so these pairs tak
 product (with products made for a pair, see estimate's reroute). rule "kss" keeps the single
 split of the plan.
 
+A stayer can also enter as one block (stayer_deviations, the blocks argument of estimate): the
+movers' part of the estimate, with every record of a stayer dropped from it, plus one square per
+stayer that bounds what the stayer adds to the variance under any dependence of its records.
+
 With controls (record_design, record_terms, the shift and within arguments of estimate) the
 outcomes enter net of the fitted controls and of their mean, and the loads of the first term are
 the record loads of fevc's own point estimate, which vary within a match. The expectation bound
@@ -55,8 +59,10 @@ from . import match_bounds as MB
 from .reference import SplitSupport, ctilde, pinv_sym, target_kernel, variance_estimate
 
 __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_design",
-           "record_terms", "efron_stein_bound", "StayerSplits", "Plan", "build_plan", "pair_cases_fast",
-           "residuals", "estimate", "true_variance", "second_order_terms", "COMPONENTS"]
+           "record_terms", "efron_stein_bound", "stayer_groups",
+           "stayer_deviations", "stayer_deviations_controls", "block_kernel", "StayerSplits",
+           "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
+           "true_variance", "second_order_terms", "COMPONENTS"]
 
 COMPONENTS = ("firm", "sorting", "worker", "sum")
 ZERO_TOL = 1e-10          # a within-pair coefficient below this share of max |C| is zero
@@ -276,6 +282,86 @@ def record_terms(Yrec, loads, rec: Records, center=0.0, delta=None):
     Yu = Yt @ rec.E
     dev = Yt - Yu @ rec.E.T
     return Yu, loads @ rec.E, (loads * dev) @ (rec.E != 0)
+
+
+def stayer_groups(units: Units):
+    """The units (records) of every stayer, by worker."""
+    st = np.flatnonzero(~units.mover)
+    return [st[units.worker[st] == g] for g in np.unique(units.worker[st])]
+
+
+def stayer_deviations(units: Units, residual, alpha):
+    """Deviations d = y_g - b_g of the stayers' records from their centres, for rows of full-sample
+    residuals (R, n) and of fitted worker effects by worker (R, W); zero for the movers' units.
+
+    The centre of a record is its fitted value with the stayer's own worker effect replaced by the
+    record-weighted mean of the worker effects of all other workers, so
+        d_r = residual_r + alpha_g - (mean of alpha over the records of the other workers).
+    The two-way fit takes the firm effects and the other workers' effects from the other records
+    only, so without controls the centre is free of the stayer's outcomes. Fitted controls are not:
+    with them use stayer_deviations_controls.
+    """
+    residual, alpha = np.atleast_2d(residual), np.atleast_2d(alpha)
+    out = np.zeros_like(residual)
+    N = units.mass.sum()
+    total = alpha[:, units.worker] @ units.mass
+    for g in stayer_groups(units):
+        a, m = alpha[:, units.worker[g[0]]], len(g)
+        out[:, g] = residual[:, g] + (a - (total - m * a) / (N - m))[:, None]
+    return out
+
+
+def stayer_deviations_controls(units: Units, Yrec, rec: Records, tol: float = 1e-8):
+    """stayer_deviations with controls: the centre comes from the joint fit without the stayer, for
+    record outcomes Yrec (R, N). Returns the deviations (R, n) and which stayers took the fallback.
+
+    The two-way fit takes from a stayer its own effect only, so its rows of the residualized
+    controls Zt = M_0 Z are its controls net of their means, the other rows do not depend on it,
+    and the coefficients without it are a downdate by its rows,
+        delta_g = delta - (Z'M_0 Z - Zt_g'Zt_g)^{-1} Zt_g'e_g,    e the joint residual.
+    The deviations are then those of stayer_deviations for the two-way fit of y - Z delta_g. Where
+    the fit without the stayer does not identify the controls (the smallest eigenvalue of
+    I - S^{-1/2} Zt_g'Zt_g S^{-1/2}, S = Z'M_0 Z, below tol), the centre is the mean outcome of all
+    other records.
+    """
+    Yrec = np.atleast_2d(Yrec)
+    N, X = Yrec.shape[1], rec.X0
+    W = int(units.worker.max()) + 1
+    fit = pinv_sym(X.T @ X) @ X.T
+    Zt = rec.H @ rec.ZMZ
+    gamma, beta = fit @ rec.Z, Yrec @ fit.T
+    worker = units.worker[units.rec_unit]
+    count = np.bincount(worker, minlength=W).astype(float)
+    delta = Yrec @ rec.H
+    two_way = Yrec - beta @ X.T                        # M_0 y
+    e = two_way - delta @ Zt.T
+    root = np.linalg.inv(np.linalg.cholesky(rec.ZMZ))
+    out, fallback = np.zeros((Yrec.shape[0], units.n)), []
+    for g in stayer_groups(units):
+        r = np.array([np.flatnonzero(units.rec_unit == u)[0] for u in g])
+        w, m = worker[r[0]], len(r)
+        z = Zt[r]
+        fallback.append(bool(np.linalg.eigvalsh(np.eye(z.shape[1]) - root @ z.T @ z @ root.T)[0] < tol))
+        if fallback[-1]:
+            out[:, g] = Yrec[:, r] - ((Yrec.sum(axis=1) - Yrec[:, r].sum(axis=1)) / (N - m))[:, None]
+            continue
+        moved = delta - e[:, r] @ z @ np.linalg.inv(rec.ZMZ - z.T @ z)
+        own = count.copy()
+        own[w] = 0.0
+        level = beta[:, w] - beta[:, :W] @ own / (N - m)
+        level_z = gamma[w] - own @ gamma[:W] / (N - m)
+        out[:, g] = two_way[:, r] + level[:, None] - moved @ (z + level_z).T
+    return out, np.array(fallback)
+
+
+def block_kernel(units: Units, C):
+    """The entries of a record kernel between the records of the stayers, by unit (zero elsewhere)."""
+    record = np.full(units.n, -1)
+    record[units.rec_unit] = np.arange(len(units.rec_unit))
+    st = np.flatnonzero(~units.mover)
+    out = np.zeros((units.n, units.n))
+    out[np.ix_(st, st)] = C[np.ix_(record[st], record[st])]
+    return out
 
 
 # --------------------------------------------------------------------------------------------
@@ -930,7 +1016,7 @@ def least_upper(A, B):
 def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = True,
              cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None,
              branch: str = "max", reroute: Reroute = None, lead=None, changes: Changes = None,
-             left_out=None, flagged=None, bound=None):
+             left_out=None, flagged=None, bound=None, blocks=None, block_kernel=None):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -975,6 +1061,17 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     contributes 4 F^2 to the first term and to the conservative bound, in place of its part, and
     nothing to the pair term: its pairs and the corrections of its own first term are left out
     (rows and columns of C set to zero there).
+    blocks: (R, n) deviations d of the stayers' records from their centres (stayer_deviations).
+    Every stayer g is then one block: its records have no part in the first term, the pair term or
+    the bound on every unit, and
+        U_g = D_g^2,   D_g = 2 d_g'a_g - d_g'C_gg d_g,
+    with a the loads, is added to all three ("stayers" holds the sum, "blocks" the stayers and
+    "changes" their D_g). D_g is the change of the reported statistic when the stayer's outcomes
+    are replaced by their centres, so by the Efron-Stein inequality the sum of the U_g has a mean
+    of at least what the stayers add to the variance, whatever the dependence of the records of
+    one stayer. That needs a centre free of all of the stayer's outcomes and, in C_gg, the kernel
+    of the statistic whose loads are a: with controls that is block_kernel (block_kernel()), not
+    the two-way C. With lead the outer products of (w_g'd_g, D_g) are added to the two matrices.
     reroute: products made for the pair (class Reroute) in place of the rules for pairs without
     an unbiased product, and for two records of a stayer with four or more records
     (StayerSplits.pair_products).
@@ -996,6 +1093,18 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     fl = np.zeros(n, bool) if flagged is None else np.asarray(flagged, bool)
     if fl.any() and (lead is not None or rule == "kss"):
         raise ValueError("flagged units need rule max or sum and no leading direction")
+    stayer_blocks = []
+    if blocks is not None:
+        # The records of a stayer in blocks are units without a part of their own.
+        if rule == "kss":
+            raise ValueError("stayers in blocks need rule max or sum")
+        blocks = np.atleast_2d(blocks)
+        stayer = np.isin(plan.cls, ("SR", "S2"))
+        two = plan.cls[plan.cell_a] == "S2"
+        stayer_blocks = list(plan.stayers.groups) + [np.array(g) for g in zip(plan.cell_a[two], plan.cell_b[two])]
+        CB = C if block_kernel is None else block_kernel
+        bound = np.where(stayer, 0.0, 0.0 if bound is None else bound) * np.ones((R, 1))
+        fl = fl | stayer
     # The kernel of the pair term: no pair of a flagged unit, and no correction of its own term.
     Cp = np.where(fl[:, None] | fl[None, :], 0.0, C) if fl.any() else C
     stayers = plan.stayers if rule != "kss" and plan.stayers is not None and len(plan.stayers.owner) else None
@@ -1082,7 +1191,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     exact_share = len(direct["bid"]) / max(len(direct["bid"]) + int(np.sum(kk < 0)) + len(kk), 1)
     out = {k: np.zeros(R) for k in ("estimate", "first_E", "first_N", "first_D", "pair",
                                     "branch_a_share", "first_D_raw", "first_D_unbiased_only",
-                                    "pair_unbiased", "pair_addback", "conservative", "s11", "s12", "f11", "f12", "f22")}
+                                    "pair_unbiased", "pair_addback", "conservative", "stayers", "s11", "s12", "f11", "f12", "f22")}
+    out["blocks"], out["changes"] = stayer_blocks, np.zeros((R, len(stayer_blocks)))
     m1, m2, m3 = case == 1, case == 2, case == 3
     m4, m5, m6 = (case == 4), (case == 5), (case == 6)
     for r in range(R):
@@ -1201,13 +1311,13 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                         raw = [(sa * lead[a], 2 * c * sa * cy[a]), (sb * lead[b], 2 * c * sb * cy[b])]
                         A, B = (np.stack([g * g, g * h, h * h]) for g, h in raw)
                         joined = np.abs(C[a, b]) > ZERO_TOL * np.abs(C).max()
-                        bound = np.where(joined, A + B, least_upper(A, B)) * (alone_cell / kappa) ** 2
+                        square_bound = np.where(joined, A + B, least_upper(A, B)) * (alone_cell / kappa) ** 2
                         for name, entry, scale in (("f11", 0, 1.0), ("f12", 1, 1 / c), ("f22", 2, 1 / c**2)):
-                            out[name][r] += scale * float(np.sum(bound[entry]))
+                            out[name][r] += scale * float(np.sum(square_bound[entry][~cell]))
                         out["s11"][r] += float(np.sum(np.where(
-                            one_path_level, lead[a] ** 2 * va + lead[b] ** 2 * vb, N[0])))
+                            one_path_level, lead[a] ** 2 * va + lead[b] ** 2 * vb, N[0])[~cell]))
                         out["s12"][r] += float(np.sum(np.where(
-                            one_path_level, 2 * lead[a] * cy[a] * va + 2 * lead[b] * cy[b] * vb, N[1] / c)))
+                            one_path_level, 2 * lead[a] * cy[a] * va + 2 * lead[b] * cy[b] * vb, N[1] / c)[~cell]))
                     fD = total(first)
                     share = float(np.mean(La**2 >= Lb**2))
                 elif rule == "max":
@@ -1240,16 +1350,27 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
             cons += float(np.sum(termD))
         out["conservative"][r] = cons
         if lead is not None:
-            square = np.where(isE, split, np.where(isN, alone**2, 0.0))
+            square = np.where(fl, 0.0, np.where(isE, split, np.where(isN, alone**2, 0.0)))
             out["s11"][r] += float(np.sum(lead**2 * square))
             out["s12"][r] += float(np.sum(2.0 * lead * cy * square))
-            square = np.where(isD, 0.0, alone**2)
+            square = np.where(isD | fl, 0.0, alone**2)
             out["f11"][r] += float(np.sum(lead**2 * square))
             out["f12"][r] += float(np.sum(2.0 * lead * cy * square))
             out["f22"][r] += float(np.sum(4.0 * cy**2 * square))
+        for j, g in enumerate(stayer_blocks):
+            d = blocks[r, g]
+            change = float(2.0 * d @ cy[g] - d @ CB[np.ix_(g, g)] @ d)
+            out["stayers"][r] += change**2
+            out["changes"][r, j] = change
+            if lead is not None:
+                score = float(lead[g] @ d)
+                for name, x in (("s11", score**2), ("s12", score * change),
+                                ("f11", score**2), ("f12", score * change), ("f22", change**2)):
+                    out[name][r] += x
+        out["conservative"][r] += out["stayers"][r]
         out["first_E"][r], out["first_N"][r], out["first_D"][r] = fE, fN, fD
         out["pair"][r], out["branch_a_share"][r] = pair, share
-        out["estimate"][r] = fE + fN + fD - pair
+        out["estimate"][r] = fE + fN + fD + out["stayers"][r] - pair
     return out
 
 

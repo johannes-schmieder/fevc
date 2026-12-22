@@ -163,6 +163,7 @@ mod tests {
             leave_out_residual: false,
             repeat_measurement: false,
             split_sample: false,
+            stayer_blocks: false,
             variance: vec![0.04; 5],
             options: ComponentInferenceOptions {
                 probes: 129,

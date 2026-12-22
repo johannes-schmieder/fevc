@@ -629,7 +629,7 @@ impl PreparedProblemWithMask {
             variance_source,
             false,
             false,
-            false,
+            None,
             options,
             structured_options,
             ComponentInferencePolicy::Legacy,
@@ -650,7 +650,7 @@ impl PreparedProblemWithMask {
             variance_source,
             false,
             false,
-            false,
+            None,
             options,
             structured_options,
             ComponentInferencePolicy::IndividualV2,
@@ -658,6 +658,8 @@ impl PreparedProblemWithMask {
         )
     }
 
+    /// `split_sample` asks for split-sample standard errors and says whether every stayer is
+    /// one block, whose records may depend on each other.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn augment_component_inference_with_reporting(
         &mut self,
@@ -665,7 +667,7 @@ impl PreparedProblemWithMask {
         variance_source: ComponentVarianceSource,
         leave_out_residual: bool,
         repeat_measurement: bool,
-        split_sample: bool,
+        split_sample: Option<bool>,
         options: ComponentInferenceOptions,
         structured_options: StructuredVarianceOptions,
         policy: ComponentInferencePolicy,
@@ -754,19 +756,22 @@ impl PreparedProblemWithMask {
                     "leave-out residual standard errors require the V4 or V5 attachment",
                 ));
             }
-            if split_sample {
+            if let Some(stayer_blocks) = split_sample {
                 // KSS (2020) split-sample standard errors: no variance model.
                 // The core checks the draws and the weights, and on
                 // observation units that every mover match of the retained
                 // sample is one observation; it refuses any other sample
                 // here, before a solve. The q1 reference asks for the
                 // leading directions.
-                vckss_core::component_inference::prepare_split_sample_for_unit_with_interrupt(
-                    inference_problem,
-                    inference_unit,
-                    options,
-                    interrupt,
-                )?
+                let mut core =
+                    vckss_core::component_inference::prepare_split_sample_for_unit_with_interrupt(
+                        inference_problem,
+                        inference_unit,
+                        options,
+                        interrupt,
+                    )?;
+                core.stayer_blocks = stayer_blocks;
+                core
             } else if repeat_measurement {
                 vckss_core::component_inference::prepare_repeat_measurement_with_interrupt(
                     inference_problem,

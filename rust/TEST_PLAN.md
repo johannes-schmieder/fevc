@@ -52,8 +52,20 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 3. `fevc/tests/stata/test_split_inference.do` checks
+`component_split_api` 4. `fevc/tests/stata/test_split_inference.do` checks
 the 19 columns of `e(split_panel_design)`.
+
+Stayers as blocks. In `tests/split_panel.rs`,
+`stayers_as_blocks_reproduce_the_dense_reference` compares the estimate, its
+bound, the stayers' squares, the pairs left out, the estimate with
+independent records and the leading covariance with the lines that
+`make_panel_fixtures.py` writes for them. In `tests/split_panel_attachment.rs`,
+`stayers_as_blocks_through_the_engine` compares the squares and the movers'
+pair sum of a run with a dense calculation, and
+`a_stayers_square_with_controls_is_the_change_of_the_reported_estimate`
+runs the engine once more for every stayer, with its outcomes at the fit of
+all other records, with controls fitted jointly and held fixed and with a
+control that only one stayer identifies.
 
 Observation deletion. `tests/split_observation_units.rs`:
 `routes_agree_on_a_two_period_panel` and `routes_agree_on_a_longer_panel`

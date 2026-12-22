@@ -267,17 +267,19 @@ end
 //   6 q1_ub      7 regime (0 normal, 1 q = 1, missing: none)  8 lb  9 ub
 //  10 variance_share  11 curvature  12 critical_value  13 eigen_share
 //  14 max_weight_sq   15 converged  16 q1_status
-// replaced (optional, split-sample standard errors only): 4 x 1, positive
-// where the variance estimate was not positive and a larger bound replaced
-// it. The rule then counts that component as having no usable normal
+// inputs (optional, split-sample standard errors only): 4 x 3, what the share
+// is formed from: the variance, whether a larger bound replaced it because
+// it was not positive (positive then), and the variance of the leading
+// score, all with independent records of the stayers. The rule counts a
+// component with a replaced variance as having no usable normal
 // estimate: it gets the q = 1 interval when that exists, and otherwise
-// keeps the normal interval with the replaced variance. With replaced, a
+// keeps the normal interval with the reported variance. With inputs, a
 // search for the leading direction that stopped at its cap without
 // converging certifies no direction: that component has no q = 1 interval,
 // and its q1_status is 6, an uncertified mode.
 program define _fevc_se_regime_decide
     version 15.0
-    args V b level replaced
+    args V b level inputs
     local share_threshold .1
     global VCKSS_SE_ANY_Q1 0
     capture matrix drop __fevc_se_intervals
@@ -301,20 +303,23 @@ program define _fevc_se_regime_decide
         local q1_ok = (`leading'[`t',1]==0 & !missing(`leading'[`t',26]) & ///
             !missing(`leading'[`t',27]))
         local q1_status = `leading'[`t',1]
-        if "`replaced'"!="" & `q1_status'==0 & `leading'[`t',2]!=1 {
+        if "`inputs'"!="" & `q1_status'==0 & `leading'[`t',2]!=1 {
             local q1_ok = 0
             local q1_status = 6
         }
         local normal_ok = (`variance'>0 & !missing(`variance'))
         local usable = `normal_ok'
-        if "`replaced'"!="" {
-            if `replaced'[`t',1]>0 local usable = 0
+        local of_share = `variance'
+        if "`inputs'"!="" {
+            local of_share = `inputs'[`t',1]
+            local leadvar = `inputs'[`t',3]
+            if `inputs'[`t',2]>0 local usable = 0
         }
         local share = .
         if `normal_ok' {
             // Parentheses: a negative macro value must be squared as a whole.
             local share = (4*(`lambda')^2*max((`score')^2-(`leadvar'),0)*(`leadvar')+ ///
-                2*(`lambda')^2*(`leadvar')^2)/`variance'
+                2*(`lambda')^2*(`leadvar')^2)/`of_share'
         }
         local regime = .
         if "$VCKSS_SE_LEADING"=="q1" {
@@ -462,6 +467,8 @@ program define _fevc_split_se_post, eclass
     local exact = 0
     capture confirm matrix __fevc_split_design
     if !_rc local exact = __fevc_split_design[1,15]
+    // And less those for stayers as blocks, one per control.
+    if "$VCKSS_SE_STAYERNOISE"=="bound" local exact = `exact'+e(controls_count)
     ereturn scalar inference_offset_pass_solves = ///
         e(inference_solver_columns)-6*`draws'-3-`exact'
     ereturn local inference_variance_fit "split_sample"
@@ -500,6 +507,18 @@ program define _fevc_split_se_post, eclass
         "split-sample standard errors; generic JLA; `deletion' deletion; no weights, targetweight(), deletionid() or project()"
     ereturn local inference_deletion "`deletion' deletion; `units_text'"
     ereturn local inference_independence "independence across deletion units"
+    // What is assumed about the records of one stayer: nothing by default.
+    ereturn local stayernoise "$VCKSS_SE_STAYERNOISE"
+    if "$VCKSS_SE_STAYERNOISE"=="bound" {
+        ereturn local inference_independence                      ///
+            "independence across matches; any dependence within a mover's match and among the records of a stayer"
+        ereturn local inference_variance_warning                  ///
+            "assumes independent matches; the variance of each unit and the dependence of a stayer's records are left unrestricted; dependent records bias the point estimates of the worker variance and the sum"
+        ereturn local inference_method                            ///
+            "`e(inference_method)'; every stayer is one block, bounded by the squared change of the estimate when its outcomes are replaced by a centre that does not depend on them"
+        ereturn local inference_positivity                        ///
+            "`e(inference_positivity)'; the stayers' squares are part of all three"
+    }
     // The flag is 0 exactly when the pass carried a control term.
     ereturn local inference_offset_warning = cond(e(inference_nuisance_omitted)==0, ///
         "control-coefficient estimation enters the split-sample variance", ///

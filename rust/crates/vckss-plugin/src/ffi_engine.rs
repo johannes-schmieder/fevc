@@ -260,6 +260,11 @@ pub const VCKSS_COMPONENT_VARIANCE_STRUCTURED_LEVERAGE: u32 = 2;
 pub const VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL: u32 = 3;
 pub const VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT: u32 = 4;
 pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE: u32 = 5;
+/// A request code: split-sample standard errors with every stayer as one block, whose records may
+/// depend on each other. Code 5 takes these records as independent. The attachment's receipt
+/// returns the code of the request; the result names its source as 5 for both, and the split-sample
+/// report says which treatment it used.
+pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS: u32 = 6;
 pub const VCKSS_COMPONENT_REFERENCE_Q0: u32 = 0;
 pub const VCKSS_COMPONENT_REFERENCE_Q1: u32 = 1;
 pub const VCKSS_COMPONENT_INFERENCE_SCHEMA_V1: u32 = 1;
@@ -4046,13 +4051,18 @@ fn attach_component_inference_inner(
             "component-inference augmentation request is malformed",
         ));
     }
-    // Codes 3, 4 and 5 are the leave-out residual source, its
+    // Codes 3, 4, 5 and 6 are the leave-out residual source, its
     // repeat-measurement variant and the split-sample standard errors that
-    // share its units and solves: flags on the prepared attachment rather
-    // than named variance models.
-    let split_sample = request.variance_source == VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE;
+    // share its units and solves, with independent records of a stayer or
+    // with every stayer as one block: flags on the prepared attachment
+    // rather than named variance models.
+    let split_sample = match request.variance_source {
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE => Some(false),
+        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS => Some(true),
+        _ => None,
+    };
     let repeat_measurement = request.variance_source == VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT;
-    let leave_out_residual = split_sample
+    let leave_out_residual = split_sample.is_some()
         || repeat_measurement
         || request.variance_source == VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL;
     let variance_source = if leave_out_residual {
@@ -4159,7 +4169,11 @@ pub extern "C" fn vckss_rust_engine_component_inference_augmentation_receipt_v1(
                 // The split-sample flag sits on top of the repeat-measurement
                 // one, so it is read first.
                 variance_source: if component.core.split_sample {
-                    VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE
+                    if component.core.stayer_blocks {
+                        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS
+                    } else {
+                        VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE
+                    }
                 } else if component.core.repeat_measurement {
                     VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT
                 } else if component.core.leave_out_residual {

@@ -102,6 +102,8 @@ int32_t vckss_rust_split_inference_v3(
 #define VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL 3u
 #define VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT 4u
 #define VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE 5u
+/* Of a request and its attachment receipt: every stayer is one block. */
+#define VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS 6u
 #define VCKSS_COMPONENT_REFERENCE_Q0 0u
 #define VCKSS_COMPONENT_REFERENCE_Q1 1u
 #define VCKSS_COMPONENT_INFERENCE_SCHEMA_V1 1u
@@ -1070,7 +1072,11 @@ typedef struct VckssRepeatMeasurementLeadingV1 {
  * estimate, the parts of its first term, the separable pair sum, the
  * fallback bound, the Monte Carlo error of the pair sum, and whether a
  * nonpositive estimate was replaced (0 no, 1 by its first term, 2 by the
- * fallback). */
+ * fallback). stayers: with every stayer as one block the sum of the
+ * stayers' squares, a fourth part of the first term. share_variance,
+ * share_replaced and share_score: the reported variance, what replaced it
+ * and the variance of the leading score with independent records of the
+ * stayers, from which the lead share is formed. */
 typedef struct VckssSplitPanelTargetV1 {
     double variance;
     double first_split;
@@ -1080,14 +1086,20 @@ typedef struct VckssSplitPanelTargetV1 {
     double fallback;
     double numerical_error;
     uint32_t replaced;
-    uint32_t reserved;
+    uint32_t share_replaced;
+    double stayers;
+    double share_variance;
+    double share_score;
 } VckssSplitPanelTargetV1;
 
 /* Report of split-sample standard errors for worker variance, firm
  * variance, covariance and variance of the sum. covariance is row-major
  * with the reported variances on its diagonal. counts: mover units,
  * two-match workers, edges with one prediction, stayers, solves for exact
- * rows of the kernel. seconds: plan, leverage, target, solves, evaluate. */
+ * rows of the kernel. seconds: plan, leverage, target, solves, evaluate.
+ * stayer_blocks: 1 with every stayer as one block, 0 with independent
+ * records of a stayer. stayer_solves: solves for the blocks, one per
+ * control. */
 typedef struct VckssSplitPanelReportV1 {
     uint32_t struct_size;
     uint32_t schema_version;
@@ -1101,6 +1113,8 @@ typedef struct VckssSplitPanelReportV1 {
     double covariance[16];
     double seconds[5];
     VckssSplitPanelTargetV1 target[4];
+    uint32_t stayer_blocks;
+    uint32_t stayer_solves;
 } VckssSplitPanelReportV1;
 
 /* Solves of the split-sample pass. exact_units: units whose rows of the

@@ -930,8 +930,10 @@ static int vckss_probe(void)
         (status = vckss_save_u64("__vckss_rust_comp_split_api",
             /* 2: the report counts the solves for exact kernel entries.
              * 3: it also gives the units with such entries and the solver
-             * columns accepted on the model operator's residual alone. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 3u : 0u)) != 0 ||
+             * columns accepted on the model operator's residual alone.
+             * 4: a request can take every stayer as one block, and the
+             * report gives the stayers' part and the inputs of the shares. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 4u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -1152,6 +1154,10 @@ static int vckss_parse_component_variance(const char *text, uint32_t *output)
     }
     if (strcmp(text, "split_sample") == 0) {
         *output = VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE;
+        return 0;
+    }
+    if (strcmp(text, "split_sample_blocks") == 0) {
+        *output = VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS;
         return 0;
     }
     return -1;
@@ -2186,7 +2192,8 @@ static int vckss_export_component_inference_augmentation(uint64_t generation)
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_STRUCTURED_LEVERAGE &&
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_LEAVEOUT_RESIDUAL &&
          receipt.variance_source != VCKSS_COMPONENT_VARIANCE_REPEAT_MEASUREMENT &&
-         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE) ||
+         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE &&
+         receipt.variance_source != VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS) ||
         (receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q0 &&
          receipt.reference_distribution != VCKSS_COMPONENT_REFERENCE_Q1) ||
         receipt.reserved != 0 ||
@@ -3767,9 +3774,12 @@ static int vckss_store_result_matrix(
  * own estimate and the leave-out one, and has a positive remainder variance
  * for every computed target. With controls that leave-out estimate is formed
  * with the control-adjusted direction and is not the recentring value the
- * record carries, so the identity is checked only without them. */
+ * record carries, so the identity is checked only without them. blocks: the
+ * split-sample pass took every stayer as one block; the leading variance
+ * then has the stayers' squares in place of their part of the leave-out
+ * estimate, and that identity does not hold either. */
 static int vckss_check_leading(const VckssRepeatMeasurementLeadingV1 *leading,
-    uint64_t generation, uint64_t probes, int controls, int split, uint64_t *solves)
+    uint64_t generation, uint64_t probes, int controls, int split, int blocks, uint64_t *solves)
 {
     uint64_t steps = 0u;
     size_t i;
@@ -3800,7 +3810,8 @@ static int vckss_check_leading(const VckssRepeatMeasurementLeadingV1 *leading,
              * estimate, or where that is not usable the larger of the pass's
              * own estimate and the leave-out one. */
             (!split && lead->leading_variance < lead->leading_variance_fitted) ||
-            (split && !controls && lead->leading_variance != lead->leading_variance_leave_out &&
+            (split && !controls && !blocks &&
+                lead->leading_variance != lead->leading_variance_leave_out &&
                 lead->leading_variance !=
                     fmax(lead->leading_variance_fitted, lead->leading_variance_leave_out)) ||
             !isfinite(lead->remainder_estimate) ||
@@ -4236,7 +4247,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
             }
             if (status != 0) { free(storage); return vckss_rust_failure(status); }
             if ((status = vckss_check_leading(&leading, generation, base->probes,
-                    noise.controls != 0u, 0, &leading_solves)) != 0) {
+                    noise.controls != 0u, 0, 0, &leading_solves)) != 0) {
                 free(storage);
                 return vckss_usage(status == 1 ?
                     "repeat-measurement leading directions did not reconcile" : status == 2 ?
@@ -4335,7 +4346,8 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
             }
             if (status != 0) { free(storage); return vckss_rust_failure(status); }
             if ((status = vckss_check_leading(&leading, generation, base->probes,
-                    units.nuisance_uncertainty_omitted == 0u, 1, &leading_solves)) != 0) {
+                    units.nuisance_uncertainty_omitted == 0u, 1, split.stayer_blocks != 0u,
+                    &leading_solves)) != 0) {
                 free(storage);
                 return vckss_usage(status == 1 ?
                     "split-sample leading directions did not reconcile" : status == 2 ?
@@ -4356,17 +4368,19 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 noise.offset_pass_solves % 2u != 0u ||
                 receipt.solver_columns !=
                     (uint64_t)base->probes + 2u * (uint64_t)noise.draws + 3u +
-                        split.counts[4] + noise.offset_pass_solves +
+                        split.counts[4] + split.stayer_solves + noise.offset_pass_solves +
                         (noise.offset_pass_solves > 0u ? 3u : 0u) + leading_solves ||
                 /* Two solves more per draw than fit 4: the firm variance
                  * has pseudo-noise of its own. Three more give the loads of
                  * the joint estimate where an offset pass ran. The solves for exact rows
-                 * of the kernel are counted in the report. */
+                 * of the kernel and for stayers as blocks are counted in the report. */
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
-                split.struct_size != sizeof(split) || split.schema_version != 1u ||
+                split.struct_size != sizeof(split) || split.schema_version != 2u ||
                 split.generation != generation ||
+                split.stayer_blocks > 1u ||
+                (split.stayer_blocks == 0u && split.stayer_solves != 0u) ||
                 split.counts[0] == 0u || split.counts[0] > units.independent_units ||
                 split.counts[4] > 4u * units.independent_units + 7u) {
                 free(storage); return vckss_usage("split-sample diagnostics did not reconcile");
@@ -4412,7 +4426,14 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     !isfinite(terms->first_single) || !isfinite(terms->first_contrast) ||
                     !isfinite(terms->pair) || !isfinite(terms->fallback) ||
                     !isfinite(terms->numerical_error) || terms->numerical_error < 0.0 ||
-                    terms->replaced > 2u || terms->reserved != 0u ||
+                    terms->replaced > 2u || terms->share_replaced > 2u ||
+                    !isfinite(terms->stayers) || terms->stayers < 0.0 ||
+                    !isfinite(terms->share_variance) || !isfinite(terms->share_score) ||
+                    /* Independent records: no squares, and the shares rest
+                     * on the reported variance. */
+                    (split.stayer_blocks == 0u && (terms->stayers != 0.0 ||
+                        terms->share_replaced != terms->replaced ||
+                        terms->share_variance != split.covariance[5u * target])) ||
                     split.covariance[5u * target] != targets[2u * target]) {
                     free(storage); return vckss_usage("invalid split-sample target");
                 }
@@ -4537,15 +4558,18 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
             };
             if ((status = vckss_save_leading(&leading)) != 0) return status;
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
-                (status = vckss_save_u64("__vckss_sp_offset_solves", noise.offset_pass_solves)) != 0) return status;
+                (status = vckss_save_u64("__vckss_sp_offset_solves", noise.offset_pass_solves)) != 0 ||
+                (status = vckss_save_u64("__vckss_sp_blocks", split.stayer_blocks)) != 0 ||
+                (status = vckss_save_u64("__vckss_sp_block_solves", split.stayer_solves)) != 0) return status;
             for (target_index = 0; target_index < 4u; ++target_index) {
                 const VckssSplitPanelTargetV1 *terms = &split.target[target_index];
-                const double values[8] = {
+                const double values[12] = {
                     terms->variance, terms->first_split, terms->first_single,
                     terms->first_contrast, terms->pair, terms->fallback,
-                    (double)terms->replaced, terms->numerical_error
+                    (double)terms->replaced, terms->numerical_error, terms->stayers,
+                    terms->share_variance, (double)terms->share_replaced, terms->share_score
                 };
-                for (index = 0; index < 8u; ++index) {
+                for (index = 0; index < 12u; ++index) {
                     snprintf(name, sizeof(name), "__vckss_sp_%u_%u", target_index + 1u, index + 1u);
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
                 }

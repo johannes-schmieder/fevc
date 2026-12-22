@@ -13,7 +13,7 @@ pub mod predictions;
 
 pub use estimator::{
     ControlOutcome, Leading, LeadingCovariance, PanelBytes, PanelOptions, PanelOutcome,
-    PanelReport, Seconds, SplitPanel, TargetVariance, FIRM, TARGETS,
+    PanelReport, Seconds, SplitPanel, StayerBlocks, TargetVariance, FIRM, TARGETS,
 };
 pub use network::{Network, PanelUnits, NONE};
 pub use pairs::FrameSize;

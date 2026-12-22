@@ -821,6 +821,7 @@ fn exact_report(
                 maker_inverse: &state.maker_inverse,
                 records: n as f64,
                 controls: None,
+                blocks: None,
                 leading: None,
             },
             separable,

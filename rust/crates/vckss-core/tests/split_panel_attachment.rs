@@ -5,7 +5,8 @@
 
 use vckss_core::batch_plan::BatchRequest;
 use vckss_core::component_inference::{
-    prepare_split_sample_with_interrupt, ComponentInferenceOptions, ComponentReferenceDistribution,
+    prepare_split_sample_with_interrupt, ComponentInferenceOptions, ComponentInferenceResult,
+    ComponentReferenceDistribution,
 };
 use vckss_core::error::{BackendError, ErrorCode};
 use vckss_core::full_cmg::FullCmgPlanOptions;
@@ -289,6 +290,8 @@ struct Dense {
     /// P, then B of the worker variance, firm variance and covariance.
     p: Vec<Vec<f64>>,
     b: [Vec<Vec<f64>>; 3],
+    /// Fitted worker and firm effects of the centered outcomes, the last firm's zero.
+    effect: Vec<f64>,
 }
 
 fn dense(hybrid: &PreparedExactStayerHybrid) -> Dense {
@@ -410,7 +413,17 @@ fn dense(hybrid: &PreparedExactStayerHybrid) -> Dense {
             })
             .collect()
     });
+    let effect = (0..full)
+        .map(|j| {
+            if j < k {
+                (0..n).map(|u| h[u][j] * y[u]).sum()
+            } else {
+                0.0
+            }
+        })
+        .collect();
     Dense {
+        effect,
         worker,
         firm,
         mass,
@@ -817,8 +830,13 @@ fn the_units_with_exact_rows_do_not_depend_on_the_width_of_the_calls() {
 fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
     for control in [false, true] {
         let hybrid = prepare_with(&panel(20_261_217), control);
-        for (q1, direct) in [(false, false), (true, false), (true, true)] {
-            let label = format!("control {control} q1 {q1} direct {direct}");
+        for (q1, direct, blocks) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let label = format!("control {control} q1 {q1} direct {direct} blocks {blocks}");
             let mut widths = Vec::new();
             let mut found: Vec<String> = Vec::new();
             for (threads, width) in [(1, 8), (3, 3), (8, 2)] {
@@ -856,9 +874,10 @@ fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
                         ..ComponentInferenceOptions::default()
                     };
                     let never = &mut NeverInterrupt;
-                    let component =
+                    let mut component =
                         prepare_split_sample_with_interrupt(&hybrid.problem, options, never)
                             .unwrap();
+                    component.stayer_blocks = blocks;
                     let (problem, plan) = (&hybrid.problem, Some(&hybrid.plan));
                     if direct {
                         execution.routing.route = ModelSolverRoute::Cmg;
@@ -1366,16 +1385,319 @@ fn the_leave_out_variance_is_the_variance_of_the_leading_score() {
     }
 }
 
+/// Stayers as blocks through the engine, on the panel whose stayers have two to five records.
+/// The stayers' squares are those of a dense computation that replaces the outcomes of one stayer
+/// after the other by their centres and forms the estimate again. The pair sum is that of the
+/// movers alone. The variances for the lead shares, which the pass forms beside it with the pairs
+/// that hold a stayer's record, are the reported ones of the run with independent records, up to
+/// the noise of the draws, and so are the variances of the leading scores.
+#[test]
+fn stayers_as_blocks_through_the_engine() {
+    let hybrid = prepare(&panel(20_261_217));
+    let d = dense(&hybrid);
+    let n = d.y.len();
+    let runs: Vec<[_; 2]> = (0..4)
+        .map(|k| [false, true].map(|blocks| engine_with(&hybrid, 1_000 + k, 1_024, blocks)))
+        .collect();
+    let x = &runs[0][1];
+    let ratio: Vec<Vec<f64>> = (0..3)
+        .map(|t| {
+            (0..n)
+                .map(|u| x.target_diagonal[t][u] * x.maker_inverse[u])
+                .collect()
+        })
+        .collect();
+    let sum: Vec<f64> = (0..n)
+        .map(|u| ratio[0][u] + ratio[1][u] + 2.0 * ratio[2][u])
+        .collect();
+    let mut stayers: Vec<Vec<usize>> = Vec::new();
+    for u in d.movers..n {
+        match stayers.iter_mut().find(|g| d.worker[g[0]] == d.worker[u]) {
+            Some(group) => group.push(u),
+            None => stayers.push(vec![u]),
+        }
+    }
+    let records: f64 = d.mass.iter().sum();
+    for t in 0..4 {
+        let c = d.kernel(t, if t == 3 { &sum } else { &ratio[t] });
+        let form = |y: &[f64]| -> f64 {
+            (0..n)
+                .map(|u| y[u] * (0..n).map(|v| c[u][v] * y[v]).sum::<f64>())
+                .sum()
+        };
+        let total = form(&d.y);
+        let mut squares = 0.0;
+        for group in &stayers {
+            let others: f64 = (0..n)
+                .filter(|&u| d.worker[u] != d.worker[group[0]])
+                .map(|u| d.mass[u] * d.effect[d.worker[u] as usize])
+                .sum::<f64>()
+                / (records - group.len() as f64);
+            let mut y = d.y.clone();
+            for &u in group {
+                y[u] = others + d.effect[d.workers + d.firm[u] as usize];
+            }
+            squares += (total - form(&y)).powi(2);
+        }
+        let report = x.split_panel.as_ref().unwrap();
+        let found = report.terms[t].stayers;
+        eprintln!("target {t}: stayers' squares {found:e} dense {squares:e}");
+        assert!(
+            (found - squares).abs() <= 1e-9 * squares,
+            "target {t}: {found:e} against {squares:e}"
+        );
+        // The movers' pairs alone.
+        let panel = SplitPanel::plan(
+            PanelUnits {
+                worker: &d.worker,
+                firm: &d.firm,
+                mass: &d.mass,
+                outcome: &d.y[..d.movers],
+                movers: d.movers,
+                workers: d.workers,
+                firms: d.firms,
+            },
+            PanelOptions::default(),
+        )
+        .unwrap();
+        let a = &panel.leave_out_products(&d.y)[usize::from(t == 1)];
+        let pairs: f64 = (0..d.movers)
+            .map(|u| {
+                (0..d.movers)
+                    .map(|v| c[u][v] * c[u][v] * a[u] * a[v])
+                    .sum::<f64>()
+            })
+            .sum();
+        let of = |value: &dyn Fn(&[ComponentInferenceResult; 2]) -> f64| -> (f64, f64) {
+            let x: Vec<f64> = runs.iter().map(value).collect();
+            let mean = x.iter().sum::<f64>() / x.len() as f64;
+            let square: f64 = x.iter().map(|x| (x - mean).powi(2)).sum();
+            let runs = x.len() as f64;
+            (mean, (square / (runs - 1.0) / runs).sqrt())
+        };
+        let (mean, error) = of(&|x| x[1].split_panel.as_ref().unwrap().separable[t]);
+        eprintln!("target {t}: movers' pairs {mean:e} ({error:e}) dense {pairs:e}");
+        assert!((mean - pairs).abs() <= 6.0 * error + 1e-9 * pairs.abs());
+        let share =
+            |x: &ComponentInferenceResult| x.split_panel.as_ref().unwrap().share_variance[t];
+        let variance = runs[0][0].covariance[5 * t];
+        assert_eq!(share(&runs[0][0]), variance);
+        let (gap, error) = of(&|x| share(&x[1]) - share(&x[0]));
+        eprintln!(
+            "target {t}: share variance gap {:e} ({:e}) of {variance:e}; reported {:e}",
+            gap / variance,
+            error / variance,
+            x.covariance[5 * t]
+        );
+        assert!(gap.abs() <= 6.0 * error + 1e-9 * variance, "target {t}");
+        assert!(gap.abs() <= 0.02 * variance, "target {t}: {gap:e}");
+        let [independent, block] = &runs[0];
+        let of = |x: &ComponentInferenceResult| x.split_panel.as_ref().unwrap().share_score[t];
+        assert_eq!(of(independent).to_bits(), of(block).to_bits(), "target {t}");
+        assert_eq!(
+            of(independent),
+            independent.split_leading.as_ref().unwrap().q1[t].leading_variance
+        );
+        // The interval's own variance of the score holds the stayers' squares.
+        let q = &block.split_leading.as_ref().unwrap().q1[t];
+        assert!(q.leading_variance >= 0.0 && q.leading_variance.is_finite());
+    }
+}
+
+/// With controls fitted from all records, the sum of the stayers' squares against the literal
+/// changes of the reported point estimate: the engine runs once more for every stayer with its
+/// outcomes at the fit of all other records, controls included. The seeds and the design are
+/// the same, so the runs differ in the outcomes alone. With a third control that varies within
+/// one stayer only, that stayer's centre is the mean of all other records.
+#[test]
+fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
+    let p = panel(20_261_217);
+    // The pass takes the correction of the joint estimate from the unit sums, with one ratio per
+    // unit. That is the estimate's own correction where the controls do not vary within a mover's
+    // match (`varying` false); otherwise the squares are close to the literal ones, not equal.
+    for (own, varying, nuisance, tolerance) in [
+        (false, false, NuisanceMode::Joint, 1e-8),
+        (true, false, NuisanceMode::Joint, 1e-8),
+        (false, true, NuisanceMode::FixedOffset, 1e-8),
+        (false, true, NuisanceMode::Joint, 2e-3),
+    ] {
+        // The records of the movers, then of the stayers, with their controls.
+        let mut rng = Rng(20_261_221);
+        let mut rows: Vec<(usize, usize, f64)> = Vec::new();
+        let movers = p.movers.last().unwrap().worker + 1;
+        for (first, list) in [(0, &p.movers), (movers, &p.stayers)] {
+            for m in list {
+                for &y in &m.outcomes {
+                    rows.push((first + m.worker, m.firm, y));
+                }
+            }
+        }
+        let count = 2 + usize::from(own);
+        let marked = movers + 4;
+        let controls: Vec<Vec<f64>> = (0..count)
+            .map(|k| {
+                let mut column: Vec<f64> = Vec::new();
+                for (r, x) in rows.iter().enumerate() {
+                    let value = match k {
+                        0 => rng.normal(),
+                        1 => 0.4 * (x.1 % 3) as f64 + 0.3 * rng.normal(),
+                        _ => f64::from(u8::from(x.0 == marked)) * (r % 5) as f64,
+                    };
+                    let same = r > 0 && (rows[r - 1].0, rows[r - 1].1) == (x.0, x.1);
+                    column.push(if same && x.0 < movers && !varying {
+                        column[r - 1]
+                    } else {
+                        value
+                    });
+                }
+                column
+            })
+            .collect();
+        for (row, x) in rows.iter_mut().enumerate() {
+            x.2 += 0.3 * controls[0][row] - 0.2 * controls[1][row] + 2.0;
+        }
+        let run = |y: &[f64], inference: bool| {
+            let mover_rows: usize = p.movers.iter().map(|m| m.outcomes.len()).sum();
+            let ids = |range: std::ops::Range<usize>, of: &dyn Fn(usize) -> usize| -> Vec<u64> {
+                range.map(|r| of(r) as u64 + 1).collect()
+            };
+            let split = |x: &[Vec<f64>], range: std::ops::Range<usize>| -> Vec<Vec<f64>> {
+                x.iter().map(|x| x[range.clone()].to_vec()).collect()
+            };
+            let mut deletion = Vec::new();
+            for (k, m) in p.movers.iter().enumerate() {
+                deletion.extend(vec![k as u64 + 1; m.outcomes.len()]);
+            }
+            let mover = InputColumns {
+                worker: ids(0..mover_rows, &|r| rows[r].0),
+                firm: ids(0..mover_rows, &|r| rows[r].1),
+                deletion,
+                outcome: y[..mover_rows].to_vec(),
+                frequency: vec![1; mover_rows],
+                target_weight: vec![1.0; mover_rows],
+                controls: split(&controls, 0..mover_rows),
+            };
+            let stayer_rows = rows.len() - mover_rows;
+            let stayer = StayerAugmentationInput {
+                worker: ids(mover_rows..rows.len(), &|r| rows[r].0 - movers),
+                firm: ids(mover_rows..rows.len(), &|r| rows[r].1),
+                outcome: y[mover_rows..].to_vec(),
+                frequency: vec![1; stayer_rows],
+                target_weight: vec![1.0; stayer_rows],
+                controls: split(&controls, mover_rows..rows.len()),
+            };
+            let problem = CanonicalInput::from_validated(mover.validate().unwrap())
+                .unwrap()
+                .compress(&vec![true; mover_rows])
+                .unwrap();
+            let hybrid = prepare_exact_stayer_hybrid(&problem, stayer).unwrap();
+            engine_nuisance(&hybrid, 7, 8, inference, nuisance)
+        };
+        let y: Vec<f64> = rows.iter().map(|x| x.2).collect();
+        let reported = run(&y, true);
+        let of = |x: &GenericJlaResult| {
+            let x = &x.corrected;
+            [x.worker, x.firm, x.covariance, x.total]
+        };
+        let full = of(&reported);
+        // Least squares on worker effects, firm effects but the last, and the controls.
+        let workers = rows.iter().map(|x| x.0).max().unwrap() + 1;
+        let firms = rows.iter().map(|x| x.1).max().unwrap() + 1;
+        let parameters = workers + firms - 1 + count;
+        let regressors = |r: usize| -> Vec<(usize, f64)> {
+            let mut x = vec![(rows[r].0, 1.0)];
+            if rows[r].1 + 1 < firms {
+                x.push((workers + rows[r].1, 1.0));
+            }
+            x.extend((0..count).map(|k| (workers + firms - 1 + k, controls[k][r])));
+            x
+        };
+        let mut squares = [0.0; 4];
+        let mut stayers: Vec<usize> = p.stayers.iter().map(|m| movers + m.worker).collect();
+        stayers.dedup();
+        for &worker in &stayers {
+            let (group, rest): (Vec<usize>, Vec<usize>) =
+                (0..rows.len()).partition(|&r| rows[r].0 == worker);
+            let mean = |x: &dyn Fn(usize) -> f64| {
+                rest.iter().map(|&r| x(r)).sum::<f64>() / rest.len() as f64
+            };
+            let mut replaced = y.clone();
+            if own && worker == marked {
+                let center = mean(&|r| y[r]);
+                for &r in &group {
+                    replaced[r] = center;
+                }
+            } else {
+                let mut a = vec![vec![0.0; parameters]; parameters];
+                let mut b = vec![0.0; parameters];
+                // The absent worker's effect is not in the fit.
+                a[worker][worker] = 1.0;
+                for &r in &rest {
+                    let x = regressors(r);
+                    for &(i, xi) in &x {
+                        b[i] += xi * y[r];
+                        for &(j, xj) in &x {
+                            a[i][j] += xi * xj;
+                        }
+                    }
+                }
+                let beta: Vec<f64> = inverse(a)
+                    .iter()
+                    .map(|row| row.iter().zip(&b).map(|(a, b)| a * b).sum())
+                    .collect();
+                let level = mean(&|r| beta[rows[r].0]);
+                for &r in &group {
+                    let fit: f64 = regressors(r)[1..].iter().map(|&(i, x)| x * beta[i]).sum();
+                    replaced[r] = level + fit;
+                }
+            }
+            let changed = of(&run(&replaced, false));
+            for t in 0..4 {
+                squares[t] += (full[t] - changed[t]).powi(2);
+            }
+        }
+        let report = reported.component_inference.unwrap().split_panel.unwrap();
+        for (t, literal) in squares.into_iter().enumerate() {
+            let found = report.terms[t].stayers;
+            let label = format!("own {own} varying {varying} {nuisance:?} target {t}");
+            eprintln!("{label}: {found:e} literal {literal:e}");
+            assert!(
+                (found - literal).abs() <= tolerance * literal,
+                "{label}: {found:e} against {literal:e}"
+            );
+        }
+    }
+}
+
 /// The command's engine with the q = 1 reference and 32 draws.
-fn engine_q1(
+fn engine_q1(hybrid: &PreparedExactStayerHybrid, seed: u64) -> ComponentInferenceResult {
+    engine_with(hybrid, seed, 32, false)
+}
+
+/// The same with a number of draws, and with every stayer as one block or with independent records.
+fn engine_with(
     hybrid: &PreparedExactStayerHybrid,
     seed: u64,
-) -> vckss_core::component_inference::ComponentInferenceResult {
+    draws: u32,
+    blocks: bool,
+) -> ComponentInferenceResult {
+    engine_nuisance(hybrid, seed, draws, blocks, NuisanceMode::Joint)
+        .component_inference
+        .unwrap()
+}
+
+fn engine_nuisance(
+    hybrid: &PreparedExactStayerHybrid,
+    seed: u64,
+    draws: u32,
+    blocks: bool,
+    nuisance: NuisanceMode,
+) -> GenericJlaResult {
     let execution = GenericJlaExecutionOptions {
         estimator: GenericJlaOptions {
             centering: Centering::Mean,
             deletion: DeletionMode::Match,
-            nuisance: NuisanceMode::Joint,
+            nuisance,
             probes: 200,
             seed: 8_675_309,
             memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
@@ -1389,13 +1711,14 @@ fn engine_q1(
     cmg.memory_budget = vckss_core::memory::MemoryBudget::Unspecified;
     let options = ComponentInferenceOptions {
         seed,
-        probes: 4 * 32,
+        probes: 4 * draws,
         spectrum_iterations: 40,
         reference_distribution: ComponentReferenceDistribution::Q1,
         ..ComponentInferenceOptions::default()
     };
-    let component =
+    let mut component =
         prepare_split_sample_with_interrupt(&hybrid.problem, options, &mut NeverInterrupt).unwrap();
+    component.stayer_blocks = blocks;
     run_generic_jla_with_resolved_execution_interrupt(
         &hybrid.problem,
         execution,
@@ -1406,8 +1729,6 @@ fn engine_q1(
         cmg,
         &mut NeverInterrupt,
     )
-    .unwrap()
-    .component_inference
     .unwrap()
 }
 

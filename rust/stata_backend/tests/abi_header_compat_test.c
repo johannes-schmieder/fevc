@@ -78,8 +78,11 @@ _Static_assert(sizeof(VckssRepeatMeasurementLeadingV1) == 872, "repeat-measureme
 _Static_assert(offsetof(VckssRepeatMeasurementLeadingV1, target) == 40, "repeat-measurement leading target offset");
 _Static_assert(VCKSS_CORE_SPLIT_SE_V1_READY == UINT64_C(1048576), "split-sample standard-error capability bit");
 _Static_assert(VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE == 5u, "split-sample variance source");
-_Static_assert(sizeof(VckssSplitPanelTargetV1) == 64, "split-sample target size");
-_Static_assert(sizeof(VckssSplitPanelReportV1) == 520, "split-sample report size");
+_Static_assert(VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS == 6u, "split-sample request with stayers as blocks");
+_Static_assert(sizeof(VckssSplitPanelTargetV1) == 88, "split-sample target size");
+_Static_assert(offsetof(VckssSplitPanelTargetV1, stayers) == 64, "split-sample stayers offset");
+_Static_assert(sizeof(VckssSplitPanelReportV1) == 624, "split-sample report size");
+_Static_assert(offsetof(VckssSplitPanelReportV1, stayer_blocks) == 616, "split-sample stayer treatment offset");
 _Static_assert(offsetof(VckssSplitPanelReportV1, covariance) == 96, "split-sample covariance offset");
 _Static_assert(offsetof(VckssSplitPanelReportV1, target) == 264, "split-sample target offset");
 _Static_assert(sizeof(VckssSplitPanelSolvesV1) == 48, "split-sample solves size");

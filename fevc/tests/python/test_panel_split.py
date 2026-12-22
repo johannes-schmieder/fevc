@@ -481,3 +481,299 @@ def test_the_bound_of_the_joint_estimate_moves_with_the_fitted_controls():
             V = 2 * np.sum(CJ**2) + 4 * np.sum((CJ @ mu) ** 2)
             assert expected_bound(loads, mu) >= V, (k, d)
         assert expected_bound(fo.kernels[k], 10.0 * z) < 0.1 * V, k
+
+
+# --------------------------------------------------------------------------------------------
+# Stayers as blocks
+# --------------------------------------------------------------------------------------------
+
+def _two_way_fit(panel, Y):
+    """Rows of unit residuals and of fitted worker effects (by worker) of outcome rows Y."""
+    X = panel["X"]
+    G = REF.pinv_sym(X.T @ X) @ X.T
+    beta = Y @ G.T
+    return Y - beta @ X.T, beta[:, : int(panel["w"].max()) + 1]
+
+
+def _block_estimate(panel, Y, k, blocks=True, **options):
+    units, plan, C = panel["units"], panel["plan"], panel["kernels"][k]
+    center = panel["root"] * float(np.sum(panel["mu"] * panel["root"]) / units.mass.sum())
+    M = 1.0 - np.diag(panel["P"])
+    residual, alpha = _two_way_fit(panel, Y)
+    changes = PS.Changes(C, plan, units) if k == "firm" else None
+    d = PS.stayer_deviations(units, residual, alpha) if blocks else None
+    return PS.estimate(Y, C, plan, center, units.mass, changes=changes, left_out=(residual / M, M), blocks=d,
+                       **options)
+
+
+def test_a_stayers_centre_is_free_of_its_outcomes_and_its_square_is_a_replacement(panel):
+    units, rng = panel["units"], np.random.RandomState(31)
+    y = panel["mu"] + np.sqrt(panel["v"]) * rng.standard_normal(units.n)
+    d = PS.stayer_deviations(units, *_two_way_fit(panel, y[None]))[0]
+    assert not d[units.mover].any()
+    groups = PS.stayer_groups(units)
+    assert sum(len(g) for g in groups) == np.sum(~units.mover)
+    # The centre: the firm effect plus the record-weighted mean of the other workers' effects.
+    beta = REF.pinv_sym(panel["X"].T @ panel["X"]) @ panel["X"].T @ y
+    W = int(panel["w"].max()) + 1
+    for g in groups[::5]:
+        others = panel["w"] != units.worker[g[0]]
+        want = beta[W + units.firm[g]] + beta[panel["w"][others]].mean()
+        assert np.allclose(y[g] - d[g], want, atol=1e-9)
+        moved = y.copy()
+        moved[g] += rng.standard_normal(len(g))
+        again = PS.stayer_deviations(units, *_two_way_fit(panel, moved[None]))[0]
+        assert np.allclose(moved[g] - again[g], y[g] - d[g], atol=1e-9)
+    for k in PS.COMPONENTS:
+        C = panel["kernels"][k]
+        total = 0.0
+        for g in groups:
+            swapped = y.copy()
+            swapped[g] -= d[g]
+            total += (y @ C @ y - swapped @ C @ swapped) ** 2
+        out = _block_estimate(panel, y[None], k)
+        assert np.isclose(out["stayers"][0], total, rtol=1e-8, atol=1e-18)
+        pieces = out["first_E"] + out["first_N"] + out["first_D"] + out["stayers"] - out["pair"]
+        assert np.isclose(out["estimate"][0], pieces[0], rtol=1e-12)
+
+
+def test_the_movers_part_beside_the_blocks_holds_no_stayer(panel):
+    # Only the squares U_g see a change of the stayers' outcomes that leaves the movers' loads.
+    units, plan, rng = panel["units"], panel["plan"], np.random.RandomState(32)
+    y = panel["mu"] + np.sqrt(panel["v"]) * rng.standard_normal(units.n)
+    zero = np.zeros(units.n)
+    stayer = ~units.mover
+    for k in PS.COMPONENTS:
+        C = panel["kernels"][k]
+        changes = PS.Changes(C, plan, units) if k == "firm" else None
+        d = PS.stayer_deviations(units, *_two_way_fit(panel, y[None]))
+        block = PS.estimate(y, C, plan, zero, units.mass, changes=changes, blocks=d)
+        flagged = PS.estimate(y, C, plan, zero, units.mass, changes=changes, flagged=stayer,
+                              bound=np.zeros((1, units.n)))
+        for name in ("first_E", "first_N", "first_D", "pair"):
+            assert block[name][0] == flagged[name][0]
+        assert np.isclose(block["estimate"][0] - block["stayers"][0], flagged["estimate"][0], rtol=1e-9)
+        assert np.isclose(block["conservative"][0] - block["stayers"][0], flagged["conservative"][0], rtol=1e-9)
+        # Every pair of the movers' part taken over the movers alone.
+        Cm = np.where(stayer[:, None] | stayer[None, :], 0.0, C)
+        if k != "firm":
+            alone = PS.estimate(y, Cm, plan, zero, units.mass, shift=((C - Cm) @ y)[None])
+            assert np.isclose(alone["pair"][0], block["pair"][0], rtol=1e-8)
+
+
+def _record_covariance(panel, design):
+    """Covariance of the record errors, independent across matches: a, independent; b, first-order
+    autoregression with coefficient 0.6 within a match; c, equal correlations of 0.5."""
+    units = panel["units"]
+    key = panel["w"].astype(np.int64) * (int(panel["f"].max()) + 1) + panel["f"]
+    _, match = np.unique(key, return_inverse=True)
+    variance = 0.03 * np.exp(0.5 * np.random.RandomState(7).standard_normal(match.max() + 1) - 0.125)
+    omega = np.zeros((len(key), len(key)))
+    for m in range(match.max() + 1):
+        g = np.flatnonzero(match == m)
+        gap = np.abs(np.subtract.outer(np.arange(len(g)), np.arange(len(g))))
+        shape = {"a": gap == 0, "b": 0.6 ** gap, "c": np.where(gap == 0, 1.0, 0.5)}[design]
+        omega[np.ix_(g, g)] = variance[m] * shape
+    E = np.zeros((len(key), units.n))
+    E[np.arange(len(key)), units.rec_unit] = 1.0 / panel["root"][units.rec_unit]
+    return E.T @ omega @ E                                   # covariance of the scaled units
+
+
+@pytest.mark.parametrize("design", ["a", "b"])
+def test_the_square_of_a_stayer_has_its_analytic_mean_at_the_true_centre(panel, design):
+    # E[(2 e'(Cy)_g - e'C_gg e)^2] for normal errors, and the Efron-Stein inequality over all matches.
+    units, mu = panel["units"], panel["mu"]
+    omega = _record_covariance(panel, design)
+    rng = np.random.RandomState(33)
+    e = rng.standard_normal((20000, units.n)) @ np.linalg.cholesky(omega).T
+    Y = mu + e
+    groups = PS.stayer_groups(units)
+    d = np.where(units.mover, 0.0, e)
+    C = panel["kernels"]["sum"]
+
+    def analytic(g):
+        rest = np.setdiff1d(np.arange(units.n), g)
+        own, cross = omega[np.ix_(g, g)], C[np.ix_(g, rest)]
+        a, M = 2.0 * C[g] @ mu, C[np.ix_(g, g)] @ own
+        return a @ own @ a + 4.0 * np.trace(cross @ omega[np.ix_(rest, rest)] @ cross.T @ own) \
+            + np.trace(M) ** 2 + 2.0 * np.trace(M @ M)
+
+    load = Y @ C
+    for g in groups[::4]:
+        change = 2.0 * np.sum(d[:, g] * load[:, g], axis=1) - np.sum((d[:, g] @ C[np.ix_(g, g)]) * d[:, g], axis=1)
+        square = change ** 2
+        assert abs(square.mean() - analytic(g)) < 4.5 * square.std(ddof=1) / np.sqrt(len(square))
+    # The estimate's own squares are these at the same deviations.
+    out = PS.estimate(Y[:3], C, panel["plan"], np.zeros(units.n), units.mass, blocks=d[:3])
+    want = [sum((2.0 * d[r, g] @ load[r, g] - d[r, g] @ C[np.ix_(g, g)] @ d[r, g]) ** 2 for g in groups)
+            for r in range(3)]
+    assert np.allclose(out["stayers"], want, rtol=1e-9)
+    K = C @ omega
+    variance = 4.0 * mu @ K @ C @ mu + 2.0 * np.sum(K * K.T)
+    assert sum(analytic(g) for g in groups) + sum(analytic(np.array([u])) for u in np.flatnonzero(units.mover)) \
+        >= variance
+
+
+@pytest.mark.parametrize("design", ["a", "b", "c"])
+def test_the_block_estimate_covers_the_variance_under_dependence_within_a_match(panel, design):
+    units, mu = panel["units"], panel["mu"]
+    omega = _record_covariance(panel, design)
+    rng = np.random.RandomState(34)
+    Y = mu + rng.standard_normal((300, units.n)) @ np.linalg.cholesky(omega).T
+    for k in PS.COMPONENTS:
+        K = panel["kernels"][k] @ omega
+        variance = 4.0 * mu @ K @ panel["kernels"][k] @ mu + 2.0 * np.sum(K * K.T)
+        block = _block_estimate(panel, Y, k)["estimate"]
+        margin = 3.0 * block.std(ddof=1) / np.sqrt(len(block))
+        if k in ("worker", "sum"):                           # the components with stayer entries
+            assert block.mean() - margin >= variance
+        else:
+            assert block.mean() + margin >= variance
+        if k == "firm":
+            records = _block_estimate(panel, Y, k, blocks=False)["estimate"]
+            assert np.allclose(records, block, rtol=1e-9)    # the firm variance has no stayer terms
+        if k == "sum":
+            records = _block_estimate(panel, Y, k, blocks=False)["estimate"]
+            error = records.std(ddof=1) / np.sqrt(len(records))
+            # Independent records: covered; dependent ones: the estimate falls short.
+            assert (records.mean() + 3.0 * error >= variance) if design == "a" else \
+                (records.mean() + 3.0 * error < variance)
+
+
+def test_the_blocks_enter_the_leading_covariance_with_their_outer_products(panel):
+    units, plan, rng = panel["units"], panel["plan"], np.random.RandomState(35)
+    y = panel["mu"] + np.sqrt(panel["v"]) * rng.standard_normal(units.n)
+    d = PS.stayer_deviations(units, *_two_way_fit(panel, y[None]))
+    w = rng.standard_normal(units.n)
+    C = panel["kernels"]["sum"]
+    zero = np.zeros(units.n)
+    out = PS.estimate(y, C, plan, zero, units.mass, lead=w, blocks=d)
+    none = PS.estimate(y, C, plan, zero, units.mass, lead=w, blocks=0.0 * d)
+    pairs = np.array([[w[g] @ d[0, g], 2.0 * d[0, g] @ (C @ y)[g] - d[0, g] @ C[np.ix_(g, g)] @ d[0, g]]
+                      for g in PS.stayer_groups(units)])
+    outer = pairs.T @ pairs
+    for a, b, entry in (("s11", "f11", outer[0, 0]), ("s12", "f12", outer[0, 1]), ("estimate", "f22", outer[1, 1])):
+        assert np.isclose(out[a][0] - none[a][0], entry, rtol=1e-8)
+        assert np.isclose(out[b][0] - none[b][0], entry, rtol=1e-8)
+    # The remaining part is the movers': the stayers' own loads and outcomes do not enter it.
+    alone = np.where(units.mover, w, 0.0)
+    again = PS.estimate(y, C, plan, zero, units.mass, lead=alone, blocks=0.0 * d)
+    assert np.isclose(again["f11"][0], none["f11"][0], rtol=1e-12)
+
+
+def _rerouted(reroute, plan, units):
+    """Numbers of candidate pairs of mover units and of those that the rerouting carries."""
+    pairs = {(min(e, f), max(e, f)) for i, l in zip(*np.nonzero(np.triu(plan.case >= 4, 1)))
+             if units.mover[i] and units.mover[l]
+             for e, f in [(reroute.edge[i], reroute.edge[l])] if e != f}
+    return len(pairs), sum(bool(reroute.pair(e, f)) for e, f in pairs)
+
+
+@pytest.mark.parametrize("small", [False, True])
+def test_the_blocks_stay_the_stayers_when_products_are_made_for_pairs(panel, small):
+    # Rerouting beside the blocks, with and without rerouted pairs: one square per stayer.
+    if small:
+        # Three movers between two firms and two stayers: no pair of units is rerouted.
+        w, f = np.array([0, 0, 1, 1, 2, 2, 3, 3, 3, 4, 4]), np.array([0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1])
+        units = PS.collapse(w, f)
+        X, _, kernels, P = PS.design(w, f, units)
+        plan = PS.build_plan(units, X, P)
+        y = np.random.RandomState(41).standard_normal(units.n)
+    else:
+        units, X, kernels, plan = (panel[k] for k in ("units", "X", "kernels", "plan"))
+        y = panel["mu"] + np.sqrt(panel["v"]) * np.random.RandomState(41).standard_normal(units.n)
+    reroute = PS.Reroute(units, X, plan)
+    assert (_rerouted(reroute, plan, units)[1] == 0) == small
+    beta = y @ (REF.pinv_sym(X.T @ X) @ X.T).T
+    d = PS.stayer_deviations(units, (y - X @ beta)[None], beta[None, : int(units.worker.max()) + 1])
+    want = {tuple(g) for g in PS.stayer_groups(units)}
+    C, zero = kernels["worker"], np.zeros(units.n)
+    plain = PS.estimate(y, C, plan, zero, units.mass, blocks=d)
+    out = PS.estimate(y, C, plan, zero, units.mass, blocks=d, reroute=reroute)
+    for result in (plain, out):
+        assert len(result["blocks"]) == len(want) and {tuple(sorted(g)) for g in result["blocks"]} == want
+        for g, change in zip(result["blocks"], result["changes"][0]):
+            swapped = y.copy()
+            swapped[g] -= d[0, g]
+            assert np.isclose(change, y @ C @ y - swapped @ C @ swapped, rtol=1e-7, atol=1e-12)
+        assert np.isclose(result["stayers"][0], np.sum(result["changes"] ** 2), rtol=1e-12)
+    if small:
+        assert out["estimate"][0] == plain["estimate"][0]
+
+
+def _block_inputs(c, rec, Y):
+    """Inputs of estimate() with controls and the stayers as blocks: outcomes, options by component."""
+    units = c["units"]
+    d, fallback = PS.stayer_deviations_controls(units, Y, rec)
+
+    def options(k):
+        Yu, load, within = PS.record_terms(Y, Y @ rec.kernels[k], rec)
+        return Yu, dict(shift=load - Yu @ c["kernels"][k], within=within, blocks=d,
+                        block_kernel=PS.block_kernel(units, rec.kernels[k]))
+    return d, fallback, options
+
+
+@pytest.mark.parametrize("nuisance", ["joint", "fixedoffset"])
+def test_with_controls_the_change_of_a_stayer_is_the_literal_replacement(controls, nuisance):
+    c, units, N = controls, controls["units"], len(controls["w"])
+    rec = PS.record_design(c["w"], c["f"], units, c["Z"], c["targets"], nuisance)
+    rng = np.random.RandomState(42)
+    y = c["mu0"] + c["Z"] @ c["delta"] + 0.2 * rng.standard_normal(N)
+    d, fallback, options = _block_inputs(c, rec, y[None])
+    assert not fallback.any() and not d[0, units.mover].any()
+    records = [np.array([np.flatnonzero(units.rec_unit == u)[0] for u in g]) for g in PS.stayer_groups(units)]
+    XJ, W, J = np.hstack([rec.X0, rec.Z]), int(c["w"].max()) + 1, int(c["f"].max()) + 1
+    centre = {}
+    for r in records:
+        # The centre: the joint fit to all other records.
+        rest = np.setdiff1d(np.arange(N), r)
+        beta = REF.pinv_sym(XJ[rest].T @ XJ[rest]) @ XJ[rest].T @ y[rest]
+        want = beta[c["w"][rest]].mean() + beta[W + c["f"][r]] + c["Z"][r] @ beta[W + J:]
+        centre[r[0]] = want
+        assert np.allclose(y[r] - d[0, units.rec_unit[r]], want, atol=1e-8)
+        moved = y.copy()
+        moved[r] += 5.0 * rng.standard_normal(len(r))
+        again = PS.stayer_deviations_controls(units, moved, rec)[0][0]
+        assert np.allclose(moved[r] - again[units.rec_unit[r]], want, atol=1e-8)
+    for k in PS.COMPONENTS:
+        Yu, terms = options(k)
+        out = PS.estimate(Yu, c["kernels"][k], c["plan"], np.zeros(units.n), units.mass, **terms)
+        T = lambda x: x @ rec.kernels[k] @ x                 # the reported statistic
+        scale = abs(T(y))
+        for g, change in zip(out["blocks"], out["changes"][0]):
+            r = np.array([np.flatnonzero(units.rec_unit == u)[0] for u in np.sort(g)])
+            swapped = y.copy()
+            swapped[r] = centre[r[0]]
+            assert abs(change - (T(y) - T(swapped))) < 1e-8 * scale, k
+
+
+@pytest.mark.parametrize("nuisance", ["joint", "fixedoffset"])
+@pytest.mark.parametrize("stayers", [1, 2, 20])
+@pytest.mark.parametrize("external", [False, True])
+def test_a_control_that_absorbs_a_stayers_shock_does_not_lower_the_bound(nuisance, stayers, external):
+    # Three movers and stayers at the first firm; one stayer's shock runs along the control. A
+    # centre from the fit with the stayer absorbs the shock (external False), and with a centre at
+    # the mean the two-way block of the kernel misses the change of the joint estimate (True).
+    w = np.r_[[0, 0, 1, 1, 2, 2], np.repeat(np.arange(3, stayers + 3), 3)]
+    f = np.r_[[0, 1] * 3, [0] * 3 * stayers]
+    units = PS.collapse(w, f)
+    X, targets, kernels, P = PS.design(w, f, units)
+    level, slope = 1.0 - 2.0 * f, np.array([-1.0, 0.0, 1.0])
+    rec = PS.record_design(w, f, units, (level + np.r_[np.zeros(6), np.tile(slope, stayers)])[:, None],
+                           targets, nuisance)
+    C, shock = rec.kernels["firm"], np.r_[np.zeros(6), slope, np.zeros(3 * (stayers - 1))]
+    size, s, p = 1.0, np.array([1.0, -2.0]), np.array([2.0, 1.0]) / 3
+    if external:
+        s, p = np.array([-1.0, 99.0]), np.array([99.0, 1.0]) / 100
+        size = -98.0 * (shock @ C @ shock) / (level @ C @ shock)
+    Y = size * level + s[:, None] * shock
+    T = np.sum(Y * (Y @ C), axis=1)
+    variance = p @ (T - p @ T) ** 2
+    c = dict(units=units, kernels=kernels)
+    _, fallback, options = _block_inputs(c, rec, Y)
+    assert fallback.sum() == (stayers == 1)                  # alone it identifies the control
+    Yu, terms = options("firm")
+    plan = PS.build_plan(units, X, P)
+    out = PS.estimate(Yu, kernels["firm"], plan, np.zeros(units.n), units.mass, **terms,
+                      changes=PS.Changes(kernels["firm"], plan, units))
+    assert p @ out["estimate"] >= variance > 0.0

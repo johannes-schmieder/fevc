@@ -29,7 +29,11 @@ program define fevc__rust_component_attach, rclass
         local selector augmentcomponentv5
         local attachment_batch = 0
     }
-    capture noisily fevc__rust_public_call `selector' `handle', model(`model') ///
+    // Split-sample standard errors: every stayer one block, or independent
+    // records. The receipt returns the code of the request, 6 or 5.
+    local request_model `model'
+    if "`model'"=="split_sample" & "$VCKSS_SE_STAYERNOISE"=="bound" local request_model split_sample_blocks
+    capture noisily fevc__rust_public_call `selector' `handle', model(`request_model') ///
         reference(`reference') probes(`simulations') batch(`attachment_batch') ///
         spectrumprobes(128) spectrumiterations(`spectrum_iterations') seed(`inferenceseed') ///
         psdtolerance(1e-8) spectrumtolerance(`spectrum_tolerance') confidence(`=`level'/100') ///
@@ -45,6 +49,7 @@ program define fevc__rust_component_attach, rclass
     local model_code = cond("`model'"=="structured_common",1, ///
         cond("`model'"=="leaveout_residual",3,cond("`model'"=="repeat_measurement",4, ///
         cond("`model'"=="split_sample",5,2))))
+    if "`request_model'"=="split_sample_blocks" local model_code 6
     local reference_code = ("`reference'"=="q1")
     local ok = r(schema_version)==1 & r(rows)==`rows' &              ///
         r(variance_source)==`model_code' &                           ///

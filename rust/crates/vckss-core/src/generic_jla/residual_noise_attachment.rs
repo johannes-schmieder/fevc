@@ -507,6 +507,20 @@ pub(super) fn peak_bytes(
             } else {
                 0
             },
+            // Stayers as blocks beside controls: the controls' two-way coefficients, twice while
+            // they are solved for, their fit by stayer, and eight moments of theirs.
+            if prepared.stayer_blocks && controls > 0 {
+                checked_sum(&[
+                    checked_product(
+                        &[parameters, controls, 2, 8],
+                        "split-sample control coefficients",
+                    )?,
+                    checked_product(&[workers, controls, 8], "split-sample stayer fits")?,
+                    checked_product(&[controls, controls, 8, 8], "split-sample control moments")?,
+                ])?
+            } else {
+                0
+            },
         ])?
     } else {
         0

@@ -562,7 +562,86 @@ $\bar y_R$ and centred sum of squares $S_R$, the product
 \]
 is unbiased for $\sigma_i^2\sigma_l^2$ for four or more records and any skewness: the first factor
 holds no square of an error of $R$. With three records the pair takes no product, which raises the
-estimate.
+estimate. The native version treats a stayer's records this way under
+\texttt{stayernoise(independent)}.
+
+\paragraph{Stayers as blocks.} By default the native version does not assume that the records of one
+stayer are independent. Let $M$ be the units of the movers and $g$ a stayer with the vector of records
+$y_g$. For a centre $b_g$ write $d_g=y_g-b_g$ and
+\begin{equation}\label{eq:block}
+ D_g=\hat\theta(y)-\hat\theta(y_{-g},b_g)=2\,d_g'(Cy)_g-d_g'C_{gg}d_g,\qquad
+ \hat V^{\rm b}=\hat V_M+\sum_gD_g^2 .
+\end{equation}
+$D_g$ is the change of the estimate when the stayer's records are replaced by the centre. $\hat V_M$ is
+the estimator \eqref{eq:est} with the units and the pairs of $M$ only and with the realized loads
+$(Cy)_i$, which include what the stayers' outcomes add to them. The centre of a record is
+$\hat\psi_{j(g)}$ plus the record-weighted mean of the fitted effects of all other workers. Without controls
+it is free of all of $y_g$: a stayer's records determine its own effect and no other.
+
+\begin{proposition}[Stayers as blocks]\label{prop:block}
+Let the vectors $y_g$ of the stayers and the units of $M$ be independent of each other, with finite
+fourth moments and any dependence within each $y_g$, and let the conditions of
+Proposition~\ref{prop:main} hold for the units of $M$. Let every $b_g$ be a function of the outcomes
+outside $g$, all of $y_g$ excluded, and let $D_g$ be the actual change \eqref{eq:block} of the reported
+statistic. Then $\E[\hat V^{\rm b}]\ge\Var(\hat\theta)$ for the firm variance and the covariance, and for the
+worker variance and the sum when the errors of every two-match mover with two contrast predictions have
+zero third moments and $J_w\ge0$.
+\end{proposition}
+
+\noindent\emph{Proof.} Write $y_M$ and $y_S$ for the outcomes of the movers and the stayers, and condition
+on the stayers first:
+\[
+ \Var(\hat\theta)=\E\bigl[\Var(\hat\theta\mid y_S)\bigr]+\Var\bigl(\E[\hat\theta\mid y_S]\bigr).
+\]
+\emph{First term.} Given $y_S$, $\hat\theta$ is up to a constant a form in $y_M$ with the kernel $C_{MM}$ and the
+fixed load shifts $C_{MS}y_S$, and $\hat V_M$ is the estimator of its variance. By
+Proposition~\ref{prop:shift} $\E[\hat V_M\mid y_S]\ge\Var(\hat\theta\mid y_S)$ for every value of $y_S$ under the
+stated conditions, which do not involve the loads.
+\emph{Second term.} $h(y_S)=\E[\hat\theta\mid y_S]$ is a function of the independent vectors $y_g$. Let $\hat\theta_g$
+be the statistic with $b_g$ in place of $y_g$. It does not depend on $y_g$, so neither does
+$h_g=\E[\hat\theta_g\mid y_S]$, although $b_g$ may depend on the movers and on the other stayers. By the
+Efron--Stein inequality and then Jensen's
+\[
+ \Var(h)\le\sum_g\E\bigl[(h-h_g)^2\bigr]\le\sum_g\E\bigl[(\hat\theta-\hat\theta_g)^2\bigr]=\sum_g\E D_g^2 .\qed
+\]
+
+\noindent No term has to be added. The products of a mover's and a stayer's error enter both parts, so the
+bound counts them twice. The first-order form $4(d_g'(Cy)_g)^2$ is not a bound. The proof and the two
+conditions on $b_g$ and $D_g$ are those of an outside review.
+
+\paragraph{Stayers as blocks with fitted controls.} Both conditions fail with the obvious choices. The
+full-sample coefficients $\hat\delta$ can absorb the variation of a stayer along a control, and then $d_g$
+does not show it; and the kernel of the joint estimate differs within a stayer from the two-way one. In
+examples of the review with one stochastic stayer these choices give an expected estimate of zero, and
+with an ideal centre 0.04 of the variance. Two closed forms repair this. Let $M_0$ be the two-way residual
+maker, $\tilde Z=M_0Z$, $S=\tilde Z'\tilde Z$ and $\hat e$ the residuals of the joint fit. The two-way fit takes from a
+stayer its own effect only. So $\tilde Z_g$ is the stayer's controls net of their means, no other row of
+$\tilde Z$ depends on it, and the coefficients of the fit without the stayer are
+\[
+ \hat\delta_{-g}=\hat\delta-(S-\tilde Z_g'\tilde Z_g)^{-1}\tilde Z_g'\hat e_g .
+\]
+The centre is that of the two-way fit of $y-Z\hat\delta_{-g}$, plus $Z_g\hat\delta_{-g}$: the fit to all other
+records. Where they do not identify the coefficients the centre is their mean outcome. For the
+quadratic term let $u=S^{-1}\tilde Z_g'd_g$, let $\gamma$ hold the two-way coefficients of the controls and
+$B_0$ the two-way plug-in matrix. An indicator of the stayer's records has the two-way coefficient $1$ on the stayer's
+own effect and zero elsewhere, so the row of $B_0Z$ at the stayer is that of $A\gamma$ at its effect over its number
+of records, and with $R=I-ZS^{-1}\tilde Z'$
+\[
+ d_g'(R'B_0R)_{gg}d_g=d_g'B_{0,gg}d_g-2(1'd_g)(B_0Z)_gu+u'\gamma'A\gamma\,u .
+\]
+The terms of the leave-out ratios and of the centring of the correction need only sums over the records of
+products of the ratios, $Z$ and $\tilde Z$. The computation takes one linear solve per control, for $\gamma$. In the
+dense reference $D_g$ equals the literal replacement and re-evaluation to rounding, for the joint and
+the fixed-offset estimate, and both examples come out above the variance. The movers' part keeps the
+qualifications of Section~\ref{sec:controls}: with fitted controls it has no bound in general.
+
+The cost is that $d_g$ holds the stayer's own effect: its square is of the order of the variance of the
+worker effects, not of the errors. In development simulations of a dense prototype on four panels
+(\texttt{docs/SPLIT\_INFERENCE.md}) the standard errors are 1.35 to 1.99 times those with independent
+records for the worker variance, 1.84 to 3.21 times for the sum and 1.11 to 1.33 times for the covariance;
+the firm variance has no part from stayers. The point estimate still takes its correction for a stayer
+from products of two records of one job, so under dependence within a job the estimates of the
+worker variance and the sum are biased, and no variance estimate repairs that.
 
 \paragraph{A rule that was not adopted.} $\tilde\tau_w$ is a product of two residuals and is often
 negative, so the maximum in \eqref{eq:rule} adds noise for every worker whose two loads differ.
@@ -619,7 +698,10 @@ with unadjusted loads, every unit by itself and no pair term (for a worker with 
 bound on its two units with the squared contrast residual). This bound is positive semidefinite for
 every outcome, and conditioning on the other units shows that its expectation is at least $\Sigma$.
 In both of these cases the 11 entry is raised to the leave-out estimate where that is larger, which
-keeps a positive definite matrix positive definite. Both estimates of the variance of $\hat b$ rest
+keeps a positive definite matrix positive definite. With the stayers as blocks each stayer adds the outer
+product of $\Delta_g=(v_g'd_g,\;2d_g'(C_2y)_g-d_g'C_{2,gg}d_g)'$, the changes of $\hat b$ and $\hat\theta_2$ at its
+centre, to every one of these matrices, and its leave-out products leave $\widehat{\Var}(\hat b)$ in the
+11 entry; the inequality of Proposition~\ref{prop:block} holds for every linear combination of the two. Both estimates of the variance of $\hat b$ rest
 on the few units that carry the direction, the split-sample one on products of two of their
 residuals. On 1{,}600 draws of KSS's design on the two older-worker networks (the draws of the
 benchmark of December 20, 2026, recomputed from its stored pieces) the reported intervals of the
@@ -632,7 +714,8 @@ Andrews--Mikusheva critical value at the estimated curvature. Coverage need not 
 $\hat\Sigma$, but a fixed matrix above $\Sigma$ keeps at least the nominal coverage for normal
 $(\hat b,\hat\theta_2)$, by Anderson's inequality (fourth review). The component takes this interval when
 the direction carries more than a tenth of the estimated variance, the rule of \fevc{}'s default, and
-when its variance estimate was not positive; the effect of that switch on coverage is examined by
+when its variance estimate was not positive (both judged with independent records of the stayers, so that
+the treatment of the stayers does not decide the kind of interval); the effect of that switch on coverage is examined by
 simulation only.
 
 \section{Simulations}\label{sec:sim}
@@ -777,8 +860,11 @@ estimator that is exactly unbiased for the product of a two-match mover's square
 variance of its contrast cannot be built from one draw of its two means. A conservative rule that
 uses second moments only exists (the square of the worker's own part of $\hat\theta$ net of any
 function of the other outcomes) but contains the worker's level and is loose.
-\item \textbf{Stayers} follow the point estimator: their yearly records are treated as
-independent. \texttt{stayers(movers)} remains the choice that is robust within every match.
+\item \textbf{Stayers.} In the reference estimator \eqref{eq:est} and in the simulations of
+Section~\ref{sec:sim} their yearly records are independent, as the point estimator assumes. The native
+version bounds their part by blocks unless independence is asked for (Proposition~\ref{prop:block}); its
+simulations are in \texttt{docs/SPLIT\_INFERENCE.md}. For the point estimates
+\texttt{stayers(movers)} remains the choice that is robust within every match.
 \item \textbf{Sparse networks} gave the largest standard errors in the simulations, as in KSS's
 own application.
 \item \textbf{Intervals.} The tables of Section~\ref{sec:sim} evaluate the normal interval of the

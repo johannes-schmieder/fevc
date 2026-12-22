@@ -415,8 +415,20 @@ pub struct PanelReport {
     /// leave-out products (zero for a flagged unit): the separable part of the pair terms before
     /// its corrections.
     pub separable: [f64; TARGETS],
+    /// Every stayer is one block (`PanelOutcome::blocks`).
+    pub stayer_blocks: bool,
+    /// Solves for them, one per control, filled in by the pass that makes them.
+    pub stayer_solves: u32,
     /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the fallback.
     pub replaced: [u8; TARGETS],
+    /// The variances with independent records of the stayers and what replaced them, as in
+    /// `covariance` and `replaced`. The lead shares, and with them the choice of the interval,
+    /// rest on these, so they do not depend on the treatment of the stayers.
+    pub share_variance: [f64; TARGETS],
+    pub share_replaced: [u8; TARGETS],
+    /// The variances of the leading scores for the lead shares, likewise with independent records,
+    /// filled in by the pass that owns the directions; zero without them.
+    pub share_score: [f64; TARGETS],
     /// Largest share of one unit in the squared influences.
     pub concentration: [f64; TARGETS],
     /// Numerical standard error of the estimate: from the separable pair sum, the sampled pairs
@@ -457,6 +469,10 @@ pub struct PanelOutcome<'a> {
     /// Number of records N.
     pub records: f64,
     pub controls: Option<ControlOutcome<'a>>,
+    /// Every stayer is one block, whose records may depend on each other. The records then have
+    /// no products, and one square per stayer covers what they add to the variance. Without it
+    /// the records of a stayer are independent units.
+    pub blocks: Option<StayerBlocks<'a>>,
     /// Leading directions taken out of the targets: the loads and ratios are then those of the
     /// remainders.
     pub leading: Option<Leading<'a>>,
@@ -486,6 +502,24 @@ impl PanelOutcome<'_> {
     }
 }
 
+/// The stayers as blocks.
+#[derive(Clone, Copy, Debug)]
+pub struct StayerBlocks<'a> {
+    /// Deviations of the stayers' records from their centres (`SplitPanel::stayer_deviations`),
+    /// by unit.
+    pub deviation: &'a [f64],
+    /// What the separable pair sum leaves out: the sum of C_uv^2 a_u a_v over the ordered pairs
+    /// with a stayer's record, the records with themselves included. It serves only the estimate
+    /// with independent records (`TargetVariance::records`), from which the lead shares are formed.
+    pub pairs: [f64; TARGETS],
+    /// Whether the estimate centres the outcome of its correction, which adds terms of order 1/N
+    /// to the kernel within a stayer.
+    pub centered: bool,
+    /// With fitted controls: by target and stayer, what they add to d'C_gg d for the kernel C of
+    /// the estimate, or of the remainder, whose loads and ratios stand beside it.
+    pub controls: Option<[&'a [f64]; TARGETS]>,
+}
+
 /// A leading direction of every target: B = value mode mode' + remainder.
 #[derive(Clone, Copy, Debug)]
 pub struct Leading<'a> {
@@ -508,6 +542,8 @@ pub struct LeadingCovariance {
     /// Linear and pair parts of the remainder variance in the estimate.
     pub first: f64,
     pub pair: f64,
+    /// What the stayers add to entry 11 of both matrices when every stayer is one block.
+    pub stayer_score: f64,
 }
 
 /// What a model with controls adds. The loads are then those of the joint estimate, summed over
@@ -536,9 +572,23 @@ pub struct TargetVariance {
     pub entry_error: f64,
     /// The bound 4 sum (load times one leave-out residual)^2 on every unit.
     pub fallback: f64,
+    /// With the stayers as blocks: the sum over the stayers of the squared change of the estimate
+    /// when a stayer's outcomes are replaced by their centres. It is part of `variance`, of
+    /// `fallback` and of the first term, and in none of the first term's three parts.
+    pub stayers: f64,
+    /// `variance`, its first term and `fallback` with independent records of the stayers,
+    /// whichever way the stayers are treated.
+    pub records: [f64; 3],
     /// With a leading direction: what the two-match workers with two contrast predictions add
     /// to the variance of the score and to its covariance with the remainder.
     pub score: [f64; 2],
+}
+
+impl TargetVariance {
+    /// The estimate without its pair term.
+    pub fn first(&self) -> f64 {
+        self.first_split + self.first_single + self.first_contrast + self.stayers
+    }
 }
 
 /// The covariance matrix of the four components: the reported variances on the diagonal, and
@@ -997,7 +1047,8 @@ impl SplitPanel {
     /// squares of these deviations in the same basis: it bounds the leverage on any combination
     /// of them, which the unit's within-match terms are. A unit is flagged when the larger of
     /// the leverages on its residuals plus that on its deviations, those of both matches for a
-    /// two-match worker, exceeds `limit`.
+    /// two-match worker, exceeds `limit`. The leverages are sums over the controls, so no flag
+    /// depends on the basis of the controls.
     pub fn control_leverage(
         &self,
         control: &[Vec<f64>],
@@ -1005,7 +1056,8 @@ impl SplitPanel {
         limit: f64,
     ) -> Vec<bool> {
         let mut flagged = vec![false; self.mass.len()];
-        let mut total = vec![[0.0_f64; 2]; self.mass.len()];
+        // v_1'P v_2, v_1'P v_1 and v_2'P v_2.
+        let mut total = vec![[0.0_f64; 3]; self.mass.len()];
         for column in control {
             let x = within(&self.pool, || self.products_of(column));
             for (e, units) in self.network.edge_units.iter().enumerate() {
@@ -1016,25 +1068,36 @@ impl SplitPanel {
                     let [a, b] = units.map(|u| self.mass[u as usize]);
                     a * b / (a + b)
                 };
-                total[units[0] as usize][0] += scale * r1 * r2;
-                total[units[0] as usize][1] += scale * (r1 * r1).max(r2 * r2);
+                let sum = &mut total[units[0] as usize];
+                sum[0] += scale * r1 * r2;
+                sum[1] += scale * r1 * r1;
+                sum[2] += scale * r2 * r2;
             }
-            // A stayer's record uses the product q of its residuals and the residual d; their
-            // largest square over all splits of the other records is at most the largest
-            // squared difference from one of them.
             for &(first, end) in &self.stayers {
                 let group = &self.stayer_units[first as usize..end as usize];
                 let (mean, square) = stayer_moments(group, column);
                 for &u in group {
-                    let x = column[u as usize];
-                    let (_, q) = stayer_record(group.len(), x - mean, square);
-                    let largest = group
-                        .iter()
-                        .map(|&v| (x - column[v as usize]).powi(2))
-                        .fold(0.0, f64::max);
+                    let (_, q) = stayer_record(group.len(), column[u as usize] - mean, square);
                     total[u as usize][0] += q;
-                    total[u as usize][1] += largest;
                 }
+            }
+        }
+        // A stayer's record uses the product q of its residuals and the residual d; the leverage
+        // on either over all splits of the other records is at most the largest one on the
+        // record's difference from one of them.
+        let stayer_units = &self.stayer_units;
+        for &(first, end) in &self.stayers {
+            let group = &stayer_units[first as usize..end as usize];
+            for &u in group {
+                total[u as usize][1] = group
+                    .iter()
+                    .map(|&v| {
+                        control
+                            .iter()
+                            .map(|x| (x[u as usize] - x[v as usize]).powi(2))
+                            .sum::<f64>()
+                    })
+                    .fold(0.0, f64::max);
             }
         }
         let mut block = deviations.to_vec();
@@ -1044,7 +1107,7 @@ impl SplitPanel {
             }
         }
         for (u, x) in total.iter().enumerate() {
-            flagged[u] = x[0].abs().max(x[1]) + block[u] > limit;
+            flagged[u] = x[0].abs().max(x[1]).max(x[2]) + block[u] > limit;
         }
         for units in &self.network.edge_units {
             if units[1] != NONE {
@@ -1059,6 +1122,48 @@ impl SplitPanel {
             }
         }
         flagged
+    }
+
+    /// Deviations d of the stayers' records from their centres, by unit and zero for the movers'
+    /// units, from the residuals of the full-sample fit and the fitted effect of every unit's
+    /// worker.
+    ///
+    /// The centre of a record is its fitted value with the stayer's own worker effect replaced by
+    /// the record-weighted mean of the worker effects of all other workers. The two-way fit takes
+    /// the firm effects and the other workers' effects from the other records alone, so the
+    /// centre does not depend on the stayer's outcomes. With fitted controls the residuals and
+    /// the effects do, and the caller adds what their fit without the stayer changes.
+    pub fn stayer_deviations(&self, residual: &[f64], worker_effect: &[f64]) -> Result<Vec<f64>> {
+        let units = self.mass.len();
+        if residual.len() != units || worker_effect.len() != units {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "stayer deviation lengths disagree",
+            ));
+        }
+        let records: f64 = self.mass.iter().sum();
+        let total: f64 = self
+            .mass
+            .iter()
+            .zip(worker_effect)
+            .map(|(mass, effect)| mass * effect)
+            .sum();
+        let mut out = vec![0.0; units];
+        for &(first, end) in &self.stayers {
+            let group = &self.stayer_units[first as usize..end as usize];
+            let (own, size) = (worker_effect[group[0] as usize], group.len() as f64);
+            let shift = own - (total - size * own) / (records - size);
+            for &u in group {
+                out[u as usize] = residual[u as usize] + shift;
+            }
+        }
+        if out.iter().any(|x| !x.is_finite()) {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "nonfinite stayer deviation",
+            ));
+        }
+        Ok(out)
     }
 
     /// Runs `f` on the threads of the pass.
@@ -1534,6 +1639,16 @@ impl SplitPanel {
         }
     }
 
+    pub(crate) fn stayer_count(&self) -> usize {
+        self.stayers.len()
+    }
+
+    /// The records of stayer `k`.
+    pub(crate) fn stayer(&self, k: usize) -> &[u32] {
+        let (first, end) = self.stayers[k];
+        &self.stayer_units[first as usize..end as usize]
+    }
+
     /// -1 for the second match of a two-match worker.
     fn sign(&self, u: usize) -> f64 {
         let e = self.network.unit_edge[u] as usize;
@@ -1550,6 +1665,42 @@ impl SplitPanel {
         let products = within(&self.pool, || self.products_of(outcome));
         let [first, _] = products.single;
         [first, products.firm]
+    }
+
+    /// Sum of C_uv^2 a_u a_v over the ordered pairs of two stayers' records, a record with itself
+    /// included, with `product` the leave-out products of `leave_out_products`, zero for a flagged
+    /// unit. Records of different stayers have the entry -1/N^2 of the centred worker variance
+    /// and of the sum, and none for the other two targets.
+    pub fn stayer_pairs(&self, input: &PanelOutcome<'_>, product: &[Vec<f64>; 2]) -> Each {
+        let [within, total, square] = sum_each(0..self.stayers.len(), |k| {
+            let group = self.stayer(k);
+            let kernel = StayerKernel::new(input, group);
+            let value = |t: usize, u: u32| product[usize::from(t == FIRM)][u as usize];
+            let mut within = [0.0; TARGETS];
+            for &u in group {
+                for &v in group {
+                    let c = if u == v {
+                        kernel.diagonal(u)
+                    } else {
+                        kernel.between(u, v)
+                    };
+                    for t in 0..TARGETS {
+                        within[t] += c[t] * c[t] * value(t, u) * value(t, v);
+                    }
+                }
+            }
+            let sum: Each =
+                core::array::from_fn(|t| group.iter().map(|&u| value(t, u)).sum::<f64>());
+            [within, sum, sum.map(|x| x * x)]
+        });
+        core::array::from_fn(|t| {
+            let between = if LEVEL[t] {
+                (total[t] * total[t] - square[t]) / input.records.powi(4)
+            } else {
+                0.0
+            };
+            within[t] + between
+        })
     }
 
     /// The estimates with replacements for values that are not positive: the first term, as in
@@ -1569,18 +1720,18 @@ impl SplitPanel {
                 self.influence_products(input, &products),
             ))
         })?;
-        let mut variance = [0.0; TARGETS];
-        let mut replaced = [0_u8; TARGETS];
-        for (t, x) in terms.iter().enumerate() {
-            let first = x.first_split + x.first_single + x.first_contrast;
-            (variance[t], replaced[t]) = if x.variance > 0.0 {
-                (x.variance, 0)
+        let positive = |[variance, first, fallback]: [f64; 3]| -> (f64, u8) {
+            if variance > 0.0 {
+                (variance, 0)
             } else if first > 0.0 {
                 (first, 1)
             } else {
-                (x.fallback, 2)
-            };
-        }
+                (fallback, 2)
+            }
+        };
+        let chosen = terms.map(|x| positive([x.variance, x.first(), x.fallback]));
+        let (variance, replaced) = (chosen.map(|x| x.0), chosen.map(|x| x.1));
+        let share = terms.map(|x| positive(x.records));
         let joint = joint_covariance(&variance, &influence);
         let covariance = joint.unwrap_or_else(|| {
             core::array::from_fn(|k| {
@@ -1600,7 +1751,12 @@ impl SplitPanel {
             joint: joint.is_some(),
             terms,
             separable,
+            stayer_blocks: input.blocks.is_some(),
+            stayer_solves: 0,
             replaced,
+            share_variance: share.map(|x| x.0),
+            share_replaced: share.map(|x| x.1),
+            share_score: [0.0; TARGETS],
             concentration,
             numerical_error: core::array::from_fn(|t| {
                 (2.0 * separable_error[t])
@@ -1643,7 +1799,7 @@ impl SplitPanel {
             .run()?;
             Ok(core::array::from_fn(|t| {
                 let (x, y) = (&terms[t], &sums[t]);
-                let first = x.first_split + x.first_single + x.first_contrast + y.excess;
+                let first = x.first() + y.excess;
                 LeadingCovariance {
                     estimate: [
                         y.estimate[0] + x.score[0],
@@ -1653,13 +1809,15 @@ impl SplitPanel {
                     bound: y.bound,
                     first,
                     pair: x.pair,
+                    stayer_score: y.stayers,
                 }
             }))
         })
     }
 
     /// Cross products over units of load times leave-out residual, for the correlations, and the
-    /// largest share of one unit in the sum of squares of each target.
+    /// largest share of one unit in the sum of squares of each target. A stayer that is one block
+    /// is one unit here too, with half the change of the estimate at its centre.
     fn influence_products(
         &self,
         input: PanelOutcome<'_>,
@@ -1667,14 +1825,22 @@ impl SplitPanel {
     ) -> ([f64; TARGETS * TARGETS], Each) {
         let mut out = [0.0; TARGETS * TARGETS];
         let mut largest = [0.0_f64; TARGETS];
-        for u in 0..self.mass.len() {
-            let residual = products.first_residual[u];
-            let score: [f64; TARGETS] = core::array::from_fn(|t| input.load[t][u] * residual);
+        let mut take = |score: Each| {
             for t in 0..TARGETS {
                 largest[t] = largest[t].max(score[t] * score[t]);
                 for s in 0..TARGETS {
                     out[t * TARGETS + s] += score[t] * score[s];
                 }
+            }
+        };
+        let single = input.blocks.map_or(self.mass.len(), |_| self.movers);
+        for u in 0..single {
+            let residual = products.first_residual[u];
+            take(core::array::from_fn(|t| input.load[t][u] * residual));
+        }
+        if let Some(blocks) = input.blocks {
+            for k in 0..self.stayers.len() {
+                take(stayer_change(&input, &blocks, (k, self.stayer(k))).map(|x| 0.5 * x));
             }
         }
         let share = core::array::from_fn(|t| {
@@ -1706,6 +1872,7 @@ impl SplitPanel {
             || input.load.iter().chain(&input.ratio).any(|x| x.len() != n)
             || input.left_out.len() != n
             || input.maker_inverse.len() != n
+            || input.blocks.is_some_and(|x| x.deviation.len() != n)
             || input.controls.is_some_and(|c| {
                 c.flagged.len() != n || c.within.iter().chain(&c.bound).any(|x| x.len() != n)
             })
@@ -1809,6 +1976,100 @@ fn stayer_product(size: usize, zi: f64, (yl, zl): (f64, f64), square: f64) -> f6
     let rest = (square - zi * zi - zl * zl - (zi + zl) * shift).max(0.0);
     let a = zi + shift;
     (a * a - rest / (r * (r - 1.0))) * yl * (zl + shift)
+}
+
+/// Entries of B between the records of one stayer, all equal, for the full estimate or for a
+/// remainder. They are known: a record has leverage 1/T, and only the targets with the worker
+/// effect have entries between the records of one worker.
+fn stayer_entry(input: &PanelOutcome<'_>, group: &[u32]) -> Each {
+    let t = group.len() as f64;
+    let n = input.records;
+    let b = 1.0 / (n * t) - 1.0 / (n * n);
+    core::array::from_fn(|k| {
+        let direction = input.leading.map_or(0.0, |x| {
+            let w = x.mode[k][group[0] as usize];
+            x.value[k] * w * w
+        });
+        (if LEVEL[k] { b } else { 0.0 }) - direction
+    })
+}
+
+/// Kernel entries between the records of one stayer, with e the entry of B, t the number of
+/// records and r_u their leave-out ratios: C_uv = e + (r_u + r_v) / (2 t) for two records and
+/// C_uu = e - (1 - 1 / t) r_u. Exact ratios are equal and give C_uu = 0; the projected ones of
+/// the point estimate differ between the records.
+struct StayerKernel<'a> {
+    ratio: [&'a [f64]; TARGETS],
+    entry: Each,
+    size: f64,
+}
+
+impl<'a> StayerKernel<'a> {
+    fn new(input: &PanelOutcome<'a>, group: &[u32]) -> Self {
+        Self {
+            ratio: input.ratio,
+            entry: stayer_entry(input, group),
+            size: group.len() as f64,
+        }
+    }
+
+    fn diagonal(&self, u: u32) -> Each {
+        core::array::from_fn(|k| {
+            self.entry[k] - (1.0 - 1.0 / self.size) * self.ratio[k][u as usize]
+        })
+    }
+
+    /// C_uv = part_u + part_v for two different records.
+    fn part(&self, u: u32) -> Each {
+        core::array::from_fn(|k| 0.5 * (self.entry[k] + self.ratio[k][u as usize] / self.size))
+    }
+
+    fn between(&self, u: u32, v: u32) -> Each {
+        add(self.part(u), self.part(v))
+    }
+}
+
+/// The change of the estimate, or of a remainder, when the outcomes of stayer `k` are replaced
+/// by their centres: 2 d'(Cy)_g - d'C_gg d with d the deviations from the centres. By the
+/// Efron-Stein inequality the sum over the stayers of its square is, in mean, at least what
+/// they add to the variance, whatever the dependence of the records of one stayer. That needs
+/// the kernel of the reported estimate in both terms.
+///
+/// With the entries of `StayerKernel`, d'C_gg d = e (sum d)^2 + (sum d)(sum r d) / t - sum r d^2.
+/// Centring the outcome of the correction over the N records adds
+/// (sum d / N)(sum r d - (sum d)(sum r) / t), and fitted controls add their own part.
+fn stayer_change(
+    input: &PanelOutcome<'_>,
+    blocks: &StayerBlocks<'_>,
+    (k, group): (usize, &[u32]),
+) -> Each {
+    let entry = stayer_entry(input, group);
+    let mut sum = 0.0;
+    let [mut linear, mut ratio, mut square, mut total] = [[0.0; TARGETS]; 4];
+    for &u in group {
+        let u = u as usize;
+        let d = blocks.deviation[u];
+        sum += d;
+        for t in 0..TARGETS {
+            let r = input.ratio[t][u];
+            linear[t] += d * input.load[t][u];
+            ratio[t] += r * d;
+            square[t] += r * d * d;
+            total[t] += r;
+        }
+    }
+    let size = group.len() as f64;
+    let share = if blocks.centered {
+        sum / input.records
+    } else {
+        0.0
+    };
+    core::array::from_fn(|t| {
+        let quadratic = entry[t] * sum * sum + sum * ratio[t] / size - square[t]
+            + share * (ratio[t] - sum * total[t] / size)
+            + blocks.controls.map_or(0.0, |x| x[t][k]);
+        2.0 * linear[t] - quadratic
+    })
 }
 
 /// The firm variance. Its kernel sees a two-match worker only through the contrast of the two
@@ -2219,10 +2480,18 @@ impl Evaluation<'_> {
             let [value, noise] = self.own(e, None);
             [value, noise.map(|x| x * x)]
         });
-        let stayers = sum_each(0..panel.stayers.len(), |k| {
-            let (first, end) = panel.stayers[k];
-            self.stayer(&panel.stayer_units[first as usize..end as usize])
-        });
+        // As blocks the stayers' records have no part of their own, and as single units no block.
+        let records = sum_each(0..panel.stayers.len(), |k| self.stayer(panel.stayer(k)));
+        let (stayers, [block]) = match self.input.blocks {
+            None => (records, [[0.0; TARGETS]]),
+            Some(blocks) => (
+                [[0.0; TARGETS]; 5],
+                sum_each(0..panel.stayers.len(), |k| {
+                    let change = stayer_change(&self.input, &blocks, (k, panel.stayer(k)));
+                    [change.map(|x| x * x)]
+                }),
+            ),
+        };
         Ok(core::array::from_fn(|t| {
             let first_split = split[t] + stayers[0][t];
             let first_contrast = contrast[t] + stayers[1][t];
@@ -2233,15 +2502,28 @@ impl Evaluation<'_> {
                     + corrections[t]
                     + own[t]
                     + stayers[3][t]);
+            let variance = first_split + one[t] + first_contrast + block[t] - pair;
+            let fallback = unit_fallback[t] + contrast_fallback[t] + stayers[2][t] + block[t];
+            let first = first_split + one[t] + first_contrast + block[t];
             TargetVariance {
-                variance: first_split + one[t] + first_contrast - pair,
+                variance,
                 first_split,
                 first_single: one[t],
                 first_contrast,
                 pair,
                 sampling_error: 2.0 * sampling[t].sqrt(),
                 entry_error: 2.0 * (entries[t] + own_noise[t]).sqrt(),
-                fallback: unit_fallback[t] + contrast_fallback[t] + stayers[2][t],
+                fallback,
+                stayers: block[t],
+                records: match self.input.blocks {
+                    None => [variance, first, fallback],
+                    Some(blocks) => {
+                        // The movers' part with the records' own terms in place of the blocks.
+                        let first = first - block[t] + records[0][t] + records[1][t];
+                        let pair = pair + 2.0 * (blocks.pairs[t] - records[4][t] + records[3][t]);
+                        [first - pair, first, fallback - block[t] + records[2][t]]
+                    }
+                },
                 score: [score[t], score_remainder[t]],
             }
         }))
@@ -2912,38 +3194,25 @@ impl Evaluation<'_> {
         Ok(c * (self.edge_product(e, l)[sign] + self.edge_product(l, e)[sign] - 2.0 * default))
     }
 
-    /// Records of one stayer: split and contrast first terms, fallback, correction of the pair
-    /// sum, and the diagonal in the separable sum. The entries are known: a record has leverage
-    /// 1/T, and only the targets with the worker effect have entries between the records of
-    /// one worker.
+    /// Independent records of one stayer: split and contrast first terms, fallback, correction of
+    /// the pair sum, and the diagonal in the separable sum.
     fn stayer(&self, group: &[u32]) -> [Each; 5] {
         let y = self.input.outcome;
         let single = &self.products.single;
         let size = group.len();
         let t = size as f64;
-        let n = self.input.records;
-        let ratio = self.input.ratio.map(|x| x[group[0] as usize]);
-        let b = 1.0 / (n * t) - 1.0 / (n * n);
-        // Entries of B between the records, all equal.
-        let entry: Each = core::array::from_fn(|k| {
-            let direction = self.input.leading.map_or(0.0, |x| {
-                let w = x.mode[k][group[0] as usize];
-                x.value[k] * w * w
-            });
-            (if LEVEL[k] { b } else { 0.0 }) - direction
-        });
-        let diagonal: Each = core::array::from_fn(|k| entry[k] - (1.0 - 1.0 / t) * ratio[k]);
-        let c: Each = core::array::from_fn(|k| entry[k] + ratio[k] / t);
+        let kernel = StayerKernel::new(&self.input, group);
         let load = |u: u32| -> Each {
-            let g = self.load(u as usize);
+            let (g, diagonal) = (self.load(u as usize), kernel.diagonal(u));
             core::array::from_fn(|k| g[k] - diagonal[k] * y[u as usize])
         };
         let mut out = [[0.0; TARGETS]; 5];
         for &u in group.iter().filter(|&&u| !self.dropped(u as usize)) {
             let a = single[0][u as usize];
-            out[4] = add(out[4], diagonal.map(|d| d * d * a * a));
+            out[4] = add(out[4], kernel.diagonal(u).map(|d| d * d * a * a));
         }
         if let [p, q] = *group {
+            let c = kernel.between(p, q);
             let difference = y[p as usize] - y[q as usize];
             let tau = difference * difference;
             let (g, h) = (load(p), load(q));
@@ -2983,36 +3252,43 @@ impl Evaluation<'_> {
             out[2] = add(out[2], first.map(|x| x * alone * alone));
         }
         // The estimate q of a third record's variance holds e_i e_l with the coefficient
-        // 2 / ((t - 1)(t - 2)); over the t - 2 other records, and doubled as in the pair sum, this
-        // adds 4 / (t - 1) to the coefficient of the product of the variances of i and l. A
-        // flagged record has its bound in place of q, and adds nothing. Every leave-out product of
-        // a record uses all the others, so a pair has no product of two of them: with fewer than
-        // four records, or without products made for the pair, it takes none, which leaves the
-        // estimate too large in mean.
-        let kept = group.iter().filter(|&&u| !self.dropped(u as usize)).count();
-        let coefficient = if kept == size {
-            1.0 + 4.0 / (t - 1.0)
-        } else {
-            1.0 + 4.0 * (kept as f64 - 2.0) / ((t - 1.0) * (t - 2.0))
-        };
+        // 2 / ((t - 1)(t - 2)); over the other records k, and doubled as in the pair sum, this adds
+        // 4 / ((t - 1)(t - 2)) times the sum of C_ki C_kl to the coefficient C_il^2 of the product of
+        // the variances of i and l. With C_il = p_i + p_l that sum has a closed form in the sums of
+        // p and p^2. A flagged record has its bound in place of q, and adds nothing. Every
+        // leave-out product of a record uses all the others, so a pair has no product of two of
+        // them: with fewer than four records, or without products made for the pair, it takes
+        // none, which leaves the estimate too large in mean.
+        let mut kept = 0.0;
+        let mut part = [[0.0; TARGETS]; 2];
+        for &u in group.iter().filter(|&&u| !self.dropped(u as usize)) {
+            let p = kernel.part(u);
+            kept += 1.0;
+            part = [add(part[0], p), add(part[1], p.map(|x| x * x))];
+        }
         let reroute = self.panel.options.reroute && size >= 4;
-        let mut pair = 0.0;
-        for &u in group {
-            let u = u as usize;
-            for &v in group {
-                let (v, yv) = (v as usize, y[v as usize]);
+        for &i in group {
+            for &l in group {
+                let (u, v) = (i as usize, l as usize);
                 if v == u || self.dropped(u) || self.dropped(v) {
                     continue;
                 }
+                let (p, q) = (kernel.part(i), kernel.part(l));
                 let product = if reroute {
-                    stayer_product(size, y[u] - mean, (yv, yv - mean), square)
+                    stayer_product(size, y[u] - mean, (y[v], y[v] - mean), square)
                 } else {
                     0.0
                 };
-                pair += coefficient * product - single[0][u] * single[0][v];
+                for k in 0..TARGETS {
+                    let c = p[k] + q[k];
+                    let others = part[1][k] - p[k] * p[k] - q[k] * q[k]
+                        + c * (part[0][k] - c)
+                        + (kept - 2.0) * p[k] * q[k];
+                    let corrected = c * c + 4.0 / ((t - 1.0) * (t - 2.0)) * others;
+                    out[3][k] += corrected * product - c * c * single[0][u] * single[0][v];
+                }
             }
         }
-        out[3] = c.map(|c| c * c * pair);
         out
     }
 }
@@ -3035,6 +3311,8 @@ struct LeadingSum {
     /// What N adds to the 22 entry over the rule of the larger load.
     excess: f64,
     bound: [f64; 3],
+    /// The part of the stayers as blocks in entry 11.
+    stayers: f64,
 }
 
 type Vector = [f64; 2];
@@ -3063,6 +3341,7 @@ impl LeadingSums<'_> {
                 for k in 0..3 {
                     total.bound[k] += x.bound[k];
                 }
+                total.stayers += x.stayers;
             };
             for e in 0..contrasts {
                 take(self.contrast(&leading, t, metric, e));
@@ -3071,7 +3350,10 @@ impl LeadingSums<'_> {
                 take(self.unit(&leading, t, e));
             }
             for k in 0..stayers {
-                take(self.stayer(&leading, t, metric, k));
+                take(match self.input.blocks {
+                    None => self.stayer(&leading, t, metric, k),
+                    Some(blocks) => self.block(&leading, t, k, &blocks),
+                });
             }
             total
         });
@@ -3136,6 +3418,31 @@ impl LeadingSums<'_> {
             estimate,
             excess: 0.0,
             bound: [z[0] * z[0], z[0] * z[1], z[1] * z[1]],
+            stayers: 0.0,
+        }
+    }
+
+    /// A stayer as one block: the outer product of the changes of the score and of the remainder
+    /// at its centre, in both matrices. The Efron-Stein inequality holds for every combination
+    /// of the two. Entry 22 of the estimate is in `TargetVariance::stayers` of the remainder.
+    fn block(
+        &self,
+        leading: &Leading<'_>,
+        t: usize,
+        k: usize,
+        blocks: &StayerBlocks<'_>,
+    ) -> LeadingSum {
+        let group = self.panel.stayer(k);
+        let score: f64 = group
+            .iter()
+            .map(|&u| leading.weight[t][u as usize] * blocks.deviation[u as usize])
+            .sum();
+        let remainder = stayer_change(&self.input, blocks, (k, group))[t];
+        LeadingSum {
+            estimate: [score * score, score * remainder],
+            excess: 0.0,
+            bound: [score * score, score * remainder, remainder * remainder],
+            stayers: score * score,
         }
     }
 
@@ -3162,6 +3469,7 @@ impl LeadingSums<'_> {
             estimate: [n[0] * first, n[1] * first],
             excess: (n[2] - (loads[0] * loads[0]).max(loads[1] * loads[1])) * first,
             bound: m.map(|x| x * square),
+            stayers: 0.0,
         }
     }
 
@@ -3185,6 +3493,7 @@ impl LeadingSums<'_> {
                 estimate: [0, 1].map(|k| a.estimate[k] + b.estimate[k]),
                 excess: 0.0,
                 bound: [0, 1, 2].map(|k| a.bound[k] + b.bound[k]),
+                stayers: 0.0,
             };
         }
         let g = [0, 1].map(|x| parts[x].0.map(|v| root[x] * v));
@@ -3214,8 +3523,7 @@ impl LeadingSums<'_> {
 
     fn stayer(&self, leading: &Leading<'_>, t: usize, metric: f64, k: usize) -> LeadingSum {
         let panel = self.panel;
-        let (first, end) = panel.stayers[k];
-        let group = &panel.stayer_units[first as usize..end as usize];
+        let group = panel.stayer(k);
         let y = self.input.outcome;
         if let [p, q] = *group {
             let difference = y[p as usize] - y[q as usize];
@@ -3228,7 +3536,9 @@ impl LeadingSums<'_> {
                 } else {
                     0.0
                 };
-                let c = b - leading.value[t] * w * w + 0.5 * self.input.ratio[t][p as usize];
+                let ratio = self.input.ratio[t];
+                let ratio = 0.5 * (ratio[p as usize] + ratio[q as usize]);
+                let c = b - leading.value[t] * w * w + 0.5 * ratio;
                 let shift = c * difference;
                 let g = parts.map(|x| x.0);
                 let tau = difference * difference;
@@ -3764,6 +4074,7 @@ mod tests {
                     maker_inverse: &zero,
                     records: n as f64,
                     controls: None,
+                    blocks: None,
                     leading: None,
                 },
                 products: &products,
@@ -3976,6 +4287,7 @@ mod tests {
                 maker_inverse: &maker_inverse,
                 records: n as f64,
                 controls: None,
+                blocks: None,
                 leading: None,
             });
             products.alone[e] == products.value[e]

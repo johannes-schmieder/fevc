@@ -260,7 +260,7 @@ program define _fevc_command, eclass
         `nmc_se' `nmc_meta' `nmc_rhs'
     capture macro drop VCKSS_INFERENCE_ERROR VCKSS_INFERENCE_DETAIL
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
-    capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON
+    capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
     capture macro drop VCKSS_DISPLAY_DEFERRED
     capture noisily _vckss_impl `0'
     local command_rc = _rc
@@ -277,7 +277,7 @@ program define _fevc_command, eclass
         ereturn local inference_split_reason "$VCKSS_SE_SPLIT_REASON"
     }
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
-    capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON
+    capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
     if !`command_rc' {
         capture noisily fevc__numerical post
         local command_rc = _rc
@@ -4460,7 +4460,7 @@ program define _vckss_impl, eclass sortpreserve
         INFERENCESeed(integer 8675309)                            ///
         INFERENCEGRAMProbes(string)                               ///
         INFERENCEBins(string)                                     ///
-        INFERENCEDraws(integer 8)                                 ///
+        INFERENCEDraws(integer 8) STAYERNOISE(string)             ///
         PROJECT(varlist numeric) PROJECTEffect(string)            ///
         PROJECTWeight(string) NODISPlay NOLOG VERBOSE                           ///
     ]
@@ -4491,7 +4491,8 @@ program define _vckss_impl, eclass sortpreserve
         `"`backend'"' `"`rng'"' `"`algorithm'"' `"`engine'"'     ///
         `"`preconditioner'"' `"`batch'"' `"`stayers'"'            ///
         `"`deletionid'"' `"`targetweight'"' `"`deletion'"'       ///
-        `"`nuisance'"' `"`weight'"' `"`inferencegramprobes'"' `inferencedraws'
+        `"`nuisance'"' `"`weight'"' `"`inferencegramprobes'"' `inferencedraws' ///
+        `"`stayernoise'"'
     local backend_fallback = 0
     local backend_fallback_reason ""
     local backend_fallback_phase ""
@@ -4502,9 +4503,9 @@ program define _vckss_impl, eclass sortpreserve
     // projection/inference combinations retain the exact Mata route and its
     // established guards.
     local scalable_project_requested = `project_supplied' &       ///
-        "`inference'" == "none" & "`backend_requested'" == "rust" & ///
-        "`rng_requested'" == "counter_v1" & `algorithm_supplied' & ///
-        lower(strtrim(`"`algorithm'"')) == "jla" &                 ///
+        "`inference'"=="none" & "`backend_requested'"=="rust" &   ///
+        "`rng_requested'"=="counter_v1" & `algorithm_supplied' & ///
+        lower(strtrim(`"`algorithm'"'))=="jla" &                 ///
         ((inlist(lower(strtrim(`"`deletion'"')),"","match") &    ///
             inlist(lower(strtrim(`"`stayers'"')),"","movers","both")) | ///
          (lower(strtrim(`"`deletion'"'))=="observation" &          ///
@@ -4514,7 +4515,7 @@ program define _vckss_impl, eclass sortpreserve
             "diagonal", "cmg") &                                 ///
         inlist(lower(strtrim(`"`engine'"')), "", "auto", "generic")
 
-    if `inference_requested' & "`backend_requested'" == "rust" & ///
+    if `inference_requested' & "`backend_requested'"=="rust" & ///
         !(`scalable_project_requested' | `scalable_component_requested') {
         if `project_supplied' {
             quietly _vckss_post_failure "RUST_INFERENCE_UNSUPPORTED" ///

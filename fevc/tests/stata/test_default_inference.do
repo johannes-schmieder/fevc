@@ -37,7 +37,7 @@ local native_split 0
 capture quietly fevc_rust probe
 if !_rc {
     if r(component_repeat_api)==1 & r(component_mixed_api)==1 local native 1
-    if `native' & r(component_split_api)==3 local native_split 1
+    if `native' & r(component_split_api)==4 local native_split 1
 }
 
 fevc, simulate_data(ex2) clear
@@ -382,7 +382,7 @@ if `native_split' {
         version 15.0
         gettoken command rest : 0
         if substr("`command'",1,16)=="augmentcomponent" & ///
-            (strpos(`"`rest'"',"model(split_sample)") | "$DI_STOP_ALL"=="1") {
+            (strpos(`"`rest'"',"model(split_sample") |"$DI_STOP_ALL"=="1") {
             gettoken handle rest : rest, parse(" ,")
             fevc_rust `command' 2147483647 `rest'
             exit 498

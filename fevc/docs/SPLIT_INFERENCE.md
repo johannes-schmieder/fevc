@@ -147,6 +147,7 @@ entries, and names the components where it exceeds 5 per cent of the standard er
 |---|---|
 | Network, predictions, pairs, entries, estimator | `rust/crates/vckss-core/src/split_panel/` |
 | Attachment to the point estimate | `rust/crates/vckss-core/src/generic_jla/split_panel_attachment.rs` |
+| Stayers as blocks beside controls | `rust/crates/vckss-core/src/generic_jla/split_panel_stayers.rs` |
 | Parity with the dense reference | `rust/crates/vckss-core/tests/split_panel.rs`, fixtures from `fevc/tools/split_inference/make_panel_fixtures.py` |
 | Dense reference | `fevc/tools/split_inference/panel_split.py` |
 | Timing and coverage benchmark | `rust/crates/vckss-core/examples/split_panel_bench.rs` |
@@ -170,6 +171,78 @@ both cases (in the panels of the note the variance this describes is 0.996 to 1.
 estimate's). A unit on whose products the fitted controls have a leverage above 0.05 (on its residuals or on its records' deviations from their match mean)
 takes the squared load-weighted leave-out residual and has no pair products. A variance estimate that is not positive is replaced by its first term, then by the bound
 with one squared residual per unit.
+
+**Stayers (`stayernoise()`).** The records of one stayer share a job, so their errors may depend on each
+other as those of a mover's match may. `stayernoise(bound)`, the default, allows any such dependence. The
+stayers' records then have no products, pairs or corrections; the movers' part is as before, with the full
+loads. Each stayer g adds D_g², with
+
+    D_g = 2 d'(Cy)_g − d'C_gg d,    d = y_g − b_g,
+
+the change of the reported estimate when the stayer's outcomes are replaced by a centre b_g. Conditional on
+the stayers the movers' part covers its variance; the Efron–Stein inequality and Jensen's cover the
+variance of what is left (the proposition on stayers as blocks in the note). Two conditions matter. The
+centre must be free of all of the stayer's outcomes: it is the firm effect plus the record-weighted mean of
+the other workers' effects, with controls plus their fitted part, from the fit to all other records (a
+downdate of the q × q cross product of the q controls), or the mean outcome of the other records where these
+do not identify the coefficients. And D_g must be the change of the estimate that is reported, so with
+controls C_gg is the block of the joint or the fixed-offset kernel, centring included.
+`stayernoise(independent)` takes every record of a stayer as a unit, as this branch did until December 21.
+The bound widens the standard errors because d holds the stayer's own effect, not only its error; it has no
+part in the firm variance without controls. For the q = 1 interval each stayer adds the outer product of the
+changes of the leading score and of the remainder, and its leave-out products leave the variance of the
+score. The lead share and the test for a replaced estimate are formed with independent records under either
+option (columns `share_variance`, `share_replaced` and `share_score` of `e(split_panel)`), at no extra solve,
+so that the bound does not hide a leading direction. The point estimates do not change with the option: they
+correct the worker variance and the sum with products within a stayer, which dependence within a job biases.
+
+*Checks.* The engine run again for every stayer with its outcomes at the centre gives the same sum of
+squares to 1e-12 relative for the joint and the fixed-offset estimate, also where one stayer alone
+identifies a control (`a_stayers_square_with_controls_is_the_change_of_the_reported_estimate`). Where a
+control varies within a mover's match the loads of the joint estimate take one ratio per match, as before,
+and the squares are off by up to 0.14 per cent on a panel of 290 units with controls drawn per record. Two
+examples of an outside review, in which an earlier version with full-sample controls and the two-way block
+returned 0.00 and 0.04 of the true variance, are regressions of the dense reference and come out at 1.01 or
+above.
+
+*With the option came two corrections from the same review.* The records of one stayer have different
+projected leave-out ratios, and the terms of independent records now use each record's own instead of the first
+record's, so the numbers of `stayernoise(independent)` differ from those of the branch before it by that
+noise. And the leverage of the controls that flags a unit is summed over the controls before the larger of the two
+residuals is taken, so it does not depend on the basis of the controls. The bound of a flagged unit is
+unchanged; the review shows that with fitted controls it is not a bound in general.
+
+*Cost.* One linear solve per control and, for q controls, q numbers per worker, firm and stayer.
+
+On a simulated six-year panel of 1.06 million records (619,512 of them stayers'), 16 threads, medians
+of five interleaved runs on a machine with other load, the whole call takes 13.8 seconds before the
+change, 14.3 with `independent` and 14.3 with `bound`, and 23.1, 22.6 and 23.0 with year dummies; peak
+memory is 3.9 and 4.5 GB in all three.
+
+*Development runs* (native pass, 200 projections, 8 draws, normal errors with variances that differ by match,
+400 draws each on four fixed panels of a dense prototype: one two-year and one dense six-year panel, a
+sparse one, and the six-year one with a trend as control; no registered protocol). Errors within a match are
+A independent, B first-order autoregressive with 0.6, C equicorrelated with 0.5, D independent with the
+stayers' variance doubled. Ranges over the panels of the mean variance estimate over the true variance:
+
+| Component, option | A | B | C | D |
+|---|---|---|---|---|
+| Worker variance, `independent` | 1.51 to 3.36 | 0.98 to 3.01 | 1.08 to 2.64 | 1.31 to 2.97 |
+| Worker variance, `bound` | 4.26 to 8.17 | 3.79 to 5.15 | 3.89 to 4.75 | 3.08 to 6.38 |
+| Covariance, `independent` | 1.32 to 3.78 | 1.16 to 3.98 | 1.23 to 3.50 | 1.23 to 3.66 |
+| Covariance, `bound` | 1.88 to 4.53 | 1.75 to 4.50 | 1.81 to 4.01 | 1.75 to 4.34 |
+| Sum, `independent` | 1.13 to 1.92 | 0.53 to 1.21 | 0.58 to 1.03 | 1.08 to 1.66 |
+| Sum, `bound` | 5.80 to 12.38 | 4.70 to 6.47 | 4.83 to 5.77 | 3.65 to 8.15 |
+| Firm variance, either | 1.04 to 2.52 | 1.02 to 2.82 | 1.03 to 2.54 | 1.02 to 2.51 |
+
+The standard errors with `bound` are 1.34 to 2.01 times those with `independent` for the worker variance, 1.07 to
+1.32 times for the covariance and 1.84 to 3.16 times for the sum. With independent records the normal interval of
+the sum around the mean of its estimate covers 84 to 90 per cent under B and C on three of the panels; with
+`bound` it always covers. The bound is loose: for the sum the standard error is 1.9 to 3.5 times the true one.
+The two options gave a component different kinds of interval in 69 of 6,400 draws for the worker variance, 55 for
+the covariance and none for the firm variance, near the threshold or where the matrix of the score and the
+remainder is usable under one option only. Shares formed from the reported variances would have changed 1,037 and
+811.
 
 **Observation deletion.** Under `deletion(observation)` every observation is a unit. Where every mover
 match has one observation the units are those of match deletion, each a match of one record, and the
@@ -288,7 +361,7 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 | 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; a check of the eigenvalue itself: open, shared with the default |
 | 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | open |
 | 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; `e(V)`: fixed 6a118def, its off-diagonal entries are calibrated to the reported variance of the sum (see below) |
-| 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; others open |
+| 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; the ratio: fixed with `stayernoise()`, every record keeps its own; the paths open |
 
 No finding lowers a standard error on the realistic panels; 2 and 8 raise the variance estimate by a few per
 cent. The coverage results of campaigns 5 and 6 are those of the versions they ran. A build of a4606a04 with

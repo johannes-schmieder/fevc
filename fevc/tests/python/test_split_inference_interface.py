@@ -34,11 +34,44 @@ def test_capability_bit_and_source_code_agree_across_layers():
     assert "__vckss_rust_comp_split_api" in shim
     assert "VCKSS_CORE_SPLIT_SE_V1_READY == UINT64_C(1048576)" in abi
     assert "VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE == 5u" in abi
-    assert "sizeof(VckssSplitPanelReportV1) == 520" in abi
-    assert "sizeof(VckssSplitPanelTargetV1) == 64" in abi
+    assert "sizeof(VckssSplitPanelReportV1) == 624" in abi
+    assert "sizeof(VckssSplitPanelTargetV1) == 88" in abi
     rust_api = read("fevc/fevc_rust.ado")
     assert "comp_split_api" in rust_api
     assert "return scalar component_split_api" in rust_api
+
+
+def test_the_treatment_of_stayers_travels_in_the_request_and_the_report():
+    # Request code 6 (every stayer one block) at every layer; no export of its own.
+    plugin = read("rust/crates/vckss-plugin/src/ffi_engine.rs")
+    assert "pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS: u32 = 6;" in plugin
+    assert "VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS => Some(true)," in plugin
+    assert "#define VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS 6u" in read(
+        "rust/stata_backend/include/vckss_rust.h"
+    )
+    shim = read("rust/stata_backend/cshim/stata_entry.c")
+    assert 'strcmp(text, "split_sample_blocks") == 0' in shim
+    assert '"__vckss_sp_blocks", split.stayer_blocks' in shim
+    assert "(split && !controls && !blocks &&" in shim
+    attach = read("fevc/fevc__rust_component_attach.ado")
+    assert (
+        'if "`model\'"=="split_sample" & "$VCKSS_SE_STAYERNOISE"=="bound" '
+        "local request_model split_sample_blocks"
+    ) in attach
+    assert 'if "`request_model\'"=="split_sample_blocks" local model_code 6' in attach
+    # The report must name the treatment that was asked for.
+    fetch = read("fevc/fevc__rust_component_fetch.ado")
+    assert 'r(split_blocks)==("$VCKSS_SE_STAYERNOISE"=="bound")' in fetch
+    route = read("fevc/fevc__component_model_route.ado")
+    assert 'cond(`stayernoise_supplied\',lower(strtrim(`"`stayernoise\'"\')),"bound")' in route
+    assert "if `stayernoise_supplied' & !`se_split' & !`split_auto' {" in route
+    assert route.count("stayernoise() requires inference(split)") == 2
+    assert route.count("stayernoise() must be bound or independent") == 2
+    post = read("fevc/fevc__residual_se_post.ado")
+    assert 'ereturn local stayernoise "$VCKSS_SE_STAYERNOISE"' in post
+    display = read("fevc/fevc__display.ado")
+    for treatment in ("bound", "independent"):
+        assert f"(stayernoise({treatment}))." in display
 
 
 def test_receipts_report_the_split_source_before_the_repeat_flag():
@@ -81,14 +114,14 @@ def test_receipts_report_the_split_source_before_the_repeat_flag():
 def test_report_export_layout():
     v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
     assert 'pub extern "C" fn vckss_rust_engine_split_panel_report_v1(' in v5
-    assert "const _: [(); 64] = [(); size_of::<VckssSplitPanelTargetV1>()];" in v5
-    assert "const _: [(); 520] = [(); size_of::<VckssSplitPanelReportV1>()];" in v5
+    assert "const _: [(); 88] = [(); size_of::<VckssSplitPanelTargetV1>()];" in v5
+    assert "const _: [(); 624] = [(); size_of::<VckssSplitPanelReportV1>()];" in v5
     header = read("rust/stata_backend/include/vckss_rust.h")
     assert "} VckssSplitPanelReportV1;" in header
     assert "int32_t vckss_rust_engine_split_panel_report_v1(" in header
     tests = read("rust/crates/vckss-plugin/tests/engine_ffi.rs")
     assert "fn split_sample_standard_errors_cross_the_plugin_boundary()" in tests
-    # The solves of the pass travel in a struct of their own; the report keeps its layout.
+    # The solves of the pass travel in a struct of their own.
     assert 'pub extern "C" fn vckss_rust_engine_split_panel_solves_v1(' in v5
     assert "const _: [(); 48] = [(); size_of::<VckssSplitPanelSolvesV1>()];" in v5
     assert "} VckssSplitPanelSolvesV1;" in header
@@ -100,10 +133,10 @@ def test_report_export_layout():
     assert "vckss_rust_engine_split_panel_solves_v1(" in shim
     assert "split-sample solves did not reconcile" in shim
     assert "const double design[19] = {" in shim and "index < 19u" in shim
-    # 3: the units with exact rows and the columns accepted with a verdict deferred.
-    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 3u : 0u" in shim
+    # 4: stayers as blocks, their part of the variance and the inputs of the shares.
+    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 4u : 0u" in shim
     transport = read("rust/stata_backend/tests/cshim_error_transport_test.c")
-    assert "saved_component_split_api == 3" in transport
+    assert "saved_component_split_api == 4" in transport
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "colsof(__fevc_split_design)==19" in fetch
     assert "forvalues column = 1/19 {" in fetch
@@ -148,11 +181,11 @@ def test_component_result_zeroes_every_receipt_before_any_branch():
 
 
 def test_split_gives_no_q1_interval_for_a_search_that_did_not_converge():
-    # Only the split-sample call passes the replaced vector; the default
+    # Only the split-sample call passes the inputs of the share; the default
     # route keeps the q = 1 interval of a capped search.
     post = read("fevc/fevc__residual_se_post.ado")
     assert (
-        "if \"`replaced'\"!=\"\" & `q1_status'==0 & `leading'[`t',2]!=1 {" in post
+        "if \"`inputs'\"!=\"\" & `q1_status'==0 & `leading'[`t',2]!=1 {" in post
     )
     assert "matrix `table'[`t',16] = `q1_status'" in post
     stata = read("fevc/tests/stata/test_split_inference.do")
@@ -194,7 +227,7 @@ def test_stata_front_end_routes_and_posts_split():
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
-    assert "(`se_split' & r(component_split_api)!=3)" in route
+    assert "(`se_split' & r(component_split_api)!=4)" in route
     # Every reason names the option; algorithm(auto) is resolved after the route.
     for reason in (
         '"need the native backend"',
@@ -230,7 +263,9 @@ def test_stata_front_end_routes_and_posts_split():
     # standard errors on observation units as well.
     rust_api = read("fevc/fevc_rust.ado")
     assert 'inlist("$VCKSS_SE_MODEL","repeat_measurement","split_sample")' in rust_api
-    split_request = rust_api[rust_api.index('if "`model\'"=="split_sample" & (') :]
+    split_request = rust_api[
+        rust_api.index('if inlist("`model\'","split_sample","split_sample_blocks") & (') :
+    ]
     split_request = split_request[: split_request.index("exit 198")]
     assert "deletion" not in split_request
     post = read("fevc/fevc__residual_se_post.ado")
@@ -347,7 +382,7 @@ def test_a_failed_plugin_load_leaves_no_probe_scalars():
 
 def test_split_carries_the_leading_directions_and_the_rule_of_auto():
     session = read("rust/crates/vckss-plugin/src/session_retained.rs")
-    split = session[session.index("if split_sample {") :]
+    split = session[session.index("if let Some(stayer_blocks) = split_sample {") :]
     split = split[: split.index("} else if repeat_measurement {")]
     # Match deletion only; the q1 reference asks for the leading directions.
     assert "ComponentReferenceDistribution::Q0" not in split
@@ -367,10 +402,14 @@ def test_split_carries_the_leading_directions_and_the_rule_of_auto():
     assert 'inlist("`model\'","repeat_measurement","split_sample") & "$VCKSS_SE_LEADING"!=""' in attach
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "if `variance_fit'==5 & \"$VCKSS_SE_LEADING\"!=\"\" {" in fetch
-    assert "regime_decide `computed' `posted' `level' `replaced'" in fetch
+    # The share and the test for a replaced variance rest on the estimate with
+    # independent records of the stayers, whatever stayernoise() says.
+    assert "matrix `inputs' = __fevc_split_panel[1..4,10..12]" in fetch
+    assert _column_names("split_panel")[9:12] == ["share_variance", "share_replaced", "share_score"]
+    assert "regime_decide `computed' `posted' `level' `inputs'" in fetch
     post = read("fevc/fevc__residual_se_post.ado")
-    assert "args V b level replaced" in post
-    assert "if `replaced'[`t',1]>0 local usable = 0" in post
+    assert "args V b level inputs" in post
+    assert "if `inputs'[`t',2]>0 local usable = 0" in post
     split_post = post[post.index("program define _fevc_split_se_post, eclass") :]
     assert "_fevc_se_regime_post" in split_post
     assert '"FEVC_SPLIT_SAMPLE_Q1"' in split_post
@@ -488,7 +527,7 @@ def test_returns_of_the_split_post_are_documented():
 def test_columns_of_the_split_report_are_documented():
     panel = _column_names("split_panel")
     design = _column_names("split_design")
-    assert len(panel) == 8 and len(design) == 19
+    assert len(panel) == 12 and len(design) == 19
     help_text = read("fevc/fevc.sthlp")
     returns = read("fevc/docs/FAILURES_AND_RETURNS.md")
     for name in panel:
@@ -507,6 +546,11 @@ def test_refusals_of_split_are_documented():
     assert "`INFERENCE_MODEL_WITH_SPLIT` (return code 198)" in returns_words
     assert "an `inferencedraws()` that is odd or below 4" in returns_words
     help_words = _words("fevc/fevc.sthlp")
+    for status in ("INVALID_STAYERNOISE", "STAYERNOISE_WITHOUT_SPLIT"):
+        assert f'_fevc_component_route_failure "{status}"' in route
+        assert f"`{status}`" in returns_words
+    assert "`e(stayernoise)`" in returns_words and "{cmd:e(stayernoise)}" in help_words
+    assert "{opt stayernoise(bound|independent)}" in help_words
     assert "cannot be combined with {cmd:inference(split)}" in help_words
     assert "{cmd:inferencedraws()} must be even and at least 4" in help_words
     assert "{cmd:rng(stata)} and {cmd:engine(compressed)} do not carry them either" in help_words
@@ -551,7 +595,16 @@ def test_help_counts_six_solves_per_draw_under_split():
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "`receipt'[1,22]==1.5*`simulations'+3+`split_offset'+" in fetch
     # Three more for the loads of the joint estimate, in every count of the pass's solves.
-    assert "3*(`split_offset'>0)+`leading_solves'+`split_exact' &" in fetch
+    assert "3*(`split_offset'>0)+`leading_solves'+`split_exact'+" in fetch
+    # Stayers as blocks add one solve per control, counted by the pass.
+    assert "`split_block_solves' &" in fetch
+    assert "split.counts[4] + split.stayer_solves + noise.offset_pass_solves" in read(
+        "rust/stata_backend/cshim/stata_entry.c"
+    )
+    assert (
+        'if "$VCKSS_SE_STAYERNOISE"=="bound" local componentprobes = '
+        "`componentprobes'+`generic_controls'"
+    ) in read("fevc/fevc_rust.ado")
     shim = read("rust/stata_backend/cshim/stata_entry.c")
     assert "(noise.offset_pass_solves > 0u ? 3u : 0u) + leading_solves ||" in shim
     post = read("fevc/fevc__residual_se_post.ado")

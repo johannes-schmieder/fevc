@@ -620,7 +620,12 @@ pub extern "C" fn vckss_rust_engine_repeat_measurement_leading_v1(
 /// 4 sum (load times one leave-out residual)^2. `numerical_error` is the
 /// standard error of the pair sum from its probes and from the sampled pairs. `replaced` is 0 for the
 /// estimate, 1 when a nonpositive estimate was replaced by its first term,
-/// 2 when it was replaced by the fallback.
+/// 2 when it was replaced by the fallback. `stayers` is the sum of the
+/// stayers' squares when every stayer is one block, a fourth part of the first
+/// term and part of the fallback. `share_variance`, `share_replaced` and
+/// `share_score` are the reported variance, what replaced it and the variance
+/// of the leading score with independent records of the stayers: the lead
+/// share is formed from them, so it does not depend on that treatment.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelTargetV1 {
@@ -632,7 +637,10 @@ pub struct VckssSplitPanelTargetV1 {
     pub fallback: f64,
     pub numerical_error: f64,
     pub replaced: u32,
-    pub reserved: u32,
+    pub share_replaced: u32,
+    pub stayers: f64,
+    pub share_variance: f64,
+    pub share_score: f64,
 }
 
 /// Report of split-sample standard errors (KSS 2020) for the four reported
@@ -641,6 +649,9 @@ pub struct VckssSplitPanelTargetV1 {
 /// variances. `counts` are mover units, two-match workers, edges with one
 /// prediction, stayers, and the solves for exact rows of the kernel; `seconds`
 /// the wall time of plan, leverage, target, solves and evaluation.
+/// `stayer_blocks` is 1 when every stayer is one block, whose records may
+/// depend on each other, and 0 when they are independent units;
+/// `stayer_solves` counts the solves for the blocks, one per control.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelReportV1 {
@@ -656,10 +667,12 @@ pub struct VckssSplitPanelReportV1 {
     pub covariance: [f64; 16],
     pub seconds: [f64; 5],
     pub target: [VckssSplitPanelTargetV1; 4],
+    pub stayer_blocks: u32,
+    pub stayer_solves: u32,
 }
 
-const _: [(); 64] = [(); size_of::<VckssSplitPanelTargetV1>()];
-const _: [(); 520] = [(); size_of::<VckssSplitPanelReportV1>()];
+const _: [(); 88] = [(); size_of::<VckssSplitPanelTargetV1>()];
+const _: [(); 624] = [(); size_of::<VckssSplitPanelReportV1>()];
 
 #[no_mangle]
 pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
@@ -699,7 +712,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
             output,
             VckssSplitPanelReportV1 {
                 struct_size: struct_size_u32::<VckssSplitPanelReportV1>()?,
-                schema_version: 1,
+                schema_version: 2,
                 generation,
                 listed_pairs: report.listed_pairs,
                 frame_direct: report.frame.direct,
@@ -726,9 +739,14 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
                         fallback: terms.fallback,
                         numerical_error: report.numerical_error[index],
                         replaced: u32::from(report.replaced[index]),
-                        reserved: 0,
+                        share_replaced: u32::from(report.share_replaced[index]),
+                        stayers: terms.stayers,
+                        share_variance: report.share_variance[index],
+                        share_score: report.share_score[index],
                     }
                 }),
+                stayer_blocks: u32::from(report.stayer_blocks),
+                stayer_solves: report.stayer_solves,
             },
         );
         Ok(())
