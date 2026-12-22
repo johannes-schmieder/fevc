@@ -426,6 +426,13 @@ pub struct PanelReport {
     pub stayer_blocks: bool,
     /// Solves for them, one per control, filled in by the pass that makes them.
     pub stayer_solves: u32,
+    /// Solves for the bounds of flagged units, one per primitive target where the controls are fitted
+    /// jointly and the outcome of the correction is centred, filled in likewise.
+    pub flagged_solves: u32,
+    /// With fitted controls: over all directions of the controls, the largest share of a
+    /// direction's variation net of the worker and firm effects that one mover's match or one stayer
+    /// holds, filled in likewise. Zero without controls.
+    pub control_share: f64,
     /// The rule of `PanelOptions::two_match_squares`.
     pub two_match_squares: bool,
     /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the fallback. With the
@@ -1933,6 +1940,8 @@ impl SplitPanel {
             separable,
             stayer_blocks: input.blocks.is_some(),
             stayer_solves: 0,
+            flagged_solves: 0,
+            control_share: 0.0,
             two_match_squares: self.options.two_match_squares,
             replaced,
             share_variance: share.map(|x| x.0),

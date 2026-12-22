@@ -80,6 +80,9 @@ pub(super) struct BlockPart {
     /// leave-out residuals.
     pub(super) within: [f64; PRIMITIVE_TARGETS],
     pub(super) bound: [f64; PRIMITIVE_TARGETS],
+    /// c'T_g B_gg 1_g, and the product of the rest of T_g B_gg 1_g with the leave-out residuals.
+    pub(super) ones: [f64; PRIMITIVE_TARGETS],
+    pub(super) ones_bound: [f64; PRIMITIVE_TARGETS],
 }
 
 impl BlockActions {
@@ -239,7 +242,7 @@ impl BlockActions {
                 "the joint correction of the split pass is incomplete",
             ));
         }
-        let factor = precision_factor(inputs.control)?;
+        let factor = precision_factor(&inputs.control.precision, q)?;
         // Sums over stretches of fixed length, added in their order.
         const STRETCH: usize = 1_024;
         type Sums = [Vec<f64>; PRIMITIVE_TARGETS];
@@ -277,8 +280,11 @@ impl BlockActions {
             }
         }
         let finite = |x: &BlockPart| {
-            [&x.residual, &x.outcome, &x.within, &x.bound]
+            let loads = [&x.residual, &x.outcome, &x.within, &x.bound];
+            let ones = [&x.ones, &x.ones_bound];
+            loads
                 .into_iter()
+                .chain(ones)
                 .flatten()
                 .all(|x| x.is_finite())
         };
@@ -347,6 +353,8 @@ impl BlockActions {
             outcome: [0.0; PRIMITIVE_TARGETS],
             within: [0.0; PRIMITIVE_TARGETS],
             bound: [0.0; PRIMITIVE_TARGETS],
+            ones: [0.0; PRIMITIVE_TARGETS],
+            ones_bound: [0.0; PRIMITIVE_TARGETS],
         };
         for t in 0..PRIMITIVE_TARGETS {
             // T_g on the two images: c'M_gg^-1 x is the common part of M_gg^-1 x.
@@ -359,7 +367,9 @@ impl BlockActions {
             let residual: Vec<f64> = column(t, 0).collect();
             out.residual[t] = dot(&common, &residual);
             out.outcome[t] = dot(&common, &outcome);
+            out.ones[t] = dot(&common, &ones);
             for i in 0..n {
+                out.ones_bound[t] += (ones[i] - common[i] * out.ones[t]) * records[i].vector[0];
                 let rest = outcome[i] - common[i] * out.outcome[t];
                 let load = -0.5 * (residual[i] - common[i] * out.residual[t] + rest);
                 out.within[t] += load * records[i].root * inputs.net[records[i].row];

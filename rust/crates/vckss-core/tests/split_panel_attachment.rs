@@ -1913,7 +1913,7 @@ fn a_shock_within_a_match_enters_the_loads_of_the_joint_estimate() {
             .compress(&[true; 12])
             .unwrap();
         let rules = (NuisanceMode::Joint, Centering::Mean);
-        let result = engine_problem(&problem, None, 1_000, 8, (false, false), rules);
+        let result = engine_problem(&problem, None, 1_000, (8, 200), (false, false), rules);
         let inference = result.component_inference.unwrap();
         (result.corrected.worker, inference.covariance[0])
     });
@@ -1925,6 +1925,61 @@ fn a_shock_within_a_match_enters_the_loads_of_the_joint_estimate() {
     let ratio = found.map(|x| x.1 / truth);
     eprintln!("variance {truth:e}, estimates over it {ratio:?}");
     assert!(ratio[0] >= 1.0 && ratio[1] < 1.3, "{ratio:?}");
+}
+
+/// The outside review's joint example of a flagged unit: three workers with one record at each of three
+/// firms, one control, a shock of 1 or -1/99 with probabilities 0.01 and 0.99 on one record, and
+/// two stayers for the engine's rank check. Every unit is flagged. The mean of the firm
+/// variance's estimate with exact entries is 1.389 times the variance with the centring's part of
+/// the kernel within a unit in the bound, and was 0.617 without it.
+#[test]
+fn a_flagged_unit_of_the_joint_fit_keeps_the_bound() {
+    let z = [1.0, -1.0, -1.0, 3.0, -2.0, 3.0, 1.0, 1.0, 3.0];
+    let [(rare, high), (common, low)] = [1.0, -1.0 / 99.0].map(|shock| {
+        let y = |r: usize| {
+            let level = [0.0, -0.005, 0.471][r / 3] + [0.0, 0.088, 0.0][r % 3];
+            level - 0.235 * z[r] + if r == 4 { shock } else { 0.0 }
+        };
+        let mover = InputColumns {
+            worker: (0..9).map(|r| r / 3 + 1).collect(),
+            firm: (0..9).map(|r| r % 3 + 1).collect(),
+            deletion: (1..10).collect(),
+            outcome: (0..9).map(y).collect(),
+            frequency: vec![1; 9],
+            target_weight: vec![1.0; 9],
+            controls: vec![z.to_vec()],
+        };
+        let problem = CanonicalInput::from_validated(mover.validate().unwrap())
+            .unwrap()
+            .compress(&[true; 9])
+            .unwrap();
+        let stayers = StayerAugmentationInput {
+            worker: vec![1, 1, 2, 2],
+            firm: vec![2; 4],
+            outcome: vec![0.0; 4],
+            frequency: vec![1; 4],
+            target_weight: vec![1.0; 4],
+            controls: vec![vec![-0.001, 0.001, -0.001, 0.001]],
+        };
+        let hybrid = prepare_exact_stayer_hybrid(&problem, stayers).unwrap();
+        let rules = (NuisanceMode::Joint, Centering::Mean);
+        let size = (8, 4_000);
+        let result = engine_problem(
+            &hybrid.problem,
+            Some(&hybrid.plan),
+            1_000,
+            size,
+            (false, false),
+            rules,
+        );
+        let inference = result.component_inference.unwrap();
+        assert_eq!(inference.split_panel.unwrap().flagged_solves, 3);
+        (result.corrected.firm, inference.covariance[5])
+    });
+    let variance = 0.01 * 0.99 * (rare - common).powi(2);
+    let ratio = (0.01 * high + 0.99 * low) / variance;
+    eprintln!("mean estimate over the variance {ratio}");
+    assert!((1.0..2.0).contains(&ratio), "{ratio}");
 }
 
 /// The command's engine with the q = 1 reference and 32 draws.
@@ -1976,18 +2031,18 @@ fn engine_centered(
         &hybrid.problem,
         Some(&hybrid.plan),
         seed,
-        draws,
+        (draws, 200),
         rules,
         estimate,
     )
 }
 
-/// The same on a panel with or without stayers.
+/// The same on a panel with or without stayers, with a number of draws and of projections.
 fn engine_problem(
     problem: &CompressedProblem,
     stayers: Option<&ExactStayerHybridPlan>,
     seed: u64,
-    draws: u32,
+    (draws, probes): (u32, u32),
     (blocks, squares): (bool, bool),
     (nuisance, centering): (NuisanceMode, Centering),
 ) -> GenericJlaResult {
@@ -1996,7 +2051,7 @@ fn engine_problem(
             centering,
             deletion: DeletionMode::Match,
             nuisance,
-            probes: 200,
+            probes,
             seed: 8_675_309,
             memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
             ..GenericJlaOptions::default()

@@ -89,7 +89,7 @@ end
 local native_split 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==5 & r(component_repeat_api)==1 & ///
+    if r(component_split_api)==6 & r(component_repeat_api)==1 & ///
         r(component_mixed_api)==1 local native_split 1
 }
 

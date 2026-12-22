@@ -52,8 +52,13 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 4. `fevc/tests/stata/test_split_inference.do` checks
-the 19 columns of `e(split_panel_design)`.
+`component_split_api` 6. `fevc/tests/stata/test_split_inference.do` checks
+the 21 columns of `e(split_panel_design)`.
+
+Loads beside jointly fitted controls. `generic_jla/split_panel_loads_tests.rs`
+runs the engine again with a unit's outcomes moved and compares the change of
+its own estimate with the loads of the pass, with the kernel in the bound of
+a flagged unit, and the control share with a dense fit.
 
 Stayers as blocks. In `tests/split_panel.rs`,
 `stayers_as_blocks_reproduce_the_dense_reference` compares the estimate, its

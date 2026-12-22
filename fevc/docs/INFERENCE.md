@@ -60,7 +60,7 @@ repeat-measurement method of the released versions 0.6.0 and 0.6.1.
   `deletion(observation)` the model has `nuisance(joint)` and every mover
   match of the estimation sample has one observation (checked before the
   network is pruned; the plugin checks the retained sample again); and the
-  native plugin loads and carries them (`r(component_split_api) == 5` from
+  native plugin loads and carries them (`r(component_split_api) == 6` from
   `fevc_rust probe`, interface version 4). `stayernoise(bound)`, its default,
   allows any dependence among the observations of a stayer;
   `stayernoise(independent)` takes each as a unit of its own.
@@ -589,7 +589,7 @@ the shared pass) and `vckss_rust_engine_repeat_measurement_diagnostic_v1`
 are additive. The plugins distributed with 0.5.2 predate bits 18 and 19, so
 with them `inference(auto)` and `inference(model)` return point estimates
 and say why. Split-sample standard errors need bit 20 as well
-(`r(component_split_api) == 5`); with a plugin without it
+(`r(component_split_api) == 6`); with a plugin without it
 `inference(split)` returns point estimates and says why. The Mata routes
 (`backend(mata)`, or `rng(stata)` under `backend(auto)`, with
 `algorithm(jla)` or `algorithm(exact)`) carry the model without a plugin;

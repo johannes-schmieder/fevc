@@ -535,8 +535,15 @@ term is $-$1.4 to $-$0.3 per cent of $V^{\rm f}$. A unit's first term also uses 
 records from their match mean, on which the leverage of the controls is at most the trace of $P$ on
 these deviations, their sum of squares in a basis in which the residualized controls are orthonormal.
 The native version flags a unit when the larger leverage on its two residuals plus that on its
-deviations exceeds 0.05; a flagged unit takes the square of its load-weighted leave-out residual in
+deviations exceeds 0.05; a flagged unit takes the square $F_i^2$ of the next paragraph in
 place of its first term, and its pairs and the corrections of its own first term leave the pair term.
+For the joint fit $C^{\rm f}_{ii}$ holds only what the centring over the $N$ records leaves,
+$(\iota h'+h\iota')/2N$ on the records of $i$ with $h=M^{\rm f}\Delta'\iota$ and $\iota$ a vector of ones, up to the noise of the projections, and
+$F_i$ costs one solve per target. For the fixed offset the native version takes
+$4\bigl((\mathbf y_i-\hat{\mathbf y}_i)'\hat g_i\bigr)^2$ with the residual of the two-way fit of the wage net of $Z\hat\delta$. That is not
+$F_i^2$: the prediction holds unit $i$ through $\hat\delta$, and $C^{\rm f}_{ii}$ is $(R'CR)_{ii}$, of the order of the
+leverage. In an example of an outside review it is 0.010 of the variance where $\sum F_i^2$ is 2.03. The exact
+form needs three more solves per control and is not implemented.
 
 \paragraph{A bound with fitted controls.} Let $\hat{\mathbf y}_i$ be any prediction of the
 records of unit $i$ that uses other units only, such as the fit of the full design without unit
@@ -712,7 +719,8 @@ qualifications of Section~\ref{sec:controls}: with fitted controls it has no bou
 stayers. A stayer's outcomes move $\hat\delta$, and the leave-out products of all movers share that error. Where two
 stayers hold 72 per cent of the residual variation of a control and only they are random, the mean of $\hat V_M$ is
 negative and $-5{,}157$ times the variance for the joint estimate, $-0.89$ times for the fixed offset. Independent
-records of the stayers have the same defect.
+records of the stayers have the same defect. The command reports the largest share $\max_g\lambda_{\max}(S^{-1/2}\tilde Z_g'\tilde Z_g
+S^{-1/2})$ of a control direction's residual variation in one match or one stayer and warns above 0.10.
 
 The cost is that $d_g$ holds the stayer's own effect: its square is of the order of the variance of the
 worker effects, not of the errors. In development simulations of a dense prototype on four panels

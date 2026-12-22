@@ -171,7 +171,9 @@ second outside review for controls that vary within a match), of the
 fixed-offset estimate under `nuisance(fixedoffset)`. The kernel of the pair term is the two-way one in
 both cases (in the panels of the note the variance this describes is 0.996 to 1.000 times the joint
 estimate's). A unit on whose products the fitted controls have a leverage above 0.05 (on its residuals or on its records' deviations from their match mean)
-takes the squared load-weighted leave-out residual and has no pair products. A variance estimate that is not positive is replaced by its first term, then by the bound
+takes one square and has no pair products: in the joint fit the squared change of the estimate when the unit's
+outcomes are replaced by their prediction from the fit without it, under `nuisance(fixedoffset)` the squared load-weighted
+leave-out residual (finding 9 of the second outside review). A variance estimate that is not positive is replaced by its first term, then by the bound
 with one squared residual per unit. With the stayers as blocks the rule looks at the movers' part alone, and the
 stayers' squares are added to what it gives.
 
@@ -227,8 +229,8 @@ above.
 projected leave-out ratios, and the terms of independent records now use each record's own instead of the first
 record's, so the numbers of `stayernoise(independent)` differ from those of the branch before it by that
 noise. And the leverage of the controls that flags a unit is summed over the controls before the larger of the two
-residuals is taken, so it does not depend on the basis of the controls. The bound of a flagged unit is
-unchanged; the review shows that with fitted controls it is not a bound in general.
+residuals is taken, so it does not depend on the basis of the controls. The bound of a flagged unit
+came later (finding 9 of the second outside review, below).
 
 *Cost.* With q controls, one linear solve per control, a Cholesky factorization of a q × q matrix per stayer, about
 q² products per record for the q = 1 remainder, and q numbers of memory per worker, firm and stayer.
@@ -544,7 +546,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 6 | The leave-out variance of the leading score with controls uses the two-way deletion geometry | 0.1 to 6.6 per cent low, most with about 50 dummies on two periods | open |
 | 7 | One joint ratio per match in the loads with controls | at most -1.2 per cent of the standard error, usually too large | fixed: the exact correction by record on matches within which a control varies (see below) |
 | 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | open |
-| 9 | The bound of a flagged unit is none with fitted controls, and the flag depended on the basis of the controls | within 1.2 per cent for the joint estimate; with 20 to 50 dummies the old flag caught 14 to 96 per cent of the units and about doubled the standard error | the flag: fixed, 5dab32b6; the bound: open |
+| 9 | The bound of a flagged unit is none with fitted controls, and the flag depended on the basis of the controls | within 1.2 per cent for the joint estimate; with 20 to 50 dummies the old flag caught 14 to 96 per cent of the units and about doubled the standard error | the flag: fixed, 5dab32b6; the bound: fixed for the joint estimate (see below), a documented limit under `nuisance(fixedoffset)` |
 | 10 | The choice of the smaller square for a contrast with one prediction sees the contrast's own outcome through the fitted controls (22 and 2 per cent of the truth in an example) | no detectable effect | fixed: the choice is made at the coefficients of the fit without the contrast's worker (see below) |
 | 11 | An imputed standard error misses higher moments | a design idea, not in the package | sensitivity check at most |
 | 12 | The reported numerical error can be zero while the standard error varies by the seed | 2,684 units at 200 projections: the standard error moves 9 to 15 per cent by seed, and the reported error is 5 to 15 per cent of that | open |
@@ -641,7 +643,10 @@ mean take the place of the ratios; the rest enters the loads record by record an
 The remainder of the q = 1 interval and the kernel of the stayers' changes use the same vectors. Matches of one record,
 or without variation of a control, keep the ratio, which is exact for them.
 
-No solve is added. The memory is at most 200 bytes per record of such a match.
+No solve is added. The memory is at most 224 bytes per record of such a match. On the simulated panel of 1.06 million
+records of the first section with year dummies, 16 threads and the default options, the call takes 27.0 seconds before and
+25.3 after (medians of five interleaved runs on a machine with other load, from 23.7 to 32.0) and 4.6 GB in
+both, with the same standard errors to five digits.
 
 *Checks.* The dense reference has the matrices (`joint_blocks`), and its loads equal the symmetric differences of an estimate
 computed from least-squares fits without each match, for controls that vary within matches of two to four records, with
@@ -678,6 +683,35 @@ measurements of the check of finding 7 on the same panels (-0.14, 0.00, -0.03 an
 mean variance estimate over the exact variance of the joint estimate stays as it was, for the firm variance 0.98 to 1.01 on
 the dense six-year panels with up to 6 controls and larger elsewhere.
 
+**Finding 9, the fix.** A flagged unit g entered with 4 (d'(Cy)_g)², d its leave-out residuals. The squared change of the
+estimate when the unit's outcomes are replaced by their prediction from the fit without it is (2 d'(Cy)_g - d'C_gg d)², whose
+sum over the units is a bound by the Efron–Stein inequality. For the joint estimate d is that prediction's residual and the
+leave-out correction makes C_gg zero, but for the centring of its outcome over the N records: C_gg = (1h' + h1')/2N with
+h = M_J D_J'1, D_J the matrices of finding 7, so d'C_gg d = (1'd)(h'd)/N. The pass now subtracts it. It takes one solve per
+primitive target, three in all, only where a unit is flagged and the correction is centred (`flagged_solves` of
+`e(split_panel_design)`). As elsewhere, what the noise of the projections leaves in C_gg is not in it, and the bound of the remainder in the
+q = 1 interval keeps the simpler form: the kernel of the recentred leading square within a unit would need solves per control.
+
+In the outside review's joint example (three workers, three firms, every unit flagged) the mean of the firm variance's
+estimate goes from 0.309 to 1.267 of the variance in the dense reference. With the two stayers that the engine's rank check needs it goes from
+0.617 to 1.389, and in the native pass from 0.485 to 0.925 with 200 projections, 0.669 to 1.576 with 4,000 and 0.620 to 1.393 with 16,000: on 13 records
+the noise of 200 projections is not small. In the engine the subtracted term equals the second
+differences of its own estimate, with centring less without, to 1e-12 on 55 flagged units
+(`a_flagged_units_bound_has_the_kernel_of_the_reported_joint_estimate`). On two panels of 816 records (100 draws each)
+the standard errors rise by at most 0.03 per cent in the mean and 0.10 in one draw, and on three of about 2,600 with 19 to 29 dummies by at most
+0.01 and 0.06. Panels without a flagged unit, runs
+without centring and `nuisance(fixedoffset)` are unchanged bit for bit.
+
+Under `nuisance(fixedoffset)` the bound stays 4 (d'(Cy)_g)² with the residual of the two-way fit at the full-sample
+coefficients, and it is not a bound: d holds the unit's own outcomes through the coefficients, and C_gg = (R'C_0 R)_gg, with C_0 the two-way
+kernel and R y the outcome net of the fitted controls, is of the order of the controls' leverage on the unit. In the review's example it is 0.010 of the variance and the
+literal square 2.03. The literal square needs C_0 Z at the unit: one solve per control and primitive target, three per control, beside the one per
+control for the controls' coefficients that stayers as blocks already take; 60 more with 20 controls. It is not
+implemented; the help file states the limit. The joint leave-out residual in place of the present one would need no solve and
+gives 2.07 in the example, but C_gg would still be missing, so it is no proof. On the realistic panels of the check the literal square moves the standard error by up to
+0.15 per cent with year dummies or age squared, and by 3 and 7 to 17 per cent with about 50 dummies on sparse panels, where the
+estimate is 2.5 to 5.9 times the variance.
+
 ### Review of the stayer bound (December 21, 2026)
 
 A separate review read commit 5dab32b6, which brought `stayernoise(bound)`. It confirmed the change D_g without controls
@@ -688,7 +722,7 @@ movers' matches or the offset is fixed.
 |---|---|---|
 | 1 | In the joint fit with a control that varies within a mover's match, D_g is not the change of the reported estimate, and on small panels the variance estimate can be too small | fixed with finding 7 above (see below) |
 | 2 | A movers' part that is not positive was hidden by the stayers' squares | fixed, see below |
-| 3 | With fitted controls the movers' part is no bound given the stayers | documented; a flag for a stayer with a large leverage on the controls is open |
+| 3 | With fitted controls the movers' part is no bound given the stayers | documented; the largest share of a control direction in one match or stayer is reported, with a warning above 0.10 (see below) |
 | 4 | The q = 1 matrix is not an upper bound in its usual form | documented |
 | 5 | The treatment of the stayers can change the kind of interval | documented |
 | 6 | Smaller statements on the firm variance, the ranges, `centering(corrected)` and the cost | corrected |
@@ -713,6 +747,23 @@ native stayers' squares over the true variance are, before and after, with the r
 Without the fix the mean variance estimate was below the true one in 3.7 per cent of the review's dense runs with 4 to 9 movers
 (lowest 0.11 of it), 1.5 per cent with 20 movers (0.83) and 0.1 per cent with 40 (0.97); with the exact joint kernel it
 never was (4,554 cases).
+
+**Finding 3, the diagnostic.** A stayer with a large leverage on the controls moves the fitted coefficients, and with
+them the leave-out products of all movers together, which the flags cannot see: they look at each unit's own products.
+The pass now reports the largest share, over all directions of the controls, of a direction's variation net of the worker
+and firm effects that one mover's match or all records of one stayer hold: the largest eigenvalue of S^-1/2 Z_g'Z_g S^-1/2 with
+Z_g the block's rows of M_0 Z and S = Z'M_0 Z (`control_share` of `e(split_panel_design)`). It does not depend on the basis of
+the controls and changes no number. The trace bounds the eigenvalue, so few blocks need one, and no solve is added. Above 0.10 one
+line under the table says that the standard errors can be too small.
+
+The threshold rests on two sets of designs. In the review's search (250 small panels of 30 to 80 movers with one record per
+match, one to four stayers and one control, only the stayers random; 888 cases by component) the mean of the movers' part is clearly
+negative in five cases, all for the firm variance, with shares of 0.151, 0.374 (the example of the review, two stayers), 0.449,
+0.593 and 0.628, and in none of the 285 with a share below 0.15. The largest shares on three seeds each of the realistic panels
+of about 2,500 records are 0.001 to 0.004 with a trend or year dummies, 0.003 to 0.012 with age squared, 0.03 with 23
+occupation-by-year dummies on six years and 0.07 to 0.09 with 19 on two, all without the line. With about 30 dummies they are 0.03 to 0.04 on six years
+and 0.12 to 0.16 on two, where the line appears. The share falls with the number of records. A share below 0.10 is no proof that the movers' part is a
+bound: several stayers can carry a control together.
 
 **Finding 2, the fix.** The test for a value that is not positive looked at the movers' part plus the stayers' squares.
 It now looks at the movers' part alone, V_M if positive, else its first term, else the bound on every mover unit, and

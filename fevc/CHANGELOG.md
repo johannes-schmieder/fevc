@@ -98,10 +98,23 @@ plugins `inference(split)` returns point estimates and says why.
   where controls vary within movers' matches. No linear solve is added.
   Without controls, with `nuisance(fixedoffset)`, and where no control
   varies within a match, nothing changes.
-- The documentation now states a limit of split-sample standard errors with
-  controls: the movers' part is no bound given the stayers
-  when a few of them carry much of a control's variation. And
-  `stayernoise()` can change the kind of interval, though seldom.
+- A unit on whose products the fitted controls have a large leverage enters
+  the split-sample standard errors under `nuisance(joint)` with the full
+  squared change of the estimate when its outcomes are replaced by their
+  leave-out prediction; a term of order one over the number of records was
+  missing. This takes three more solves where there is such a unit and
+  matters on very small panels only (at most 0.03 per cent in the mean on
+  panels of 816 records). Under `nuisance(fixedoffset)` the square leaves out how the
+  unit moves the coefficients and can be too small; the help file says so.
+- Split-sample standard errors with controls report the largest share of the
+  variation behind a coefficient of the controls that one match or one stayer
+  holds, and a line under the table warns above 10 per cent: the leave-out
+  products of all movers then share that unit's error, and the variance
+  estimate can be too small. No number changes. `e(split_panel_design)` has
+  two more columns, `flagged_solves` and `control_share`, and the plugin
+  interface moves to `component_split_api` 6.
+- `stayernoise()` can change the kind of interval, though seldom, and the
+  help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement
   ones, and each of the four variances is bounded on its own. The
   off-diagonal elements of `e(V)` are first-order approximations, set so

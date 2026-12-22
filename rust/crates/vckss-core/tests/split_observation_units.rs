@@ -530,7 +530,7 @@ fn assert_routes_agree(label: &str, p: &Panel, control: bool, request: Request) 
         let own = 6 * DRAWS as usize + 3 + if control { offset } else { 0 };
         assert_eq!(
             mc.solve_receipts.len(),
-            own + mr.counts[4] as usize,
+            own + mr.counts[4] as usize + mr.flagged_solves as usize,
             "{label}"
         );
         let point = 3 * POINT_PROBES as usize + 1 + usize::from(control);

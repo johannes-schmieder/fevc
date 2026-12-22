@@ -522,6 +522,55 @@ def test_the_outside_reviews_three_workers_get_the_loads_of_their_estimate():
     assert np.allclose(np.sort(bound(blocks)), [0.0133333, 0.0141235], atol=1e-7)
 
 
+def _flagged_example(nuisance):
+    """The outside review's two examples of a flagged unit's bound: three workers with one record at
+    every firm, one control and one stochastic wage, y plus 1 with probability 1 - p, less p / (1 - p)."""
+    if nuisance == "joint":
+        J, z, noisy, p = 3, np.array([1.0, -1, -1, 3, -2, 3, 1, 1, 3]), 4, 0.01
+        mu = np.repeat([0.0, -0.005, 0.471], 3) + np.tile([0.0, 0.088, 0.0], 3) - 0.235 * z
+    else:
+        J, z, noisy, p = 2, np.array([2.0, -2, -0.9, 0.9, -1.1, 1.1]), 0, 0.5
+        mu = np.tile([1.0, -1.0], 3)
+    w, f = np.repeat(np.arange(3), J), np.tile(np.arange(J), 3)
+    Y = mu + np.array([[1.0], [-p / (1.0 - p)]]) * np.eye(3 * J)[noisy]
+    return w, f, z, Y, np.array([p, 1.0 - p])
+
+
+@pytest.mark.parametrize("nuisance, before, after", [("joint", 0.30905, 1.26717), ("fixedoffset", 0.01025, 2.03213)])
+def test_a_flagged_unit_enters_with_the_change_of_the_estimate(nuisance, before, after):
+    # Every unit of either example is flagged. `before` leaves out the kernel within a unit; for the
+    # fixed offset it also takes the residual of the unit from the fit at the full-sample coefficients,
+    # as the native pass does under nuisance(fixedoffset), where this limit stays.
+    w, f, z, Y, prob = _flagged_example(nuisance)
+    units = PS.collapse(w, f)
+    X, targets, kernels, P = PS.design(w, f, units)
+    rec = PS.record_design(w, f, units, z[:, None], targets, nuisance)
+    C, n = rec.kernels["firm"], units.n
+    T = np.sum(Y * (Y @ C), axis=1)
+    variance = prob @ (T - prob @ T) ** 2
+    changes = PS.replacement_changes(Y, C, rec, units.rec_unit)
+    XJ = np.hstack([rec.X0, rec.Z])
+    for y, change in zip(Y, changes):
+        for u in range(n):
+            rest = np.arange(n) != u
+            swapped = y.copy()
+            swapped[u] = XJ[u] @ np.linalg.pinv(XJ[rest]) @ y[rest]
+            assert np.isclose(change[u], y @ C @ y - swapped @ C @ swapped, atol=1e-12)
+    residual = Y @ rec.R.T
+    if nuisance == "fixedoffset":
+        net = Y - Y @ rec.H @ rec.Z.T
+        residual = (net - net @ P.T) / (1.0 - np.diag(P))
+    plan = PS.build_plan(units, X, P)
+    Yu, load, within = PS.record_terms(Y, Y @ C, rec, center="sample")
+    ratio = []
+    for bound in ((Y @ C) * residual, changes / 2.0):
+        out = PS.estimate(Yu, kernels["firm"], plan, np.zeros(n), units.mass, shift=load - Yu @ kernels["firm"],
+                          within=within, changes=PS.Changes(kernels["firm"], plan, units),
+                          flagged=np.ones(n, bool), bound=bound)
+        ratio.append(prob @ out["estimate"] / variance)
+    assert np.allclose(ratio, [before, after], atol=6e-6)
+
+
 def test_the_bound_of_the_joint_estimate_moves_with_the_fitted_controls():
     # The case of finding 3 with y = d z + standard normal errors: the joint firm-variance
     # estimate has variance 0.080752 + 0.40400331 d^2. The native pass flags every unit of this

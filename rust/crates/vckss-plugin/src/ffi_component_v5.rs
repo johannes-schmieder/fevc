@@ -656,7 +656,11 @@ pub struct VckssSplitPanelTargetV1 {
 /// `two_match_squares` is 1 when each match of a two-match worker, and each of
 /// two independent records of a stayer, enters with its own square where the
 /// kernel joins the two, and 0 when the two share the product of two residuals
-/// of their contrast.
+/// of their contrast. `flagged_solves` counts the solves for the bounds of
+/// units on which the fitted controls have a large leverage, 0 or 3.
+/// `control_share` is the largest share of the variation of a direction of
+/// the controls, net of the worker and firm effects, that one mover's match or
+/// one stayer holds; 0 without controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelReportV1 {
@@ -675,11 +679,12 @@ pub struct VckssSplitPanelReportV1 {
     pub stayer_blocks: u32,
     pub stayer_solves: u32,
     pub two_match_squares: u32,
-    pub reserved: u32,
+    pub flagged_solves: u32,
+    pub control_share: f64,
 }
 
 const _: [(); 88] = [(); size_of::<VckssSplitPanelTargetV1>()];
-const _: [(); 632] = [(); size_of::<VckssSplitPanelReportV1>()];
+const _: [(); 640] = [(); size_of::<VckssSplitPanelReportV1>()];
 
 #[no_mangle]
 pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
@@ -719,7 +724,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
             output,
             VckssSplitPanelReportV1 {
                 struct_size: struct_size_u32::<VckssSplitPanelReportV1>()?,
-                schema_version: 3,
+                schema_version: 4,
                 generation,
                 listed_pairs: report.listed_pairs,
                 frame_direct: report.frame.direct,
@@ -755,7 +760,8 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
                 stayer_blocks: u32::from(report.stayer_blocks),
                 stayer_solves: report.stayer_solves,
                 two_match_squares: u32::from(report.two_match_squares),
-                reserved: 0,
+                flagged_solves: report.flagged_solves,
+                control_share: report.control_share,
             },
         );
         Ok(())

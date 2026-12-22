@@ -53,14 +53,16 @@ program define fevc__rust_component_fetch, rclass
         if !_rc {
             capture local split_present = (rowsof(__fevc_split_panel)==4 & ///
                 colsof(__fevc_split_panel)==12 & rowsof(__fevc_split_design)==1 & ///
-                colsof(__fevc_split_design)==19 &                        ///
+                colsof(__fevc_split_design)==21 &                       ///
                 r(split_blocks)==("$VCKSS_SE_STAYERNOISE"=="bound") &    ///
                 r(split_squares)==("$VCKSS_SE_TWOMATCH"=="bound"))
             if _rc local split_present = 0
             local split_draws = r(split_draws)
             local split_offset = r(split_offset_solves)
             local split_block_solves = r(split_block_solves)
-            if `split_present' local split_exact = __fevc_split_design[1,15]
+            // And the solves for the bounds of flagged units.
+            if `split_present' local split_exact = ///
+                __fevc_split_design[1,15]+__fevc_split_design[1,20]
         }
     }
     tempname repeat_shape
@@ -292,7 +294,7 @@ program define fevc__rust_component_fetch, rclass
             }
             if __fevc_split_panel[`row',8]<0 | __fevc_split_panel[`row',9]<0 local ok = 0
         }
-        forvalues column = 1/19 {
+        forvalues column = 1/21 {
             if missing(__fevc_split_design[1,`column']) | ///
                 __fevc_split_design[1,`column']<0 local ok = 0
         }

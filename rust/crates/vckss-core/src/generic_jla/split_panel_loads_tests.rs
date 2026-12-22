@@ -98,6 +98,20 @@ fn engine(
     outcome: &[f64],
     centering: Centering,
 ) -> ([[f64; 4]; 2], Taken) {
+    let result = engine_result(hybrid, outcome, centering);
+    let x = &result.corrected;
+    let estimate = [x.worker, x.firm, x.covariance, x.total];
+    let inference = result.component_inference.unwrap();
+    let q1 = &inference.split_leading.as_ref().unwrap().q1;
+    let remainder = core::array::from_fn(|t| estimate[t] - q1[t].leading_recentered_component);
+    ([estimate, remainder], TAKEN.take())
+}
+
+fn engine_result(
+    hybrid: &PreparedExactStayerHybrid,
+    outcome: &[f64],
+    centering: Centering,
+) -> GenericJlaResult {
     let mut problem = hybrid.problem.clone();
     problem.outcome = outcome.to_vec();
     problem.cell_outcome_sum.fill(0.0);
@@ -129,7 +143,7 @@ fn engine(
     };
     let component =
         prepare_split_sample_with_interrupt(&problem, options, &mut NeverInterrupt).unwrap();
-    let result = run_generic_jla_with_resolved_execution_interrupt(
+    run_generic_jla_with_resolved_execution_interrupt(
         &problem,
         execution,
         None,
@@ -139,13 +153,7 @@ fn engine(
         cmg,
         &mut NeverInterrupt,
     )
-    .unwrap();
-    let x = &result.corrected;
-    let estimate = [x.worker, x.firm, x.covariance, x.total];
-    let inference = result.component_inference.unwrap();
-    let q1 = &inference.split_leading.as_ref().unwrap().q1;
-    let remainder = core::array::from_fn(|t| estimate[t] - q1[t].leading_recentered_component);
-    ([estimate, remainder], TAKEN.take())
+    .unwrap()
 }
 
 #[test]
@@ -199,8 +207,15 @@ fn the_loads_are_the_derivative_of_the_reported_joint_estimate() {
                         let of = [&loads.unit, &loads.within, &loads.bound][kind];
                         // y'Cy moves by 4 h d'Cy between the two.
                         let literal = (up[form][t] - down[form][t]) / 0.1;
+                        // The bound of a flagged unit is net of half its kernel's part.
+                        let own = &taken.own[t];
+                        let own = if form == 0 && kind == 2 && !own.is_empty() {
+                            0.5 * own[unit]
+                        } else {
+                            0.0
+                        };
                         largest[form][t] = largest[form][t].max(literal.abs());
-                        gaps.push((form, t, unit, kind, (literal - of[t][unit]).abs()));
+                        gaps.push((form, t, unit, kind, (literal - of[t][unit] - own).abs()));
                     }
                 }
                 tested[usize::from(rows.len() > 2)] += 1;
@@ -219,5 +234,128 @@ fn the_loads_are_the_derivative_of_the_reported_joint_estimate() {
             );
         }
         eprintln!("constant {constant} {centering:?}: {worst:?}, {tested:?}");
+    }
+}
+
+/// A flagged unit enters with the squared change of the estimate when its outcomes are replaced by
+/// their prediction from the fit without it, 2 d'(Cy)_g - d'C_gg d. The first term is tested above.
+/// The second is what the centring leaves of C_gg: the engine's second differences along d with
+/// centring less those without it, in which the noise of the projected ratios on the diagonal
+/// is the same. Without centring nothing is subtracted.
+#[test]
+fn a_flagged_units_bound_has_the_kernel_of_the_reported_joint_estimate() {
+    for constant in [false, true] {
+        let hybrid = panel(constant);
+        let (y, frequency) = (hybrid.problem.outcome.clone(), &hybrid.problem.frequency);
+        let [centered, plain] =
+            [Centering::Mean, Centering::None].map(|centering| engine(&hybrid, &y, centering));
+        let taken = &centered.1;
+        assert!(plain.1.own.iter().all(Vec::is_empty));
+        let stayer = &hybrid.plan.stayer_rows;
+        let (mut tested, mut largest, mut worst) = (0, [0.0_f64; 4], [0.0_f64; 4]);
+        for (unit, rows) in taken.rows.iter().enumerate() {
+            if !taken.flagged[unit] {
+                assert!(taken.own.iter().all(|x| x[unit] == 0.0));
+                continue;
+            }
+            if stayer[rows[0]] {
+                continue;
+            }
+            tested += 1;
+            // A small step, which keeps the order of the outcomes: the engine addresses its
+            // projections by it where records agree in everything else.
+            const STEP: f64 = 0.05;
+            let both = [(&centered, Centering::Mean), (&plain, Centering::None)];
+            let second = both.map(|(base, centering)| {
+                let [up, down] = [1.0, -1.0].map(|sign| {
+                    let mut moved = y.clone();
+                    for &r in rows {
+                        moved[r] += sign * STEP * taken.left_out[r] / (frequency[r] as f64).sqrt();
+                    }
+                    engine(&hybrid, &moved, centering).0[0]
+                });
+                core::array::from_fn::<f64, 4, _>(|t| {
+                    (0.5 * (up[t] + down[t]) - base.0[0][t]) / (STEP * STEP)
+                })
+            });
+            for t in 0..4 {
+                let literal = second[0][t] - second[1][t];
+                largest[t] = largest[t].max(literal.abs());
+                worst[t] = worst[t].max((literal - taken.own[t][unit]).abs());
+            }
+        }
+        eprintln!("constant {constant}: {tested} units, {worst:?} of {largest:?}");
+        assert!(tested > 10, "{tested}");
+        for t in 0..4 {
+            assert!(largest[t] > 0.0, "constant {constant} target {t}");
+            assert!(worst[t] <= 1e-8 * largest[t], "constant {constant} {t}");
+        }
+    }
+}
+
+/// The largest share of a direction's residual variation in one block, against the block of the hat
+/// matrix of the controls from dense fits, and in another basis of the controls.
+#[test]
+fn the_controls_share_of_a_block_does_not_depend_on_their_basis() {
+    let of = |hybrid: &PreparedExactStayerHybrid| {
+        engine_result(hybrid, &hybrid.problem.outcome, Centering::Mean)
+            .component_inference
+            .unwrap()
+            .split_panel
+            .unwrap()
+            .control_share
+    };
+    for constant in [false, true] {
+        let hybrid = panel(constant);
+        let mut turned = panel(constant);
+        let [a, b] = [0, 1].map(|k| hybrid.problem.controls[k].clone());
+        for (r, (a, b)) in a.iter().zip(&b).enumerate() {
+            turned.problem.controls[0][r] = a + b;
+            turned.problem.controls[1][r] = 3.0 * a - 0.5 * b;
+        }
+        let (found, other) = (of(&hybrid), of(&turned));
+        assert!((found - other).abs() < 1e-10, "{found} {other}");
+        // The controls net of the worker and firm effects, by alternating means to convergence.
+        let problem = &hybrid.problem;
+        let weight: Vec<f64> = problem.frequency.iter().map(|&f| f as f64).collect();
+        let net = [a, b].map(|mut x| {
+            for _ in 0..20_000 {
+                for (group, count) in [
+                    (&problem.row_worker, problem.workers()),
+                    (&problem.row_firm, problem.firms()),
+                ] {
+                    let mut sum = vec![[0.0; 2]; count];
+                    for (r, &g) in group.iter().enumerate() {
+                        sum[g as usize][0] += weight[r] * x[r];
+                        sum[g as usize][1] += weight[r];
+                    }
+                    for (x, &g) in x.iter_mut().zip(group) {
+                        *x -= sum[g as usize][0] / sum[g as usize][1];
+                    }
+                }
+            }
+            x
+        });
+        let product = |rows: &[usize]| {
+            let term = |i: usize, j: usize, r: usize| weight[r] * net[i][r] * net[j][r];
+            let of = |i: usize, j: usize| rows.iter().map(|&r| term(i, j, r)).sum::<f64>();
+            [of(0, 0), of(0, 1), of(1, 1)]
+        };
+        let rows: Vec<usize> = (0..weight.len()).collect();
+        let [a, b, c] = product(&rows);
+        let mut blocks = std::collections::BTreeMap::<(u32, u32), Vec<usize>>::new();
+        for &r in &rows {
+            let key = (problem.row_worker[r], problem.row_firm[r]);
+            blocks.entry(key).or_default().push(r);
+        }
+        // The larger root of det(block - s total) = 0.
+        let want = blocks.values().map(|rows| {
+            let [x, y, z] = product(rows);
+            let (p, m, n) = (a * c - b * b, a * z + c * x - 2.0 * b * y, x * z - y * y);
+            (m + (m * m - 4.0 * p * n).max(0.0).sqrt()) / (2.0 * p)
+        });
+        let want = want.fold(0.0, f64::max);
+        assert!((found - want).abs() < 1e-8, "{found} against {want}");
+        assert!(found > 0.05 && found < 1.0);
     }
 }

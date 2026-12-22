@@ -208,6 +208,8 @@ pub(super) struct LeftOut {
     /// controls of its records from the match means, record by record, scaled by the root of the
     /// record's frequency.
     single: Vec<Vec<f64>>,
+    /// `control_share`.
+    share: f64,
     /// Present when the point estimate fits the controls jointly (`nuisance(joint)`); without it
     /// the estimate is the two-way estimate of the outcome net of the fitted controls.
     joint: Option<JointFit>,
@@ -316,13 +318,95 @@ pub(super) fn left_out(
             ..Taken::default()
         }
     });
+    let factor = precision_factor(precision, q)?;
+    let units = (plan, movers);
+    let share = control_share(problem, units, panel, residualized, &factor, interrupt)?;
     Ok(LeftOut {
         sum,
         within,
         deviations,
         single,
+        share,
         joint: None,
     })
+}
+
+/// Over all directions of the controls, the largest share of a direction's variation net of the
+/// worker and firm effects that one block holds: a mover's match, or all records of a stayer. It is the
+/// largest eigenvalue of the block of the controls' hat matrix over the blocks, so it does not
+/// depend on the basis of the controls. The flags look at one unit's own products. A block with a large
+/// share moves the fitted coefficients, and with them the leave-out products of all units
+/// together, which no flag shows.
+fn control_share(
+    problem: &CompressedProblem,
+    (plan, movers): (&MatchPlan, usize),
+    panel: &SplitPanel,
+    residualized: &[f64],
+    factor: &[f64],
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<f64> {
+    let total = problem.outcome.len();
+    let q = residualized.len() / total;
+    // The rows of a block in the basis in which the controls are orthonormal over the records.
+    let basis = |block: usize| -> Vec<f64> {
+        let mut out = Vec::new();
+        let mut row = |r: usize, weight: f64| {
+            out.extend((0..q).map(|j| {
+                let x = (j..q).map(|k| residualized[k * total + r] * factor[k * q + j]);
+                weight.sqrt() * x.sum::<f64>()
+            }));
+        };
+        if block < movers {
+            for &r in &plan.rows[block] {
+                row(r, problem.frequency[r] as f64);
+            }
+        } else {
+            for &u in panel.stayer(block - movers) {
+                row(plan.rows[u as usize][0], 1.0);
+            }
+        }
+        out
+    };
+    let blocks = movers + panel.stayer_count();
+    let mut trace: Vec<(f64, usize)> = panel.install(|| {
+        let of = |block: usize| (basis(block).iter().map(|x| x * x).sum(), block);
+        (0..blocks).into_par_iter().map(of).collect()
+    });
+    // The trace bounds the eigenvalue, so few blocks need one.
+    trace.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut largest = 0.0_f64;
+    for &(trace, block) in &trace {
+        if trace <= largest {
+            break;
+        }
+        let rows = basis(block);
+        let n = rows.len() / q;
+        let share = if n == 1 || q == 1 {
+            trace
+        } else {
+            // The smaller of the two cross products of the rows.
+            let (size, vectors): (usize, Vec<Vec<f64>>) = if n < q {
+                (n, rows.chunks(q).map(<[f64]>::to_vec).collect())
+            } else {
+                let column = |j: usize| (0..n).map(|i| rows[i * q + j]).collect();
+                (q, (0..q).map(column).collect())
+            };
+            let mut product = vec![0.0; size * size];
+            for (i, a) in vectors.iter().enumerate() {
+                for (j, b) in vectors.iter().enumerate() {
+                    product[i * size + j] = a.iter().zip(b).map(|(a, b)| a * b).sum();
+                }
+            }
+            symmetric_eigen_extremes(&product, size, interrupt, "split_panel_control_share")?
+                .largest_upper
+                .min(trace)
+        };
+        largest = largest.max(share);
+    }
+    if !trace.iter().all(|x| x.0.is_finite()) || !largest.is_finite() {
+        return Err(nonfinite("the controls' share of a unit is nonfinite"));
+    }
+    Ok(largest.min(1.0))
 }
 
 /// The controls of the records of one match less their means, by stored row and times the root of
@@ -440,6 +524,9 @@ pub(super) struct Taken {
     pub(super) left_out: Vec<f64>,
     pub(super) net: Vec<f64>,
     pub(super) loads: Vec<ControlLoads>,
+    /// The flags, and `flagged_blocks`.
+    pub(super) flagged: Vec<bool>,
+    pub(super) own: [Vec<f64>; TARGETS],
 }
 
 #[cfg(test)]
@@ -646,14 +733,132 @@ fn joint_shift(
     })
 }
 
+/// D_J'1 along the unit sums, by unit and primitive target: the ratio times the root of the mass, or the
+/// part along the unit sum where the correction is a matrix.
+fn joint_ones(fit: &JointFit, mass: &[f64]) -> [Vec<f64>; PRIMITIVE_TARGETS] {
+    core::array::from_fn(|t| {
+        let mut ones: Vec<f64> = fit.ratio[t]
+            .iter()
+            .zip(mass)
+            .map(|(ratio, mass)| ratio * mass.sqrt())
+            .collect();
+        for block in fit.blocks.iter().flat_map(|x| &x.block) {
+            ones[block.unit] = block.ones[t];
+        }
+        ones
+    })
+}
+
+/// d'C_gg d for the flagged units, with d a unit's leave-out residuals and C the kernel of the joint
+/// estimate; zero for the others.
+///
+/// The change of the estimate when a unit's outcomes are replaced by their prediction from the fit
+/// without the unit is 2 d'(Cy)_g - d'C_gg d. The leave-out correction makes C_gg zero, up to the noise
+/// of the projected ratios, but for the centring of its outcome over the N records, which leaves
+///     C_gg = (1/2N) (1 h' + h 1'),   h = M_J D_J'1,
+/// so that d'C_gg d = (1'd) (h'd) / N. `residual_of_ones` holds M_0 on D_J'1 along the unit sums
+/// (`joint_ones`); M_J x = M_0 x - (M_0 Z) (Z'M_0 Z)^-1 (M_0 Z)'x.
+fn flagged_blocks(
+    (control, left_out, fit): (&ControlAdjustment, &LeftOut, &JointFit),
+    flagged: &[bool],
+    mass: &[f64],
+    residual_of_ones: &[Vec<f64>; PRIMITIVE_TARGETS],
+) -> Result<[Vec<f64>; TARGETS]> {
+    let (q, units) = (control.controls, mass.len());
+    let records: f64 = mass.iter().sum();
+    let mut out: [Vec<f64>; PRIMITIVE_TARGETS] = core::array::from_fn(|_| vec![0.0; units]);
+    for (t, out) in out.iter_mut().enumerate() {
+        // (M_0 Z)'D_J'1: the units with a ratio, and the level of those with a matrix.
+        let score: Vec<f64> = (0..q)
+            .map(|k| {
+                let mut sum = StableAccumulator::default();
+                sum.add(fit.blocks.as_ref().map_or(0.0, |x| x.level[t][k]));
+                let column = &control.residualized[k * units..(k + 1) * units];
+                for ((ratio, mass), z) in fit.ratio[t].iter().zip(mass).zip(column) {
+                    sum.add(ratio * mass.sqrt() * z);
+                }
+                sum.finish()
+            })
+            .collect();
+        let fitted = (0..q).map(|k| {
+            let row = &control.precision[k * q..(k + 1) * q];
+            row.iter().zip(&score).map(|(a, b)| a * b).sum()
+        });
+        let fitted: Vec<f64> = fitted.collect();
+        for u in (0..units).filter(|&u| flagged[u]) {
+            let mut product = residual_of_ones[t][u] * left_out.sum[u];
+            for (k, fitted) in fitted.iter().enumerate() {
+                let at = k * units + u;
+                let row = control.residualized[at] * left_out.sum[u] + left_out.within[at];
+                product -= fitted * row;
+            }
+            out[u] = product;
+        }
+        for block in fit.blocks.iter().flat_map(|x| &x.block) {
+            if flagged[block.unit] {
+                out[block.unit] += block.ones_bound[t];
+            }
+        }
+        for u in (0..units).filter(|&u| flagged[u]) {
+            out[u] *= mass[u].sqrt() * left_out.sum[u] / records;
+        }
+    }
+    if out.iter().flatten().any(|x| !x.is_finite()) {
+        return Err(nonfinite("the kernel of a flagged unit is nonfinite"));
+    }
+    Ok(with_sum(&out))
+}
+
+/// x less its two-way fit, for one vector over the units per primitive target: one solve each.
+fn two_way_residuals(
+    problem: &CompressedProblem,
+    solver: &PreparedModelSolver<'_>,
+    units: ComponentInferenceRows<'_>,
+    vectors: &[Vec<f64>; PRIMITIVE_TARGETS],
+    (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<[Vec<f64>; PRIMITIVE_TARGETS]> {
+    let (mut worker, mut firm) = (Vec::new(), Vec::new());
+    for x in vectors {
+        let rhs = component_transpose_rhs(problem, units, x, interrupt)?;
+        worker.extend(rhs.0);
+        firm.extend(rhs.1);
+    }
+    let width = PRIMITIVE_TARGETS;
+    let solved = deferred.solve(solver, &worker, &firm, width, width, interrupt)?;
+    let mut prediction = vec![0.0; vectors[0].len()];
+    let mut out: [Vec<f64>; PRIMITIVE_TARGETS] = core::array::from_fn(|_| Vec::new());
+    for (t, out) in out.iter_mut().enumerate() {
+        let solution = &solved.solution[t];
+        component_predict(
+            problem,
+            units,
+            solver,
+            &solution.coefficients,
+            &mut prediction,
+            interrupt,
+        )?;
+        *out = vectors[t]
+            .iter()
+            .zip(&prediction)
+            .map(|(x, p)| x - p)
+            .collect();
+        receipts.push(component_solve_receipt(
+            ComponentInferenceSolvePhase::Influence,
+            t as u32,
+            solution,
+        ));
+    }
+    Ok(out)
+}
+
 /// The lower triangle L with precision = L L': the residualized controls times L are orthonormal
 /// over the records.
-pub(super) fn precision_factor(control: &ControlAdjustment) -> Result<Vec<f64>> {
-    let q = control.controls;
+pub(super) fn precision_factor(precision: &[f64], q: usize) -> Result<Vec<f64>> {
     let mut factor = vec![0.0; q * q];
     for k in 0..q {
         for j in 0..=k {
-            let rest = control.precision[k * q + j]
+            let rest = precision[k * q + j]
                 - (0..j)
                     .map(|i| factor[k * q + i] * factor[j * q + i])
                     .sum::<f64>();
@@ -856,56 +1061,48 @@ pub(super) fn run(
             let blocks = fit.blocks.as_ref();
             let inputs = (working_y, residual);
             let parts = joint_parts(fit, ratios, inputs, center, interrupt)?;
-            let mut worker = vec![0.0; workers * PRIMITIVE_TARGETS];
-            let mut firm = vec![0.0; firms * PRIMITIVE_TARGETS];
-            for (t, solve) in parts.solve.iter().enumerate() {
-                let rhs = component_transpose_rhs(problem, units, solve, interrupt)?;
-                worker[t * workers..(t + 1) * workers].copy_from_slice(&rhs.0);
-                firm[t * firms..(t + 1) * firms].copy_from_slice(&rhs.1);
-            }
-            let solved = deferred.solve(
+            let residual_of_solve = two_way_residuals(
+                problem,
                 solver,
-                &worker,
-                &firm,
-                PRIMITIVE_TARGETS,
-                PRIMITIVE_TARGETS,
+                units,
+                &parts.solve,
+                (&mut receipts, &mut deferred),
                 interrupt,
             )?;
-            let mut residual_of_solve: [Vec<f64>; PRIMITIVE_TARGETS] =
-                core::array::from_fn(|_| Vec::new());
-            for (t, residual_of_solve) in residual_of_solve.iter_mut().enumerate() {
-                let solution = &solved.solution[t];
-                component_predict(
-                    problem,
-                    units,
-                    solver,
-                    &solution.coefficients,
-                    &mut prediction,
-                    interrupt,
-                )?;
-                *residual_of_solve = parts.solve[t]
-                    .iter()
-                    .zip(&prediction)
-                    .map(|(s, p)| s - p)
-                    .collect();
-                receipts.push(component_solve_receipt(
-                    ComponentInferenceSolvePhase::Influence,
-                    t as u32,
-                    solution,
-                ));
-            }
             Some(joint_shift(control, &parts, blocks, &residual_of_solve)?)
         }
         _ => None,
     };
+    let mut flagged_solves = 0;
     let controls = match (control, &left_out) {
         (Some(control), Some(left_out)) => {
-            let factor = precision_factor(control)?;
-            Some((
-                control_loads(control, left_out, slices(&all_loads), joint.as_ref())?,
-                flagged_units(&panel, control, &factor, left_out, rows),
-                factor,
-            ))
+            let factor = precision_factor(&control.precision, control.controls)?;
+            let mut loads = control_loads(control, left_out, slices(&all_loads), joint.as_ref())?;
+            let flagged = flagged_units(&panel, control, &factor, left_out, rows);
+            if let (Some(fit), true) = (&left_out.joint, centered && flagged.contains(&true)) {
+                let mass = panel.mass();
+                let residual_of_ones = two_way_residuals(
+                    problem,
+                    solver,
+                    units,
+                    &joint_ones(fit, mass),
+                    (&mut receipts, &mut deferred),
+                    interrupt,
+                )?;
+                flagged_solves = PRIMITIVE_TARGETS as u32;
+                let fits = (control, left_out, fit);
+                let own = flagged_blocks(fits, &flagged, mass, &residual_of_ones)?;
+                for (bound, own) in loads.bound.iter_mut().zip(&own) {
+                    for (bound, own) in bound.iter_mut().zip(own) {
+                        *bound -= 0.5 * own;
+                    }
+                }
+                #[cfg(test)]
+                TAKEN.with_borrow_mut(|x| x.own = own);
+            }
+            #[cfg(test)]
+            TAKEN.with_borrow_mut(|x| x.flagged.clone_from(&flagged));
+            Some((loads, flagged, factor))
         }
         (None, None) => None,
         _ => {
@@ -1412,6 +1609,8 @@ pub(super) fn run(
     }
     report.seconds.solves = solves;
     report.stayer_solves = stayer_solves;
+    report.flagged_solves = flagged_solves;
+    report.control_share = left_out.as_ref().map_or(0.0, |x| x.share);
     let split_leading = match leading {
         Some(state) => {
             let inputs = (residual, maker_inverse, proxy);
@@ -2473,7 +2672,7 @@ mod tests {
         control.precision = row();
         let maker_inverse = row();
         let deviations: Vec<Vec<f64>> = (0..count).map(|_| row()).collect();
-        let factor = precision_factor(&control).unwrap();
+        let factor = precision_factor(&control.precision, q).unwrap();
         let collapsed = control.collapsed.clone();
         let columns: Vec<&[f64]> = collapsed.chunks(n).collect();
         let (mut own, mut not) = (0, 0);
@@ -2598,6 +2797,7 @@ mod tests {
                 within: left_within,
                 deviations: vec![0.0; n],
                 single: Vec::new(),
+                share: 0.0,
                 joint: None,
             };
             let (outcome, joint_outcome, residual) = (row(), row(), row());

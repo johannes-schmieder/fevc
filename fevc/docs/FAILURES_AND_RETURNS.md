@@ -197,8 +197,16 @@ posted without split-sample standard errors. Also in
 `two_match_workers`, `one_prediction`, `stayers`, `plan_seconds`,
 `leverage_seconds`, `target_seconds`, `solve_seconds`, `evaluate_seconds`,
 `exact_solves`, `exact_units` (the units whose rows of the kernel were
-solved for), `deferred_solves`, `deferred_residual` and `accurate_residual`.
-The pass accepts each of its solves by the complete residual of the model
+solved for), `deferred_solves`, `deferred_residual`, `accurate_residual`,
+`flagged_solves` and `control_share`. `flagged_solves` counts the solves for
+the bounds of units on whose products the fitted controls have a large
+leverage: 3 under `nuisance(joint)` with centring where a unit is flagged,
+otherwise 0. `control_share` is, over all directions of the controls, the
+largest share of a direction's variation net of the worker and firm effects
+that one mover's match or all records of one stayer hold (0 without
+controls); it does not depend on the basis of the controls. Above 0.10 a line
+under the table says that the standard errors can be too small; no number
+depends on it. The pass accepts each of its solves by the complete residual of the model
 operator at the general gate. `deferred_solves` counts the columns that the
 direct solver's own residual check would have refused while that residual
 met the gate; `deferred_residual` is the largest direct residual among them

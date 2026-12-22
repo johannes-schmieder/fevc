@@ -813,6 +813,22 @@ program define _fevc_display_split_notes
             `"the normal-form standard error: `noisy'. Larger "'              ///
             "inferencedraws() and probes() reduce it.{p_end}"
     }
+    // A match or a stayer that holds much of what identifies a control moves
+    // the leave-out products of all movers together: the variance estimate is
+    // then no bound. Panels of ordinary shape stay below a tenth.
+    capture confirm matrix e(split_panel_design)
+    if !_rc {
+        tempname design
+        matrix `design' = e(split_panel_design)
+        if colsof(`design')>=21 {
+            if `design'[1,21]>0.10 & !missing(`design'[1,21]) {
+                local share : display %3.0f 100*`design'[1,21]
+                di as txt "{p 0 2 2}Controls: one match or one stayer holds " ///
+                    strtrim("`share'") " per cent of the variation behind a " ///
+                    "coefficient of the controls; the split-sample standard errors can be too small.{p_end}"
+            }
+        }
+    }
     capture confirm matrix e(inference_intervals)
     if !_rc {
         _fevc_display_interval_notes

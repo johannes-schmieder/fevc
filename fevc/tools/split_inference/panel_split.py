@@ -62,7 +62,8 @@ from . import match_bounds as MB
 from .reference import SplitSupport, ctilde, pinv_sym, target_kernel, variance_estimate
 
 __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_design",
-           "joint_ratios", "joint_blocks", "joint_loads", "record_terms", "efron_stein_bound", "stayer_groups",
+           "joint_ratios", "joint_blocks", "joint_loads", "record_terms",
+           "replacement_changes", "efron_stein_bound", "stayer_groups",
            "stayer_deviations", "stayer_deviations_controls", "block_kernel",
            "coefficients_without_worker", "contrast_choice", "StayerSplits",
            "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
@@ -270,19 +271,27 @@ def joint_loads(Yrec, rec: Records, k, D, center: bool = True):
     return Yrec @ R.T @ B0 @ R - 0.5 * cen(Yrec @ MJ.T @ D.T) - 0.5 * cen(Yrec) @ D @ MJ.T
 
 
-def efron_stein_bound(Yrec, C, rec: Records, unit):
-    """sum_i F_i^2 with F_i = 2 r_i'(Cy)_i - r_i' C_ii r_i and r_i the residual of unit i from the
-    joint fit without unit i. F_i is the change of y'Cy when the records of unit i are replaced
-    by that fit, so by the Efron-Stein inequality E[sum_i F_i^2] >= Var(y'Cy) for independent
-    units, with fitted controls, the sample-mean centre and any errors (the fallback on every
-    unit; it is loose).
-    """
+def replacement_changes(Yrec, C, rec: Records, unit):
+    """F_i = 2 r_i'(Cy)_i - r_i' C_ii r_i by draw and unit, with r_i the residual of unit i from the
+    joint fit without unit i: the change of y'Cy when the records of unit i are replaced by that
+    fit. Half of it is the number whose fourfold square a flagged unit enters with (estimate's
+    bound). For the joint estimate C_ii holds the centring of the correction outcome only, and the
+    native pass has the same number; for the fixed-offset estimate C_ii is of the order of the
+    controls' leverage on the unit, and the native pass leaves it out, with the residual from the fit
+    at the full-sample coefficients."""
     Yrec = np.atleast_2d(Yrec)
     res = Yrec @ rec.R.T
     block = C * (unit[:, None] == unit[None, :])
     member = rec.E != 0
-    F = 2.0 * ((res * (Yrec @ C)) @ member) - ((res @ block) * res) @ member
-    return np.sum(F**2, axis=1)
+    return 2.0 * ((res * (Yrec @ C)) @ member) - ((res @ block) * res) @ member
+
+
+def efron_stein_bound(Yrec, C, rec: Records, unit):
+    """sum_i F_i^2 with F_i the replacement_changes. By the Efron-Stein inequality
+    E[sum_i F_i^2] >= Var(y'Cy) for independent units, with fitted controls, the sample-mean centre
+    and any errors (the fallback on every unit; it is loose).
+    """
+    return np.sum(replacement_changes(Yrec, C, rec, unit) ** 2, axis=1)
 
 
 def record_terms(Yrec, loads, rec: Records, center=0.0, delta=None):

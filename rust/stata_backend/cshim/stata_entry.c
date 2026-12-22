@@ -934,8 +934,10 @@ static int vckss_probe(void)
              * 4: a request can take every stayer as one block, and the
              * report gives the stayers' part and the inputs of the shares.
              * 5: a request can take each match of a two-match worker with
-             * its own square, and the report names the rule. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 5u : 0u)) != 0 ||
+             * its own square, and the report names the rule.
+             * 6: the report gives the solves for the bounds of flagged units
+             * and the largest share of a control direction in one block. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 6u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -4380,19 +4382,24 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 noise.offset_pass_solves % 2u != 0u ||
                 receipt.solver_columns !=
                     (uint64_t)base->probes + 2u * (uint64_t)noise.draws + 3u +
-                        split.counts[4] + split.stayer_solves + noise.offset_pass_solves +
+                        split.counts[4] + split.stayer_solves + split.flagged_solves +
+                        noise.offset_pass_solves +
                         (noise.offset_pass_solves > 0u ? 3u : 0u) + leading_solves ||
                 /* Two solves more per draw than fit 4: the firm variance
                  * has pseudo-noise of its own. Three more give the loads of
                  * the joint estimate where an offset pass ran. The solves for exact rows
-                 * of the kernel and for stayers as blocks are counted in the report. */
+                 * of the kernel, for stayers as blocks and for the bounds of flagged
+                 * units, which need an offset pass, are counted in the report. */
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
-                split.struct_size != sizeof(split) || split.schema_version != 3u ||
+                split.struct_size != sizeof(split) || split.schema_version != 4u ||
                 split.generation != generation ||
                 split.stayer_blocks > 1u ||
-                split.two_match_squares > 1u || split.reserved != 0u ||
+                split.two_match_squares > 1u ||
+                (split.flagged_solves != 0u &&
+                    (split.flagged_solves != 3u || noise.offset_pass_solves == 0u)) ||
+                !(split.control_share >= 0.0 && split.control_share <= 1.0) ||
                 (split.stayer_blocks == 0u && split.stayer_solves != 0u) ||
                 split.counts[0] == 0u || split.counts[0] > units.independent_units ||
                 split.counts[4] > 4u * units.independent_units + 7u) {
@@ -4557,11 +4564,13 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
              * first counts, the five timings, the solves for exact rows of
              * the kernel, the units with such rows, and the solver columns
              * of the pass accepted with the direct solver's verdict deferred
-             * with their largest direct and model-operator residuals. */
+             * with their largest direct and model-operator residuals, the
+             * solves for the bounds of flagged units, and the largest share
+             * of a control direction in one block. */
             char name[32];
             unsigned int index;
             unsigned int target_index;
-            const double design[19] = {
+            const double design[21] = {
                 (double)split.frame_direct, (double)split.frame_shared,
                 (double)split.frame_sampled_direct, (double)split.frame_sampled_shared,
                 (double)split.listed_pairs, (double)split.counts[0],
@@ -4569,7 +4578,8 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 split.seconds[0], split.seconds[1], split.seconds[2], split.seconds[3],
                 split.seconds[4], (double)split.counts[4],
                 (double)split_solves.exact_units, (double)split_solves.deferred_columns,
-                split_solves.deferred_residual, split_solves.accurate_residual
+                split_solves.deferred_residual, split_solves.accurate_residual,
+                (double)split.flagged_solves, split.control_share
             };
             if ((status = vckss_save_leading(&leading)) != 0) return status;
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
@@ -4590,7 +4600,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
                 }
             }
-            for (index = 0; index < 19u; ++index) {
+            for (index = 0; index < 21u; ++index) {
                 snprintf(name, sizeof(name), "__vckss_sp_d_%u", index + 1u);
                 if ((status = vckss_save_double(name, design[index])) != 0) return status;
             }

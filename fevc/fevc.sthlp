@@ -631,7 +631,9 @@ what the stayers add to the sampling variance, with or without controls.
 Fitted controls also
 affect the movers' part, under either value of the option: where a few stayers
 carry much of the variation of a control it is not a bound given the
-stayers' outcomes. The option widens
+stayers' outcomes. A line under the table warns when one stayer or one match holds
+more than 10 percent of it ({cmd:control_share} in
+{cmd:e(split_panel_design)}). The option widens
 the standard errors of the worker variance and the sum, and to a smaller
 extent that of the covariance. Without controls stayers add next to nothing to
 the firm variance; with controls they add through the fitted
@@ -776,7 +778,12 @@ Split-sample standard errors do not leave that term out: under
 {cmd:nuisance(joint)} they are those of the jointly fitted estimate, to
 first order, and under {cmd:nuisance(fixedoffset)} those of the
 fixed-offset one. They need every unit to have little weight in the fit of
-the controls; a unit that has more enters with a larger bound.{p_end}
+the controls. A unit that has more enters with the squared change of the
+estimate when its outcomes are replaced by their leave-out prediction. Under
+{cmd:nuisance(fixedoffset)} that square leaves out how the unit moves the
+fitted coefficients, and it can be too small. When one match or one
+stayer holds more than 10 percent of the variation behind a coefficient of the
+controls, a line under the table says so.{p_end}
 {phang2}5. The errors are not negligible next to the outcome's explained
 variation. Where they are, the fitted model can lack a positive scale;
 {cmd:inference(model)} then returns point estimates and says so.{p_end}
@@ -1433,7 +1440,10 @@ with exact rows ({cmd:exact_units}), and the solves that the direct solver's
 own residual check would have refused while the complete residual of the
 model operator met the gate ({cmd:deferred_solves}), with the largest
 residual of each check among them ({cmd:deferred_residual},
-{cmd:accurate_residual}).
+{cmd:accurate_residual}); then the solves for the bounds of units with a large
+leverage of the controls ({cmd:flagged_solves}), and the largest share of what
+identifies a coefficient of the controls that one match or one stayer holds
+({cmd:control_share}).
 {cmd:e(inference_support_status)} and {cmd:e(inference_qualification)}
 state what the method rests on.
 {cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1

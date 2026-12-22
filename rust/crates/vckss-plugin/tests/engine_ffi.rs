@@ -4972,17 +4972,18 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
 
     let mut report = VckssSplitPanelReportV1::default();
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
         0,
         "{}",
         unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
     );
     assert_eq!(
         (report.struct_size, report.schema_version, report.generation),
-        (632, 3, generation)
+        (640, 4, generation)
     );
     assert_eq!((report.stayer_blocks, report.stayer_solves), (0, 0));
-    assert_eq!((report.two_match_squares, report.reserved), (0, 0));
+    assert_eq!((report.two_match_squares, report.flagged_solves), (0, 0));
+    assert_eq!(report.control_share, 0.0);
     assert!(report.counts[0] > 0);
     // Two fits and four kernel images per draw, three influences, and the solves for exact rows
     // of the kernel: four for each unit taken out of the draws, and those for the centering.
@@ -5147,7 +5148,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     assert_eq!(leading.direction_solves, steps);
     assert_eq!((leading.influence_solves, leading.kernel_solves), (4, 32));
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
         0
     );
     assert_eq!(
@@ -5182,7 +5183,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     );
     assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(
@@ -5215,7 +5216,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             "{message}"
         );
         assert_ne!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
             0
         );
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
@@ -5533,7 +5534,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         );
         let mut report = VckssSplitPanelReportV1::default();
         assert_eq!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 632),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 640),
             0,
             "{}",
             last_error()
@@ -5560,12 +5561,16 @@ fn split_sample_standard_errors_carry_observation_units() {
         assert_eq!((noise.working_floor, noise.signal_truncation), (0.0, 0.0));
         assert_eq!(
             (report.struct_size, report.schema_version, report.generation),
-            (632, 3, generation)
+            (640, 4, generation)
         );
         assert_eq!(report.stayer_blocks, u32::from(blocks));
         assert_eq!(report.two_match_squares, u32::from(squares));
         // One solve per control for the stayers as blocks.
         assert_eq!(report.stayer_solves, u32::from(blocks && with_control));
+        // Three for the bounds of flagged units, which only a control can flag.
+        assert!(report.flagged_solves == 0 || (with_control && report.flagged_solves == 3));
+        assert_eq!(report.control_share > 0.0, with_control);
+        assert!(report.control_share <= 1.0);
         // The movers' observations and the stayers; the stayers'
         // observations are the remaining units.
         assert_eq!(
@@ -5587,7 +5592,7 @@ fn split_sample_standard_errors_carry_observation_units() {
                 + 2 * u64::from(noise.draws)
                 + 3
                 + if with_control { 3 } else { 0 }
-                + u64::from(report.stayer_solves)
+                + u64::from(report.stayer_solves + report.flagged_solves)
                 + report.counts[4]
                 + noise.offset_pass_solves
                 + u64::from(leading_solves)

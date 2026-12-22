@@ -1107,7 +1107,11 @@ typedef struct VckssSplitPanelTargetV1 {
  * control. two_match_squares: 1 when each match of a two-match worker (and
  * each of two independent records of a stayer) enters with its own square
  * where the kernel joins the two, 0 with the product of two residuals of
- * their contrast. */
+ * their contrast. flagged_solves: solves for the bounds of units on which
+ * the fitted controls have a large leverage, 0 or 3. control_share: the
+ * largest share of the variation of a direction of the controls, net of the
+ * worker and firm effects, that one mover's match or one stayer holds, 0
+ * without controls. */
 typedef struct VckssSplitPanelReportV1 {
     uint32_t struct_size;
     uint32_t schema_version;
@@ -1124,7 +1128,8 @@ typedef struct VckssSplitPanelReportV1 {
     uint32_t stayer_blocks;
     uint32_t stayer_solves;
     uint32_t two_match_squares;
-    uint32_t reserved;
+    uint32_t flagged_solves;
+    double control_share;
 } VckssSplitPanelReportV1;
 
 /* Solves of the split-sample pass. exact_units: units whose rows of the

@@ -35,7 +35,7 @@ if !_rc {
 local native_split 0
 if `native' {
     quietly fevc_rust probe
-    if r(component_split_api)==5 local native_split 1
+    if r(component_split_api)==6 local native_split 1
 }
 global DISP_FILE `"`c(tmpdir)'/fevc_inference_display_test.log"'
 
@@ -333,6 +333,19 @@ foreach route of local routes {
         _disp_width
         _disp_has 1 "Method: split-sample;"
         _disp_has 1 "Request: inference(split): q = 1 interval when the lead share exceeds 10%"
+        * One line where one worker holds most of what identifies a control,
+        * and none where every worker holds little.
+        tempvar own even
+        quietly summarize worker_id
+        quietly generate double `own' = rnormal()*cond(worker_id==r(max),20,1)
+        quietly generate double `even' = rnormal()
+        _disp_log fevc log_wage `own', `common' inference(split)
+        _disp_width
+        assert el(e(split_panel_design),1,21)>.1 & el(e(split_panel_design),1,21)<=1
+        _disp_has 1 "Controls: one match or one stayer holds"
+        _disp_log fevc log_wage `even', `common' inference(split)
+        assert el(e(split_panel_design),1,21)>0 & el(e(split_panel_design),1,21)<.1
+        _disp_has 0 "Controls: one match or one stayer holds"
     }
 
     * --- inference(auto) under split_first: which method, and why ----------
