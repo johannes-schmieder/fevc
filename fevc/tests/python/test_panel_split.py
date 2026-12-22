@@ -909,3 +909,82 @@ def test_the_outside_reviews_two_match_counterexamples_are_covered(case):
     error = {rule: x.std(ddof=1) / np.sqrt(len(x)) for rule, x in ratio.items()}
     assert ratio["symmetric"].mean() + 4.0 * error["symmetric"] < 0.3
     assert ratio["bound"].mean() - 4.0 * error["bound"] > 2.5
+
+
+# --------------------------------------------------------------------------------------------
+# The square of a contrast with one prediction, with fitted controls
+# --------------------------------------------------------------------------------------------
+
+def _clean_one_path(plan):
+    """Zeros for the rounding noise of the dense one-prediction rows, which counts as support."""
+    for c in np.flatnonzero(~plan.cell_two):
+        plan.PI1[c] = plan.PI2[c] = np.where(np.abs(plan.PI1[c]) > 1e-10, plan.PI1[c], 0.0)
+    return plan
+
+
+def test_the_coefficients_without_a_worker_are_those_of_the_fit_to_the_others():
+    # Year dummies, and a control drawn per record, that vary within matches on a sparse panel; the
+    # downdate against the literal refit, and a choice that does not see the worker's outcomes.
+    w, f, year, rng = PD.synthetic_panel_years(3, 90, 22)
+    Z = np.column_stack([year == t for t in range(1, 6)] + [rng.standard_normal(len(w))]).astype(float)
+    units = PS.collapse(w, f)
+    X, targets, _, P = PS.design(w, f, units)
+    plan, maker = _clean_one_path(PS.build_plan(units, X, P)), 1.0 - np.diag(P)
+    rec = PS.record_design(w, f, units, Z, targets)
+    XJ, p, Zu = np.hstack([rec.X0, Z]), Z.shape[1], rec.E.T @ Z
+    one = np.flatnonzero(~plan.cell_two & units.mover[plan.cell_a])
+    assert len(one) >= 4 and (units.mass[plan.cell_a[one]] > 1).any()
+
+    def choice(y):
+        moved, defined = PS.coefficients_without_worker(units, plan, y, rec, maker)
+        assert defined[one].all()
+        net = (y - Z @ (rec.H.T @ y)) @ rec.E
+        return moved[0], PS.contrast_choice(units, plan, net, maker, Zu, moved, defined)[0]
+
+    taken = []
+    for draw in range(6):
+        y = 0.3 * rng.standard_normal(len(w)) + 0.15 * rng.standard_normal(22)[f] + Z @ rng.standard_normal(p)
+        moved, own = choice(y)
+        taken += own[one].tolist()
+        for k in one:
+            rest = w != units.worker[plan.cell_a[k]]
+            beta = np.linalg.lstsq(XJ[rest], y[rest], rcond=None)[0]
+            assert np.allclose(y @ rec.H - moved[k], beta[-p:], atol=1e-8)
+            other = y + np.where(rest, 0.0, 5.0 * rng.standard_normal(len(y)))
+            again, same = choice(other)
+            assert np.allclose(other @ rec.H - again[k], beta[-p:], atol=1e-8)
+            assert same[k] == own[k]
+    assert 0 < sum(taken) < len(taken)
+
+
+@pytest.mark.parametrize("movers, p, before, after", [
+    (3, 0.1, 0.22435, 1.11986), (3, 0.01, 0.02174, 1.0068), (100, 0.1, 0.22343, 1.12334), (100, 0.01, 0.0202, 1.0101)])
+def test_a_choice_that_leaks_through_the_controls_keeps_the_bound_no_more(movers, p, before, after):
+    # The outside review's example: AB, AB and BC movers with one control, and one stochastic
+    # outcome, the first AB mover's wage x, one with probability 1 - p. No prediction of the pooled BC
+    # contrasts uses AB, but the fitted coefficient holds x, and the choice took the contrast itself
+    # in the rare outcome.
+    z = np.r_[0.05, -0.05, [1.0, -1.0, 0.0] if movers == 3 else np.tile([1.0, -1.0], movers // 2)]
+    w, f = np.repeat(np.arange(len(z)), 2), np.array([0, 1] * 2 + [1, 2] * movers)
+    units = PS.collapse(w, f)
+    X, targets, kernels, P = PS.design(w, f, units)
+    plan, maker = _clean_one_path(PS.build_plan(units, X, P)), 1.0 - np.diag(P)
+    rec = PS.record_design(w, f, units, np.kron(z, [0.5, -0.5])[:, None], targets)
+    Y = np.zeros((2, len(w)))
+    Y[:, 0], Y[:, 2], Y[:, 4::2] = [1.0, 0.0], 1.0 - p, 0.0075 if movers == 3 else 0.15 * 0.05 / (movers / 2)
+    prob = np.array([1.0 - p, p])
+    T = np.sum((Y @ rec.kernels["firm"]) * Y, axis=1)
+    variance = p * (1.0 - p) * (T[0] - T[1]) ** 2
+    loads = PS.joint_loads(Y, rec, "firm", PS.joint_ratios(rec, units)["firm"])
+    Yu, a, within = PS.record_terms(Y, loads, rec, center="sample")
+    # The BC movers whose control takes the whole variation are flagged for its leverage.
+    flagged = np.repeat(np.r_[False, False, np.full(movers, movers == 3)], 2)
+    moved, defined = PS.coefficients_without_worker(units, plan, Y, rec, maker)
+    Zu = rec.E.T @ rec.Z
+    ratio = []
+    for choice in (PS.contrast_choice(units, plan, Yu, maker), PS.contrast_choice(units, plan, Yu, maker, Zu, moved, defined)):
+        out = PS.estimate(Yu, kernels["firm"], plan, np.zeros(units.n), units.mass, shift=a - Yu @ kernels["firm"],
+                          within=within, changes=PS.Changes(kernels["firm"], plan, units), flagged=flagged,
+                          bound=loads * (Y @ rec.R.T), left_out=((Yu - Yu @ P.T) / maker, maker), choice=choice)
+        ratio.append(prob @ out["estimate"] / variance)
+    assert np.allclose(ratio, [before, after], atol=6e-5)

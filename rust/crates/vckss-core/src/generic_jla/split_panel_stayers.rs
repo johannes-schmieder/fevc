@@ -118,7 +118,7 @@ fn inner(left: &[f64], right: &[f64]) -> f64 {
 
 /// Cholesky solution of (I - F F') x = y for the rows F of length `width`, in place of y. False
 /// when a pivot shows that the matrix is singular.
-fn solve_complement(rows: &[f64], width: usize, y: &mut [f64]) -> bool {
+pub(super) fn solve_complement(rows: &[f64], width: usize, y: &mut [f64]) -> bool {
     let n = y.len();
     let mut l = vec![0.0; n * n];
     for i in 0..n {

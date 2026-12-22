@@ -566,6 +566,11 @@ pub struct ControlOutcome<'a> {
     /// leave-out residual whose square replaces the part of such a unit; it has no pair products.
     pub flagged: &'a [bool],
     pub bound: [&'a [f64]; TARGETS],
+    /// By two-match worker: whether a contrast with one prediction takes its own square
+    /// (`SplitPanel::own_squares`), chosen without the worker's outcomes. `None` compares the
+    /// averages of the outcomes as they are, which hold every outcome through the fitted
+    /// controls.
+    pub own_square: Option<&'a [bool]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1248,6 +1253,11 @@ impl SplitPanel {
         }
     }
 
+    /// Number of records of every unit.
+    pub fn mass(&self) -> &[f64] {
+        &self.mass
+    }
+
     pub fn network(&self) -> &Network {
         &self.network
     }
@@ -1517,19 +1527,19 @@ impl SplitPanel {
     /// The averages for contrast e leave out the contrasts whose predictions use e, so the
     /// choice depends on the outcomes of the other units only. Given those, the leave-out
     /// residual is e's error plus a fixed number and the contrast its error plus its mean:
-    /// either square has expectation at least e's error variance, whichever is taken.
+    /// either square has expectation at least e's error variance, whichever is taken. With fitted
+    /// controls the outcomes hold e's own through the coefficients, and `own_squares` has made
+    /// the choice.
     fn alone(&self, input: &PanelOutcome<'_>, value: &[f64], residual: &[Vec<f64>; 2]) -> Vec<f64> {
         let (network, sup) = (&self.network, self.supports());
-        let scale = |e: usize| {
-            let [a, b] = network.edge_units[e].map(|u| self.mass[u as usize]);
-            a * b / (a + b)
-        };
+        let chosen = input.controls.and_then(|x| x.own_square);
         // Split product, square, scale and count of a contrast with two predictions.
         let pooled = |e: usize| {
+            let scale = self.contrast_scale(e);
             [
-                scale(e) * residual[0][e] * residual[1][e],
-                scale(e) * value[e] * value[e],
-                scale(e),
+                scale * residual[0][e] * residual[1][e],
+                scale * value[e] * value[e],
+                scale,
                 1.0,
             ]
         };
@@ -1546,32 +1556,185 @@ impl SplitPanel {
                 if !(network.is_contrast(e) && sup.one(e)) {
                     return left_out;
                 }
-                // The users of e are sorted by edge; those with two predictions are listed.
-                let mut sums = total;
-                let mut last = None;
-                for &(m, _) in &users[start[e]..start[e + 1]] {
-                    let m = m as usize;
-                    if m < network.contrasts && last != Some(m) {
-                        sums = core::array::from_fn(|k| sums[k] - pooled(m)[k]);
-                        last = Some(m);
+                let own = match chosen {
+                    Some(chosen) => chosen[e],
+                    None => {
+                        let mut sums = total;
+                        for m in contrast_users(&users[start[e]..start[e + 1]], network.contrasts) {
+                            sums = core::array::from_fn(|k| sums[k] - pooled(m)[k]);
+                        }
+                        self.own_square_is_smaller(e, sums, input.maker_inverse)
                     }
+                };
+                if own {
+                    value[e]
+                } else {
+                    left_out
                 }
-                let [error, square, inverse, count] = sums;
-                if count > 0.5 && error > 0.0 {
-                    // Average variance of a scaled contrast and average squared mean of a raw one.
-                    let error_mean = error / count;
-                    let mean_square = (square - error) / f64::max(inverse, f64::MIN_POSITIVE);
-                    let maker: f64 = units
-                        .iter()
-                        .map(|&u| 1.0 / input.maker_inverse[u as usize])
-                        .sum();
-                    if scale(e) * mean_square < error_mean * (1.0 / maker - 1.0) {
-                        return value[e];
-                    }
-                }
-                left_out
             })
             .collect()
+    }
+
+    /// 1 / (1 / f_a + 1 / f_b) for the masses of the two matches of contrast `e`.
+    fn contrast_scale(&self, e: usize) -> f64 {
+        let [a, b] = self.network.edge_units[e].map(|u| self.mass[u as usize]);
+        a * b / (a + b)
+    }
+
+    /// Whether the square of contrast `e` itself is expected to be smaller than that of its
+    /// leave-out residual, from sums over the contrasts with two predictions that do not use it:
+    /// the products of their residuals, their squares, their scales and their number.
+    fn own_square_is_smaller(
+        &self,
+        e: usize,
+        [error, square, inverse, count]: [f64; 4],
+        maker_inverse: &[f64],
+    ) -> bool {
+        if !(count > 0.5 && error > 0.0) {
+            return false;
+        }
+        // Average variance of a scaled contrast and average squared mean of a raw one.
+        let error_mean = error / count;
+        let mean_square = (square - error) / f64::max(inverse, f64::MIN_POSITIVE);
+        let maker: f64 = self.network.edge_units[e]
+            .iter()
+            .map(|&u| 1.0 / maker_inverse[u as usize])
+            .sum();
+        self.contrast_scale(e) * mean_square < error_mean * (1.0 / maker - 1.0)
+    }
+
+    /// The two-match workers whose contrast has one prediction.
+    pub fn single_contrasts(&self) -> Vec<usize> {
+        let sup = self.supports();
+        (0..self.network.contrasts)
+            .filter(|&e| sup.one(e))
+            .collect()
+    }
+
+    /// By two-match worker, whether a contrast with one prediction takes its own square, with
+    /// the choice of `alone` made on outcomes net of the controls at the coefficients of the fit
+    /// without the worker. The choice then depends on the other workers' outcomes only.
+    ///
+    /// `outcome` is net of the controls at the coefficients of the full sample, `control` holds the
+    /// unit sums of every control scaled as the outcome, and `moved[k]` the full-sample
+    /// coefficients less those of the fit without the k-th worker of `single_contrasts`: none
+    /// where the other records do not identify them, and the leave-out residual is then taken.
+    ///
+    /// With d the difference of the coefficients, a pooled contrast has the value v + z'd and the
+    /// residuals R_s + z_s'd, z and z_s the same of the controls, so the pooled sums are quadratic
+    /// forms in d. Their coefficients are summed once, and the contrasts whose predictions use the
+    /// worker are taken out one by one.
+    pub fn own_squares(
+        &self,
+        outcome: &[f64],
+        control: &[&[f64]],
+        maker_inverse: &[f64],
+        moved: &[Option<Vec<f64>>],
+    ) -> Result<Vec<bool>> {
+        let (single, q) = (self.single_contrasts(), control.len());
+        if moved.len() != single.len()
+            || moved.iter().flatten().any(|x| x.len() != q)
+            || control.iter().any(|x| x.len() != self.mass.len())
+            || outcome.len() != self.mass.len()
+            || maker_inverse.len() != self.mass.len()
+        {
+            return Err(BackendError::invalid(
+                "split_panel",
+                "the lengths for the choice of a square disagree",
+            ));
+        }
+        let mut out = vec![false; self.network.contrasts];
+        if single.is_empty() {
+            return Ok(out);
+        }
+        let sup = self.supports();
+        let columns: Vec<&[f64]> = core::iter::once(outcome)
+            .chain(control.iter().copied())
+            .collect();
+        // Value and two residuals of a contrast, for the outcome and then for every control.
+        let row = |e: usize| -> [Vec<f64>; 3] {
+            let value = |x: &[f64], e: usize| {
+                let [a, b] = self.network.edge_units[e];
+                let mean = |u: u32| x[u as usize] / self.mass[u as usize].sqrt();
+                mean(a) - if b == NONE { 0.0 } else { mean(b) }
+            };
+            let own: Vec<f64> = columns.iter().map(|x| value(x, e)).collect();
+            let [first, second] = [0, 1].map(|s| -> Vec<f64> {
+                let mut residual = own.clone();
+                for (&l, &w) in sup.get(s, e).iter().zip(self.paths.weights_of(s, e)) {
+                    for (r, x) in residual.iter_mut().zip(&columns) {
+                        *r -= w * value(x, l as usize);
+                    }
+                }
+                residual
+            });
+            [own, first, second]
+        };
+        // Coefficients of the products of two entries of (1, d): of the residual product, then of
+        // the square, and the scales and number of the contrasts. Fixed blocks in a fixed order.
+        const BLOCK: usize = 1_024;
+        let width = q + 1;
+        let pooled: Vec<usize> = (0..self.network.contrasts)
+            .filter(|&e| !sup.one(e))
+            .collect();
+        within(&self.pool, || {
+            let blocks: Vec<([Vec<f64>; 2], f64)> = pooled
+                .par_chunks(BLOCK)
+                .map(|block| {
+                    let mut form = [0; 2].map(|_| vec![0.0; width * width]);
+                    let mut inverse = 0.0;
+                    for &e in block {
+                        let ([value, first, second], scale) = (row(e), self.contrast_scale(e));
+                        for i in 0..width {
+                            for j in 0..width {
+                                form[0][i * width + j] += scale * first[i] * second[j];
+                                form[1][i * width + j] += scale * value[i] * value[j];
+                            }
+                        }
+                        inverse += scale;
+                    }
+                    (form, inverse)
+                })
+                .collect();
+            let mut form = [0; 2].map(|_| vec![0.0; width * width]);
+            let mut inverse = 0.0;
+            for (block, scale) in blocks {
+                for (form, block) in form.iter_mut().flatten().zip(block.iter().flatten()) {
+                    *form += block;
+                }
+                inverse += scale;
+            }
+            let (start, users) = self.users.get_or_init(|| self.users());
+            let chosen: Vec<bool> = single
+                .par_iter()
+                .zip(moved)
+                .map(|(&e, moved)| {
+                    let Some(moved) = moved else { return false };
+                    let at: Vec<f64> = core::iter::once(1.0).chain(moved.iter().copied()).collect();
+                    let of = |x: &[f64]| x.iter().zip(&at).map(|(x, d)| x * d).sum::<f64>();
+                    let [error, square] = form.each_ref().map(|form| {
+                        form.chunks(width)
+                            .zip(&at)
+                            .map(|(row, d)| d * of(row))
+                            .sum::<f64>()
+                    });
+                    let mut sums = [error, square, inverse, pooled.len() as f64];
+                    for m in contrast_users(&users[start[e]..start[e + 1]], self.network.contrasts)
+                    {
+                        let ([value, first, second], scale) = (row(m), self.contrast_scale(m));
+                        sums[0] -= scale * of(&first) * of(&second);
+                        sums[1] -= scale * of(&value).powi(2);
+                        sums[2] -= scale;
+                        sums[3] -= 1.0;
+                    }
+                    self.own_square_is_smaller(e, sums, maker_inverse)
+                })
+                .collect();
+            for (&e, chosen) in single.iter().zip(chosen) {
+                out[e] = chosen;
+            }
+        });
+        Ok(out)
     }
 
     fn products(&self, input: &PanelOutcome<'_>) -> Products {
@@ -1944,6 +2107,16 @@ impl SplitPanel {
             metric: input.metric(products),
         }
     }
+}
+
+/// The two-match workers among the users of an edge, each once: the users are sorted by edge, and
+/// the first `contrasts` edges are those of two-match workers.
+fn contrast_users(users: &[(u32, u32)], contrasts: usize) -> impl Iterator<Item = usize> + '_ {
+    let mut last = None;
+    users
+        .iter()
+        .map(|&(m, _)| m as usize)
+        .filter(move |&m| m < contrasts && last.replace(m) != Some(m))
 }
 
 /// Mean and centred sum of squares of the records of a stayer.

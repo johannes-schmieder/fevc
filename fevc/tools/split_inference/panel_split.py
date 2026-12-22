@@ -63,7 +63,8 @@ from .reference import SplitSupport, ctilde, pinv_sym, target_kernel, variance_e
 
 __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_design",
            "record_terms", "efron_stein_bound", "stayer_groups",
-           "stayer_deviations", "stayer_deviations_controls", "block_kernel", "StayerSplits",
+           "stayer_deviations", "stayer_deviations_controls", "block_kernel",
+           "coefficients_without_worker", "contrast_choice", "StayerSplits",
            "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
            "true_variance", "second_order_terms", "COMPONENTS"]
 
@@ -355,6 +356,72 @@ def stayer_deviations_controls(units: Units, Yrec, rec: Records, tol: float = 1e
         level_z = gamma[w] - own @ gamma[:W] / (N - m)
         out[:, g] = two_way[:, r] + level[:, None] - moved @ (z + level_z).T
     return out, np.array(fallback)
+
+
+def coefficients_without_worker(units: Units, plan: Plan, Yrec, rec: Records, maker, tol: float = 1e-8):
+    """delta_hat less the control coefficients of the joint fit without the worker's records, for the
+    workers of the mover cells with one prediction: (R, cells, p), and which of them are defined.
+
+    The records of a mover with two matches leave the cross product S = Z'M_0 Z as a downdate. The
+    block of M_0 on them is the identity on deviations from the match means, and on the two scaled
+    means k k' M_w with k = (k_a, k_b) and M_w = M_a + M_b (maker): the worker's own effect takes the
+    rest. With z the controls net of the two-way effects, e the joint residuals, and z_c, e_c their
+    contrasts,
+        delta_hat - delta_w = (S - z_dev'z_dev - z_c z_c' / M_w)^{-1} (z_dev'e_dev + z_c e_c / M_w).
+    Undefined where the other records do not identify the coefficients.
+    """
+    Yrec = np.atleast_2d(Yrec)
+    X, E, member = rec.X0, rec.E, rec.E != 0
+    Zt = rec.H @ rec.ZMZ
+    delta = Yrec @ rec.H
+    e = Yrec - (Yrec @ pinv_sym(X.T @ X).dot(X.T).T) @ X.T - delta @ Zt.T
+    root = np.linalg.inv(np.linalg.cholesky(rec.ZMZ))
+    p, nc = rec.Z.shape[1], len(plan.cell_a)
+    out, defined = np.zeros((Yrec.shape[0], nc, p)), np.zeros(nc, bool)
+    for c in np.flatnonzero(~plan.cell_two & units.mover[plan.cell_a]):
+        a, b, k = plan.cell_a[c], plan.cell_b[c], np.array([plan.ka[c], plan.kb[c]])
+        zc, ec = k @ (E[:, [a, b]].T @ Zt), (e @ E[:, [a, b]]) @ k
+        S, score = rec.ZMZ - np.outer(zc, zc) / (maker[a] + maker[b]), np.outer(ec, zc) / (maker[a] + maker[b])
+        for u in (a, b):
+            r = np.flatnonzero(member[:, u])
+            z, d = Zt[r] - Zt[r].mean(axis=0), e[:, r] - e[:, r].mean(axis=1, keepdims=True)
+            S, score = S - z.T @ z, score + d @ z
+        defined[c] = np.linalg.eigvalsh(root @ S @ root.T)[0] >= tol
+        if defined[c]:
+            out[:, c] = np.linalg.solve(S, score.T).T
+    return out, defined
+
+
+def contrast_choice(units: Units, plan: Plan, Y, maker, Zunit=None, moved=None, defined=None):
+    """Which mover cells with one prediction take the square of the contrast itself: (R, cells).
+
+    Y (R, n) holds the unit outcomes net of the controls at the full-sample coefficients, and the
+    averages run over the cells with two predictions neither of which uses the cell (estimate's
+    left_out). With fitted controls the cell's own outcome is still in these averages through the
+    coefficients. Zunit (n, p), the controls summed to units as the outcomes, and moved, defined
+    (coefficients_without_worker) put them at the coefficients of the fit without the cell's worker,
+    so that the choice depends on the other workers' outcomes only. Where that fit does not identify
+    the coefficients the leave-out residual is kept.
+    """
+    Y = np.atleast_2d(Y)
+    a, b, mass = plan.cell_a, plan.cell_b, units.mass
+    kappa2 = mass[a] * mass[b] / (mass[a] + mass[b])
+    two = plan.cell_two & (plan.cls[a] == "M2y")
+    K = np.zeros_like(plan.PI1)
+    K[np.arange(len(a)), a], K[np.arange(len(a)), b] = plan.ka, plan.kb
+    out = np.zeros((len(Y), len(a)), bool)
+    for c in np.flatnonzero(~plan.cell_two & units.mover[a]):
+        own = [a[c], b[c]]
+        pool = two & ~(plan.PI1[:, own] != 0).any(axis=1) & ~(plan.PI2[:, own] != 0).any(axis=1)
+        if not pool.any() or (defined is not None and not defined[c]):
+            continue
+        x = Y if moved is None else Y + moved[:, c] @ Zunit.T
+        z = x @ K[pool].T
+        split = (z - x @ plan.PI1[pool].T) * (z - x @ plan.PI2[pool].T)
+        s2 = split.mean(axis=1)
+        d2 = np.sum(z**2 - split, axis=1) / kappa2[pool].sum()
+        out[:, c] = (s2 > 0) & (kappa2[c] * d2 < s2 * (1.0 / (maker[a[c]] + maker[b[c]]) - 1.0))
+    return out
 
 
 def block_kernel(units: Units, C):
@@ -1020,7 +1087,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
              cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None,
              branch: str = "max", reroute: Reroute = None, lead=None, changes: Changes = None,
              left_out=None, flagged=None, bound=None, blocks=None, block_kernel=None,
-             twomatch: str = "symmetric"):
+             twomatch: str = "symmetric", choice=None):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -1068,6 +1135,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     the mean split product of the movers' cells with two predictions and d^2 the mean square of
     their contrasts net of it, per unit of mass. The means for a cell run over the cells whose
     two predictions use neither of its units, so the choice depends on the other units only.
+    choice: (R, cells) booleans from contrast_choice in place of that comparison: with fitted
+    controls the outcomes here hold every unit's own through the coefficients.
     changes: the pair term of the firm variance in wage changes (class Changes, built for the same
     C). It holds the dependence terms of the cells, whose own corrections are then left out.
     flagged, bound: (n,) booleans and (R, n) numbers F for units on whose products the fitted
@@ -1251,6 +1320,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                 s2 = (pool @ split_cell) / np.maximum(count, 1)
                 d2 = (pool @ z**2 - pool @ split_cell) / np.maximum(pool @ kappa**2, 1e-300)
                 own = ~plan.cell_two & (count > 0) & (s2 > 0) & (kappa**2 * d2 < s2 * (1.0 / (M[a] + M[b]) - 1.0))
+                if choice is not None:
+                    own = ~plan.cell_two & choice[r]
                 alone_cell = np.where(own, z, alone_cell)
         F2 = 4.0 * bound[r] ** 2 if fl.any() else None
         termE = 4.0 * cy**2 * split

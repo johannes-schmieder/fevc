@@ -590,7 +590,18 @@ contrast, $k^2=f_af_b/(f_a+f_b)$, $\hat s^2$ the mean of $\tilde\tau_w$ and $\ha
 difference of firm effects, both averages over the workers with two predictions neither of which uses
 the contrast. The choice is then a function of the other units' outcomes, and given those either square
 has expectation at least $\sigma_i^2$: the bound holds exactly for known control coefficients. With no
-such worker the residual is used.
+such worker the residual is used. With fitted controls the averages would hold the contrast's own outcome through
+$\hat\delta$, however few of their units use it, and an outside review gives an example in which this leaves 0.02 of the
+variance. They are therefore taken at the coefficients of the fit without the contrast's worker. With
+$\tilde Z=MZ$, $S=\tilde Z'\tilde Z$, $\hat e$ the joint residuals, $\tilde z_c$ and $\hat e_c$ the contrasts of the
+two scaled match sums of either, and $\tilde Z_{\rm d}$, $\hat e_{\rm d}$ the deviations of the worker's records from their
+match means,
+\[
+ \hat\delta-\hat\delta_{-w}=\Bigl(S-\tilde Z_{\rm d}'\tilde Z_{\rm d}-\frac{\tilde z_c\tilde z_c'}{M_w}\Bigr)^{-1}
+ \Bigl(\tilde Z_{\rm d}'\hat e_{\rm d}+\frac{\tilde z_c\hat e_c}{M_w}\Bigr),
+\]
+since the block of $M$ on the worker's records is the identity on these deviations, $M_w$ on the contrast and zero on the
+worker's own effect.
 
 \paragraph{Stayers.} A stayer's records reach the estimator in an order, and \fevc{} sorts them by
 wage. Predictions from fixed positions in that order then depend on the outcomes, and the product of

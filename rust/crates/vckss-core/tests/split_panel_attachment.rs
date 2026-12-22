@@ -1813,6 +1813,111 @@ fn the_rule_for_two_matches_changes_their_own_first_term_alone() {
     }
 }
 
+/// The outside review's example of a choice that sees the contrast's own outcome through the
+/// fitted controls: two AB movers and `movers` BC movers with one control and one stochastic
+/// outcome, the first AB mover's wage, one with probability 1 - p and zero otherwise; and two
+/// stayers at B with zero wages, without which the engine does not certify the deletions. With 20 BC
+/// movers they are flagged for the leverage of the control, with 100 no unit is. The averages
+/// that choose the square for its contrast run over the BC movers only, but at the coefficient of
+/// the full sample they hold the wage, and the contrast's own square, which is zero then, was
+/// taken in the rare outcome: the mean of the firm variance's estimate was 0.22 and 0.02 of the
+/// variance of the point estimate for p = 0.1 and 0.01. At the coefficients without the worker it
+/// is 1.12 and 1.01 with exact entries.
+#[test]
+fn a_contrasts_square_is_chosen_without_its_outcome_beside_controls() {
+    let mut cmg = FullCmgPlanOptions::production(THREADS, 1.0e-12, None);
+    cmg.memory_budget = vckss_core::memory::MemoryBudget::Unspecified;
+    for (movers, p, want) in [
+        (20_usize, 0.1, 1.12294),
+        (20, 0.01, 1.00974),
+        (100, 0.1, 1.12334),
+        (100, 0.01, 1.0101),
+    ] {
+        let control = |w: usize| match w {
+            0 => 0.05,
+            1 => -0.05,
+            _ => 1.0 - 2.0 * (w % 2) as f64,
+        };
+        let level = 0.0075 / (movers / 2) as f64;
+        let workers = movers + 2;
+        let run = |x: f64| -> (f64, f64) {
+            let input = InputColumns {
+                worker: (0..2 * workers).map(|r| r as u64 / 2 + 1).collect(),
+                firm: (0..2 * workers)
+                    .map(|r| (r % 2 + usize::from(r >= 4)) as u64 + 1)
+                    .collect(),
+                deletion: (0..2 * workers).map(|r| r as u64 + 1).collect(),
+                outcome: (0..2 * workers)
+                    .map(|r| match r {
+                        0 => x,
+                        2 => 1.0 - p,
+                        _ if r % 2 == 1 => 0.0,
+                        _ => level,
+                    })
+                    .collect(),
+                controls: vec![(0..2 * workers)
+                    .map(|r| control(r / 2) * (0.5 - (r % 2) as f64))
+                    .collect()],
+                frequency: vec![1; 2 * workers],
+                target_weight: vec![1.0; 2 * workers],
+            };
+            let problem = CanonicalInput::from_validated(input.validate().unwrap())
+                .unwrap()
+                .compress(&vec![true; 2 * workers])
+                .unwrap();
+            let stayers = StayerAugmentationInput {
+                worker: vec![1, 1, 2, 2],
+                firm: vec![2; 4],
+                outcome: vec![0.0; 4],
+                frequency: vec![1; 4],
+                target_weight: vec![1.0; 4],
+                controls: vec![vec![0.5, -0.5, 0.5, -0.5]],
+            };
+            let hybrid = prepare_exact_stayer_hybrid(&problem, stayers).unwrap();
+            let execution = GenericJlaExecutionOptions {
+                estimator: GenericJlaOptions {
+                    centering: Centering::Mean,
+                    deletion: DeletionMode::Match,
+                    nuisance: NuisanceMode::Joint,
+                    probes: 20_000,
+                    seed: 8_675_309,
+                    memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
+                    ..GenericJlaOptions::default()
+                },
+                leverage_batch: BatchRequest::Auto,
+                target_batch: BatchRequest::Auto,
+                ..GenericJlaExecutionOptions::default()
+            };
+            let options = ComponentInferenceOptions {
+                seed: 1_000,
+                probes: 4 * 200,
+                ..ComponentInferenceOptions::default()
+            };
+            let component =
+                prepare_split_sample_with_interrupt(&hybrid.problem, options, &mut NeverInterrupt)
+                    .unwrap();
+            let result = run_generic_jla_with_resolved_execution_interrupt(
+                &hybrid.problem,
+                execution,
+                None,
+                Some(&component),
+                Some(&hybrid.plan),
+                THREADS,
+                cmg,
+                &mut NeverInterrupt,
+            )
+            .unwrap();
+            let report = result.component_inference.unwrap().split_panel.unwrap();
+            (result.corrected.firm, report.terms[1].variance)
+        };
+        let (common, rare) = (run(1.0), run(0.0));
+        let truth = p * (1.0 - p) * (common.0 - rare.0).powi(2);
+        let ratio = ((1.0 - p) * common.1 + p * rare.1) / truth;
+        eprintln!("{movers} movers, p {p}: {ratio}");
+        assert!((ratio - want).abs() < 0.03, "{movers} {p}: {ratio}");
+    }
+}
+
 /// Six records with one control: workers 1 and 2 at firms AAB and ABB, the control (4, -2, 0,
 /// 2, 2, 0) and the outcome (4, 4, 0, 6, 2, 2) + s (4, -4, 0, 0, 0, 0) with s = -1 or 1. Net of the
 /// worker and firm effects the control is (3, -3, 0, 0, 1, -1): its unit sums are those of a

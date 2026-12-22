@@ -347,7 +347,65 @@ def joint_loads():
     (OUT / "joint_loads.txt").write_text("\n".join(lines) + "\n")
 
 
+def single_contrast():
+    """single_contrast.txt: which square a contrast with one prediction takes when controls are fitted,
+    chosen at the coefficients of the fit without its worker. A sparse panel with year dummies and a
+    control drawn per record. The design as in the panels above; per control its unit sums, and those
+    net of the two-way effects; the inverse of Z'M_0 Z and the leave-out factors; per contrast with one
+    prediction the deviations of its records' controls from their match means; and per draw the unit
+    outcomes net of the fitted controls, their two-way residuals, per control the products of the
+    deviations of the control and of the outcome, and per contrast the coefficients of the full sample
+    less those without the worker and the choice, one for the contrast itself."""
+    w, f, year, rng = PD.synthetic_panel_years(3, 90, 22)
+    Z = np.column_stack([year == t for t in range(1, 6)] + [rng.standard_normal(len(w))]).astype(float)
+    units = PS.collapse(w, f)
+    X, targets, _, P = PS.design(w, f, units)
+    plan, maker = PS.build_plan(units, X, P), 1.0 - np.diag(P)
+    for c in np.flatnonzero(~plan.cell_two):
+        plan.PI1[c] = plan.PI2[c] = np.where(np.abs(plan.PI1[c]) > 1e-10, plan.PI1[c], 0.0)
+    rec = PS.record_design(w, f, units, Z, targets)
+    E, member, root, n, m = rec.E, rec.E != 0, np.sqrt(units.mass), units.n, int(units.mover.sum())
+    edges, cell = edges_of(units), {(int(a), int(b)): c for c, (a, b) in enumerate(zip(plan.cell_a, plan.cell_b))}
+    single = [cell[e] for e in edges if len(e) == 2 and not plan.cell_two[cell[e]]]
+    row = lambda x: " ".join(f"{v:.17g}" for v in np.ravel(x))
+    lines = [f"{n} {m} {len(edges)} {int(w.max()) + 1} {int(f.max()) + 1} {Z.shape[1]} {len(single)}"]
+    lines += [f"{units.worker[u]} {units.firm[u]} {units.mass[u]:.17g}" for u in range(n)]
+    for e in edges:
+        if len(e) == 2:
+            c = cell[e]
+            scale = root[e[0]] * root[e[1]] / np.sqrt(units.mass[e[0]] + units.mass[e[1]])
+            rows = [plan.PI1[c] / scale, plan.PI2[c] / scale if plan.cell_two[c] else np.zeros(n)]
+        else:
+            rows = [plan.P1[e[0]] / root[e[0]], plan.P2[e[0]] / root[e[0]]]
+        for x in rows:
+            support = [(k, x[g[0]] * root[g[0]]) for k, g in enumerate(edges) if abs(x[g[0]] * root[g[0]]) > 1e-12]
+            lines.append(" ".join([str(len(support))] + [f"{k} {v:.17g}" for k, v in support]))
+    Zt = rec.H @ rec.ZMZ
+    for k in range(Z.shape[1]):
+        lines += [row(E.T @ Z[:, k]), row(E.T @ Zt[:, k])]
+    lines += [row(np.linalg.inv(rec.ZMZ)), row(1.0 / maker)]
+    dev = lambda x: x - ((E.T @ x).T / root).T[units.rec_unit]
+    for c in single:
+        lines.append(row(dev(Z)[member[:, plan.cell_a[c]] | member[:, plan.cell_b[c]]]))
+    draws, taken = 8, 0
+    lines.append(str(draws))
+    for _ in range(draws):
+        y = 0.3 * rng.standard_normal(len(w)) + 0.15 * rng.standard_normal(int(f.max()) + 1)[f] \
+            + Z @ rng.standard_normal(Z.shape[1])
+        net = y - Z @ (rec.H.T @ y)
+        U = net @ E
+        moved, defined = PS.coefficients_without_worker(units, plan, y, rec, maker)
+        assert defined[single].all()
+        choice = PS.contrast_choice(units, plan, U, maker, E.T @ Z, moved, defined)[0, single]
+        taken += int(choice.sum())
+        lines += [row(U), row(U - P @ U)] + [row((dev(Z[:, k]) * dev(net)) @ member) for k in range(Z.shape[1])]
+        lines += [row(moved[0, single]), row(choice.astype(float))]
+    assert 0 < taken < draws * len(single)
+    (OUT / "single_contrast.txt").write_text("\n".join(lines) + "\n")
+
+
 if __name__ == "__main__":
     main()
+    single_contrast()
     one_prediction()
     joint_loads()

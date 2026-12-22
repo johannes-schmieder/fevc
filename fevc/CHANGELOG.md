@@ -73,6 +73,11 @@ plugins `inference(split)` returns point estimates and says why.
   point estimates and the lead shares do not change; the q = 1 interval of the
   covariance can. The option is returned in `e(twomatch)`, named under
   the table, and refused with return code 198 by any other `inference()`.
+- With controls, the choice between two squares for a two-match worker whose
+  match difference has a single prediction no longer sees the worker's own
+  outcomes through the fitted coefficients. On simulated panels of realistic
+  shape the split-sample standard errors move by at most 0.002 per cent in
+  the mean; without controls they do not change.
 - Split-sample standard errors are usually larger than repeat-measurement
   ones, and each of the four variances is bounded on its own. The
   off-diagonal elements of `e(V)` are first-order approximations, set so

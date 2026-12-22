@@ -12,7 +12,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use super::residual_noise_attachment::{prepare_leading, remainder_target_rhs, LeadingState};
-use super::split_panel_stayers::{Inputs, Stayers};
+use super::split_panel_stayers::{solve_complement, Inputs, Stayers};
 use super::*;
 use crate::component_inference::{
     finish_q1_interval, residual_noise_result, ComponentJointStatus, ComponentQ0Status,
@@ -203,6 +203,10 @@ pub(super) struct LeftOut {
     sum: Vec<f64>,
     within: Vec<f64>,
     deviations: Vec<f64>,
+    /// For every two-match worker whose contrast has one prediction, the deviations of the
+    /// controls of its records from the match means, record by record, scaled by the root of the
+    /// record's frequency.
+    single: Vec<Vec<f64>>,
     /// Present when the point estimate fits the controls jointly (`nuisance(joint)`); without it
     /// the estimate is the two-way estimate of the outcome net of the fitted controls.
     joint: Option<JointFit>,
@@ -229,6 +233,7 @@ pub(super) fn left_out(
     problem: &CompressedProblem,
     plan: &MatchPlan,
     movers: usize,
+    panel: &SplitPanel,
     controls: &[Vec<f64>],
     deleted_adjusted: &[f64],
     (residualized, precision): (&[f64], &[f64]),
@@ -294,12 +299,114 @@ pub(super) fn left_out(
             }
         }
     }
+    let mut single = Vec::new();
+    for e in panel.single_contrasts() {
+        let matches = panel.network().edge_units[e];
+        let of = |unit: u32| match_deviations(&plan.rows[unit as usize], problem, controls);
+        single.push(matches.into_iter().flat_map(of).collect());
+    }
     Ok(LeftOut {
         sum,
         within,
         deviations,
+        single,
         joint: None,
     })
+}
+
+/// The controls of the records of one match less their means, by stored row and times the root of
+/// its frequency: their products sum to those of the deviations over the records. None for a
+/// match of one row.
+fn match_deviations(
+    rows: &[usize],
+    problem: &CompressedProblem,
+    controls: &[Vec<f64>],
+) -> Vec<f64> {
+    if rows.len() == 1 {
+        return Vec::new();
+    }
+    let weight = |row: usize| problem.frequency[row] as f64;
+    let mass: f64 = rows.iter().map(|&r| weight(r)).sum();
+    let means: Vec<f64> = controls
+        .iter()
+        .map(|control| rows.iter().map(|&r| weight(r) * control[r]).sum::<f64>() / mass)
+        .collect();
+    let of = |&r: &usize| {
+        let row = controls.iter().zip(&means);
+        row.map(move |(control, mean)| weight(r).sqrt() * (control[r] - mean))
+    };
+    rows.iter().flat_map(of).collect()
+}
+
+/// For every two-match worker whose contrast has one prediction, the control coefficients of the
+/// full sample less those of the fit without the worker; none where the other records do not
+/// identify them.
+///
+/// Without the worker's records the cross product S = Z'M_0 Z of the residualized controls loses
+/// F'F, with a row of F for every record's deviation from its match mean and one for the contrast
+/// z_c of the two scaled match sums over the root of its leave-out factor M_w: the block of the
+/// two-way residual maker on these records is the identity on the deviations and M_w on the contrast,
+/// and zero on the worker's own effect. With e the joint residuals and e_c their contrast the
+/// difference is (S - F'F)^-1 (the products of the deviations of Z and e + z_c e_c / M_w).
+///
+/// `factor` is L with L L' = S^-1. A projected leave-out factor differs from M_w by its noise, and the
+/// worker's outcomes then keep that share of their part in the coefficients.
+fn coefficients_without_workers(
+    panel: &SplitPanel,
+    control: &ControlAdjustment,
+    factor: &[f64],
+    single: &[Vec<f64>],
+    (residual, maker_inverse): (&[f64], &[f64]),
+) -> Result<Vec<Option<Vec<f64>>>> {
+    let (q, units, mass) = (control.controls, residual.len(), panel.mass());
+    let contrasts = panel.single_contrasts();
+    if single.len() != contrasts.len() {
+        return Err(BackendError::invariant(
+            "split_panel",
+            "the split pass lost the controls of a two-match worker",
+        ));
+    }
+    let of = |(&e, deviations): (&usize, &Vec<f64>)| -> Option<Vec<f64>> {
+        let [a, b] = panel.network().edge_units[e].map(|u| u as usize);
+        let total = mass[a] + mass[b];
+        let k = [(mass[b] / total).sqrt(), -(mass[a] / total).sqrt()];
+        let contrast = |x: &[f64]| k[0] * x[a] + k[1] * x[b];
+        let maker = 1.0 / maker_inverse[a] + 1.0 / maker_inverse[b];
+        let own: Vec<f64> = control.residualized.chunks(units).map(contrast).collect();
+        let error = contrast(residual) / maker;
+        let within = |j: usize| control.within[j * units + a] + control.within[j * units + b];
+        let score: Vec<f64> = (0..q).map(|j| within(j) + own[j] * error).collect();
+        // x -> L'x, in which S is the identity.
+        let basis = |x: &[f64]| -> Vec<f64> {
+            (0..q)
+                .map(|j| (j..q).map(|k| x[k] * factor[k * q + j]).sum())
+                .collect()
+        };
+        let rows: Vec<f64> = deviations
+            .chunks(q)
+            .flat_map(basis)
+            .chain(basis(&own).iter().map(|x| x / maker.sqrt()))
+            .collect();
+        // (I - F'F)^-1 x = x + F'(I - F F')^-1 F x.
+        let mut x = basis(&score);
+        let mut y: Vec<f64> = rows
+            .chunks(q)
+            .map(|row| row.iter().zip(&x).map(|(a, b)| a * b).sum())
+            .collect();
+        if !solve_complement(&rows, q, &mut y) {
+            return None;
+        }
+        for (row, y) in rows.chunks(q).zip(&y) {
+            for (x, f) in x.iter_mut().zip(row) {
+                *x += f * y;
+            }
+        }
+        let moved: Vec<f64> = (0..q)
+            .map(|k| (0..=k).map(|j| factor[k * q + j] * x[j]).sum())
+            .collect();
+        moved.iter().all(|x| x.is_finite()).then_some(moved)
+    };
+    Ok(panel.install(|| contrasts.par_iter().zip(single).map(of).collect()))
 }
 
 /// Loads with estimated controls: `unit` is summed over the records of a unit, `within` and
@@ -743,6 +850,22 @@ pub(super) fn run(
             ))
         }
     };
+    // Which contrasts with one prediction take their own square, chosen from outcomes net of the
+    // controls at the coefficients of the fit without the contrast's worker.
+    let own_square = match (control, &controls, &left_out) {
+        (Some(control), Some((_, _, factor)), Some(left_out)) => {
+            let moved = coefficients_without_workers(
+                &panel,
+                control,
+                factor,
+                &left_out.single,
+                (residual, maker_inverse),
+            )?;
+            let columns: Vec<&[f64]> = control.collapsed.chunks(rows).collect();
+            Some(panel.own_squares(working_y, &columns, maker_inverse, &moved)?)
+        }
+        _ => None,
+    };
     // A flagged unit enters with its bound alone: none of its products is in the pair sums.
     if let Some((_, flagged, _)) = &controls {
         for (u, _) in flagged.iter().enumerate().filter(|x| *x.1) {
@@ -837,6 +960,7 @@ pub(super) fn run(
             within: slices(&x.within),
             flagged,
             bound: slices(&x.bound),
+            own_square: own_square.as_deref(),
         }),
         blocks: deviation.as_deref().map(|deviation| StayerBlocks {
             deviation,
@@ -1247,6 +1371,7 @@ pub(super) fn run(
                 control.zip(left_out.as_ref()),
                 joint.as_ref(),
                 controls.as_ref().map(|x| x.1.as_slice()),
+                own_square.as_deref(),
                 (remainder, core::array::from_fn(|t| mean[t] + pairs[t])),
                 draws as u32,
             )?;
@@ -1764,6 +1889,7 @@ fn finish_leading(
     // of the fitted controls, so the joint fit adds to its loads what it adds to the estimate's.
     joint: Option<&JointShift>,
     flagged: Option<&[bool]>,
+    own_square: Option<&[bool]>,
     (separable, full): ([f64; TARGETS], [f64; TARGETS]),
     draws: u32,
 ) -> Result<(crate::residual_noise::RepeatLeading, [f64; TARGETS])> {
@@ -1788,6 +1914,7 @@ fn finish_leading(
                     within: slices(&loads.within),
                     flagged,
                     bound: slices(&loads.bound),
+                    own_square,
                 }),
             leading: Some(Leading {
                 value,
@@ -2196,6 +2323,145 @@ mod tests {
             .collect()
     }
 
+    /// The coefficients of the controls without the worker of a contrast with one prediction, and
+    /// the choice of its square at them, against the dense reference, which refits the panel
+    /// without the worker (`single_contrast.txt`, from `make_panel_fixtures.py`): a sparse panel
+    /// with year dummies and a control drawn per record. The worker's own outcomes do not move
+    /// either.
+    #[test]
+    fn a_contrasts_square_is_chosen_at_the_coefficients_without_its_worker() {
+        use crate::split_inference::SplitPaths;
+        use crate::split_panel::Network;
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/split_panel/single_contrast.txt"
+        ))
+        .unwrap();
+        let mut lines = text.lines();
+        let mut row = || -> Vec<f64> {
+            let line = lines.next().unwrap();
+            line.split(' ').map(|x| x.parse().unwrap()).collect()
+        };
+        let head: Vec<usize> = row().iter().map(|&x| x as usize).collect();
+        let [n, movers, edges, workers, firms, q, count] = head[..] else {
+            panic!("header")
+        };
+        let units: Vec<Vec<f64>> = (0..n).map(|_| row()).collect();
+        let worker: Vec<u32> = units.iter().map(|x| x[0] as u32).collect();
+        let firm: Vec<u32> = units.iter().map(|x| x[1] as u32).collect();
+        let mass: Vec<f64> = units.iter().map(|x| x[2]).collect();
+        let mut support = || -> Vec<(u32, f64)> {
+            let pairs = row();
+            pairs[1..].chunks(2).map(|x| (x[0] as u32, x[1])).collect()
+        };
+        let rows: Vec<[Vec<(u32, f64)>; 2]> = (0..edges).map(|_| [support(), support()]).collect();
+        let units = PanelUnits {
+            worker: &worker,
+            firm: &firm,
+            mass: &mass,
+            outcome: &[],
+            movers,
+            workers,
+            firms,
+        };
+        let network = Network::new(units).unwrap();
+        let paths = SplitPaths::from_weighted_rows(rows, network.edges()).unwrap();
+        let panel =
+            SplitPanel::with_predictions(units, network, paths, PanelOptions::default()).unwrap();
+        let single = panel.single_contrasts();
+        assert_eq!(single.len(), count);
+        let mut control = ControlAdjustment {
+            controls: q,
+            collapsed: Vec::new(),
+            residualized: Vec::new(),
+            within: Vec::new(),
+            precision: Vec::new(),
+        };
+        for _ in 0..q {
+            control.collapsed.extend(row());
+            control.residualized.extend(row());
+        }
+        control.precision = row();
+        let maker_inverse = row();
+        let deviations: Vec<Vec<f64>> = (0..count).map(|_| row()).collect();
+        let factor = precision_factor(&control).unwrap();
+        let collapsed = control.collapsed.clone();
+        let columns: Vec<&[f64]> = collapsed.chunks(n).collect();
+        let (mut own, mut not) = (0, 0);
+        for draw in 0..row()[0] as usize {
+            let (outcome, residual) = (row(), row());
+            control.within = (0..q).flat_map(|_| row()).collect();
+            let (expected, choice) = (row(), row());
+            let of = |control: &ControlAdjustment, residual: &[f64]| {
+                let inputs = (residual, maker_inverse.as_slice());
+                coefficients_without_workers(&panel, control, &factor, &deviations, inputs).unwrap()
+            };
+            let moved = of(&control, &residual);
+            for (moved, expected) in moved.iter().zip(expected.chunks(q)) {
+                for (x, y) in moved.as_ref().unwrap().iter().zip(expected) {
+                    assert!((x - y).abs() < 1e-9, "draw {draw}: {x} against {y}");
+                }
+            }
+            let found = panel
+                .own_squares(&outcome, &columns, &maker_inverse, &moved)
+                .unwrap();
+            for (&e, &want) in single.iter().zip(&choice) {
+                assert_eq!(found[e], want > 0.5, "draw {draw} contrast {e}");
+                (own, not) = if found[e] {
+                    (own + 1, not)
+                } else {
+                    (own, not + 1)
+                };
+            }
+            // No coefficients without the worker: the leave-out residual.
+            let none = vec![None; count];
+            let found = panel
+                .own_squares(&outcome, &columns, &maker_inverse, &none)
+                .unwrap();
+            assert!(found.iter().all(|x| !x));
+        }
+        assert!(own > 0 && not > 0, "{own} {not}");
+        assert!(lines.next().is_none());
+    }
+
+    /// Deviations by stored row stand for the records behind it: with frequencies their products
+    /// are those of the expanded records.
+    #[test]
+    fn deviations_within_a_match_count_every_record() {
+        let columns = crate::types::InputColumns {
+            worker: vec![1, 1, 1, 2, 2, 1, 2],
+            firm: vec![1, 1, 1, 1, 1, 2, 2],
+            deletion: vec![1, 1, 1, 2, 2, 3, 4],
+            outcome: vec![1.0, 2.0, 0.5, 0.0, 3.0, 1.5, 2.5],
+            controls: vec![
+                vec![1.0, 4.0, -2.0, 0.0, 5.0, 3.0, 1.0],
+                vec![0.5, 0.0, 1.0, 2.0, -1.0, 1.0, 2.0],
+            ],
+            frequency: vec![2, 1, 3, 1, 1, 1, 1],
+            target_weight: vec![1.0; 7],
+        };
+        let problem = crate::problem::CanonicalInput::from_validated(columns.validate().unwrap())
+            .unwrap()
+            .compress(&[true; 7])
+            .unwrap();
+        let rows: Vec<usize> = (0..problem.outcome.len())
+            .filter(|&r| [1.0, 2.0, 0.5].contains(&problem.outcome[r]))
+            .collect();
+        assert_eq!(rows.len(), 3);
+        let found = match_deviations(&rows, &problem, &problem.controls);
+        let records = [(2.0, [1.0, 0.5]), (1.0, [4.0, 0.0]), (3.0, [-2.0, 1.0])];
+        let mean = [0, 1].map(|k| records.iter().map(|(n, x)| n * x[k]).sum::<f64>() / 6.0);
+        for (i, j) in [(0, 0), (0, 1), (1, 1)] {
+            let want: f64 = records
+                .iter()
+                .map(|(n, x)| n * (x[i] - mean[i]) * (x[j] - mean[j]))
+                .sum();
+            let got: f64 = found.chunks(2).map(|x| x[i] * x[j]).sum();
+            assert!((got - want).abs() < 1e-12, "{i} {j}: {got} {want}");
+        }
+        assert!(match_deviations(&rows[..1], &problem, &problem.controls).is_empty());
+    }
+
     /// The loads of the fixed-offset and of the joint estimate against the dense reference
     /// (`joint_loads.txt`, from `make_panel_fixtures.py`): the outside review's case of finding 3,
     /// with and without centring, where every unit is one record and the joint loads are those of
@@ -2242,6 +2508,7 @@ mod tests {
                 sum: row(),
                 within: left_within,
                 deviations: vec![0.0; n],
+                single: Vec::new(),
                 joint: None,
             };
             let (outcome, joint_outcome, residual) = (row(), row(), row());

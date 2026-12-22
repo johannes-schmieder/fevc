@@ -525,7 +525,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 7 | One joint ratio per match in the loads with controls | at most -1.2 per cent of the standard error, usually too large | open |
 | 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | open |
 | 9 | The bound of a flagged unit is none with fitted controls, and the flag depended on the basis of the controls | within 1.2 per cent for the joint estimate; with 20 to 50 dummies the old flag caught 14 to 96 per cent of the units and about doubled the standard error | the flag: fixed, 5dab32b6; the bound: open |
-| 10 | The choice of the smaller square for a contrast with one prediction sees the contrast's own outcome through the fitted controls (22 per cent of the truth in an example) | no detectable effect | open |
+| 10 | The choice of the smaller square for a contrast with one prediction sees the contrast's own outcome through the fitted controls (22 and 2 per cent of the truth in an example) | no detectable effect | fixed: the choice is made at the coefficients of the fit without the contrast's worker (see below) |
 | 11 | An imputed standard error misses higher moments | a design idea, not in the package | sensitivity check at most |
 | 12 | The reported numerical error can be zero while the standard error varies by the seed | 2,684 units at 200 projections: the standard error moves 9 to 15 per cent by seed, and the reported error is 5 to 15 per cent of that | open |
 | 13 | Projected ratios in the restriction statistic break its invariances | an offset of at most 0.005 standard deviations | open with the restriction test |
@@ -590,8 +590,24 @@ much larger: 36 to 66 per cent for the sum and 37 to 60 for the worker variance 
 and with `stayernoise(independent)` 18 to 90 and 17 to 67 per cent, up to 171 and 98 with the larger errors. The
 dense form of the estimator with exact kernel entries gives the ratios of the sum on the same draws within 5 per cent.
 On the simulated panel of 1.06 million records of the first section, with 16 threads and stayers as blocks, the call takes as
-long as before (13.8 to 14.6 seconds in most runs, about 23 with year dummies; peak memory 3.9 and 4.5 GB), and the
-standard error of the worker variance is 7 per cent larger than with `symmetric` and that of the sum 4 per cent.
+long as before (medians of five interleaved runs: 14.6 seconds before, 14.4 with `symmetric` and 14.1 with `bound`; 23.2, 22.8
+and 22.9 with year dummies; peak memory 3.9 to 4.0 and 4.4 to 4.5 GB), and the standard error of the worker variance is
+7 per cent larger than with `symmetric` and that of the sum 4 per cent.
+
+**Finding 10, the fix.** With fitted controls the averages that choose between the two squares of a contrast with
+one prediction run over the other contrasts, but the wages in them are net of controls whose coefficients hold
+the contrast's own outcome. The choice is now made at the coefficients of the fit without the contrast's worker.
+They are a downdate of the controls' cross product by the worker's records, with the leave-out factor of the contrast,
+and the averages are quadratic forms in the change of the coefficients, whose p × p sums over the contrasts are
+formed once: no solve is added. Where the other records do not identify the coefficients the leave-out
+residual is taken. The choice then depends on the other workers' outcomes only, up to the noise of the projected
+leave-out factor; the bound itself stays one for known coefficients. In the reviewer's example (two AB movers, BC movers, one
+control, one stochastic wage) the mean of the firm variance's estimate goes from 0.224 to 1.120 of the truth for
+a rare outcome of probability 0.1 and from 0.022 to 1.007 for 0.01 in the dense reference; the native pass with 20,000
+projections, on the example with two stayers added, gives 1.10 and 0.99 (0.22 at p = 0.1 before). On six sparse panels of the
+check (two periods and six years; a trend, year dummies, age squared, 47 and 51 occupation-by-year dummies; 21 or 31 such
+contrasts, 60 draws each; two dense panels have none) the choice changes for at most 0.3 per cent of these contrasts and the standard errors move by at most 0.002 per
+cent in the mean and 0.11 per cent in one draw. Without controls nothing changes.
 
 ### Campaign 6: the candidate with the option and the leave-out rule (SCC, December 20 and 21, 2026)
 

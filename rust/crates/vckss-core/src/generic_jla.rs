@@ -2952,7 +2952,7 @@ fn run_generic_jla_with_execution_interrupt(
         }
         _ => None,
     };
-    let mut split_left_out = if split_panel.is_some() && controls > 0 {
+    let mut split_left_out = if let Some(panel) = split_panel.as_ref().filter(|_| controls > 0) {
         let (plan, mover_units) = match pooled_plan.as_ref().or(record_plan.as_ref()) {
             Some(mixed) => (&mixed.plan, mixed.mover_units),
             None => {
@@ -2972,6 +2972,7 @@ fn run_generic_jla_with_execution_interrupt(
             problem,
             plan,
             mover_units,
+            panel,
             &canonical.columns,
             &deleted_adjusted,
             (&geometry.residualized, precision),
