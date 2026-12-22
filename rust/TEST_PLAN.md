@@ -67,6 +67,13 @@ eigenvalue. `test_split_inference.do` runs that panel through the command, and
 `test_inference_display.do` checks the line for the sum. The dense reference has
 the closed form of the sum's eigenvalues (`test_panel_split.py`).
 
+Checks on weakly connected networks.
+`the_error_of_a_remainder_is_measured_against_what_cancels_in_it`
+(`generic_jla/split_panel_attachment.rs`) pins the scale of the identity check
+of the leading remainder; `test_split_inference.do` runs a ring of 400 firms
+through the adding-up check of the command, and a refused result through the
+rerun and its message.
+
 Leading score with jointly fitted controls. In
 `generic_jla/split_panel_loads_tests.rs`,
 `the_variance_of_a_score_is_that_of_the_fits_without_each_unit` compares the

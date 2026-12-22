@@ -73,7 +73,9 @@ program define fevc__rust_abort, eclass
             capture quietly fevc_rust release `handle'
         }
         capture quietly fevc_rust clear
-        ereturn clear
+        // The check of the returned standard errors has posted its own reason.
+        if "`phase'"!="component_result_export" | ///
+            "`e(withholding_status)'"!="INFERENCE_RESULT_REFUSED" ereturn clear
         exit `rc'
     }
     if `handle' > 0 & "`norelease'" == "" {

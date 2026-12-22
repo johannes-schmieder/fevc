@@ -302,8 +302,19 @@ program define fevc__rust_component_fetch, rclass
                 __fevc_split_design[1,`column']<0 local ok = 0
         }
     }
+    // Why the results are refused, for the line that the user reads.
+    local refusal "the standard errors returned by the plugin failed a check of their receipts"
     if `ok' & `joint_status'==0 {
-        local scale = max(1,abs(`covariance'[4,4]))
+        local refusal "the covariance matrix of the components does not add up to the variance of their sum"
+        // Rounding is relative to the largest entry. On a weakly connected
+        // network the variance of the sum is what is left of variances that
+        // are thousands of times larger and cancel.
+        local scale 1
+        forvalues row = 1/4 {
+            forvalues column = 1/4 {
+                local scale = max(`scale',abs(`covariance'[`row',`column']))
+            }
+        }
         forvalues row = 1/4 {
             forvalues column = 1/4 {
                 if abs(`covariance'[`row',`column']-                 ///
@@ -395,6 +406,7 @@ program define fevc__rust_component_fetch, rclass
     if !`ok' {
         capture matrix drop __fevc_split_panel
         capture matrix drop __fevc_split_design
+        quietly fevc__post_failure "INFERENCE_RESULT_REFUSED" "`refusal'"
         exit 498
     }
     matrix `outprimitive' = `primitive'

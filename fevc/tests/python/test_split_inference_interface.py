@@ -708,6 +708,26 @@ def test_help_counts_six_solves_per_draw_under_split():
     assert "replaced by a larger bound, and the line" not in help_words
 
 
+def test_refused_results_have_a_reason_in_words():
+    # The adding-up check of the covariance matrix is relative to its largest entry, and results that
+    # fail a check of the command post a status with a sentence, which the rerun line shows in
+    # place of a return code.
+    fetch = read("fevc/fevc__rust_component_fetch.ado")
+    assert "local scale = max(`scale',abs(`covariance'[`row',`column']))" in fetch
+    assert "local scale = max(1,abs(`covariance'[4,4]))" not in fetch
+    refused = fetch[fetch.index("if !`ok' {") :]
+    refused = refused[: refused.index("exit 498")]
+    assert "fevc__post_failure \"INFERENCE_RESULT_REFUSED\" \"`refusal'\"" in refused
+    command = read("fevc/fevc.ado")
+    words = (
+        "if `\"`se_failure'\"'==\"INFERENCE_RESULT_REFUSED\" "
+        "local se_failure `\"`e(withholding_detail)'\"'"
+    )
+    assert command.count(words) == 2
+    assert '"INFERENCE_RESULT_REFUSED"' in read("fevc/fevc__failure_guidance.ado")
+    assert "`INFERENCE_RESULT_REFUSED`" in read("fevc/docs/FAILURES_AND_RETURNS.md")
+
+
 def test_index_record_and_note_describe_the_native_option():
     index = _words("fevc/docs/README.md")
     assert "branch record of `inference(split)`" in index

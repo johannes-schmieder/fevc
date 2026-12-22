@@ -2649,7 +2649,11 @@ fn finish_leading(
         let recentered = found.eigenvalue * (score * score - leave_out);
         let remainder = state.point_estimate[t] - recentered;
         let error = (remainder - (state.direct_remainder[t] + change)).abs();
-        let scale = state.point_estimate[t].abs().max(remainder.abs()).max(1.0);
+        let scale = identity_scale(
+            [state.point_estimate[t], remainder],
+            input.outcome,
+            &state.influence[t],
+        );
         if !error.is_finite() || error > state.identity_tolerance[t] * scale {
             return Err(BackendError::new(
                 ErrorCode::TargetIdentityFailed,
@@ -2735,6 +2739,18 @@ fn finish_leading(
         critical_simulations: prepared.options.critical_simulations,
     };
     Ok((out, share_score))
+}
+
+/// What an error in the two routes to a remainder is measured against. A solve is accurate relative
+/// to its solution, so the direct value `y'u` of the remainder carries an error relative to the sum of
+/// the absolute products, not to what is left when they cancel. On a weakly connected network a
+/// component of 1 can be left of products that add up to thousands. The outcome is taken from its
+/// mean, on which the remainder does not depend where the estimate is centred.
+fn identity_scale(values: [f64; 2], outcome: &[f64], influence: &[f64]) -> f64 {
+    let mean = outcome.iter().sum::<f64>() / outcome.len().max(1) as f64;
+    let products = outcome.iter().zip(influence);
+    let gross: f64 = products.map(|(y, u)| ((y - mean) * u).abs()).sum();
+    values.iter().fold(gross.max(1.0), |a, x| a.max(x.abs()))
 }
 
 /// Looks for larger eigenvalues than those of the directions found. For the variance of the sum the
@@ -2912,6 +2928,31 @@ mod tests {
     use crate::full_cmg::weak_link::weak_link;
     use crate::model_operator::CanonicalModelData;
     use crate::model_solver::{ModelRoutingOptions, ModelSolverRoute};
+
+    /// Two routes to a remainder of 2, as on a ring of firms: the products that make it up cancel, and
+    /// loads that are right to 2e-9 of their size leave an error of 1e-6, which is above 1e-7 of the
+    /// remainder and far below 1e-7 of the products. The level of the outcomes does not loosen
+    /// the check, and a direct value that is wrong by a hundredth fails it.
+    #[test]
+    fn the_error_of_a_remainder_is_measured_against_what_cancels_in_it() {
+        let y = [2.0, -2.0, 1.0, -1.0];
+        let influence = [125.5, 125.0, -124.5, -125.5];
+        let value: f64 = y.iter().zip(&influence).map(|(y, u)| y * u).sum();
+        assert_eq!(value, 2.0);
+        let wrong: f64 = (0..4)
+            .map(|k| y[k] * influence[k] * (1.0 + [2e-9, -2e-9, 0.0, 0.0][k]))
+            .sum();
+        let (error, tolerance) = ((wrong - value).abs(), 1e-7);
+        assert!(error > tolerance * value.max(1.0), "{error}");
+        let scale = identity_scale([1.0, value], &y, &influence);
+        assert_eq!(scale, 751.0);
+        assert!(error < tolerance * scale && 0.01 * value > tolerance * scale);
+        let raised = y.map(|y| y + 1024.0);
+        assert_eq!(identity_scale([1.0, value], &raised, &influence), scale);
+        // Never below what it was.
+        assert_eq!(identity_scale([-900.0, value], &y, &influence), 900.0);
+        assert_eq!(identity_scale([0.1, 0.2], &y, &[0.0; 4]), 1.0);
+    }
 
     /// The leave-out estimate is the variance of the leading score wherever it is positive and
     /// gives a positive definite matrix with the estimate's other two entries, below the

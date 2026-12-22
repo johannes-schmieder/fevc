@@ -179,6 +179,16 @@ plugins `inference(split)` returns point estimates and says why.
   controls. The second search takes about 3 to 4 per cent more work on a
   million records. The plugin interface moves to `component_split_api` 10.
   Repeat-measurement standard errors have neither change.
+- On weakly connected networks, such as a ring of firms with one mover between
+  neighbours, `inference(split)` reported point estimates with "return code
+  498", or the status `TARGET_IDENTITY_FAILED`, though the standard errors were
+  right to rounding. Two checks measured rounding against a small number that is left when
+  large ones cancel: the variance of the sum in the one, a component and its
+  remainder in the other. They now measure it against the large ones. The
+  first is shared with repeat-measurement standard errors, which had the same
+  failure on such networks, less often; no number that was reported before
+  changes. Results that do fail a check have the status
+  `INFERENCE_RESULT_REFUSED`, and the command says why in a sentence.
 - `stayernoise()` can change the kind of interval, though seldom, and the
   help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement

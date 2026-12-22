@@ -250,6 +250,19 @@ lets a plan run. The number of further searches is an upper bound, so some netwo
 have ended sooner. By its running time on 8 threads (90 seconds on a loaded machine) the evaluation of a ring of 300 firms with
 two movers between neighbours took roughly half its forecast; that ring is now refused.
 
+**Rounding on rings.** Rings within that limit could still end with point estimates and "return code 498", or with
+`TARGET_IDENTITY_FAILED`. The standard errors were right in both cases, and a check was too tight. The command checks
+that the 4 × 4 covariance matrix adds up, to 1e-12 of the variance of the sum. On a ring the variances of the worker variance and
+the firm variance are thousands of times that of the sum, in which they cancel (1.8e9 and 1e5 on 800 firms), so the rounding of the
+large entries, 1e-16 of their size, failed it. The check is now relative to the largest entry of the matrix. Of 24 rings of 100 to 600
+firms with one mover between neighbours 13 failed before, and of 36 rings of 200 to 400 firms with `exact_limit(2)` 8; all 60 now
+have standard errors. The check is shared with repeat-measurement standard errors, which failed on two of 18 such rings and
+now have standard errors there too. The second check compares two routes to the remainder of the q = 1 interval, to 1e-7 of the
+estimate or the remainder. On a ring of 800 firms with `exact_limit(2)` (one seed; 14 others passed) both were small and the products
+that cancel in them large, and the solver's error of 1e-6 failed it. It is now relative to the sum of the absolute products of loads
+and outcomes. Results that fail a check of the command now give the reason in a sentence (`INFERENCE_RESULT_REFUSED`). On networks
+like these the intervals are so wide that they say little.
+
 `fevc_split`, the development tool for two periods, has a limit of its own, 200 million pairs of moves that share a
 move in their predictions (`max_pair_frame`). It is an error, not an exclusion: the command stops with return code 198
 and the message "shared-support pair frame ... exceeds the budget 200000000", and returns no numbers. A harness that

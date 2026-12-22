@@ -752,6 +752,13 @@ estimand. The catalog includes:
   status; under the test switch `split_first`, `inference(auto)` reruns
   with repeat-measurement standard errors and `e(inference_split_reason)`
   names it). It is the final status only if that second run fails too;
+- `INFERENCE_RESULT_REFUSED` (return code 498) when the standard errors came
+  back from the plugin and failed a check of the command: their receipts, or
+  whether the covariance matrix of the components adds up to the variance of
+  their sum (to 1e-12 of its largest entry). `e(withholding_detail)` says
+  which. The command runs once more without them, and the line it prints and
+  `e(inference_auto_reason)` give that sentence. Before, they gave
+  "return code 498";
 - `INFERENCE_SPLIT_UNITS` (return code 498) for `inference(split)` with
   `deletion(observation)` when a mover match of the complete-case sample has
   two or more observations. Split-sample standard errors under observation

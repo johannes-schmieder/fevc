@@ -51,6 +51,10 @@ program define fevc__failure_guidance, rclass
         local reason "Split-sample standard errors under deletion(observation) need every mover match to have one observation."
         local suggestion "No action is needed: the command runs once more by itself without standard errors under inference(split); inference(auto) reports repeat-measurement standard errors. deletion(match) carries split-sample standard errors on these data."
     }
+    else if "`failure_status'" == "INFERENCE_RESULT_REFUSED" {
+        local reason "The standard errors came back from the native plugin and failed a consistency check of the command."
+        local suggestion "The point estimates do not depend on them; report the technical detail with the data dimensions, and use inference(none) to skip the attempt."
+    }
     else if "`failure_status'" == "INFERENCE_OPTION_REMOVED" {
         local reason "The option tuned only the variance models removed in fevc 0.6.0."
         local suggestion "Omit inferencesimulations(), inferencebins() and inferencegramprobes(); the repeat-measurement model uses inferencedraws() and inferenceseed()."

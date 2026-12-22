@@ -967,6 +967,53 @@ if `native' {
     restore
 }
 
+* A weakly connected network: a ring of firms with one mover between
+* neighbours. The variances of the worker and the firm variance are thousands
+* of times that of the sum, in which they cancel, and the matrix of the four
+* adds up to the rounding of its largest entries. The command took this for a
+* failure and reported point estimates with a return code.
+if `native' {
+    preserve
+    clear
+    set seed 1
+    quietly set obs 400
+    generate long worker_id = _n
+    quietly expand 2
+    bysort worker_id: generate byte year = _n
+    generate long firm_id = 1+mod(worker_id-1+(year==2),400)
+    generate double log_wage = rnormal()+rnormal()*(year==2)
+    foreach geometry in "" "exact_limit(2)" {
+        quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(split) ///
+            nodisplay `geometry'
+        assert "`e(inference)'"=="split" & `"`e(inference_auto_reason)'"'==""
+        assert e(inference_computed_targets)==4
+    }
+    * Results that do fail the check: point estimates, and the reason in words
+    * in place of a return code. The program stands in for the one that
+    * fetches the results.
+    capture program drop fevc__rust_component_fetch
+    program define fevc__rust_component_fetch
+        quietly fevc__post_failure "INFERENCE_RESULT_REFUSED" "the results do not add up"
+        exit 498
+    end
+    tempfile notes
+    set linesize 120
+    quietly log using `"`notes'"', text replace name(_split_notes)
+    capture noisily fevc log_wage, worker(worker_id) firm(firm_id) inference(split)
+    local rc = _rc
+    quietly log close _split_notes
+    set linesize `caller_linesize'
+    program drop fevc__rust_component_fetch
+    assert `rc'==0 & "`e(status)'"!="WITHHELD"
+    assert `"`e(inference_auto_reason)'"'== ///
+        "the calculation that carried them stopped (the results do not add up)"
+    _split_note_shown `"`notes'"' "Note: the run with standard errors stopped (the results do not add up)."
+    _split_note_absent `"`notes'"' "return code 498"
+    quietly fevc_rust snapshot
+    assert r(state)==0 & r(handle)==0
+    restore
+}
+
 macro drop SPLIT_SAME_STATUS SPLIT_SAME_MODEL
 global FEVC_DEFAULT_INFERENCE "`caller_setting'"
 display "PASS test_split_inference.do native=`native'"

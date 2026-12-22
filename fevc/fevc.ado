@@ -96,6 +96,7 @@ program define fevc, eclass
             if strpos(`"`se_failure'"',"`word'") local se_induced = 1
         }
         if `"`se_failure'"'=="" local se_failure "return code `command_rc'"
+        if `"`se_failure'"'=="INFERENCE_RESULT_REFUSED" local se_failure `"`e(withholding_detail)'"'
         if `se_induced' {
             global VCKSS_SE_SPLIT_SUPPRESS 1
             global VCKSS_SE_SPLIT_SUPPRESS_REASON "the run with split-sample standard errors stopped (`se_failure')"
@@ -128,6 +129,8 @@ program define fevc, eclass
             if strpos(`"`se_failure'"',"`word'") local se_induced = 1
         }
         if `"`se_failure'"'=="" local se_failure "return code `command_rc'"
+        // The results came back and failed a check of the command: its words.
+        if `"`se_failure'"'=="INFERENCE_RESULT_REFUSED" local se_failure `"`e(withholding_detail)'"'
         if `se_induced' {
             global VCKSS_SE_SUPPRESS 1
             global VCKSS_SE_SUPPRESS_REASON "the calculation that carried them stopped (`se_failure')"
