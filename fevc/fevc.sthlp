@@ -265,7 +265,8 @@ component with the q = 1 interval, which has none), the interval at the
 {cmd:inference(q1)} requested it), and the lead share, the share of the
 component's estimated sampling variance carried by its leading direction
 ({cmd:>100%} when this ratio of two estimates exceeds one; {cmd:.} for the
-variance of the sum, to which the rule does not apply). The heading states
+variance of the sum where the rule does not apply to it: without controls, and
+with repeat-measurement standard errors). The heading states
 the rule or the request, and a few lines below the table say whether
 {cmd:e(V)} is posted. The display shows no p-values; when {cmd:e(V)} is
 posted, {cmd:test} and {cmd:lincom} give them (after {cmd:inference(split)}
@@ -567,7 +568,9 @@ Under {cmd:inference(auto)}, {cmd:inference(split)} and
 leading
 direction carries more than 10% of the estimated sampling variance or when
 the variance estimate is not positive, and the normal interval otherwise;
-the variance of the sum always keeps the normal interval. {cmd:e(V)} is
+the variance of the sum keeps the normal interval, except with split-sample
+standard errors and controls, where its lead share decides
+({help fevc##sum_q1:below}). {cmd:e(V)} is
 posted only when every component has a normal interval; the display shows
 which interval each component received and its lead share,
 {cmd:estat inference} says why, and {cmd:e(inference_intervals)} holds both
@@ -1002,19 +1005,21 @@ normal interval. A second search from another start checks that no direction
 has a larger eigenvalue; where it finds one, or does not settle, the status is
 8 and the component keeps the normal interval as well.
 
+{marker sum_q1}{...}
 {pstd}
 With split-sample standard errors and controls the leading directions are
 those of the estimate with the coefficients of the controls fitted. The
 variance of the sum, which has no leading direction without controls, then
 has one where the worker and firm effects take up most of a control, as they
-do of age squared on two periods. When it carries more than 10 percent of the
-estimated sampling variance, a line under the table says that the sum depends
-on a weakly identified coefficient of a control: its normal interval may be
-too short or skewed. The share is in the last row of
-{cmd:e(inference_intervals)}.
+do of age squared on two periods. The sum then depends on a weakly identified
+coefficient, and its estimate can be far from normal. When that direction
+carries more than 10 percent of the estimated sampling variance the sum gets
+the q = 1 interval, like any other component, so it has no standard error and
+{cmd:e(V)} is not posted. {cmd:estat inference} shows both intervals. A run
+without that control shows how much rests on it.
 
 {pstd}
-{cmd:estat inference} shows them and warns when that weight exceeds 0.1
+{cmd:estat inference} shows the diagnostics and warns when that weight exceeds 0.1
 for a component with the q = 1 interval, when a search for a direction did
 not settle, when a component calls for an interval that could not be
 formed, and when a component with a normal interval has an effective rank

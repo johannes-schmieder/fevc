@@ -290,9 +290,14 @@ end
 // or the same layout from the normal intervals of e(component_inference)
 // when no leading direction was computed. Leaves the request (auto,
 // highrank or q1) in the caller's local request.
+// ruled: the components to which the lead-share rule applies are the first so
+// many: the variance of the sum with them where split-sample standard errors
+// come with controls, as in fevc__residual_se_post.
 program define _fevc_interval_table
     version 15.0
     args table
+    c_local ruled = 3+("`e(inference_variance_fit)'"=="split_sample" & ///
+        e(controls_count)>0 & !missing(e(controls_count)))
     capture confirm matrix e(inference_intervals)
     if !_rc {
         matrix `table' = e(inference_intervals)
@@ -374,13 +379,13 @@ program define _fevc_display_intervals
         local kind = cond(`regime'==1,"q = 1",cond(`regime'==0,"normal","none"))
         if ("`request'"=="highrank" & `regime'==0) | ///
             ("`request'"=="q1" & `regime'==1) local kind "`kind'*"
-        // The rule does not apply to the variance of the sum. Under
+        // No share where the rule does not apply. Under
         // inference(highrank) a share is shown only for a direction that the
         // search found and resolved.
         local share_text "."
         local lead_ok = !("`request'"=="highrank" & ///
             (`table'[`row',15]!=1 | `table'[`row',16]==7))
-        if `row'<4 & `lead_ok' _fevc_share_text `=`table'[`row',10]'
+        if `row'<=`ruled' & `lead_ok' _fevc_share_text `=`table'[`row',10]'
         if `regime'==0 {
             di as txt %-17s "`row_label'" as result                 ///
                 "  " %9.0g `table'[`row',1] "  " %9.0g `table'[`row',2] ///
@@ -566,6 +571,9 @@ program define _fevc_display_combination_notes
             forvalues column = 1/3 {
                 if `table'[`row',`column']!=0 & `intervals'[`column',7]==1 local q1 1
             }
+            // The sum itself, or a share of it.
+            if `intervals'[4,7]==1 & `table'[`row',1]!=0 & `table'[`row',2]!=0 & ///
+                `table'[`row',3]!=0 local q1 1
         }
         if `q1' local guide `"`guide'`=cond(`"`guide'"'=="","",", ")'`combination_label'"'
     }
@@ -628,7 +636,7 @@ program define _fevc_display_interval_notes
     local unconfirmed 0
     forvalues row = 1/4 {
         local regime = `table'[`row',7]
-        if `row'<4 & `table'[`row',16]==8 local unconfirmed 1
+        if `row'<=`ruled' & `table'[`row',16]==8 local unconfirmed 1
         local share = `table'[`row',10]
         local status = `table'[`row',16]
         // As in the table: under inference(highrank) only a resolved
@@ -642,7 +650,7 @@ program define _fevc_display_interval_notes
         if missing(`regime') local ++none
         if missing(`table'[`row',2]) local missing_se 1
         if `regime'==1 & `table'[`row',14]>.1 & !missing(`table'[`row',14]) local weighty 1
-        if "`request'"=="auto" & `row'<4 & `regime'==0 & `status'!=0 & ///
+        if "`request'"=="auto" & `row'<=`ruled' & `regime'==0 & `status'!=0 & ///
             !missing(`share') & `share'>`threshold' local unavailable 1
         // What the lead-share rule would have reported under inference(highrank).
         if "`request'"=="highrank" & `row'<4 & `status'==0 & `lead_ok' & ///
@@ -683,14 +691,6 @@ program define _fevc_display_interval_notes
     }
     if `unconfirmed' {
         di as txt "Warning: a leading direction is not confirmed; no q = 1 interval there."
-    }
-    // The variance of the sum has no leading direction of its own. Beside
-    // controls it gets one where the effects take up most of a control.
-    if "`e(inference_variance_fit)'"=="split_sample" & !missing(`table'[4,10]) & ///
-        `table'[4,10]>`threshold' {
-        _fevc_share_text `=`table'[4,10]'
-        di as txt "{p 0 2 2}Warning: the sum depends on a weakly identified coefficient of a " ///
-            "control (lead share " strtrim("`share_text'") "); its normal interval may be too short or skewed.{p_end}"
     }
     if "`e(centering)'"=="corrected" | "$VCKSS_CENTERING"=="corrected" {
         di as txt "Standard errors treat the centering(corrected) increment as fixed."
@@ -797,9 +797,9 @@ program define _fevc_display_inference_details
         else if inlist("`request'","highrank","q1") {
             local why`t' = cond(`regime'==1 | "`request'"=="highrank","requested","no q = 1")
         }
-        else if `t'==4 local why`t' "sum: normal"
+        else if `t'>`ruled' local why`t' "sum: normal"
         else if `regime'==1 & !`normal_ok' local why`t' "var. <= 0"
-        else if `regime'==1 & `split' & `replaced`t'' local why`t' "replaced"
+        else if `regime'==1 & `t'<4 & `split' & `replaced`t'' local why`t' "replaced"
         else if `regime'==1 local why`t' "share > `threshold_text'%"
         else if !missing(`share') & `share'>`threshold' & !`q1_ok' local why`t' "no q = 1"
         else local why`t' "share <= `threshold_text'%"
@@ -840,7 +840,8 @@ program define _fevc_display_inference_details
         di as txt "{p 0 2 2}Reason: a component gets the q = 1 interval when "      ///
             "the lead share exceeds `threshold_text'% or the normal-form variance " ///
             "is not positive (var. <= 0), and the normal interval otherwise; the " ///
-            "variance of the sum always keeps the normal interval.{p_end}"
+            "variance of the sum " cond(`ruled'==4,"gets it by its lead share alone",     ///
+            "always keeps the normal interval") ".{p_end}"
         if `split' {
             di as txt "{p 0 2 2}With split-sample standard errors a variance "         ///
                 "estimate that was replaced by its first term or, if that is not "     ///
@@ -878,7 +879,7 @@ program define _fevc_display_inference_details
     forvalues t = 1/4 {
         local regime = `table'[`t',7]
         if `regime'==1 & `table'[`t',14]>.1 & !missing(`table'[`t',14]) local weighty 1
-        if "`request'"=="auto" & `t'<4 & `regime'==0 & `table'[`t',16]!=0 & ///
+        if "`request'"=="auto" & `t'<=`ruled' & `regime'==0 & `table'[`t',16]!=0 & ///
             !missing(`table'[`t',10]) & `table'[`t',10]>`threshold' local unavailable 1
         if missing(`regime') local none 1
         if `has_rank' & `t'<4 {

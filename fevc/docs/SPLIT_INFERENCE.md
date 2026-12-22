@@ -723,7 +723,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 17 | KSS's restriction test is undersized in simulations but not conservative in general | 0.6 to 4.4 per cent rejection on 56 cells | documented: the help file and RESTRICTION_TEST.md call it conservative in the simulations, not in general, and name the case that fails |
 | 18 | Production issues of the restriction reference | its sample rule agrees with the production rule on 70 of 120 thin panels | fixed in the reference; `fevc_test` takes the sample from `graph.rs`, group by group, counts the rank for any number of groups, keeps the matches of workers with three or more apart and handles a single class |
 | 19 | The chi-square reference of the variance in 3 has no general justification, and its power can vanish | | not offered: `fevc_test` uses the upper tail of the normal distribution |
-| 20 | A small residual does not show that a direction is the leading one, and the search takes the plug-in matrix without the controls | no miss in 447 searches; with age squared on two periods the sum's leading share rises from 0.002 to 0.75 | fixed for split: a second search from another start, and the matrix with the controls' fit (see below); the sum keeps the normal interval, with a warning where its lead share is above 10 per cent |
+| 20 | A small residual does not show that a direction is the leading one, and the search takes the plug-in matrix without the controls | no miss in 447 searches; with age squared on two periods the sum's leading share rises from 0.002 to 0.75 | fixed for split: a second search from another start, and the matrix with the controls' fit (see below); with controls the sum gets the q = 1 interval by the rule of the other components |
 | 21 | A stayer took the leave-out ratio of its first record, and first paths have no cap on their length | 0.003 to 0.03 per cent of the variance estimate with six records | the ratio: fixed, 5dab32b6; the paths: a limit on the planning work, never a cut path |
 | 22 | An imputed point estimate for the bias from dependence within a stayer has the right algebra and rests on an assumption; a second version, with the variance of one record, needs no matches of equal length | the reported worker variance is 5 to 9 per cent too high with dependent errors; the versions are off by -3.4 to +1.1 per cent where their assumption holds about right, and the second by +13 to +15 where stayers' errors have twice the variance | both are diagnostics of the option `sensitivity`, with a range where the lengths differ (see below) |
 
@@ -1043,8 +1043,7 @@ take of the controls has the eigenvalues (1 + μ)/N, μ those of (Z'M_0 Z)^-1 (t
 effects take): for one control 1 + μ = 1/(1 − R²), its variance inflation. The largest and its direction follow from q × q
 matrices, with G, and the search from there confirms them in one or two solves. The lead share in
 `e(inference_intervals)`, in the fourth row, is that of this direction, by the rule of the other components:
-(4λ² max(b² − V, 0) V + 2λ² V²) over the variance estimate. Above 10 per cent a line under the table says that the sum depends on a
-weakly identified coefficient of a control and that its normal interval may be too short or skewed.
+(4λ² max(b² − V, 0) V + 2λ² V²) over the variance estimate. Above 10 per cent the sum gets the q = 1 interval (below).
 
 *How often it matters.* On 60 dense panels of about 2,600 records (six years and two, 25 to 130 firms, three seeds, and a trend, year dummies, age
 squared, 19 to 23 and 47 to 51 occupation-by-year dummies) the direction of R'B_0 R is the one of B_0 for the firm variance and the
@@ -1062,15 +1061,54 @@ periods and age squared (0.02 and 0.12). For the sum it always differs. With the
 records, 200 projections, 400 draws; normal errors, `stayernoise(independent)`, `twomatch(symmetric)`) the reported interval of the worker variance
 covers 99.7, 98.8 and 99.3 per cent with the direction of B_0 and 99.8, 99.0 and 99.3 with the new one, and the numbers of the firm
 variance and the covariance do not move. The normal interval of the sum covers 98.7, 98.3 and 98.0 per cent on these panels, whose
-variance estimates are 1.6 to 2.0 times the truth: the warning marks a risk, and undercoverage of the sum has
-not been seen. The leave-out variance of the score along the new direction has a mean 0.6 per cent below to 0.2 per cent above the truth
+variance estimates are 1.6 to 2.0 times the truth. The leave-out variance of the score along the new direction has a mean 0.6 per cent below to 0.2 per cent above the truth
 with age squared, 4 to 5 per cent above with 23 dummies on a small panel, and with 50 dummies on two periods 4 to 5 per cent above
 for three components and 21 per cent above for the sum. Along these directions the mean can thus be slightly below the
 truth, which it was not along those of B_0 in the panels of finding 6.
 
-A q = 1 interval for the sum needs no new mathematics. The pass forms the direction, the variance of its score and the remainder's loads and
-variance for all four components alike, and the interval is in columns 5 and 6 of `e(inference_intervals)` already. What is
-missing is the rule: the choice of the interval, the display and the texts exclude the sum by name. It is not offered here.
+*The interval of the sum.* The q = 1 interval of the sum needs no new mathematics: the pass forms the direction, the variance of its score and
+the remainder's loads and variance for all four components alike. At first the rule, the display and the texts left the sum out,
+with a warning above a lead share of 10 per cent. Since December 22, 2026 the rule holds for it where the pass carries
+controls: above 10 per cent it has the q = 1 interval, no standard error, and `e(V)` is not posted. A replaced variance estimate alone
+does not call for it, since a direction with a small share takes nothing out of the sum's flat spectrum. It did not occur in the runs below.
+Without controls, and with repeat-measurement standard errors, whose directions leave the controls out, the sum keeps the
+normal interval, and no number of it changes.
+
+*Development runs* (native pass, exact leave-out ratios, normal errors, 1,000 or 2,000 draws in each cell, no
+registered protocol). A two-period panel of 800 records with year dummies and age squared, whose direction has 0.91 of the
+spectrum's squares. What decides is the mean of the leading score, in its standard deviations: how much of the true effects lies along age squared. It is
+0.6 in the simulated effects; in the other rows a part along age squared is added to them. Coverage in per cent of the normal and of the q = 1 interval, and the
+mean length of the second over that of the first. The options are `stayernoise()` and `twomatch()`.
+
+| Mean of the score | Estimated share | bound, bound | independent, bound | independent, symmetric |
+|---|---|---|---|---|
+| 0.6 | 0.26 | 100.0, 100.0; 1.11 | 100.0, 99.7; 1.02 | 98.7, 98.9; 1.18 |
+| 1.5 | 0.34 | 100.0, 100.0; 1.09 | 99.5, 99.2; 0.95 | 96.4, 98.7; 1.09 |
+| 3 | 0.54 | 98.7, 99.6; 1.05 | 97.0, 97.9; 0.85 | 94.8, 97.4; 1.00 |
+| 6 | 0.73 | 98.2, 98.3; 1.00 | 99.3, 96.4; 0.79 | 96.2, 96.4; 0.99 |
+| 12 | 0.80 | 98.7, 98.3; 0.98 | 99.5, 96.4; 0.77 | 96.4, 96.4; 1.00 |
+
+The normal interval is skewed. At a mean of 3 with the last pair of options its upper end lies below the true value in 5.2 per cent of the draws and
+its lower end above it in 0.1, and with the default options in 1.2 and 0.1; for the q = 1 interval the numbers are 0.9 and 1.7, and 0.2 and
+0.2. The normal interval holds its level as well as it does because the variance estimate of the sum is
+1.2 to 4 times the true variance. The q = 1 interval covers at least 96.4 per cent in every cell. Where it covers less than the normal one, that one covers
+98.7 or more and the difference is at most 0.4 points, or it is about a fifth shorter (means of 6 and 12 with the second pair). A second panel of
+the same kind and one of its movers alone (398 records) at a mean of 3 give the same picture: 95.6 and 97.8, and 94.9 and 97.2 per cent, with the last pair.
+With errors skewed to either side both cover 98.5 or more at a mean of 0.6; at a mean of 3 with `twomatch(bound)` the normal interval covers 98.2 to 98.7 and the q = 1
+interval 97.7 to 99.4. The pair not shown, `bound` with `symmetric`, was run at means of 1.5 and more and lies between the first and the last.
+
+The rule as it works on other panels, with the default options and with `stayernoise(independent)`, normal and skewed errors:
+
+| Panel (records) | Share of the spectrum | Draws with q = 1 for the sum | Normal | q = 1 |
+|---|---|---|---|---|
+| two periods, age squared (800, two seeds) | 0.91, 0.92 | 96 to 100 per cent | 99.9 to 100 | 99.7 to 100 |
+| two periods, age squared (2,500) | 0.75 | 23 to 29 | 100 | 99.7 to 100 |
+| two periods, 19 occupation-by-year dummies (800) | 0.28 | 14 to 16 | 100 | 100 |
+| the same (2,500; normal errors) | 0.14 | 2 | 99.9 to 100 | 99.9 to 100 |
+| six years, age squared (2,605) | 0.17 | 0 to 0.1 | 98.4 to 100 | 98.6 to 100 |
+| two periods, a year dummy (2,500) | 0.001 | 0 | 99.9 to 100 | 99.9 to 100 |
+
+Near the limit the kind of interval, and with it whether `e(V)` is posted, varies from draw to draw, as for the other components.
 
 *The second search.* Checked against exact spectra through the engine with exact ratios. On 180 panels (two periods, six years, and two weakly
 joined clusters; 60 to 300 workers) without controls, with year dummies and with age squared, one of 1,620 directions was

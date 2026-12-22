@@ -600,8 +600,8 @@ then keeps the normal interval. `steps` counts the solves of both searches.
 With split-sample standard errors and controls the directions are those of the
 estimate with the controls' fit, and the share of the variance of the sum in
 `e(inference_intervals)` is that of its direction along a control; above
-`e(inference_share_threshold)` a line under the table warns, and the interval
-stays normal. They come with
+`e(inference_share_threshold)` the sum has the `q = 1` interval, `regime` 1 in
+the fourth row. Without controls it always has the normal one. They come with
 `e(inference_q1_components)`, `e(inference_leading_steps)`,
 `e(inference_leading_unresolved)`, `e(inference_share_threshold)`,
 `e(inference_leading_request)` (`auto`, `highrank` or `q1`) and

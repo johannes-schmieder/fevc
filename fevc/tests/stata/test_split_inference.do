@@ -153,10 +153,13 @@ program define _split_regime_check
             assert `table'[`t',3]<`table'[`t',1] & `table'[`t',1]<`table'[`t',4]
         }
         else {
-            assert `t'<4 & `lead'[`t',1]==0
+            assert `lead'[`t',1]==0
             assert `table'[`t',8]==`table'[`t',5] & `table'[`t',9]==`table'[`t',6]
             local ++q1
         }
+        * The sum by its lead share alone, and only with controls.
+        if `t'==4 assert (`regime'==1)==(e(controls_count)>0 & ///
+            `table'[4,10]>.1 & !missing(`table'[4,10]) & `table'[4,16]==0)
         assert reldif(`table'[`t',1],`ci'[`t',1])<1e-12
     }
     assert e(inference_q1_components)==`q1'
@@ -240,8 +243,8 @@ end
 * The display of a fit whose sum carries a replacement code in column 7 of
 * e(split_panel) (1 its first term, 2 the larger bound) and another in column
 * 11, that of the estimate behind the lead share, and whether a line
-* of the display shows a text or, with a third argument, is that text. The
-* sum always keeps the normal interval.
+* of the display shows a text or, with a third argument, is that text. Without
+* controls the sum always keeps the normal interval.
 program define _split_replaced_display, eclass
     args code share notes
     tempname panel
@@ -1362,6 +1365,25 @@ foreach route in split default {
         assert __fevc_split_rule[1,7]==1 & __fevc_split_rule[1,16]==0
         assert __fevc_split_rule[1,8]==__fevc_split_rule[1,5]
     }
+    assert __fevc_split_rule[4,7]==0 & __fevc_split_rule[4,8]==__fevc_split_rule[4,3]
+    fevc__residual_se_post regime_clear
+    matrix __fevc_se_leading = __fevc_se_leading_kept
+}
+* The variance of the sum: with controls (the last argument) its lead share
+* decides, here 34 and then 0.034, and not a replaced variance; without them
+* it keeps the normal interval, as in the loop above. A direction of the sum
+* that is not certified leaves it the normal interval too.
+foreach case in share small replaced status {
+    matrix __fevc_se_leading_kept = __fevc_se_leading
+    matrix `split_inputs' = (J(4,1,1),J(4,1,0),J(4,1,1))
+    if "`case'"!="share" & "`case'"!="status" matrix `split_inputs'[4,1] = 1000
+    if "`case'"=="replaced" matrix `split_inputs'[4,2] = 1
+    if "`case'"=="status" matrix __fevc_se_leading[4,1] = 8
+    fevc__residual_se_post regime_decide `split_V' `split_b' 95 `split_inputs' 1
+    assert __fevc_se_intervals[4,7]==("`case'"=="share")
+    if "`case'"=="share" assert __fevc_se_intervals[4,8]==__fevc_se_intervals[4,5] & ///
+        __fevc_se_intervals[4,9]==__fevc_se_intervals[4,6]
+    assert __fevc_se_intervals[3,7]==1
     fevc__residual_se_post regime_clear
     matrix __fevc_se_leading = __fevc_se_leading_kept
 }
