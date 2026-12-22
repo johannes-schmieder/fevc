@@ -1703,8 +1703,7 @@ fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
             eprintln!("{label}: leading {found:?} literal {literal:?}");
             let scale = [literal[0], (literal[0] * literal[2]).sqrt(), literal[2]];
             // The outcome's centre moves with the stayer, and the score with it as far as the
-            // direction, found to 1e-3, is not orthogonal to a constant.
-            let tolerance = f64::max(tolerance, 2e-5);
+            // direction, found to 1e-7, is not orthogonal to a constant.
             for k in 0..3 {
                 assert!(
                     (found[k] - literal[k]).abs() <= tolerance * scale[k],
@@ -2096,7 +2095,8 @@ fn engine_limit(
     let options = ComponentInferenceOptions {
         seed,
         probes: 4 * draws,
-        spectrum_iterations: 40,
+        spectrum_iterations: 100,
+        spectrum_tolerance: 1e-7,
         reference_distribution: ComponentReferenceDistribution::Q1,
         ..ComponentInferenceOptions::default()
     };

@@ -558,7 +558,17 @@ with the 28 values of the leading direction and its decomposition;
 score, `var_b1_leaveout` the leave-out estimate and `var_b1` the value used:
 the larger of the two with repeat-measurement standard errors, and with
 split-sample standard errors the leave-out estimate where it is usable,
-otherwise the larger of the two), with
+otherwise the larger of the two). The status is 0 (computed), 1 (a variance is
+not positive), 2 (a singular covariance), 3 (no interval), 7 (no direction)
+and, with split-sample standard errors, 6 in `e(inference_intervals)` (the
+search stopped at its cap) and 8 in both (a second search from another start
+found a direction with a larger eigenvalue, or did not settle): the component
+then keeps the normal interval. `steps` counts the solves of both searches.
+With split-sample standard errors and controls the directions are those of the
+estimate with the controls' fit, and the share of the variance of the sum in
+`e(inference_intervals)` is that of its direction along a control; above
+`e(inference_share_threshold)` a line under the table warns, and the interval
+stays normal. They come with
 `e(inference_q1_components)`, `e(inference_leading_steps)`,
 `e(inference_leading_unresolved)`, `e(inference_share_threshold)`,
 `e(inference_leading_request)` (`auto`, `highrank` or `q1`) and

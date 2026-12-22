@@ -176,6 +176,9 @@ pub enum ComponentQ1Status {
     SingularCovariance = 2,
     IntervalFailure = 3,
     ModeNotCertified = 6,
+    /// A search from another start found a direction with a larger eigenvalue, or did not settle.
+    /// 7 is Stata's code for a run without directions.
+    ModeNotLeading = 8,
 }
 
 /// Numerical availability, not a claim that a target's asymptotic regime holds.

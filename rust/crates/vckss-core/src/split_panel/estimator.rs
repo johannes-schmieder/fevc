@@ -434,7 +434,8 @@ pub struct PanelReport {
     pub separable: [f64; TARGETS],
     /// Every stayer is one block (`PanelOutcome::blocks`).
     pub stayer_blocks: bool,
-    /// Solves for them, one per control, filled in by the pass that makes them.
+    /// Solves for the two-way coefficients of the controls, one per control, which the blocks and the
+    /// leading directions take; filled in by the pass that makes them.
     pub stayer_solves: u32,
     /// Solves for the bounds of flagged units, one per primitive target where the controls are fitted
     /// jointly and the outcome of the correction is centred, filled in likewise.

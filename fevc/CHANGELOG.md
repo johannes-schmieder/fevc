@@ -162,6 +162,23 @@ plugins `inference(split)` returns point estimates and says why.
   `e(split_panel_design)`); the plugin interface moves to
   `component_split_api` 9. Standard errors, intervals without controls and
   everything under `nuisance(fixedoffset)` are unchanged.
+- The leading directions of split-sample standard errors beside controls are
+  those of the estimate with the controls' coefficients fitted. For the firm
+  variance and the covariance they are those from before on simulated panels; for
+  the worker variance they differ with age squared on some two-period
+  panels. The variance of the sum has a direction of its own where the worker and firm effects
+  take up most of a control. Its share of the estimated sampling variance is in
+  `e(inference_intervals)`, and above 10 per cent a line under the table says
+  that the normal interval of the sum may be too short or skewed; the interval
+  does not change.
+- A second search from another start checks that no direction has a larger
+  eigenvalue than the one found. Where it finds one, or does not settle, the
+  component keeps the normal interval, with `q1_status` 8 and a line under the
+  table. On 180 simulated panels one of 1,620 directions failed the check, and on
+  panels with a mirror symmetry two in a thousand. No number changes otherwise without
+  controls. The second search takes about 3 to 4 per cent more work on a
+  million records. The plugin interface moves to `component_split_api` 10.
+  Repeat-measurement standard errors have neither change.
 - `stayernoise()` can change the kind of interval, though seldom, and the
   help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement

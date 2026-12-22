@@ -11,9 +11,14 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use super::residual_noise_attachment::{prepare_leading, remainder_target_rhs, LeadingState};
+use super::leading_direction::{larger_eigenvalue, Confirmation, ControlFit};
+use super::residual_noise_attachment::{
+    prepare_leading, remainder_target_rhs, LeadingState, Operative,
+};
 use super::split_panel_blocks::BlockParts;
-use super::split_panel_stayers::{solve_complement, Inputs, Stayers, RANK_TOLERANCE};
+use super::split_panel_stayers::{
+    coefficients as coefficients_of_controls, solve_complement, Inputs, Stayers, RANK_TOLERANCE,
+};
 use super::*;
 use crate::component_inference::{
     finish_q1_interval, residual_noise_result, ComponentJointStatus, ComponentQ0Status,
@@ -1130,7 +1135,55 @@ pub(super) fn run(
     }
     drop(solved);
 
-    let leading = if prepared.options.reference_distribution == ComponentReferenceDistribution::Q1 {
+    // The solver takes at most `admitted` columns in one call, fewer than the planned width
+    // where a memory budget lowered its capacity.
+    let admitted = solver.owned_batch_capacity()?.unwrap_or(usize::MAX).max(1);
+    let q1 = prepared.options.reference_distribution == ComponentReferenceDistribution::Q1;
+    // The two-way coefficients of the controls, for the leading directions and for stayers as blocks.
+    let factor = control
+        .map(|control| precision_factor(&control.precision, control.controls))
+        .transpose()?;
+    let block_inputs = match (control, &factor) {
+        (Some(control), Some(factor)) => Some(Inputs {
+            panel: &panel,
+            plan: match_units(units)?,
+            control,
+            factor,
+            centered,
+            records: problem.physical_total as f64,
+        }),
+        _ => None,
+    };
+    let mut stayer_solves = 0;
+    let control_coefficients = match &block_inputs {
+        Some(inputs) if q1 || prepared.stayer_blocks => {
+            stayer_solves = inputs.control.controls as u32;
+            Some(coefficients_of_controls(
+                problem,
+                solver,
+                units,
+                inputs,
+                prepared.options.batch_width.min(admitted).max(1),
+                (&mut receipts, &mut deferred),
+                interrupt,
+            )?)
+        }
+        _ => None,
+    };
+    let operative = block_inputs
+        .as_ref()
+        .zip(control_coefficients.as_ref())
+        .map(|(inputs, x)| Operative {
+            controls: ControlFit {
+                collapsed: &inputs.control.collapsed,
+                precision: &inputs.control.precision,
+                worker: &x.worker,
+                firm: &x.firm,
+            },
+            sum: x.sum_direction(inputs.factor, inputs.records),
+        });
+
+    let mut leading = if q1 {
         Some(prepare_leading(
             problem,
             prepared,
@@ -1147,11 +1200,24 @@ pub(super) fn run(
             mass,
             &mut receipts,
             Some(&mut deferred),
+            operative.as_ref(),
             interrupt,
         )?)
     } else {
         None
     };
+    if let Some(state) = &mut leading {
+        confirm_directions(
+            problem,
+            prepared,
+            solver,
+            units,
+            state,
+            operative.as_ref(),
+            (&mut receipts, &mut deferred),
+            interrupt,
+        )?;
+    }
 
     // sum_{u,v} C_uv^2 a_u a_v over all pairs: with v = sqrt(a+) z or sqrt(a-) z, the mean over
     // the random signs z of sum_u a_u (Cv)_u^2 is the part of the positive or of the negative a_v.
@@ -1189,12 +1255,11 @@ pub(super) fn run(
     };
     let mut flagged_solves = 0;
     let mut flagged_own = None;
-    let controls = match (control, &left_out) {
-        (Some(control), Some(left_out)) => {
-            let factor = precision_factor(&control.precision, control.controls)?;
+    let controls = match (control, &left_out, &factor) {
+        (Some(control), Some(left_out), Some(factor)) => {
             let outcomes = left_out.residuals();
             let mut loads = control_loads(control, outcomes, slices(&all_loads), joint.as_ref())?;
-            let flagged = flagged_units(&panel, control, &factor, left_out, rows);
+            let flagged = flagged_units(&panel, control, factor, left_out, rows);
             if let (Some(fit), true) = (&left_out.joint, centered && flagged.contains(&true)) {
                 let mass = panel.mass();
                 let ones = joint_ones(fit, mass);
@@ -1225,9 +1290,9 @@ pub(super) fn run(
             }
             #[cfg(test)]
             TAKEN.with_borrow_mut(|x| x.flagged.clone_from(&flagged));
-            Some((loads, flagged, factor))
+            Some((loads, flagged))
         }
-        (None, None) => None,
+        (None, None, None) => None,
         _ => {
             return Err(BackendError::invariant(
                 "split_panel",
@@ -1253,8 +1318,8 @@ pub(super) fn run(
         )?),
         _ => None,
     };
-    let score_inputs = match (&leading, &mode_loads, control, &controls, &left_out) {
-        (Some(state), Some(adjusted), Some(control), Some((_, _, factor)), Some(left_out)) => {
+    let score_inputs = match (&leading, &mode_loads, control, &factor, &left_out) {
+        (Some(state), Some(adjusted), Some(control), Some(factor), Some(left_out)) => {
             left_out.joint.as_ref().map(|fit| -> Result<_> {
                 Ok(split_panel_score::Inputs {
                     problem,
@@ -1311,8 +1376,8 @@ pub(super) fn run(
     };
     // Which contrasts with one prediction take their own square, chosen from outcomes net of the
     // controls at the coefficients of the fit without the contrast's worker.
-    let own_square = match (control, &controls, &left_out) {
-        (Some(control), Some((_, _, factor)), Some(left_out)) => {
+    let own_square = match (control, &factor, &left_out) {
+        (Some(control), Some(factor), Some(left_out)) => {
             let moved = coefficients_without_workers(
                 &panel,
                 control,
@@ -1326,16 +1391,13 @@ pub(super) fn run(
         _ => None,
     };
     // A flagged unit enters with its bound alone: none of its products is in the pair sums.
-    if let Some((_, flagged, _)) = &controls {
+    if let Some((_, flagged)) = &controls {
         for (u, _) in flagged.iter().enumerate().filter(|x| *x.1) {
             for product in &mut product {
                 product[u] = 0.0;
             }
         }
     }
-    // The solver takes at most `admitted` columns in one call, fewer than the planned width
-    // where a memory budget lowered its capacity.
-    let admitted = solver.owned_batch_capacity()?.unwrap_or(usize::MAX).max(1);
     // Stayers as blocks: their records enter through the change of the estimate at the centre of
     // each stayer. With controls the centre comes from the fit without the stayer, and the
     // change takes the kernel of the reported estimate.
@@ -1357,38 +1419,24 @@ pub(super) fn run(
     };
     let mut block_controls = None;
     let mut stayer_controls = None;
-    let mut stayer_solves = 0;
-    if let (Some(deviation), Some(control), Some((_, _, factor)), Some(left_out)) =
-        (deviation.as_mut(), control, &controls, &left_out)
-    {
-        let ComponentInferenceRows::Match { plan, .. } = units else {
-            return Err(BackendError::invariant(
-                "split_panel",
-                "the split pass needs deletion matches",
-            ));
-        };
-        let inputs = Inputs {
-            panel: &panel,
-            plan,
-            control,
-            factor,
-            centered,
-            records: problem.physical_total as f64,
-        };
-        let raw: Vec<f64> = plan
+    if let (Some(deviation), Some(inputs), Some(coefficients), Some(left_out)) = (
+        deviation.as_mut(),
+        &block_inputs,
+        &control_coefficients,
+        &left_out,
+    ) {
+        let raw: Vec<f64> = inputs
+            .plan
             .rows
             .iter()
             .map(|rows| problem.outcome[rows[0]])
             .collect();
         let found = Stayers::new(
             problem,
-            solver,
-            units,
-            &inputs,
+            inputs,
+            coefficients,
             core::mem::take(deviation),
             (residual, &raw),
-            prepared.options.batch_width.min(admitted).max(1),
-            (&mut receipts, &mut deferred),
             interrupt,
         )?;
         let joint = left_out.joint.as_ref().map(|fit| {
@@ -1396,15 +1444,14 @@ pub(super) fn run(
             (with_sum(&fit.ratio), level)
         });
         let joint = joint.as_ref().map(|(ratio, level)| (ratio, level.as_ref()));
-        let estimate = found.estimate(problem, &inputs, &all_ratios, joint)?;
+        let estimate = found.estimate(problem, inputs, &all_ratios, joint)?;
         if let (Some(state), Some(weight)) = (&leading, &mode_loads) {
             let weight = slices(&weight.unit);
             let score = score_inputs.as_ref().zip(joint_score.as_ref());
             let score = score.map(|(inputs, x)| (inputs, &x.variance));
             stayer_controls =
-                Some(found.remainder(&inputs, &estimate, &all_ratios, state, weight, score)?);
+                Some(found.remainder(inputs, &estimate, &all_ratios, state, weight, score)?);
         }
-        stayer_solves = control.controls as u32;
         block_controls = Some(estimate);
         *deviation = found.deviation;
     }
@@ -1415,7 +1462,7 @@ pub(super) fn run(
         left_out: deleted_adjusted,
         maker_inverse,
         records: problem.physical_total as f64,
-        controls: controls.as_ref().map(|(x, flagged, _)| ControlOutcome {
+        controls: controls.as_ref().map(|(x, flagged)| ControlOutcome {
             within: slices(&x.within),
             flagged,
             bound: slices(&x.bound),
@@ -2536,6 +2583,7 @@ fn finish_leading(
     #[cfg(test)]
     TAKEN.with_borrow_mut(|x| x.loads.extend(adjusted.iter().map(|x| x.0.clone())));
     let value = core::array::from_fn(|t| state.direction[t].eigenvalue);
+    let weight = adjusted.as_ref().map_or(modes, |x| slices(&x.1.unit));
     let covariance = panel.leading_covariance(
         PanelOutcome {
             load: slices(adjusted.as_ref().map_or(&state.influence, |x| &x.0.unit)),
@@ -2552,7 +2600,7 @@ fn finish_leading(
             leading: Some(Leading {
                 value,
                 mode: modes,
-                weight: adjusted.as_ref().map_or(modes, |x| slices(&x.1.unit)),
+                weight,
                 within: adjusted.as_ref().map(|x| slices(&x.1.within)),
                 bound: adjusted.as_ref().map(|x| slices(&x.1.bound)),
             }),
@@ -2569,7 +2617,13 @@ fn finish_leading(
         let x = &covariance[t];
         let selected = leading_covariance(x, score_leave_out[t], prepared.options.psd_tolerance);
         fitted[t] = selected.fitted;
-        let (status, chosen) = (selected.status, selected.covariance);
+        let chosen = selected.covariance;
+        // A search that did not converge has a status of its own.
+        let confirmed = state.confirmation[t].confirmed || !found.converged;
+        let status = match selected.status {
+            ComponentQ1Status::Computed if !confirmed => ComponentQ1Status::ModeNotLeading,
+            status => status,
+        };
         let [leading, cross, remaining] = chosen;
         // The variance chosen for the interval with the stayers' own leave-out part in place of
         // their squares.
@@ -2639,22 +2693,33 @@ fn finish_leading(
             prepared.options.confidence_level,
             prepared.options.critical_simulations,
         )?;
+        // The pair sum has the two-way kernel. Beside controls the direction's own square in it, with
+        // the variance of w'y at known coefficients, gives way to that of the score.
+        let square = |variance: f64| (found.eigenvalue * variance).powi(2);
+        // A pair sum that is not positive is noise and gives no share.
+        let trace = match control {
+            Some(_) if full[t] > 0.0 => {
+                full[t] - square(state.leading_leave_out[t]) + square(share_score[t])
+            }
+            _ => full[t],
+        };
         spectrum[t] = ComponentSpectrumDiagnostics {
             certified: found.converged,
             leading_eigenvalue: found.eigenvalue,
             second_eigenvalue: found.second_eigenvalue,
             trace_square_raw: full[t],
-            trace_square: full[t],
-            leading_share: if full[t] > 0.0 {
-                (found.eigenvalue * share_score[t]).powi(2) / full[t]
+            trace_square: trace,
+            leading_share: if trace > 0.0 {
+                square(share_score[t]) / trace
             } else {
                 f64::NAN
             },
-            maximum_mode_weight_squared: found.mode.iter().fold(0.0, |a, w| a.max(w * w)),
+            // Of the units in the score, net of the controls' fit.
+            maximum_mode_weight_squared: weight[t].iter().fold(0.0, |a, w| a.max(w * w)),
             leading_residual: found.residual,
             second_residual: f64::NAN,
             probes: draws,
-            iterations: found.steps,
+            iterations: found.steps + state.confirmation[t].steps,
             ..ComponentSpectrumDiagnostics::default()
         };
     }
@@ -2670,6 +2735,59 @@ fn finish_leading(
         critical_simulations: prepared.options.critical_simulations,
     };
     Ok((out, share_score))
+}
+
+/// Looks for larger eigenvalues than those of the directions found. For the variance of the sum the
+/// eigenvalues are known: all are equal without controls, and `Operative::sum` has the largest beside
+/// them. A solve that fails leaves the directions unconfirmed; the standard errors do not need them.
+#[allow(clippy::too_many_arguments)]
+fn confirm_directions(
+    problem: &CompressedProblem,
+    prepared: &ComponentExecution<'_>,
+    solver: &PreparedModelSolver<'_>,
+    units: ComponentInferenceRows<'_>,
+    state: &mut LeadingState,
+    operative: Option<&Operative<'_>>,
+    (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<()> {
+    const SUM: usize = TARGETS - 1;
+    let options = &prepared.options;
+    // Twice the cap of the first searches: these start with no direction close to theirs.
+    let cap = options.spectrum_iterations.saturating_mul(2);
+    let limits = (cap, options.spectrum_tolerance);
+    let before = receipts.len();
+    let searched = larger_eigenvalue(
+        problem,
+        solver,
+        units,
+        &state.direction[..SUM],
+        operative.map(|x| &x.controls),
+        limits,
+        receipts,
+        deferred,
+        interrupt,
+    );
+    match searched {
+        Ok(found) => state.confirmation[..SUM].copy_from_slice(&found),
+        Err(error) if uncertified(&error) => {
+            // The receipts name the target of every solve.
+            for (target, x) in state.confirmation[..SUM].iter_mut().enumerate() {
+                let targets = receipts[before..].iter().map(|x| x.target_or_probe);
+                *x = Confirmation {
+                    steps: targets.filter(|&x| x as usize == target).count() as u32,
+                    confirmed: false,
+                };
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    if let Some(x) = operative {
+        let gap = (state.direction[SUM].eigenvalue - x.sum.1).abs();
+        state.confirmation[SUM].confirmed = gap <= options.spectrum_tolerance * x.sum.1;
+    }
+    state.direction_solves += state.confirmation.iter().map(|x| x.steps).sum::<u32>();
+    Ok(())
 }
 
 /// With the controls fitted jointly: the leave-out variance of the leading scores, the shift of the

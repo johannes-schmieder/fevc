@@ -20,6 +20,8 @@ mod centering;
 #[cfg(test)]
 mod kernel_rhs_tests;
 mod leading_direction;
+#[cfg(test)]
+mod leading_direction_tests;
 mod numerical;
 mod pooled_component;
 pub(crate) mod residual_moment_attachment;
@@ -1429,15 +1431,20 @@ fn run_generic_jla_with_execution_interrupt(
     };
     // The split-sample pass solves two systems more per draw than the model-based one, three
     // more for the loads of the joint estimate beside an offset pass, and one per control for
-    // stayers as blocks. They do not enter the
-    // choice of the solver, so that both passes give the same point estimates.
+    // stayers as blocks and the leading directions. They do not enter the choice of the solver, so
+    // that both passes give the same point estimates.
     let planned_rhs = match component_inference {
         Some(prepared) if prepared.split_sample => {
+            let q1 = prepared.options.reference_distribution == ComponentReferenceDistribution::Q1;
             let joint = offset_pass_requested(component_inference, options, controls);
             planned_rhs
                 + (prepared.options.probes / 2) as usize
                 + if joint { PRIMITIVE_TARGETS } else { 0 }
-                + if prepared.stayer_blocks { controls } else { 0 }
+                + if prepared.stayer_blocks || q1 {
+                    controls
+                } else {
+                    0
+                }
         }
         _ => planned_rhs,
     };

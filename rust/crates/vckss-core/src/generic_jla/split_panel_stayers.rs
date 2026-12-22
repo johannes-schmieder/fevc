@@ -26,6 +26,10 @@ use crate::split_panel::TARGETS;
 /// identify the coefficients.
 pub(super) const RANK_TOLERANCE: f64 = 1.0e-8;
 
+/// The relative excess of an eigenvalue of the sum's matrix over the others below which they are taken
+/// as equal.
+const FLAT: f64 = 1.0e-8;
+
 /// What the closed forms need of the panel.
 pub(super) struct Inputs<'a> {
     pub(super) panel: &'a SplitPanel,
@@ -37,19 +41,20 @@ pub(super) struct Inputs<'a> {
     pub(super) records: f64,
 }
 
-/// Two-way coefficients of the controls, each effect centred over the records, control by control.
-struct Coefficients {
-    worker: Vec<f64>,
-    firm: Vec<f64>,
+/// Two-way coefficients gamma of the controls, each effect centred over the records, control by
+/// control: one solve for each.
+pub(super) struct Coefficients {
+    pub(super) worker: Vec<f64>,
+    pub(super) firm: Vec<f64>,
+    /// gamma'A gamma by primitive target.
+    moment: [Vec<f64>; PRIMITIVE_TARGETS],
 }
 
 /// The stayers' deviations from their centres and what the fitted controls add to d'C_gg d.
-pub(super) struct Stayers {
+pub(super) struct Stayers<'a> {
     /// By unit, zero for the movers' units.
     pub(super) deviation: Vec<f64>,
-    coefficients: Coefficients,
-    /// gamma'A gamma of the controls' coefficients gamma, by primitive target.
-    moment: [Vec<f64>; PRIMITIVE_TARGETS],
+    coefficients: &'a Coefficients,
     /// u_g = (Z'M_0 Z)^-1 (M_0 Z)_g'd_g by stayer.
     fitted: Vec<f64>,
 }
@@ -150,34 +155,20 @@ pub(super) fn solve_complement(rows: &[f64], width: usize, tolerance: f64, y: &m
     true
 }
 
-impl Stayers {
+impl<'a> Stayers<'a> {
     /// `deviation` holds the deviations from the centres of the two-way fit of the outcome net of
     /// the controls' full-sample fit, and `residual` that fit's residuals. `raw` is the outcome
     /// itself by unit, for the stayers: where the controls are not identified without a stayer
     /// the centre is the mean outcome of all other records.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         problem: &CompressedProblem,
-        solver: &PreparedModelSolver<'_>,
-        units: ComponentInferenceRows<'_>,
         inputs: &Inputs<'_>,
+        coefficients: &'a Coefficients,
         mut deviation: Vec<f64>,
         (residual, raw): (&[f64], &[f64]),
-        width: usize,
-        (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<Self> {
         let (q, records) = (inputs.controls(), inputs.records);
-        let coefficients = coefficients(
-            problem,
-            solver,
-            units,
-            inputs,
-            width,
-            (receipts, deferred),
-            interrupt,
-        )?;
-        let moment = coefficients.moments(problem, inputs, records);
         interrupt.checkpoint("split_panel_stayers")?;
         let mut total = StableAccumulator::default();
         for (outcome, &frequency) in problem.outcome.iter().zip(&problem.frequency) {
@@ -273,7 +264,6 @@ impl Stayers {
         Ok(Self {
             deviation,
             coefficients,
-            moment,
             fitted,
         })
     }
@@ -434,7 +424,7 @@ impl Stayers {
             problem.cell_firm[cell],
         );
         let row = [worker, 0.0, 0.5 * firm, worker + firm][t] / inputs.records;
-        let square = |t: usize| product(&self.moment[t], u, u);
+        let square = |t: usize| product(&self.coefficients.moment[t], u, u);
         let square = if t < PRIMITIVE_TARGETS {
             square(t)
         } else {
@@ -508,8 +498,8 @@ impl Stayers {
     }
 }
 
-/// One solve per control.
-fn coefficients(
+/// Two-way coefficients of the controls in calls of at most `width` columns.
+pub(super) fn coefficients(
     problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
     units: ComponentInferenceRows<'_>,
@@ -523,6 +513,7 @@ fn coefficients(
     let mut out = Coefficients {
         worker: Vec::with_capacity(q * workers),
         firm: Vec::with_capacity(q * firms),
+        moment: core::array::from_fn(|_| Vec::new()),
     };
     for first in (0..q).step_by(width) {
         let columns = width.min(q - first);
@@ -562,10 +553,57 @@ fn coefficients(
             }
         }
     }
+    out.moment = out.moments(problem, inputs, inputs.records);
     Ok(out)
 }
 
 impl Coefficients {
+    /// The leading direction of the variance of the sum beside the fitted controls: its coefficients and
+    /// the eigenvalue, from q x q matrices.
+    ///
+    /// Without controls the matrix of the sum is the centred projection on the worker and firm effects
+    /// over the N records, whose nonzero eigenvalues are all 1/N. With C = P_c Z the part of the controls
+    /// that the effects take and S = Z'M_0 Z the rest, N times the matrix with controls is that projection
+    /// with the span of C taken out and (U - H G)(U - H G)' put in its place, C = U G and H = M_0 Z S^-1,
+    /// whose eigenvalues are 1 plus those of S^-1 C'C: for one control the total variation over the
+    /// residual one, 1 / (1 - R^2). The direction is C e with e the eigenvector. No coefficients where the
+    /// effects take nothing of the controls: all eigenvalues are then equal.
+    pub(super) fn sum_direction(
+        &self,
+        factor: &[f64],
+        records: f64,
+    ) -> (Option<ModelCoefficients>, f64) {
+        let q = (0..).take_while(|q| q * q < factor.len()).count();
+        let [w, f, c] = &self.moment;
+        // L'(C'C)L for S^-1 = L L'.
+        let column = |j: usize| -> Vec<f64> { (0..q).map(|k| factor[k * q + j]).collect() };
+        let columns: Vec<Vec<f64>> = (0..q).map(column).collect();
+        let taken: Vec<f64> = (0..q * q).map(|x| w[x] + f[x] + 2.0 * c[x]).collect();
+        let matrix: Vec<f64> = (0..q * q)
+            .map(|x| records * product(&taken, &columns[x / q], &columns[x % q]))
+            .collect();
+        let (values, vectors) = leading_direction::symmetric_eigen(q, &matrix);
+        let lead = (0..q)
+            .max_by(|&a, &b| values[a].total_cmp(&values[b]))
+            .unwrap_or(0);
+        let extra = values[lead].max(0.0);
+        let weight: Vec<f64> = (0..q)
+            .map(|k| (0..q).map(|j| columns[j][k] * vectors[j * q + lead]).sum())
+            .collect();
+        let of = |x: &[f64]| -> Vec<f64> {
+            let entities = x.len() / q;
+            (0..entities)
+                .map(|i| (0..q).map(|k| weight[k] * x[k * entities + i]).sum())
+                .collect()
+        };
+        let direction = (extra > FLAT).then(|| ModelCoefficients {
+            worker: of(&self.worker),
+            firm: of(&self.firm),
+            control: Vec::new(),
+        });
+        (direction, (1.0 + extra) / records)
+    }
+
     /// gamma'A gamma for the three primitive targets.
     fn moments(
         &self,

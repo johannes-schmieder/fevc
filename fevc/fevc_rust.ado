@@ -1277,8 +1277,11 @@ program define fevc_rust, rclass
             // draw is four probes): the firm variance has its own pseudo-noise.
             if `componentinference' & "$VCKSS_SE_MODEL"=="split_sample" {
                 local componentprobes = `componentprobes'+`component_draw_solves'/2
-                // Stayers as blocks take one solve per control.
-                if "$VCKSS_SE_STAYERNOISE"=="bound" local componentprobes = `componentprobes'+`generic_controls'
+                // Stayers as blocks and the leading directions take one solve
+                // per control.
+                if "$VCKSS_SE_STAYERNOISE"=="bound" | "$VCKSS_SE_LEADING"!="" {
+                    local componentprobes = `componentprobes'+`generic_controls'
+                }
             }
             capture noisily fevc__rust_plan_receipt                      ///
                 `componentinference' `componentprobes' `componentgramprobes' `execution' ///

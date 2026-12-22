@@ -17,6 +17,8 @@ use crate::residual_noise::{
 /// decomposition along them needs from the realized outcome.
 pub(super) struct LeadingState {
     pub(super) direction: Vec<leading_direction::LeadingDirection>,
+    /// What a search from another start says of them, in the split-sample pass.
+    pub(super) confirmation: [leading_direction::Confirmation; REPORTED_TARGETS],
     /// Target diagonal net of the direction, over the maker diagonal.
     pub(super) ratio: [Vec<f64>; REPORTED_TARGETS],
     /// Realized influence of the remainder.
@@ -31,6 +33,13 @@ pub(super) struct LeadingState {
     pub(super) trace: [(f64, f64); REPORTED_TARGETS],
     pub(super) direction_solves: u32,
     pub(super) kernel_solves: u32,
+}
+
+/// The fitted controls in the matrices whose leading directions are taken out, and the direction of
+/// the variance of the sum beside them with its eigenvalue (`Coefficients::sum_direction`).
+pub(super) struct Operative<'a> {
+    pub(super) controls: leading_direction::ControlFit<'a>,
+    pub(super) sum: (Option<ModelCoefficients>, f64),
 }
 
 impl LeadingState {
@@ -504,6 +513,7 @@ pub(super) fn peak_bytes(
         "leave-out residual solve receipts",
     )?;
     // Split-sample pass: its plan, and the unit state of its draws and evaluations.
+    let q1 = prepared.options.reference_distribution == ComponentReferenceDistribution::Q1;
     let split = if prepared.split_sample {
         checked_sum(&[
             split_plan_allowance(problem, prepared)?,
@@ -530,9 +540,36 @@ pub(super) fn peak_bytes(
             } else {
                 0
             },
-            // Stayers as blocks beside controls: the controls' two-way coefficients, twice while
-            // they are solved for, their fit by stayer, and eight moments of theirs.
-            if prepared.stayer_blocks && controls > 0 {
+            // The second searches: their vectors, images and solutions exceed the basis of the first
+            // by four; and their receipts, at the cap.
+            if q1 {
+                checked_sum(&[
+                    checked_product(&[parameters, 4, 8], "split-sample second searches")?,
+                    checked_product(
+                        &[
+                            u64::from(prepared.options.spectrum_iterations),
+                            2 * PRIMITIVE_TARGETS as u64,
+                            count(
+                                core::mem::size_of::<ComponentInferenceSolveReceipt>(),
+                                "leave-out residual receipt size",
+                            )?,
+                        ],
+                        "split-sample second search receipts",
+                    )?,
+                    // Beside controls every vector of the basis has a second one.
+                    if controls > 0 {
+                        checked_product(&[parameters, 12, 8], "split-sample direction duals")?
+                    } else {
+                        0
+                    },
+                ])?
+            } else {
+                0
+            },
+            // Stayers as blocks and leading directions beside controls: the controls' two-way
+            // coefficients, twice while they are solved for, their fit by stayer, and eight moments
+            // of theirs.
+            if (prepared.stayer_blocks || q1) && controls > 0 {
                 checked_sum(&[
                     checked_product(
                         &[parameters, controls, 2, 8],
@@ -966,6 +1003,7 @@ pub(super) fn run(
             &proxy,
             match_mass,
             &mut solve_receipts,
+            None,
             None,
             interrupt,
         )?)
@@ -1402,20 +1440,27 @@ pub(super) fn prepare_leading(
     solve_receipts: &mut Vec<ComponentInferenceSolveReceipt>,
     // The split-sample pass certifies its solves through this entry; see `Deferred::solve`.
     mut deferred: Option<&mut split_panel_attachment::Deferred>,
+    // And beside controls it takes the directions of the matrices with their fit.
+    operative: Option<&Operative<'_>>,
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<LeadingState> {
     let rows = working_y.len();
     let before = solve_receipts.len();
     let mut direction: Vec<leading_direction::LeadingDirection> = Vec::new();
     for target in 0..REPORTED_TARGETS {
+        let previous = direction.last().map(|previous| &previous.coefficients);
+        let sum = operative.filter(|_| target == REPORTED_TARGETS - 1);
         let found = leading_direction::leading_direction(
             problem,
             solver,
             inference_rows,
             target,
-            direction.last().map(|previous| &previous.coefficients),
-            prepared.options.spectrum_iterations,
-            prepared.options.spectrum_tolerance,
+            sum.and_then(|x| x.sum.0.as_ref()).or(previous),
+            operative.map(|x| &x.controls),
+            (
+                prepared.options.spectrum_iterations,
+                prepared.options.spectrum_tolerance,
+            ),
             solve_receipts,
             deferred.as_deref_mut(),
             interrupt,
@@ -1454,6 +1499,7 @@ pub(super) fn prepare_leading(
 
     let mut state = LeadingState {
         direction,
+        confirmation: Default::default(),
         ratio,
         influence: core::array::from_fn(|_| Vec::new()),
         point_estimate,

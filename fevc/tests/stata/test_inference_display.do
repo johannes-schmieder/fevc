@@ -35,7 +35,7 @@ if !_rc {
 local native_split 0
 if `native' {
     quietly fevc_rust probe
-    if r(component_split_api)==9 local native_split 1
+    if r(component_split_api)==10 local native_split 1
 }
 global DISP_FILE `"`c(tmpdir)'/fevc_inference_display_test.log"'
 
@@ -363,6 +363,21 @@ foreach route of local routes {
         _disp_log fevc log_wage `even', `common' inference(split)
         assert el(e(split_panel_design),1,21)>0 & el(e(split_panel_design),1,21)<.1
         _disp_has 0 "Controls: one match or one stayer holds"
+        _disp_has 0 "Warning: the sum depends on a weakly identified coefficient"
+        * One line where the variance of the sum rests on a control that the
+        * worker and firm effects nearly absorb: the lead share of the sum, along
+        * that control. Its interval stays normal.
+        tempvar near
+        quietly generate double `near' = 3*mod(worker_id*7,11)+.05*rnormal()
+        _disp_log fevc log_wage `near', `common' inference(split)
+        _disp_width
+        tempname sum
+        matrix `sum' = e(inference_intervals)
+        assert `sum'[4,10]>.1 & `sum'[4,7]==0 & `sum'[4,16]==0
+        _disp_has 1 "Warning: the sum depends on a weakly identified coefficient of a control"
+        _disp_log estat inference
+        _disp_width
+        _disp_has 1 "With controls the directions are those of the estimate with their"
     }
 
     * --- inference(auto) under split_first: which method, and why ----------

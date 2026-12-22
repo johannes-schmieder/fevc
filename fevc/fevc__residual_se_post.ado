@@ -470,8 +470,11 @@ program define _fevc_split_se_post, eclass
     capture confirm matrix __fevc_split_design
     if !_rc local exact = __fevc_split_design[1,15]+__fevc_split_design[1,20]+ ///
         __fevc_split_design[1,22]+__fevc_split_design[1,24]
-    // And less those for stayers as blocks, one per control.
-    if "$VCKSS_SE_STAYERNOISE"=="bound" local exact = `exact'+e(controls_count)
+    // And less those for stayers as blocks and for the leading directions, one
+    // per control for both.
+    if "$VCKSS_SE_STAYERNOISE"=="bound" | "$VCKSS_SE_LEADING"!="" {
+        local exact = `exact'+e(controls_count)
+    }
     ereturn scalar inference_offset_pass_solves = ///
         e(inference_solver_columns)-6*`draws'-3-`exact'
     ereturn local inference_variance_fit "split_sample"

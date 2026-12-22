@@ -412,7 +412,9 @@ fn the_variance_of_a_score_is_that_of_the_fits_without_each_unit() {
                     plain[r] - weight(r) * (of(0) + of(1))
                 })
                 .collect();
-            assert!((dot(&own, y) - q1[t].leading_score).abs() < 1e-8);
+            // The direction is orthogonal to a constant as far as it is found.
+            let score = dot(&own, y) - mean * plain.iter().sum::<f64>();
+            assert!((score - q1[t].leading_score).abs() < 1e-8);
             let mut want = [0.0; 2];
             for (unit, rows) in taken.rows.iter().enumerate() {
                 let without = fit(rows).1;

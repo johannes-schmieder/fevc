@@ -144,7 +144,7 @@ assert `"`test_sort_state'"'==`"`caller_sort'"'
 * the reason.
 capture quietly fevc_rust probe
 local native_split = _rc==0
-if `native_split' local native_split = r(component_split_api)==9
+if `native_split' local native_split = r(component_split_api)==10
 foreach inference in auto split {
     foreach route in auto cmg {
         capture noisily fevc y, worker(worker) firm(firm) deletion(match) ///

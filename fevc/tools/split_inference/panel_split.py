@@ -67,8 +67,8 @@ __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_desi
            "stayer_deviations", "stayer_deviations_controls", "block_kernel",
            "coefficients_without_worker", "contrast_choice", "StayerSplits",
            "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
-           "reported_variance", "score_products", "score_remainder_kernel", "leading_matrix",
-           "true_variance", "second_order_terms", "COMPONENTS"]
+           "reported_variance", "joint_direction", "score_products", "score_remainder_kernel",
+           "leading_matrix", "true_variance", "second_order_terms", "COMPONENTS"]
 
 COMPONENTS = ("firm", "sorting", "worker", "sum")
 ZERO_TOL = 1e-10          # a within-pair coefficient below this share of max |C| is zero
@@ -1517,6 +1517,24 @@ def reported_variance(out):
     code = np.where(movers > 0, 0, np.where(first > 0, 1, 2))
     bound = out["conservative"] - out["stayers"]
     return np.choose(code, [movers, first, bound]) + out["stayers"], code
+
+
+def joint_direction(rec: Records, k):
+    """The eigenvalues of the plug-in matrix of component k with fitted controls, R'B_0 R with
+    R = I - Z H', by magnitude, and the unit weights w of the leading one: the score is a'y with a = R'w
+    on the records, a of length one, and the remainder's matrix R'(B_0 - lambda w w')R.
+
+    For the sum the eigenvalues are 1/N but for as many as there are controls, and those are 1/N times the
+    eigenvalues of (Z'M_0 Z)^{-1} Z'(I - 11'/N) Z.
+    """
+    N, S0 = len(rec.Z), pinv_sym(rec.X0.T @ rec.X0)
+    B0 = rec.X0 @ S0 @ rec.targets[k] @ S0 @ rec.X0.T
+    R = np.eye(N) - rec.Z @ rec.H.T
+    B = R.T @ B0 @ R
+    lam, V = np.linalg.eigh((B + B.T) / 2.0)
+    order = np.argsort(-np.abs(lam))
+    lam, a = lam[order], V[:, order[0]]
+    return lam, rec.E.T @ (B0 @ (R @ a)) / lam[0]
 
 
 def score_products(rec: Records, units: Units, w, center: bool = True):

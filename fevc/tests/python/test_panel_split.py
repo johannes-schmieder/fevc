@@ -582,6 +582,38 @@ def test_the_outside_reviews_score_has_a_leave_out_variance_not_below_its_own(k,
     assert np.isclose(old, before, atol=1e-6)
 
 
+def test_the_direction_beside_controls_is_that_of_the_estimate():
+    # Two periods, a year dummy and a square of age, which the worker effect takes but for its change
+    # over a year. The sum has one large eigenvalue; without the controls they are all equal.
+    rng = np.random.RandomState(23)
+    first = rng.randint(0, 6, 60)
+    second = np.where(np.arange(60) < 40, (first + rng.randint(1, 6, 60)) % 6, first)
+    w, f = np.repeat(np.arange(60), 2), np.stack([first, second], axis=1).ravel()
+    year = np.tile([0.0, 1.0], 60)
+    age = (np.repeat(rng.uniform(25, 55, 60), 2) + year - 40.0) / 10.0
+    Z = np.column_stack([year, age**2])
+    units = PS.collapse(w, f)
+    targets = PS.design(w, f, units)[1]
+    rec = PS.record_design(w, f, units, Z, targets)
+    N = len(w)
+    for k in PS.COMPONENTS:
+        lam, direction = PS.joint_direction(rec, k)
+        a = rec.E @ direction - rec.H @ (Z.T @ (rec.E @ direction))
+        assert np.isclose(a @ a, 1.0, rtol=1e-9)
+        # The plug-in estimate less the leading square has the remaining eigenvalues.
+        y = rng.standard_normal(N)
+        beta = np.linalg.pinv(np.hstack([rec.X0, Z])) @ y
+        plug = beta[: rec.X0.shape[1]] @ targets[k] @ beta[: rec.X0.shape[1]]
+        B = np.linalg.pinv(np.hstack([rec.X0, Z]))[: rec.X0.shape[1]]
+        rest = np.linalg.eigvalsh(B.T @ targets[k] @ B - lam[0] * np.outer(a, a))
+        assert np.isclose(np.abs(rest).max(), abs(lam[1]), rtol=1e-7)
+        assert np.isclose(plug, y @ (B.T @ targets[k] @ B) @ y, rtol=1e-9)
+    inflation = np.linalg.eigvals(np.linalg.solve(rec.ZMZ, Z.T @ (Z - Z.mean(axis=0)))).real
+    lam = PS.joint_direction(rec, "sum")[0]
+    assert np.allclose(np.sort(lam * N)[::-1][:2], np.sort(inflation)[::-1], rtol=1e-8)
+    assert np.allclose(lam[2:60] * N, 1.0, rtol=1e-8) and inflation.max() > 20.0
+
+
 def _flagged_example(nuisance):
     """The outside review's two examples of a flagged unit's bound: three workers with one record at
     every firm, one control and one stochastic wage, y plus 1 with probability 1 - p, less p / (1 - p)."""

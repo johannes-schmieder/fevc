@@ -82,8 +82,7 @@ holds in general: the fit absorbs part of the errors, by an amount that the leve
 controls on the predictions governs. In ten panels with year dummies this lowers the first term
 by 1.4 per cent of the variance at most, and coverage is 0.94 to 1.00.
 \end{enumerate}
-The note was reviewed four times by outside models (GPT Pro, then Astra three times) and checked
-numerically by an independent agent. The first review found the main proposition wrong; this
+The note had four outside reviews and an independent numerical check. The first review found the main proposition wrong; this
 version has the corrections, and the second review found the corrected proposition and proof
 correct. The third review found Proposition~\ref{prop:shift} correct and showed that its
 conclusion does not extend to fitted controls in general (Sections~\ref{sec:controls}
@@ -805,6 +804,20 @@ $h_i=(MZ)_i(Z'MZ)^{-1}Z_i'a_i$ that half is
 \]
 one solve for each direction. For the fixed-offset estimate the native version keeps the two-way factors.
 
+The matrix whose direction is taken out is then that of $Ry$, $R'BR$ on the records, with eigenvectors
+$a=R'v$ and $BRR'v=\lambda v$. For the variance of the sum $B=P_c/N$, $P_c$ the centred projection on the worker
+and firm effects, and without controls all nonzero eigenvalues are $1/N$. With controls $p$ of them become
+$(1+\mu_j)/N$, $\mu_j$ the eigenvalues of $(Z'MZ)^{-1}Z'P_cZ$, because with $P_cZ=U\Gamma$, $U'U=I$, and
+$H=MZ(Z'MZ)^{-1}$
+\[
+ N\,R'BR=P_c-UU'+(U-H\Gamma')(U-H\Gamma')',\qquad
+ (U-H\Gamma')'(U-H\Gamma')=I+\Gamma(Z'MZ)^{-1}\Gamma' .
+\]
+For one control $1+\mu=1/(1-R^2)$ is its variance inflation factor. A control that the effects nearly absorb therefore gives the
+sum a leading direction, along that control, and a part of its variance of second order: with age squared on two periods
+about a tenth on panels of 2{,}600 records. The $q=1$ interval along it needs nothing beyond this section.
+The native version reports the share of this direction in the variance and keeps the normal interval.
+
 The matrix so formed is not ordered above
 $\Sigma$ in expectation in general: the excess of the other two entries has an off-diagonal part where a unit
 has one prediction, and which matrix is used depends on the data. The rule rests on KSS's consistency argument
@@ -949,17 +962,17 @@ independent agent (to $5\times10^{-15}$ against an exact moment formula, and by 
 with skewed errors). The first version of Proposition~\ref{prop:main} was wrong in three ways that
 the review found: it evaluated the third-moment term at the wrong branch, it left an uncorrected
 term ($\Lambda$) that can make the estimate too small even under normal errors, and it did not
-cover workers with one contrast prediction. This version corrects them. A second review (Astra,
-extra-high effort) re-derived the corrected proposition, the branch identity and the proof, found
+cover workers with one contrast prediction. This version corrects them. A second review
+re-derived the corrected proposition, the branch identity and the proof, found
 them correct, and searched without success for a counterexample on small two-firm networks with
 skewed and with symmetric errors. Its clarifications (sign-safety coefficient by coefficient, the
 accounting of pairs) and its exact conditions for the products of $\hat\Lambda$ are included.
-A third review (Astra, extra-high effort) of Section~\ref{sec:controls} re-derived
+A third review of Section~\ref{sec:controls} re-derived
 Proposition~\ref{prop:shift} class by class and found it correct, including the use of the
 unadjusted load in the added terms of a two-unit worker. It showed by example that the step to
 fitted controls can make the estimate too small, gave the leading term and the effect of the
 sample-mean centre on the kernel, and gave the bound with fitted controls; the statements of
-Section~\ref{sec:controls} follow it. A fourth review (Astra, extra-high effort) of
+Section~\ref{sec:controls} follow it. A fourth review of
 Section~\ref{sec:tight} re-derived the products made for a pair, the stayer product, the smallest
 upper bound of two matrices and the unbiased parts of $\hat\Sigma$, and found them correct. It
 rejected the choice of the branch by the load, and it corrected the order of bound and corrections

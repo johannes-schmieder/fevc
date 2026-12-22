@@ -5584,8 +5584,11 @@ fn split_sample_standard_errors_carry_observation_units() {
         );
         assert_eq!(report.stayer_blocks, u32::from(blocks));
         assert_eq!(report.two_match_squares, u32::from(squares));
-        // One solve per control for the stayers as blocks.
-        assert_eq!(report.stayer_solves, u32::from(blocks && with_control));
+        // One solve per control for the stayers as blocks and for the leading directions.
+        assert_eq!(
+            report.stayer_solves,
+            u32::from((blocks || q1) && with_control)
+        );
         // Three for the bounds of flagged units, which only a control can flag.
         assert!(report.flagged_solves == 0 || (with_control && report.flagged_solves == 3));
         // One for the remainder of each leading direction beside a jointly fitted control.

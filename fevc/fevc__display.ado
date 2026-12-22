@@ -446,8 +446,10 @@ program define _fevc_display_interval_notes
     local would 0
     local unrequested 0
     local noshare 0
+    local unconfirmed 0
     forvalues row = 1/4 {
         local regime = `table'[`row',7]
+        if `row'<4 & `table'[`row',16]==8 local unconfirmed 1
         local share = `table'[`row',10]
         local status = `table'[`row',16]
         // As in the table: under inference(highrank) only a resolved
@@ -499,6 +501,17 @@ program define _fevc_display_interval_notes
     }
     if `weighty' {
         di as txt "Warning: a q = 1 direction rests on few deletion units; see estat inference."
+    }
+    if `unconfirmed' {
+        di as txt "Warning: a leading direction is not confirmed; no q = 1 interval there."
+    }
+    // The variance of the sum has no leading direction of its own. Beside
+    // controls it gets one where the effects take up most of a control.
+    if "`e(inference_variance_fit)'"=="split_sample" & !missing(`table'[4,10]) & ///
+        `table'[4,10]>`threshold' {
+        _fevc_share_text `=`table'[4,10]'
+        di as txt "{p 0 2 2}Warning: the sum depends on a weakly identified coefficient of a " ///
+            "control (lead share " strtrim("`share_text'") "); its normal interval may be too short or skewed.{p_end}"
     }
     if "`e(centering)'"=="corrected" | "$VCKSS_CENTERING"=="corrected" {
         di as txt "Standard errors treat the centering(corrected) increment as fixed."
@@ -581,7 +594,8 @@ program define _fevc_display_inference_details
         local text`t' = cond(`status'==0,"computed",cond(`status'==1,"var. <= 0", ///
             cond(`status'==2,"singular",cond(`status'==3,"failed",       ///
             cond(`status'==7,"no direction",                            ///
-            cond(missing(`status'),".","code `status'"))))))
+            cond(`status'==8,"not leading",                             ///
+            cond(missing(`status'),".","code `status'")))))))
     }
     _fevc_detail_row "q = 1 status" "`text1'" "`text2'" "`text3'" "`text4'"
     di as txt "{hline 78}"
@@ -663,6 +677,17 @@ program define _fevc_display_inference_details
         di as txt "{p 0 2 2}The share and the test for a replaced estimate use the "  ///
             "variances under stayernoise(independent) and twomatch(symmetric), so "  ///
             "the options seldom change the kind of interval.{p_end}"
+    }
+    if `split' {
+        di as txt "{p 0 2 2}A second search from another start confirms every leading direction; "  ///
+            "not leading: it found a larger eigenvalue or did not settle, and the component keeps "  ///
+            "the normal interval. Search solves counts both.{p_end}"
+        if e(controls_count)>0 & !missing(e(controls_count)) {
+            di as txt "{p 0 2 2}With controls the directions are those of the estimate with their "   ///
+                "coefficients fitted. The variance of the sum then has a leading direction where the "  ///
+                "worker and firm effects take up most of a control; its lead share says how much of "   ///
+                "the variance rests on that coefficient.{p_end}"
+        }
     }
     if !`split' _fevc_display_residual_se
     // Warnings about the components as reported.

@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==9 local native 1
+    if r(component_split_api)==10 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -145,7 +145,7 @@ program define _split_regime_check
     forvalues t = 1/4 {
         local regime = `table'[`t',7]
         assert inlist(`regime',0,1)
-        assert inlist(`lead'[`t',1],0,1,2,3) & inlist(`lead'[`t',2],0,1)
+        assert inlist(`lead'[`t',1],0,1,2,3,8) & inlist(`lead'[`t',2],0,1)
         assert `lead'[`t',3]>=1
         assert `table'[`t',8]<=`table'[`t',9]
         if `regime'==0 {
@@ -928,6 +928,44 @@ foreach route in split default {
 }
 matrix drop __fevc_se_leading __fevc_se_leading_kept __fevc_split_rule
 global VCKSS_SE_LEADING "`caller_leading'"
+
+* A direction that is not the leading one. Twelve movers between six firms, the
+* second six the mirror image of the first: the search for the worker variance
+* stops at an eigenvalue 0.81 of the largest. The second search finds a larger
+* one, so the component has q1_status 8 and keeps the normal interval.
+if `native' {
+    preserve
+    clear
+    input long worker_id firm1 firm2
+    1 1 3
+    2 4 6
+    3 3 1
+    4 6 4
+    5 3 2
+    6 6 5
+    7 2 1
+    8 5 4
+    9 3 4
+    10 6 1
+    11 2 5
+    12 5 2
+    end
+    quietly reshape long firm, i(worker_id) j(year)
+    set seed 3
+    generate double log_wage = rnormal()
+    quietly fevc log_wage, worker(worker_id) firm(firm) inference(split) nodisplay
+    assert "`e(inference)'"=="split"
+    tempname table lead
+    matrix `table' = e(inference_intervals)
+    matrix `lead' = e(inference_leading)
+    assert `lead'[1,1]==8 & `lead'[1,2]==1 & `table'[1,16]==8
+    assert `table'[1,7]==0 & missing(`table'[1,5]) & missing(`table'[1,6])
+    assert `table'[1,8]==`table'[1,3] & `lead'[3,1]==0
+    tempname steps
+    scalar `steps' = `lead'[1,3]+`lead'[2,3]+`lead'[3,3]+`lead'[4,3]
+    assert e(inference_leading_steps)==`steps'
+    restore
+}
 
 macro drop SPLIT_SAME_STATUS SPLIT_SAME_MODEL
 global FEVC_DEFAULT_INFERENCE "`caller_setting'"

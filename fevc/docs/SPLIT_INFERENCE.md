@@ -131,6 +131,15 @@ converging is not certified, so the component gets no q = 1 interval: its `q1_st
 warning of `estat inference` where the rule calls for the q = 1 interval. Repeat-measurement standard
 errors keep the q = 1 interval of such a search.
 
+**A direction that is not the leading one.** A small residual shows that a direction is an eigenvector, not that its
+eigenvalue is the largest. Each search after the first starts from the direction of the component before it, and on a
+network with a symmetry that start can have almost no part in the leading direction. The split-sample pass therefore
+searches again for the worker variance, the firm variance and the covariance from a fixed start of their own. The
+second search is a Lanczos iteration of two vectors whose largest value never exceeds the largest eigenvalue. If it passes the
+first search's eigenvalue by more than the tolerance (0.2 per cent), or does not settle within 80 steps (twice the first search's cap), the
+component gets no q = 1 interval: `q1_status` is 8 and a line under the table says so. Repeat-measurement standard errors
+have no such check. For the variance of the sum the eigenvalues are known (finding 20 of the second outside review, below).
+
 In the benchmark program (direct solver, 8 threads), on eight weakly joined synthetic networks of 54,000
 workers and 4,200 firms on which no exact row was certified before these rules, 25 to 31 units now have exact
 rows; three more runs (169,488 records, and two of 2.7 million records with 1,000 firms) that stopped with
@@ -486,7 +495,7 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 | 4 | The check of the controls' leverage on the predictions ignores the controls' variation within a match, and a unit that fails it keeps its overlap corrections | largest full leverage 0.0004 to 0.0016 against the limit 0.05 | fixed, db8c40c1 (see below) |
 | 5 | The smaller of two squares for a contrast with one prediction is chosen from averages that contain the contrast's own outcome through other contrasts' predictions | none above about 100 pooled contrasts | fixed, ca407334: averages over the contrasts that do not use it (see below) |
 | 6 | With controls the last-resort bound of a two-match worker could be negative, reported as "no variation left" | needs controls and a path taken in 1 of 1,600 draws without them | fixed, 70a2b870 |
-| 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; a check of the eigenvalue itself: open, shared with the default |
+| 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; the eigenvalue itself: checked for split by a second search (finding 20 of the second outside review, below); the default has no check |
 | 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | the reported error: fixed (finding 12 of the second outside review, below); the bias: none up to 2,000 coefficients, where the ratios and entries are exact, and open above |
 | 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; `e(V)`: fixed 6a118def, its off-diagonal entries are calibrated to the reported variance of the sum (see below) |
 | 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; the ratio: fixed with `stayernoise()`, every record keeps its own; the paths: a limit on the planning work, beyond which the command returns point estimates (see "A limit on the planning work" above) |
@@ -662,7 +671,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 17 | KSS's restriction test is undersized in simulations but not conservative in general | 0.6 to 4.4 per cent rejection on 56 cells | open with the restriction test |
 | 18 | Production issues of the restriction reference | its sample rule agrees with the production rule on 70 of 120 thin panels | dense reference only |
 | 19 | The chi-square reference of the variance in 3 has no general justification, and its power can vanish | | not offered |
-| 20 | The search takes the leading direction of the plug-in matrix without the controls | no miss in 447 searches; with age squared on two periods the sum's leading share rises from 0.002 to 0.75 | open |
+| 20 | A small residual does not show that a direction is the leading one, and the search takes the plug-in matrix without the controls | no miss in 447 searches; with age squared on two periods the sum's leading share rises from 0.002 to 0.75 | fixed for split: a second search from another start, and the matrix with the controls' fit (see below); the sum keeps the normal interval, with a warning where its lead share is above 10 per cent |
 | 21 | A stayer took the leave-out ratio of its first record, and first paths have no cap on their length | 0.003 to 0.03 per cent of the variance estimate with six records | the ratio: fixed, 5dab32b6; the paths: a limit on the planning work, never a cut path |
 
 **Finding 1, the fix.** For the worker variance and the sum, and for the q = 1 remainder of the covariance, the
@@ -878,6 +887,61 @@ implemented; the help file states the limit. The joint leave-out residual in pla
 gives 2.07 in the example, but C_gg would still be missing, so it is no proof. On the realistic panels of the check the literal square moves the standard error by up to
 0.15 per cent with year dummies or age squared, and by 3 and 7 to 17 per cent with about 50 dummies on sparse panels, where the
 estimate is 2.5 to 5.9 times the variance.
+
+**Finding 20, the fix.** *The matrix with the controls.* The estimate is a form in the wages net of the fitted controls, so its
+plug-in matrix is R'B_0 R with R = I − Z(Z'M_0 Z)^-1 Z'M_0, not the two-way B_0. The leading directions beside controls, under
+either value of `nuisance()`, are now those of R'B_0 R. With G the two-way coefficients of the controls the search applies the target
+to v + G(Z'M_0 Z)^-1 Z'Xv in place of the coefficients v, in the inner product of the vectors R'Xv; a step still takes one solve. G takes one
+solve for each control, which stayers as blocks need anyway, so by default nothing is added; `stayernoise(independent)` adds
+them. The rest of the q = 1 machinery holds as it is: for the eigenvector R'w the remainder is R'(B_0 − λww')R.
+
+*The sum.* Without controls every eigenvalue of the sum is 1/N. With them the p-dimensional part of the space that the effects
+take of the controls has the eigenvalues (1 + μ)/N, μ those of (Z'M_0 Z)^-1 (the cross product of the part that the
+effects take): for one control 1 + μ = 1/(1 − R²), its variance inflation. The largest and its direction follow from q × q
+matrices, with G, and the search from there confirms them in one or two solves. The lead share in
+`e(inference_intervals)`, in the fourth row, is that of this direction, by the rule of the other components:
+(4λ² max(b² − V, 0) V + 2λ² V²) over the variance estimate. Above 10 per cent a line under the table says that the sum depends on a
+weakly identified coefficient of a control and that its normal interval may be too short or skewed.
+
+*How often it matters.* On 60 dense panels of about 2,600 records (six years and two, 25 to 130 firms, three seeds, and a trend, year dummies, age
+squared, 19 to 23 and 47 to 51 occupation-by-year dummies) the direction of R'B_0 R is the one of B_0 for the firm variance and the
+covariance (squared cosine between the weights of the scores of 0.994 or more). For the worker variance it differs in two panels, both with two
+periods and age squared (0.02 and 0.12). For the sum it always differs. With the true variances the sum's lead share is:
+
+| Controls | Two periods | Six years |
+|---|---|---|
+| trend, year dummies | below 0.001 | 0.000 to 0.010 |
+| year dummies and age squared | 0.10 to 0.13 | 0.01 to 0.05 |
+| 19 to 23 occupation-by-year dummies | 0.01 to 0.03 | 0.00 to 0.02 |
+| 47 to 51 occupation-by-year dummies | 0.02 to 0.04 | 0.00 to 0.02 |
+
+*What it does to the intervals.* On three two-period panels with age squared (800 records, exact ratios, 1,000 draws; two with 2,500
+records, 200 projections, 400 draws; normal errors, `stayernoise(independent)`, `twomatch(symmetric)`) the reported interval of the worker variance
+covers 99.7, 98.8 and 99.3 per cent with the direction of B_0 and 99.8, 99.0 and 99.3 with the new one, and the numbers of the firm
+variance and the covariance do not move. The normal interval of the sum covers 98.7, 98.3 and 98.0 per cent on these panels, whose
+variance estimates are 1.6 to 2.0 times the truth: the warning marks a risk, and undercoverage of the sum has
+not been seen. The leave-out variance of the score along the new direction has a mean 0.6 per cent below to 0.2 per cent above the truth
+with age squared, 4 to 5 per cent above with 23 dummies on a small panel, and with 50 dummies on two periods 4 to 5 per cent above
+for three components and 21 per cent above for the sum. Along these directions the mean can thus be slightly below the
+truth, which it was not along those of B_0 in the panels of finding 6.
+
+A q = 1 interval for the sum needs no new mathematics. The pass forms the direction, the variance of its score and the remainder's loads and
+variance for all four components alike, and the interval is in columns 5 and 6 of `e(inference_intervals)` already. What is
+missing is the rule: the choice of the interval, the display and the texts exclude the sum by name. It is not offered here.
+
+*The second search.* Checked against exact spectra through the engine with exact ratios. On 180 panels (two periods, six years, and two weakly
+joined clusters; 60 to 300 workers) without controls, with year dummies and with age squared, one of 1,620 directions was
+not the leading one (0.72 of the largest eigenvalue; the worker variance with age squared on two clusters). The second search
+caught it. On 4,420 panels that map into themselves when the firms are exchanged in pairs (3,330 of them also with controls), 61
+of 33,240 were not (as low as 0.67). It caught 54 of them; the other seven are within 0.5 per cent of the largest eigenvalue. It never refused a leading
+direction. `a_direction_that_is_not_the_leading_one_is_not_confirmed` holds one of these panels, twelve movers between six
+firms, where the worker and the firm variance stop at 0.81 of the largest eigenvalue. The solves of both searches are the
+column `steps` of `e(inference_leading)`: on the 180 panels 9.5 on average for each of the three components. On ten simulated panels of
+50,000 and 215,000 workers with 1,000 to 40,000 firms (two years and six, weakly joined regions, year dummies) the second search
+settled in 10 to 35 steps, three solves in one call each. On 1,062,806 records of 205,000 workers the total rises from
+27 to 111 solves (109 with year dummies), which adds 3.7 per cent to the instructions of the whole command and 3.0 per cent with year dummies.
+CPU time, on a busy machine, in four interleaved pairs: 132 against 118 seconds without controls and 180 against 192 with them, so
+within the noise. Peak memory does not move (2.2 to 3.0 and 3.0 to 3.8 GB in both versions).
 
 **Finding 12, the fix.** The reported numerical error is now that of the whole variance estimate (see "The reported
 numerical error" above). In the reviewer's example, two movers between two firms and one stayer, all movers' units

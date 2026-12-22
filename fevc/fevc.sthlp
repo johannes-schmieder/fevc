@@ -859,7 +859,22 @@ With split-sample standard errors a component whose search for its direction
 stopped at the cap without converging has no q = 1 interval: its
 {cmd:q1_status} in
 {cmd:e(inference_intervals)} is 6, an uncertified mode, and it keeps the
-normal interval.
+normal interval. A second search from another start checks that no direction
+has a larger eigenvalue; where it finds one, or does not settle, the status is
+8 and the component keeps the normal interval as well.
+
+{pstd}
+With split-sample standard errors and controls the leading directions are
+those of the estimate with the coefficients of the controls fitted. The
+variance of the sum, which has no leading direction without controls, then
+has one where the worker and firm effects take up most of a control, as they
+do of age squared on two periods. When it carries more than 10 percent of the
+estimated sampling variance, a line under the table says that the sum depends
+on a weakly identified coefficient of a control: its normal interval may be
+too short or skewed. The share is in the last row of
+{cmd:e(inference_intervals)}.
+
+{pstd}
 {cmd:estat inference} shows them and warns when that weight exceeds 0.1
 for a component with the q = 1 interval, when a search for a direction did
 not settle, when a component calls for an interval that could not be

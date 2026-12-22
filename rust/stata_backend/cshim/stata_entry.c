@@ -943,8 +943,10 @@ static int vckss_probe(void)
              * 8: a small panel takes exact leave-out ratios and entries, and
              * the report says so.
              * 9: the leading square is recentred with the leave-out variance
-             * of the joint fit, and the report counts the solves for it. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 9u : 0u)) != 0 ||
+             * of the joint fit, and the report counts the solves for it.
+             * 10: the leading directions beside controls are those of the
+             * matrix with their fit, and a second search confirms them. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 10u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -3793,9 +3795,12 @@ static int vckss_store_result_matrix(
  * fitted variance of the score may then have either sign. split: the
  * split-sample record uses as the leading variance exactly the larger of its
  * own estimate and the leave-out one, and has a positive remainder variance
- * for every computed target. With controls that leave-out estimate is formed
- * with the control-adjusted direction and is not the recentring value the
- * record carries, so the identity is checked only without them. blocks: the
+ * for every computed target; its search counts the solves of a second search
+ * from another start, and status 8 says that this one found a direction with a
+ * larger eigenvalue or did not settle. With controls held fixed that
+ * leave-out estimate is formed with the control-adjusted direction and is not
+ * the recentring value the record carries, so the identity is checked only
+ * without controls. blocks: the
  * split-sample pass took every stayer as one block; the leading variance
  * then has the stayers' squares in place of their part of the leave-out
  * estimate, and that identity does not hold either. */
@@ -3813,7 +3818,8 @@ static int vckss_check_leading(const VckssRepeatMeasurementLeadingV1 *leading,
     for (i = 0; i < 4u; ++i) {
         const VckssRepeatMeasurementLeadingTargetV1 *lead = &leading->target[i];
         steps += lead->steps;
-        if (lead->status > 3u || lead->converged > 1u || lead->steps < 1u ||
+        if ((lead->status > 3u && !(split && lead->status == 8u)) ||
+            lead->converged > 1u || lead->steps < 1u ||
             !isfinite(lead->eigenvalue) || !isfinite(lead->second_eigenvalue) ||
             !isfinite(lead->residual) || lead->residual < 0.0 ||
             !isfinite(lead->maximum_weight_squared) ||
@@ -4420,7 +4426,10 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 (split.exact_geometry == 1u && (split.replicate_solves != 0u ||
                     split.flagged_solves != 0u || split.counts[4] != 0u ||
                     noise.offset_pass_solves != 0u)) ||
-                (split.stayer_blocks == 0u && split.stayer_solves != 0u) ||
+                /* One per control, for stayers as blocks and for the leading
+                 * directions. */
+                (split.stayer_blocks == 0u && leading_solves == 0u &&
+                    split.stayer_solves != 0u) ||
                 split.counts[0] == 0u || split.counts[0] > units.independent_units ||
                 split.counts[4] > 4u * units.independent_units + 7u) {
                 free(storage); return vckss_usage("split-sample diagnostics did not reconcile");

@@ -1342,10 +1342,12 @@ fn the_report_does_not_depend_on_the_solver_capacity() {
 /// record; let `w` be `(+1, -1) / sqrt(4k)` on the movers' records and `u` be `(+1, -1) /
 /// sqrt(6k)` on the stayers' pairs, the control `z = sqrt(4k) (2w + u)`, the AB movers' means
 /// `(+2, -2)` and all other means zero, with standard normal errors. The leading firm direction
-/// is `w`; fitting `z` turns its score weights into `w - 2u`, whose variance is 5, while the
-/// leave-out variance with `w` itself has expectation 1. The variance of the score that the q = 1
-/// interval uses is near 5 (5.09 in the dense reference with exact ratios), and with the controls
-/// fitted jointly the same number recentres the leading square.
+/// is `w` with the eigenvalue `.8 / k`; fitting `z` turns its score weights into `w - 2u`, whose
+/// variance is 5, while the leave-out variance with `w` itself has expectation 1. The pass scales the
+/// direction so that the score weights have length one, and the eigenvalue is that of the matrix with
+/// the control, five times as large. The variance of the score that the q = 1 interval uses, times the
+/// ratio of the eigenvalues, is near 5 (5.09 in the dense reference with exact ratios), and with the
+/// controls fitted jointly the same number recentres the leading square.
 #[test]
 fn the_leading_variance_with_a_control_has_the_adjusted_weights() {
     let k = 16;
@@ -1389,14 +1391,11 @@ fn the_leading_variance_with_a_control_has_the_adjusted_weights() {
             ..Request::new(Centering::Mean)
         };
         let result = run_match(&match_route(&p, true), request);
-        let firm = result
-            .component_inference
-            .unwrap()
-            .split_leading
-            .unwrap()
-            .q1[1];
-        selected.push(firm.leading_variance);
-        recentring.push(firm.leading_variance_correction);
+        let leading = result.component_inference.unwrap().split_leading.unwrap();
+        let ratio = leading.spectrum[1].leading_eigenvalue * k as f64 / 0.8;
+        assert!((ratio - 5.0).abs() < 1e-3, "{ratio}");
+        selected.push(ratio * leading.q1[1].leading_variance);
+        recentring.push(ratio * leading.q1[1].leading_variance_correction);
     }
     assert_eq!(selected, recentring);
     let mean = selected.iter().sum::<f64>() / selected.len() as f64;

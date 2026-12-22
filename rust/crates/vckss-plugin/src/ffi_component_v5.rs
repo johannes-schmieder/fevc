@@ -655,7 +655,8 @@ pub struct VckssSplitPanelTargetV1 {
 /// the wall time of plan, leverage, target, solves and evaluation.
 /// `stayer_blocks` is 1 when every stayer is one block, whose records may
 /// depend on each other, and 0 when they are independent units;
-/// `stayer_solves` counts the solves for the blocks, one per control.
+/// `stayer_solves` counts the solves for the blocks and for the leading directions beside controls, one
+/// per control for both.
 /// `two_match_squares` is 1 when each match of a two-match worker, and each of
 /// two independent records of a stayer, enters with its own square where the
 /// kernel joins the two, and 0 when the two share the product of two residuals

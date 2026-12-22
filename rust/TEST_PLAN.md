@@ -52,8 +52,20 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 9. `fevc/tests/stata/test_split_inference.do` checks
+`component_split_api` 10. `fevc/tests/stata/test_split_inference.do` checks
 the 24 columns of `e(split_panel_design)`.
+
+Leading directions of the split pass. In
+`generic_jla/leading_direction_tests.rs`,
+`the_directions_beside_controls_are_those_of_the_joint_fit` compares the
+eigenvalues of all four targets under either nuisance rule with the exact
+spectrum of the joint fit's matrix, on a two-period panel with a control that
+the worker effects nearly absorb, and
+`a_direction_that_is_not_the_leading_one_is_not_confirmed` takes a panel with
+a mirror symmetry on which two of the searches stop at 0.81 of the largest
+eigenvalue. `test_split_inference.do` runs that panel through the command, and
+`test_inference_display.do` checks the line for the sum. The dense reference has
+the closed form of the sum's eigenvalues (`test_panel_split.py`).
 
 Leading score with jointly fitted controls. In
 `generic_jla/split_panel_loads_tests.rs`,

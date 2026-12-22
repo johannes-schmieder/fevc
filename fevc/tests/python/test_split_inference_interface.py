@@ -168,9 +168,10 @@ def test_report_export_layout():
     # largest share of a control direction in one block. 7: the numerical error of the whole
     # estimate, that of the pair sum beside it, and the solves for the rest. 8: exact geometry on a
     # small panel. 9: the solves for the remainders of the leading directions beside controls.
-    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 9u : 0u" in shim
+    # 10: the directions of the matrix with the controls' fit and their confirmation.
+    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 10u : 0u" in shim
     transport = read("rust/stata_backend/tests/cshim_error_transport_test.c")
-    assert "saved_component_split_api == 9" in transport
+    assert "saved_component_split_api == 10" in transport
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "colsof(__fevc_split_design)==24" in fetch
     assert "forvalues column = 1/24 {" in fetch
@@ -288,7 +289,7 @@ def test_stata_front_end_routes_and_posts_split():
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
-    assert "(`se_split' & r(component_split_api)!=9)" in route
+    assert "(`se_split' & r(component_split_api)!=10)" in route
     # The command knows the plugin's refusal of a plan with too much work by its first words.
     command = read("fevc/fevc.ado")
     refusal = "planning the split-sample standard errors"
@@ -682,10 +683,16 @@ def test_help_counts_six_solves_per_draw_under_split():
     assert "split.counts[4] + split.stayer_solves + split.flagged_solves +" in read(
         "rust/stata_backend/cshim/stata_entry.c"
     )
-    assert (
-        'if "$VCKSS_SE_STAYERNOISE"=="bound" local componentprobes = '
-        "`componentprobes'+`generic_controls'"
-    ) in read("fevc/fevc_rust.ado")
+    # The leading directions need the same solves beside controls.
+    either = 'if "$VCKSS_SE_STAYERNOISE"=="bound" | "$VCKSS_SE_LEADING"!="" {'
+    assert re.search(
+        re.escape(either) + r"\s*local componentprobes = `componentprobes'\+`generic_controls'",
+        read("fevc/fevc_rust.ado"),
+    )
+    assert re.search(
+        re.escape(either) + r"\s*local exact = `exact'\+e\(controls_count\)",
+        read("fevc/fevc__residual_se_post.ado"),
+    )
     shim = read("rust/stata_backend/cshim/stata_entry.c")
     assert "(noise.offset_pass_solves > 0u ? 3u : 0u) + leading_solves ||" in shim
     post = read("fevc/fevc__residual_se_post.ado")
@@ -742,7 +749,7 @@ def test_index_record_and_note_describe_the_native_option():
     assert "split_api.rs" not in table
 
     note = _words("fevc/docs/split_panel/panel_split_note.tex")
-    assert "reviewed four times by outside models" in note
+    assert "The note had four outside reviews" in note
     assert "revised after four reviews" in note
     assert "A fourth review" in note
     assert "implemented natively in \\fevc{} as the option \\texttt{inference(split)}" in note

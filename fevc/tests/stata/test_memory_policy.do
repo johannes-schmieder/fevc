@@ -85,7 +85,7 @@ assert r(state)==0 & r(handle)==0
 * the reason.
 capture quietly fevc_rust probe
 local native_split = _rc==0
-if `native_split' local native_split = r(component_split_api)==9
+if `native_split' local native_split = r(component_split_api)==10
 foreach inference in auto split {
     foreach policy in warn off {
         capture noisily fevc y, worker(worker) firm(firm) stayers(movers) backend(rust) ///

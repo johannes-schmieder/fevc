@@ -1022,8 +1022,11 @@ typedef struct VckssRepeatMeasurementDiagnosticV1 {
 /* Leading direction and q = 1 decomposition of one reported target under
  * repeat-measurement standard errors. status is the target's code of the
  * decomposition (0 computed, 1 nonpositive variance, 2 singular pair, 3 no
- * interval). leading_variance is the larger of the leave-out and the fitted
- * value; the leave-out value recentres the leading square. */
+ * interval, and with split-sample standard errors 8 where a search from
+ * another start found a larger eigenvalue or did not settle; steps then
+ * counts the solves of both searches). leading_variance is the larger of
+ * the leave-out and the fitted value; the leave-out value recentres the
+ * leading square. */
 typedef struct VckssRepeatMeasurementLeadingTargetV1 {
     uint32_t status;
     uint32_t converged;
@@ -1107,10 +1110,11 @@ typedef struct VckssSplitPanelTargetV1 {
  * two-match workers, edges with one prediction, stayers, solves for exact
  * rows of the kernel. seconds: plan, leverage, target, solves, evaluate.
  * stayer_blocks: 1 with every stayer as one block, 0 with independent
- * records of a stayer. stayer_solves: solves for the blocks, one per
- * control. two_match_squares: 1 when each match of a two-match worker (and
- * each of two independent records of a stayer) enters with its own square
- * where the kernel joins the two, 0 with the product of two residuals of
+ * records of a stayer. stayer_solves: solves for the blocks and for the
+ * leading directions beside controls, one per control for both.
+ * two_match_squares: 1 when each match of a two-match worker (and each of
+ * two independent records of a stayer) enters with its own square where
+ * the kernel joins the two, 0 with the product of two residuals of
  * their contrast. flagged_solves: solves for the bounds of units on which
  * the fitted controls have a large leverage, 0 or 3. control_share: the
  * largest share of the variation of a direction of the controls, net of the
