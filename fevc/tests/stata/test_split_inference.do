@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==11 local native 1
+    if r(component_split_api)==12 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -583,6 +583,71 @@ if `native' {
     _split_note_shown `"`rows'"' ".25W - 1.75F + .125C  "
     _split_note_shown `"`rows'"' "Each standard error is estimated for the combination itself"
     _split_note_absent `"`rows'"' "a guide only"
+    * The correlation and the shares after a combination, in any order in the
+    * option: their values at e(b), and the standard errors of the combinations
+    * whose weights are the gradients that e(combinations) lists.
+    quietly fevc wage, worker(worker_id) firm(firm_id) inference(split) ///
+        combinations(shares \ 1 -1 0 \ correlation)
+    matrix `C' = e(combinations)
+    tempname b G
+    matrix `b' = e(b)
+    local names : rownames `C'
+    assert "`names'"=="combination_1 correlation share_worker share_firm share_covariance"
+    assert reldif(`C'[2,4],`b'[1,3]/sqrt(`b'[1,1]*`b'[1,2]))<1e-12
+    assert reldif(`C'[3,4],`b'[1,1]/`b'[1,4])<1e-12 & reldif(`C'[4,4],`b'[1,2]/`b'[1,4])<1e-12
+    assert reldif(`C'[3,4]+`C'[4,4]+`C'[5,4],1)<1e-12
+    * The gradient of a function that no change of scale moves.
+    forvalues row = 2/5 {
+        local size = abs(`C'[`row',1]*`b'[1,1])+abs(`C'[`row',2]*`b'[1,2])+abs(`C'[`row',3]*`b'[1,3])
+        assert abs(`C'[`row',1]*`b'[1,1]+`C'[`row',2]*`b'[1,2]+`C'[`row',3]*`b'[1,3])<1e-12*`size'
+    }
+    local weights ""
+    forvalues row = 2/5 {
+        forvalues column = 1/3 {
+            local weights "`weights' `=strtrim(string(`C'[`row',`column'],"%24.17g"))'"
+        }
+        if `row'<5 local weights "`weights' \"
+    }
+    quietly log using `"`rows'"', text replace name(_split_rows)
+    fevc
+    estat inference
+    quietly log close _split_rows
+    foreach line in "Correlation  " "Share of W  " "Share of F  " "Share of 2C  " {
+        _split_note_shown `"`rows'"' "`line'"
+    }
+    _split_note_shown `"`rows'"' "Correlation: of worker and firm effects, C/sqrt(W F)."
+    _split_note_shown `"`rows'"' "the delta method"
+    quietly fevc wage, worker(worker_id) firm(firm_id) inference(split) combinations(`weights')
+    matrix `G' = e(combinations)
+    forvalues row = 1/4 {
+        assert abs(`G'[`row',5]/`C'[`row'+1,5]-1)<1e-10 & `G'[`row',8]==`C'[`row'+1,8]
+    }
+    * Without firm effects the estimate of the firm variance can be negative:
+    * there is then no correlation, and the display says why. The shares and
+    * every other result stay.
+    set seed 88
+    generate double flat = .
+    local refused 0
+    forvalues try = 1/20 {
+        quietly replace flat = worker_id/100+rnormal()
+        quietly fevc flat, worker(worker_id) firm(firm_id) inference(none)
+        matrix `b' = e(b)
+        if `b'[1,2]<0 {
+            local refused 1
+            continue, break
+        }
+    }
+    assert `refused'
+    quietly log using `"`rows'"', text replace name(_split_rows)
+    fevc flat, worker(worker_id) firm(firm_id) inference(split) combinations(correlation \ shares)
+    estat inference
+    quietly log close _split_rows
+    assert "`e(inference_model)'"=="split_sample"
+    matrix `C' = e(combinations)
+    assert missing(`C'[1,4]) & missing(`C'[1,5]) & missing(`C'[1,8]) & missing(`C'[1,1])
+    assert !missing(`C'[2,4],`C'[2,5],`C'[3,4],`C'[3,5],`C'[4,4],`C'[4,5])
+    _split_note_shown `"`rows'"' "Correlation: not formed; the estimate of the worker variance or"
+    _split_note_absent `"`rows'"' "Shares: not formed"
     restore
     * An explicit native route and stayers(movers).
     quietly fevc log_wage, `common' inference(none) stayers(movers)
@@ -876,8 +941,10 @@ foreach mode in auto model highrank q1 none {
     assert _rc==198 & "`e(withholding_status)'"=="COMBINATIONS_WITHOUT_SPLIT"
     assert strpos(`"`e(withholding_detail)'"',"combinations() requires inference(split)")>0
 }
-* combinations() takes one to four rows of three numbers, none all zero.
+* combinations() takes at most four rows of three numbers, none all zero, and
+* the words correlation and shares.
 foreach weights in "1 -1" "1 2 3 4" "0 0 0" "1 x 0" "1 . 0" "1,-1,0" "\" ///
+    "corr" "correlation 1 0 0" "shares \ 1 0" ///
     "1 0 0 \ 0 1" "1 0 0\0 1 0\0 0 1\1 1 0\1 1 1" {
     capture fevc log_wage, `common' inference(split) combinations(`weights')
     assert _rc==198 & "`e(withholding_status)'"=="INVALID_COMBINATIONS"
@@ -894,7 +961,7 @@ quietly fevc log_wage, `common' inference(split) combinations(1 -1 0) backend(ma
 _split_point_only "native backend"
 capture confirm matrix e(combinations)
 assert _rc
-assert "$VCKSS_SE_COMBINATIONS"==""
+assert "$VCKSS_SE_COMBINATIONS$VCKSS_SE_QUANTITIES"==""
 
 * An inferenceseed() outside its range stops every mode with standard errors
 * with the range error, the default included. In the modes that fall back to

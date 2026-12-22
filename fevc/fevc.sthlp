@@ -415,7 +415,8 @@ controls are not silently dropped. See the
     {cmd:inferencemodel(repeat_measurement)}{col 40}names the variance model; see below
     {cmd:stayernoise(bound|independent)}{col 40}stayers under split; default bound
     {cmd:twomatch(bound|symmetric)}{col 40}two-match workers under split; default bound
-    {cmd:combinations(}{it:weights}{cmd:)}{col 40}standard errors of combinations, under split
+    {cmd:combinations(}{it:list}{cmd:)}{col 40}standard errors of combinations, the
+{col 40}correlation and the shares, under split
     {cmd:inferencedraws(}{it:#}{cmd:)}{col 40}pseudo-noise draws; default 8
     {cmd:level(}{it:#}{cmd:)}{col 40}confidence level; default 95
     {cmd:inferenceseed(}{it:#}{cmd:)}{col 40}inference seed; default 8675309
@@ -717,11 +718,13 @@ combined with another {cmd:inference()}: the command stops with return code
 
 {marker combinations}{...}
 {pstd}
-{it:Combinations of the components.} {opt combinations(weights)} asks for split-sample
-standard errors of linear combinations of the components. Each
+{it:Combinations of the components.} {opt combinations(list)} asks for split-sample
+standard errors of linear combinations of the components, of the correlation
+of the worker and firm effects and of the shares. Each
 combination is a row of three numbers, the weights on the worker variance,
 the firm variance and the covariance, in the order of {cmd:e(b)}; a backslash
-separates the rows, of which there can be four.
+separates the rows, of which there can be four. The words {cmd:correlation}
+and {cmd:shares} can stand in place of a row.
 {cmd:combinations(1 -1 0 \ 0 1 -2)} asks for the worker variance less the firm
 variance, and for the firm variance less twice the covariance. The covariance has
 the weight 2 in the variance of the sum, which is the combination
@@ -730,6 +733,7 @@ the weight 2 in the variance of the sum, which is the combination
 {p 8 12 2}{cmd:. fevc, simulate_data(ex4) clear}{p_end}
 {p 8 12 2}{cmd:. fevc log_wage, worker(worker_id) firm(firm_id) inference(split) combinations(1 -1 0 \ 0 1 -2)}{p_end}
 {p 8 12 2}{cmd:. matrix list e(combinations)}{p_end}
+{p 8 12 2}{cmd:. fevc log_wage, worker(worker_id) firm(firm_id) inference(split) combinations(correlation \ shares)}{p_end}
 
 {pstd}
 The estimate of a combination is one quadratic form in the outcomes, like that of a
@@ -743,8 +747,29 @@ under the table names those that load on a component with a q = 1 interval: the
 estimate may then be far from normal, and the interval is a guide only. The combinations are listed under
 the table, in {cmd:estat inference} and in {cmd:e(combinations)}. The option
 changes no other result, adds no linear solve, and costs a few percent of
-the time of the command, the same for one combination as for four. It cannot be combined
+the time of the command, the same for one combination as for four, and about
+twice that when there are more than four rows, a share counting as one. It cannot be combined
 with another {cmd:inference()}: the command stops with return code 198.
+
+{pstd}
+{cmd:correlation} is the covariance over the square root of the product of
+the worker and the firm variance. {cmd:shares} are the shares of the
+worker variance, of the firm variance and of twice the covariance in
+their sum, the total worker-firm variance; they add up to one. Their standard errors use the
+delta method: each is the standard error of the linear
+combination whose weights are the derivatives at the reported estimates. Without
+a positive estimate of both variances there is no correlation, and without
+a positive estimate of the sum there are no shares; the row is then missing and
+a line says why.
+
+{pstd}
+The standard errors of combinations err on the large side, as those
+of the components do; in simulated panels those of the correlation and of the
+shares were typically 1.3 to 2.5 times the true ones. The delta method takes the
+denominator as well measured. Where the firm variance is poorly
+identified, with an estimate that is not many times its standard error, the
+correlation can lie outside -1 and 1, its standard error can be of any size, and
+neither should be used. The interval is not cut off at -1 and 1 or, for a share, at 0 and 1.
 
 {marker split_V}{...}
 {pstd}
@@ -1510,8 +1535,11 @@ the leading score with independent observations of the stayers and the rule of
 error that comes from the pair sum.
 {cmd:e(stayernoise)} is {cmd:bound} or {cmd:independent}, and
 {cmd:e(twomatch)} is {cmd:bound} or {cmd:symmetric}. With {opt combinations()}
-{cmd:e(combinations)} has one row per combination and the columns
-{cmd:w_worker}, {cmd:w_firm} and {cmd:w_covariance} (the weights),
+{cmd:e(combinations)} has one row per combination ({cmd:combination_1} and so on),
+then {cmd:correlation}, and {cmd:share_worker}, {cmd:share_firm} and
+{cmd:share_covariance}, and the columns
+{cmd:w_worker}, {cmd:w_firm} and {cmd:w_covariance} (the weights, for the
+correlation and the shares the derivatives),
 {cmd:estimate}, {cmd:se}, {cmd:lb} and {cmd:ub} (the normal interval),
 {cmd:replaced} and {cmd:numerical_error} (as in {cmd:e(split_panel)}, of
 the variance of the combination). {cmd:e(split_panel_design)} has one row: the numbers

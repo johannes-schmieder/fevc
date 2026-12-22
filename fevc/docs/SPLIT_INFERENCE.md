@@ -781,6 +781,58 @@ large errors, but only the sum of the two error variances of a worker with two m
 | instructions, 10^12 | 1.634 | 1.638 | 1.750 | 1.749 |
 | peak memory, GB | 4.3 to 4.4 | 4.5 to 4.6 | 4.5 | 4.4 to 4.5 |
 
+*The correlation and the shares.* `combinations(correlation \ shares)` gives C / sqrt(W F) and the shares of W, F and 2C in
+S = W + F + 2C, by the delta method: each takes the standard error of the combination whose weights are its derivatives at the
+reported estimates. They are asked for by name because they need a second evaluation when four rows are taken already, and because the
+approximation behind them can fail. The correlation is refused where the estimate of W or F is not positive, and the shares where
+that of S is not.
+
+*Simulations* (development runs, native pass; no registered protocol). Mean variance estimate over the true variance, with
+the coverage of the 95 per cent interval in per cent, for the direct standard error and then for the one that `lincom` or `nlcom` computes from
+`e(V)` on the same draws. The true variance is the exact one of the quadratic form for normal errors, for the correlation and the
+shares that of the linear approximation at the true values. `stayernoise(bound)`, `twomatch(bound)`, normal errors, 1,000 draws (400 on the two
+large panels). The review's design is the one above; the others have firm sizes with a heavy tail and error variances that differ by match.
+
+| Panel (movers' and stayers' records) | W - F | F - 2C | W - 4C | correlation | share of W | share of F | share of 2C |
+|---|---|---|---|---|---|---|---|
+| the review's (128; 128), direct | 416, 100 | 1.01, 95.7 | 1.09, 96.5 | 2.18, 99.2 | 214, 100 | 6.67, 100 | 2.17, 99.2 |
+| through `e(V)` | 295, 100 | 0.98, 95.3 | 0.79, 92.7 | 1.11, 96.4 | 153, 100 | 3.53, 100 | 1.11, 96.6 |
+| two periods, 14 firms (298; 702), direct | 3.10, 99.8 | 1.35, 94.0 | 4.73, 100 | 4.18, 99.9 | 4.75, 100 | 2.78, 99.4 | 4.29, 100 |
+| through `e(V)` | 2.23, 99.7 | 1.41, 95.2 | 2.75, 99.6 | 1.87, 99.0 | 2.81, 99.8 | 1.03, 90.4 | 1.98, 98.5 |
+| six years, 22 firms (692; 1,487), direct | 6.41, 100 | 2.09, 99.2 | 5.11, 100 | 4.19, 100 | 6.10, 100 | 2.35, 99.6 | 4.49, 100 |
+| through `e(V)` | 5.58, 100 | 2.13, 99.3 | 4.60, 100 | 3.37, 100 | 5.18, 100 | 1.35, 97.2 | 3.68, 100 |
+| two periods, 70 firms, projected ratios (1,644; 3,556), direct | 3.14, 100 | 1.40, 96.2 | 4.37, 100 | 3.54, 99.8 | 3.90, 100 | 2.54, 99.5 | 3.87, 99.8 |
+| through `e(V)` | 2.30, 99.2 | 1.43, 96.8 | 2.90, 99.8 | 1.85, 98.2 | 2.58, 100 | 1.08, 95.5 | 2.12, 98.8 |
+| six years, 60 firms (3,523; 5,298), direct | 3.20, 99.8 | 1.40, 98.2 | 4.27, 100 | 2.72, 100 | 5.03, 100 | 1.83, 99.8 | 3.14, 100 |
+| through `e(V)` | 2.70, 99.8 | 1.46, 98.2 | 3.60, 100 | 2.15, 99.5 | 3.64, 100 | 1.19, 97.0 | 2.53, 100 |
+| two periods, six regions joined by few movers, 46 firms (334; 732), direct | 4.16, 100 | 2.94, 99.8 | 6.01, 100 | 1006, 100 | 6.06, 100 | 5.82, 99.9 | 6.01, 100 |
+| through `e(V)` | 31.4, 99.6 | 2.68, 99.8 | 3.38, 100 | 477, 99.1 | 5.73, 100 | 2.82, 99.1 | 3.02, 100 |
+
+The direct standard error is an upper bound in the mean for every quantity in every design, as the theory says for combinations. Its price is
+width: for the correlation and the shares the variance is on average two to six times the true one (1.7 to 3.8 times with
+`stayernoise(independent)`, the same two panels apart), most of it from the bounds on the units that the network
+does not let the method split. The matrix is closer to the truth on ordinary panels and too small where the bounds of the components and that of the
+contrast differ in the other direction: on the review's design with W - 4C. With `stayernoise(independent)` the matrix has 0.95 to 1.08 of the true variance for the share
+of F and coverage of 89.6 to 95.5 per cent (the review's and the six-region panel apart), where the direct one covers 97.5 per cent or more.
+
+An upper bound for the mean does not guarantee coverage. For F - 2C with `stayernoise(independent)` on the panel with 14 firms the variance
+estimate has a mean of 1.17 times the truth but a median of 0.80, and the interval covers 90.6 per cent with normal errors and 89.1 with
+errors skewed against the wage level (standardized log-normal, shape 0.5); on the one with 22 firms it covers 93.5 and 91.9. The
+matrix does no better there (90.4 and 89.9; 94.9 and 91.9). The skewed errors move the coverage of the direct interval by at most
+two points in every case.
+
+*Cost* on the panel of 1.06 million records above, two interleaved runs with other load on the machine: the correlation and the shares take
+as much as four combinations (1.13 against 1.03 x 10^12 instructions, 18.3 and 20.0 against 18.1 and 19.6 seconds without
+controls; 1.76 against 1.64 and 32.2 and 32.8 against 31.3 and 31.0 with year dummies), and all eight together twice as much (1.22 and
+1.87 x 10^12; one of the four runs was disturbed). Peak memory rises by at most 0.1 GB of 4.0 and 4.4.
+
+*Where the delta method is poor.* On the panel with six weakly joined regions the standard error of F (0.019) is nearly as large as F (0.020), and
+that of C (0.018) is six times C. In 15 per cent of the draws F is not positive and there is no correlation; in the others the mean variance is a
+thousand times that of the linear approximation, because the derivatives grow without bound as F approaches zero, and the
+median 1.3 times. Coverage near 100 per cent says nothing there: in half of these draws the interval is wider than the range of a
+correlation, and in 3 per cent the estimate itself is outside it. The shares, whose
+denominator is well measured, do not break down.
+
 **Finding 10, the fix.** With fitted controls the averages that choose between the two squares of a contrast with
 one prediction run over the other contrasts, but the wages in them are net of controls whose coefficients hold
 the contrast's own outcome. The choice is now made at the coefficients of the fit without the contrast's worker.

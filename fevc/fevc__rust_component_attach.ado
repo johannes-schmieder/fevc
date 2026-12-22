@@ -76,8 +76,9 @@ program define fevc__rust_component_attach, rclass
     matrix colnames `receipt' = schema rows model reference          ///
         augmentation_peak persistent prepared
     matrix `receiptout' = `receipt'
-    // combinations(): the weights go to the attached request, one row each.
-    if "`model'"=="split_sample" & "$VCKSS_SE_COMBINATIONS"!="" {
+    // combinations(): the weights go to the attached request, one row each,
+    // with the number that names the correlation and the shares.
+    if "`model'"=="split_sample" & ("$VCKSS_SE_COMBINATIONS"!="" | "$VCKSS_SE_QUANTITIES">"0") {
         tempname weights
         local rows 0
         local rest "$VCKSS_SE_COMBINATIONS"
@@ -90,7 +91,9 @@ program define fevc__rust_component_attach, rclass
                 matrix `weights'[`rows',`column'] = real("`: word `column' of `one''")
             }
         }
-        capture noisily fevc__rust_public_call splitcombinations `handle', weights(`weights')
+        local weights_option = cond(`rows'>0,"weights(`weights')","")
+        capture noisily fevc__rust_public_call splitcombinations `handle', ///
+            quantities($VCKSS_SE_QUANTITIES) `weights_option'
         if _rc {
             local failure_rc = _rc
             capture noisily fevc__rust_abort, rc(`failure_rc') handle(`handle') ///

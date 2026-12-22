@@ -155,19 +155,30 @@ program define fevc__component_model_route, rclass
     // combinations(): linear combinations of the components that get a
     // split-sample standard error of their own. Rows of three weights, on
     // the first three components of e(b), are separated by backslashes; the
-    // weights are kept as typed.
+    // weights are kept as typed. In place of a row the words correlation and
+    // shares ask for the correlation of the worker and firm effects (1 in
+    // combination_quantities) and for the shares of the three terms of the
+    // sum (2).
     local combination_rows ""
+    local combination_quantities 0
     if strtrim(`"`combinations'"')!="" {
+        local correlation 0
+        local shares 0
         local rest `"`combinations'"'
         local count 0
         local ok 1
         while `"`rest'"'!="" & `ok' {
             gettoken one rest : rest, parse("\")
             if `"`one'"'=="\" | strtrim(`"`one'"')=="" continue
-            local ++count
             local row ""
             local nonzero 0
+            local words 0
             foreach weight in `one' {
+                if inlist(lower(`"`weight'"'),"correlation","shares") {
+                    local `=lower("`weight'")' 1
+                    local words 1
+                    continue
+                }
                 capture confirm number `weight'
                 if _rc | missing(real("`weight'")) local ok 0
                 else {
@@ -175,14 +186,18 @@ program define fevc__component_model_route, rclass
                     local row "`row' `weight'"
                 }
             }
-            if `: word count `row''!=3 | !`nonzero' local ok 0
+            if `words' & "`row'"=="" continue
+            local ++count
+            if `words' | `: word count `row''!=3 | !`nonzero' local ok 0
             local combination_rows = "`combination_rows'"+cond(`count'==1,"","\")+strtrim("`row'")
         }
-        if !`ok' | !inrange(`count',1,4) {
+        local combination_quantities = `correlation'+2*`shares'
+        if !`ok' | `count'>4 | `count'+`combination_quantities'==0 {
             quietly _fevc_component_route_failure "INVALID_COMBINATIONS"   ///
-                "combinations() takes one to four rows of three weights (worker variance, firm variance, covariance), separated by backslashes."
-            di as error "combinations() takes one to four rows of three weights (worker variance,"
-            di as error "firm variance, covariance), as in combinations(1 -1 0 \ 0 1 -2)"
+                "combinations() takes at most four rows of three weights (worker variance, firm variance, covariance) and the words correlation and shares, separated by backslashes."
+            di as error "combinations() takes at most four rows of three weights (worker variance,"
+            di as error "firm variance, covariance) and the words correlation and shares, as in"
+            di as error "combinations(correlation \ shares \ 1 -1 0)"
             exit 198
         }
         if !`se_split' & !`split_auto' {
@@ -393,10 +408,10 @@ program define fevc__component_model_route, rclass
         local residual_rc = _rc
         if !`residual_rc' {
             // Read now: the version call below replaces r().
-            local split_api = (r(component_split_api)==11)
+            local split_api = (r(component_split_api)==12)
             if r(component_residual_api)!=1 | r(component_mixed_api)!=1 | ///
                 (`repeat' & r(component_repeat_api)!=1) |                ///
-                (`se_split' & r(component_split_api)!=11) {
+                (`se_split' & r(component_split_api)!=12) {
                 local residual_native = 0
                 local residual_reason "the installed native plugin predates them; reinstall the matching plugin"
             }
@@ -494,6 +509,7 @@ program define fevc__component_model_route, rclass
     global VCKSS_SE_STAYERNOISE "`stayernoise'"
     global VCKSS_SE_TWOMATCH "`twomatch'"
     global VCKSS_SE_COMBINATIONS "`combination_rows'"
+    global VCKSS_SE_QUANTITIES `combination_quantities'
     // auto, highrank or q1 when the leading directions are computed; the
     // search is capped at this many linear solves per component.
     global VCKSS_SE_LEADING = cond(`residual' &                         ///

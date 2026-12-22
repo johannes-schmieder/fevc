@@ -109,7 +109,7 @@ def test_combinations_travel_as_weights_and_come_back_with_variances():
     v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
     header = read("rust/stata_backend/include/vckss_rust.h")
     abi = read("rust/stata_backend/tests/abi_header_compat_test.c")
-    for name, size in (("RequestV1", 112), ("V1", 248)):
+    for name, size in (("RequestV1", 112), ("V1", 472)):
         assert f"const _: [(); {size}] = [(); size_of::<VckssSplitCombinations{name}>()];" in v5
         assert f"}} VckssSplitCombinations{name};" in header
         assert f"sizeof(VckssSplitCombinations{name}) == {size}" in abi
@@ -119,11 +119,12 @@ def test_combinations_travel_as_weights_and_come_back_with_variances():
         assert name in read("rust/crates/vckss-plugin/tests/engine_ffi.rs")
     command = read("fevc/fevc.ado")
     assert "COMBinations(string)" in command and '`"`combinations\'"\'' in command
-    assert command.count("VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS") == 2
+    assert command.count("VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS VCKSS_SE_QUANTITIES") == 2
     route = read("fevc/fevc__component_model_route.ado")
     assert route.count("combinations() requires inference(split)") == 2
     assert "INVALID_COMBINATIONS" in route and "COMBINATIONS_WITHOUT_SPLIT" in route
-    assert "splitcombinations `handle', weights(`weights')" in read("fevc/fevc__rust_component_attach.ado")
+    attach = read("fevc/fevc__rust_component_attach.ado")
+    assert 'cond(`rows\'>0,"weights(`weights\')","")' in attach and "quantities($VCKSS_SE_QUANTITIES)" in attach
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "if `named'!=`combined_rows' local ok = 0" in fetch
     names = "w_worker w_firm        ///\n            w_covariance estimate se lb ub replaced numerical_error"
@@ -201,10 +202,10 @@ def test_report_export_layout():
     # estimate, that of the pair sum beside it, and the solves for the rest. 8: exact geometry on a
     # small panel. 9: the solves for the remainders of the leading directions beside controls.
     # 10: the directions of the matrix with the controls' fit and their confirmation.
-    # 11: standard errors of linear combinations of the components.
-    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 11u : 0u" in shim
+    # 11: standard errors of linear combinations of the components. 12: of the correlation and the shares.
+    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 12u : 0u" in shim
     transport = read("rust/stata_backend/tests/cshim_error_transport_test.c")
-    assert "saved_component_split_api == 11" in transport
+    assert "saved_component_split_api == 12" in transport
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "colsof(__fevc_split_design)==24" in fetch
     assert "forvalues column = 1/24 {" in fetch
@@ -322,7 +323,7 @@ def test_stata_front_end_routes_and_posts_split():
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
-    assert "(`se_split' & r(component_split_api)!=11)" in route
+    assert "(`se_split' & r(component_split_api)!=12)" in route
     # The command knows the plugin's refusal of a plan with too much work by its first words.
     command = read("fevc/fevc.ado")
     refusal = "planning the split-sample standard errors"

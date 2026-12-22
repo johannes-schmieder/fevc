@@ -787,21 +787,28 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
 
 /// Linear combinations of the components for which a generation with split-sample standard errors
 /// reports a standard error of its own: `count` rows of weights on the worker variance, the firm
-/// variance and the covariance, one to four, none of them all zero. The request comes between the
-/// attachment of the standard errors and the solve, and replaces an earlier one.
+/// variance and the covariance, at most four, none of them all zero. `quantities` adds 1 for the
+/// correlation of the worker and firm effects and 2 for the shares of the worker variance, the firm
+/// variance and twice the covariance in their sum; a request names at least one of all these. It
+/// comes between the attachment of the standard errors and the solve, and replaces an earlier one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitCombinationsRequestV1 {
     pub struct_size: u32,
     pub schema_version: u32,
     pub count: u32,
-    pub reserved: u32,
+    pub quantities: u32,
     pub weights: [[f64; 3]; 4],
 }
 
-/// One of them: the combination of the point estimates, its split-sample variance, estimated for the
-/// combination itself, the numerical standard error of that variance, and what replaced it, as in
-/// `VckssSplitPanelTargetV1`.
+/// One of them. `kind` is 0 for a combination, 1 for the correlation and 2, 3 and 4 for the shares of
+/// the worker variance, the firm variance and twice the covariance. `estimate` is the combination of
+/// the point estimates, or the correlation or the share at them, `variance` its split-sample variance,
+/// estimated for the combination with these `weights`, which for the kinds 1 to 4 are the gradient at
+/// the point estimates, and `numerical_error` the numerical standard error of that variance.
+/// `replaced` says what replaced a variance that was not positive, as in `VckssSplitPanelTargetV1`,
+/// and is 3 where a denominator of the correlation or the share is not positive: the estimate is then not a
+/// number and the other values are zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitCombinationV1 {
@@ -810,11 +817,11 @@ pub struct VckssSplitCombinationV1 {
     pub variance: f64,
     pub numerical_error: f64,
     pub replaced: u32,
-    pub reserved: u32,
+    pub kind: u32,
 }
 
-/// The combinations of a solved generation in the order of the request; the places beyond `count`
-/// are zero, and `count` is zero without a request.
+/// The combinations of a solved generation in the order of the request, then the correlation and the
+/// three shares; the places beyond `count` are zero, and `count` is zero without a request.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitCombinationsV1 {
@@ -823,12 +830,12 @@ pub struct VckssSplitCombinationsV1 {
     pub generation: u64,
     pub count: u32,
     pub reserved: u32,
-    pub combination: [VckssSplitCombinationV1; 4],
+    pub combination: [VckssSplitCombinationV1; 8],
 }
 
 const _: [(); 112] = [(); size_of::<VckssSplitCombinationsRequestV1>()];
 const _: [(); 56] = [(); size_of::<VckssSplitCombinationV1>()];
-const _: [(); 248] = [(); size_of::<VckssSplitCombinationsV1>()];
+const _: [(); 472] = [(); size_of::<VckssSplitCombinationsV1>()];
 
 #[no_mangle]
 pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
@@ -838,7 +845,10 @@ pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
     ffi_status(|| {
         const PHASE: &str = "engine_split_combinations_request";
         let request = copy_sized_struct(request, "split-sample combinations request")?;
-        if request.schema_version != 1 || request.reserved != 0 || !(1..=4).contains(&request.count)
+        if request.schema_version != 2
+            || request.count > 4
+            || request.quantities > 3
+            || request.count + request.quantities == 0
         {
             return Err(BackendError::invalid(
                 PHASE,
@@ -847,6 +857,8 @@ pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
         }
         let combinations = SplitCombinations {
             weights: request.weights[..request.count as usize].to_vec(),
+            correlation: request.quantities & 1 != 0,
+            shares: request.quantities & 2 != 0,
         };
         combinations.validate()?;
         let handle = ContextHandle::from_generation(generation)?;
@@ -901,7 +913,7 @@ pub extern "C" fn vckss_rust_engine_split_combinations_v1(
             })?;
         let mut out = VckssSplitCombinationsV1 {
             struct_size: struct_size_u32::<VckssSplitCombinationsV1>()?,
-            schema_version: 1,
+            schema_version: 2,
             generation,
             count: found.len() as u32,
             ..VckssSplitCombinationsV1::default()
@@ -918,8 +930,8 @@ pub extern "C" fn vckss_rust_engine_split_combinations_v1(
                 estimate: x.estimate,
                 variance: x.variance,
                 numerical_error: x.numerical_error,
-                replaced: u32::from(x.replaced),
-                reserved: 0,
+                replaced: if x.formed { u32::from(x.replaced) } else { 3 },
+                kind: x.kind as u32,
             };
         }
         write_output(output, out);

@@ -265,7 +265,8 @@ program define _fevc_command, eclass
     capture macro drop VCKSS_INFERENCE_ERROR VCKSS_INFERENCE_DETAIL
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
-    capture macro drop VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS VCKSS_DISPLAY_DEFERRED
+    capture macro drop VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS VCKSS_SE_QUANTITIES
+    capture macro drop VCKSS_DISPLAY_DEFERRED
     capture noisily _vckss_impl `0'
     local command_rc = _rc
     if `command_rc' & "$VCKSS_INFERENCE_ERROR"!="" {
@@ -282,7 +283,7 @@ program define _fevc_command, eclass
     }
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
-    capture macro drop VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS
+    capture macro drop VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS VCKSS_SE_QUANTITIES
     if !`command_rc' {
         capture noisily fevc__numerical post
         local command_rc = _rc

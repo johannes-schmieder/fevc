@@ -1276,7 +1276,8 @@ pub(super) fn run(
     let all_ratios = with_sum(ratios);
     // Further combinations of the components, beside the four targets.
     prepared.combinations.validate()?;
-    let mut batches = combinations::batches(&prepared.combinations, ratios, draws / 2);
+    let quantities = prepared.combinations.quantities(point);
+    let mut batches = combinations::batches(&quantities, ratios, draws / 2);
     // With the controls fitted jointly, M_0 s by one solve of the three primitive targets.
     let joint = match (control, left_out.as_ref().and_then(|x| x.joint.as_ref())) {
         (Some(control), Some(fit)) => {
@@ -1986,8 +1987,7 @@ pub(super) fn run(
             found.add_first_term_error(error);
         }
     }
-    let split_combinations =
-        combinations::results(&prepared.combinations, &batches, &report, point)?;
+    let split_combinations = combinations::results(&quantities, &batches, &report)?;
     drop(batches);
     report.replicate_solves = replicate_solves;
     report.seconds.solves = solves;

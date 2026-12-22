@@ -90,6 +90,16 @@ plugins `inference(split)` returns point estimates and says why.
   the same for one combination as for four. Any other `inference()` refuses
   it with return code 198. The plugin interface moves to
   `component_split_api` 11.
+- `combinations(correlation \ shares)` adds the correlation of the worker
+  and firm effects and the shares of the worker variance, the firm variance and twice the
+  covariance in their sum, with standard errors by the delta method: those of the
+  combinations whose weights are the derivatives at the reported estimates.
+  Without a positive estimate in the denominator the row is missing and a
+  line says why. In simulated panels of ordinary shape the variances are on
+  average 1.7 to 6 times the true ones and the intervals cover 97 per cent or more; where the
+  firm variance is poorly identified the standard error of the correlation is of no
+  use, and the help file says so. The plugin interface moves to
+  `component_split_api` 12.
 - With controls, the choice between two squares for a two-match worker whose
   match difference has a single prediction no longer sees the worker's own
   outcomes through the fitted coefficients. On simulated panels of realistic

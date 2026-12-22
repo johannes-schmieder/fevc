@@ -398,11 +398,22 @@ program define _fevc_display_intervals
 end
 
 // A linear combination of the components in letters, as W - 4C, from row
-// `row' of the matrix `table'. Left in the caller's local combination_label.
+// `row' of the matrix `table', and the correlation and the shares by name.
+// Left in the caller's local combination_label.
 program define _fevc_combination_label
     version 15.0
     args table row
+    local names : rownames `table'
+    local name : word `row' of `names'
     local label ""
+    if "`name'"=="correlation" local label "Correlation"
+    else if "`name'"=="share_worker" local label "Share of W"
+    else if "`name'"=="share_firm" local label "Share of F"
+    else if "`name'"=="share_covariance" local label "Share of 2C"
+    if "`label'"!="" {
+        c_local combination_label "`label'"
+        exit
+    }
     forvalues column = 1/3 {
         local weight = `table'[`row',`column']
         if `weight'==0 continue
@@ -442,6 +453,9 @@ program define _fevc_display_combinations
     foreach label of local long {
         di as txt "{p 0 2 2}`label'{p_end}"
     }
+    local names : rownames `table'
+    if strpos(" `names' "," correlation ") di as txt "Correlation: of worker and firm effects, C/sqrt(W F)."
+    if strpos(" `names' "," share_worker ") di as txt "Shares: of W, F and 2C in their sum, the total worker-firm variance."
 end
 
 // What a user should know of the combinations: a variance estimate that was
@@ -456,8 +470,19 @@ program define _fevc_display_combination_notes
     local decided = (_rc==0)
     if `decided' matrix `intervals' = e(inference_intervals)
     local guide ""
+    local refused 0
     forvalues row = 1/`=rowsof(`table')' {
         _fevc_combination_label `table' `row'
+        if missing(`table'[`row',4]) {
+            if "`combination_label'"=="Correlation" {
+                di as txt "{p 0 2 2}Correlation: not formed; the estimate of the worker variance or of the firm variance is not positive.{p_end}"
+            }
+            else if !`refused' {
+                di as txt "{p 0 2 2}Shares: not formed; the estimate of the total worker-firm variance is not positive.{p_end}"
+                local refused 1
+            }
+            continue
+        }
         if missing(`table'[`row',5]) {
             di as txt "{p 0 2 2}`combination_label': no standard error; its variance estimate is zero.{p_end}"
         }
@@ -1042,6 +1067,12 @@ program define _fevc_display_split_details
         di as txt "{p 0 2 2}Each standard error is estimated for the combination itself, as that "  ///
             "of the sum is; e(V) gives another number, with no guarantee. The intervals are "       ///
             "normal. Num.: numerical error of the standard error, in per cent of it.{p_end}"
+        local names : rownames `combined'
+        if strpos("`names'","correlation") | strpos("`names'","share_") {
+            di as txt "{p 0 2 2}Correlation and shares: by the delta method, the combination whose " ///
+                "weights are the derivatives at the estimates. Poor where the variances in the "     ///
+                "denominator are small beside their standard errors.{p_end}"
+        }
         _fevc_display_combination_notes
     }
     local units : display %15.0fc `design'[1,6]

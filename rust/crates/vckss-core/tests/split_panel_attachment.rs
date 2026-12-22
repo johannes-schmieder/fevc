@@ -6,7 +6,7 @@
 use vckss_core::batch_plan::BatchRequest;
 use vckss_core::component_inference::{
     prepare_split_sample_with_interrupt, ComponentInferenceOptions, ComponentInferenceResult,
-    ComponentReferenceDistribution, PreparedComponentInference,
+    ComponentReferenceDistribution, PreparedComponentInference, SplitCombinations, SplitQuantity,
 };
 use vckss_core::error::{BackendError, ErrorCode};
 use vckss_core::exact_estimator::ExactStayerHybridPlan;
@@ -2229,6 +2229,58 @@ fn combinations_that_are_targets_have_their_variances() {
                 assert!(gap.abs() <= 1e-9 * b.numerical_error, "{label} {a:?} {b:?}");
             }
         }
+    }
+}
+
+/// The correlation and the shares have the variances of the combinations whose weights are their
+/// gradients at the point estimates, to the last bit, beside four combinations of the user, whose
+/// numbers and those of the components stay as they are. The shares sum to one.
+#[test]
+fn the_correlation_and_the_shares_are_combinations_at_the_estimates() {
+    let own = vec![
+        [1.0, -1.0, 0.0],
+        [0.0, 1.0, -2.0],
+        [1.0, 0.0, -4.0],
+        [0.0, 3.0, 0.0],
+    ];
+    for (control, exact) in [(false, 0), (true, 0), (true, usize::MAX)] {
+        let hybrid = prepare_with(&panel(20_261_217), control);
+        let run = |weights: &[[f64; 3]], others: bool| {
+            let set = |component: &mut PreparedComponentInference| {
+                (component.stayer_blocks, component.two_match_squares) = (true, true);
+                component.exact_limit = exact;
+                component.combinations = SplitCombinations {
+                    weights: weights.to_vec(),
+                    correlation: others,
+                    shares: others,
+                };
+            };
+            let (plan, seeds) = (Some(&hybrid.plan), (8_675_309, 7));
+            let estimate = (NuisanceMode::Joint, Centering::Mean);
+            let result =
+                engine_set(&hybrid.problem, plan, seeds, (8, 200), estimate, &set).unwrap();
+            (result.corrected, result.component_inference.unwrap())
+        };
+        let (point, all) = run(&own, true);
+        let found = &all.split_combinations;
+        assert_eq!(found.len(), 8);
+        let (_, first) = run(&own, false);
+        assert_eq!(first.split_combinations[..], found[..4]);
+        assert_eq!(all.covariance, first.covariance);
+        assert_eq!(all.solve_receipts.len(), first.solve_receipts.len());
+        let gradients: Vec<[f64; 3]> = found[4..].iter().map(|x| x.weights).collect();
+        let (_, named) = run(&gradients, false);
+        for (a, b) in found[4..].iter().zip(&named.split_combinations) {
+            assert!(a.formed && a.variance > 0.0);
+            assert_eq!(a.variance.to_bits(), b.variance.to_bits());
+            assert_eq!(a.numerical_error.to_bits(), b.numerical_error.to_bits());
+            assert_eq!(a.replaced, b.replaced);
+        }
+        let correlation = point.covariance / (point.worker * point.firm).sqrt();
+        assert_eq!(found[4].kind, SplitQuantity::Correlation);
+        assert!((found[4].estimate - correlation).abs() < 1e-15);
+        let shares: f64 = found[5..].iter().map(|x| x.estimate).sum();
+        assert!((shares - 1.0).abs() < 1e-14);
     }
 }
 

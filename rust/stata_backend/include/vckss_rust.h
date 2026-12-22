@@ -1167,39 +1167,46 @@ typedef struct VckssSplitPanelSolvesV1 {
 } VckssSplitPanelSolvesV1;
 
 /* Linear combinations of the components for which split-sample standard
- * errors give a standard error of the combination itself: count rows, one
- * to four, of weights on the worker variance, the firm variance and the
- * covariance, none of them all zero. The request comes between the attachment
- * of the standard errors and the solve. */
+ * errors give a standard error of the combination itself: count rows, at
+ * most four, of weights on the worker variance, the firm variance and the
+ * covariance, none of them all zero. quantities: 1 for the correlation of the
+ * worker and firm effects plus 2 for the shares of the worker variance, the
+ * firm variance and twice the covariance in their sum. A request names at
+ * least one of all these. It comes between the attachment of the standard
+ * errors and the solve. */
 typedef struct VckssSplitCombinationsRequestV1 {
     uint32_t struct_size;
     uint32_t schema_version;
     uint32_t count;
-    uint32_t reserved;
+    uint32_t quantities;
     double weights[4][3];
 } VckssSplitCombinationsRequestV1;
 
-/* One of them: the combination of the point estimates, its variance, the
- * numerical standard error of the variance, and what replaced a variance
- * that was not positive, as in VckssSplitPanelTargetV1. */
+/* One of them. kind: 0 a combination, 1 the correlation, 2 to 4 the shares of
+ * the worker variance, the firm variance and twice the covariance. Its
+ * estimate, its variance, estimated for the combination with these weights
+ * (for the kinds 1 to 4 the gradient at the point estimates), the numerical
+ * standard error of the variance, and what replaced a variance that was not
+ * positive, as in VckssSplitPanelTargetV1; replaced is 3 where a denominator is
+ * not positive, and the estimate is then not a number. */
 typedef struct VckssSplitCombinationV1 {
     double weights[3];
     double estimate;
     double variance;
     double numerical_error;
     uint32_t replaced;
-    uint32_t reserved;
+    uint32_t kind;
 } VckssSplitCombinationV1;
 
-/* The combinations of a solved generation, in the order of the request;
- * count is zero without one. */
+/* The combinations of a solved generation in the order of the request, then
+ * the correlation and the three shares; count is zero without a request. */
 typedef struct VckssSplitCombinationsV1 {
     uint32_t struct_size;
     uint32_t schema_version;
     uint64_t generation;
     uint32_t count;
     uint32_t reserved;
-    VckssSplitCombinationV1 combination[4];
+    VckssSplitCombinationV1 combination[8];
 } VckssSplitCombinationsV1;
 
 typedef struct VckssComponentVectorV1 {

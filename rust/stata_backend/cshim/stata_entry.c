@@ -947,8 +947,9 @@ static int vckss_probe(void)
              * 10: the leading directions beside controls are those of the
              * matrix with their fit, and a second search confirms them.
              * 11: a request can name linear combinations of the components,
-             * and the results hold their standard errors. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 11u : 0u)) != 0 ||
+             * and the results hold their standard errors.
+             * 12: it can also name the correlation and the shares. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 12u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -2323,9 +2324,10 @@ static int vckss_augment_component_inference(int argc, char *argv[], int match, 
     return vckss_export_component_inference_augmentation(generation);
 }
 
-/* splitcombinations generation matrix: the rows of the matrix are weights on
- * the worker variance, the firm variance and the covariance. They come in a
- * Stata matrix, since the plugin tokenizer splits negative numbers. */
+/* splitcombinations generation quantities [matrix]: quantities is 1 for the
+ * correlation plus 2 for the shares, or 0; the rows of the matrix are weights
+ * on the worker variance, the firm variance and the covariance. They come in
+ * a Stata matrix, since the plugin tokenizer splits negative numbers. */
 static int vckss_split_combinations(int argc, char *argv[])
 {
     VckssSplitCombinationsRequestV1 request;
@@ -2334,18 +2336,22 @@ static int vckss_split_combinations(int argc, char *argv[])
     ST_int column;
     int status;
 
-    if (argc != 3 || vckss_parse_u64(argv[1], &generation) != 0 || generation == 0)
-        return vckss_usage("Rust splitcombinations requires a generation and a matrix");
     memset(&request, 0, sizeof(request));
-    if (SF_col(argv[2]) != 3 || SF_row(argv[2]) < 1 || SF_row(argv[2]) > 4)
-        return vckss_usage("Rust splitcombinations requires one to four rows of three weights");
+    if ((argc != 3 && argc != 4) || vckss_parse_u64(argv[1], &generation) != 0 || generation == 0 ||
+        vckss_parse_u32(argv[2], &request.quantities) != 0 || request.quantities > 3u ||
+        (argc == 3 && request.quantities == 0u))
+        return vckss_usage("Rust splitcombinations requires a generation, quantities and a matrix");
     request.struct_size = (uint32_t)sizeof(request);
-    request.schema_version = 1u;
-    request.count = (uint32_t)SF_row(argv[2]);
+    request.schema_version = 2u;
+    if (argc == 4) {
+        if (SF_col(argv[3]) != 3 || SF_row(argv[3]) < 1 || SF_row(argv[3]) > 4)
+            return vckss_usage("Rust splitcombinations requires one to four rows of three weights");
+        request.count = (uint32_t)SF_row(argv[3]);
+    }
     for (row = 0; row < (ST_int)request.count; ++row) {
         for (column = 0; column < 3; ++column) {
             double value = 0.0;
-            if (SF_mat_el(argv[2], row + 1, column + 1, &value) != 0 || SF_is_missing(value))
+            if (SF_mat_el(argv[3], row + 1, column + 1, &value) != 0 || SF_is_missing(value))
                 return vckss_usage("Rust splitcombinations received an invalid weight");
             request.weights[row][column] = value;
         }
@@ -2360,14 +2366,16 @@ static int vckss_check_combinations(const VckssSplitCombinationsV1 *found, uint6
     uint32_t i;
     uint32_t j;
 
-    if (found->struct_size != sizeof(*found) || found->schema_version != 1u ||
-        found->generation != generation || found->count > 4u || found->reserved != 0u) return 1;
+    if (found->struct_size != sizeof(*found) || found->schema_version != 2u ||
+        found->generation != generation || found->count > 8u || found->reserved != 0u) return 1;
     for (i = 0; i < found->count; ++i) {
         const VckssSplitCombinationV1 *x = &found->combination[i];
         for (j = 0; j < 3u; ++j) if (!isfinite(x->weights[j])) return 1;
-        if (!isfinite(x->estimate) || !isfinite(x->variance) || x->variance < 0.0 ||
-            !isfinite(x->numerical_error) || x->numerical_error < 0.0 ||
-            x->replaced > 2u || x->reserved != 0u) return 1;
+        /* 3: the correlation or a share without a positive denominator. */
+        if (x->kind > 4u || x->replaced > 3u || (x->replaced == 3u && x->kind == 0u) ||
+            (x->replaced == 3u ? !isnan(x->estimate) || x->variance != 0.0 : !isfinite(x->estimate)) ||
+            !isfinite(x->variance) || x->variance < 0.0 ||
+            !isfinite(x->numerical_error) || x->numerical_error < 0.0) return 1;
     }
     return 0;
 }
@@ -4706,15 +4714,16 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 if ((status = vckss_save_double(name, design[index])) != 0) return status;
             }
             /* Per combination: the three weights, estimate, variance,
-             * replaced, numerical_error. */
+             * replaced, numerical_error, kind. */
             if ((status = vckss_save_u64("__vckss_sc_count", combined.count)) != 0) return status;
             for (target_index = 0; target_index < combined.count; ++target_index) {
                 const VckssSplitCombinationV1 *x = &combined.combination[target_index];
-                const double values[7] = {
-                    x->weights[0], x->weights[1], x->weights[2], x->estimate, x->variance,
-                    (double)x->replaced, x->numerical_error
+                const double values[8] = {
+                    x->weights[0], x->weights[1], x->weights[2],
+                    x->replaced == 3u ? SV_missval : x->estimate, x->variance,
+                    (double)x->replaced, x->numerical_error, (double)x->kind
                 };
-                for (index = 0; index < 7u; ++index) {
+                for (index = 0; index < 8u; ++index) {
                     snprintf(name, sizeof(name), "__vckss_sc_%u_%u", target_index + 1u, index + 1u);
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
                 }

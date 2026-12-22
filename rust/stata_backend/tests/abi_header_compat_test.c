@@ -100,7 +100,9 @@ _Static_assert(sizeof(VckssSplitCombinationsRequestV1) == 112, "split-sample com
 _Static_assert(offsetof(VckssSplitCombinationsRequestV1, weights) == 16, "split-sample combination weights offset");
 _Static_assert(sizeof(VckssSplitCombinationV1) == 56, "split-sample combination size");
 _Static_assert(offsetof(VckssSplitCombinationV1, replaced) == 48, "split-sample combination replacement offset");
-_Static_assert(sizeof(VckssSplitCombinationsV1) == 248, "split-sample combinations size");
+_Static_assert(offsetof(VckssSplitCombinationV1, kind) == 52, "split-sample combination kind offset");
+_Static_assert(offsetof(VckssSplitCombinationsRequestV1, quantities) == 12, "split-sample quantities offset");
+_Static_assert(sizeof(VckssSplitCombinationsV1) == 472, "split-sample combinations size");
 _Static_assert(offsetof(VckssSplitCombinationsV1, combination) == 24, "split-sample combinations offset");
 _Static_assert(offsetof(VckssRepeatMeasurementLeadingTargetV1, eigenvalue) == 16, "repeat-measurement leading eigenvalue offset");
 _Static_assert(offsetof(VckssRepeatMeasurementDiagnosticV1, scale_floored) == 24, "repeat-measurement floor count offset");

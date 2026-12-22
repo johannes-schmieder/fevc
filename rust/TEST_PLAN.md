@@ -52,7 +52,7 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 11. `fevc/tests/stata/test_split_inference.do` checks
+`component_split_api` 12. `fevc/tests/stata/test_split_inference.do` checks
 the 24 columns of `e(split_panel_design)`.
 
 Combinations of the components. `combinations_reproduce_the_dense_reference`
@@ -69,7 +69,12 @@ and (1, 0, 0) the worker variance's. `the_numerical_error_is_the_spread_over_the
 covers three combinations as well. In the dense reference
 `test_a_combination_of_the_components_has_the_rules_of_the_sum`
 (`test_panel_split.py`) compares exact expectations over two-point errors with
-the exact variance. The request and result structs cross the boundary in
+the exact variance. `the_correlation_and_the_shares_have_their_gradients`
+(`component_inference.rs`) compares their weights with numerical derivatives and
+lists the cases without an estimate, and
+`the_correlation_and_the_shares_are_combinations_at_the_estimates`
+(`tests/split_panel_attachment.rs`) checks that their variances are to the last bit those of
+combinations with these weights. The request and result structs cross the boundary in
 `tests/engine_ffi.rs`, `abi_header_compat_test.c` and
 `cshim_error_transport_test.c`.
 

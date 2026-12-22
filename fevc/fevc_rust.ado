@@ -696,8 +696,9 @@ program define fevc_rust, rclass
     }
 
     // Weights of linear combinations of the components for an attached
-    // request for split-sample standard errors: one to four rows of three. The
-    // matrix is read by the plugin, element by element, without rounding.
+    // request for split-sample standard errors: at most four rows of three,
+    // read by the plugin element by element, without rounding. quantities()
+    // adds 1 for the correlation and 2 for the shares.
     if "`subcommand'" == "splitcombinations" {
         gettoken handle 0 : 0, parse(" ,")
         capture confirm integer number `handle'
@@ -705,9 +706,9 @@ program define fevc_rust, rclass
             di as err "splitcombinations requires one positive integer native generation"
             exit 198
         }
-        syntax, WEIGHTS(name)
-        confirm matrix `weights'
-        capture noisily fevc__rust_plugin_call `plugin', splitcombinations `handle' `weights'
+        syntax, QUANTITIES(integer) [WEIGHTS(name)]
+        if "`weights'"!="" confirm matrix `weights'
+        capture noisily fevc__rust_plugin_call `plugin', splitcombinations `handle' `quantities' `weights'
         if _rc exit _rc
         return scalar handle = real("`handle'")
         return local backend "rust"
@@ -931,8 +932,10 @@ program define fevc_rust, rclass
             capture scalar drop __vckss_sp_draws
             capture scalar drop __vckss_sp_offset_solves
             // Combinations of the components: one row each with the three
-            // weights, the estimate, its variance, what replaced the variance,
-            // and the numerical error of the variance.
+            // weights, the estimate, its variance, what replaced the variance
+            // (3: no estimate, for a denominator that is not positive),
+            // the numerical error of the variance, and the kind: 0 a
+            // combination, 1 the correlation, 2 to 4 the shares.
             capture confirm scalar __vckss_sc_count
             if !_rc {
                 local combinations = scalar(__vckss_sc_count)
@@ -940,15 +943,15 @@ program define fevc_rust, rclass
                 return scalar split_combinations_count = `combinations'
                 if `combinations'>0 {
                     tempname combined
-                    matrix `combined' = J(`combinations',7,.)
+                    matrix `combined' = J(`combinations',8,.)
                     forvalues row = 1/`combinations' {
-                        forvalues column = 1/7 {
+                        forvalues column = 1/8 {
                             matrix `combined'[`row',`column'] = scalar(__vckss_sc_`row'_`column')
                             capture scalar drop __vckss_sc_`row'_`column'
                         }
                     }
                     matrix colnames `combined' = w_worker w_firm w_covariance estimate ///
-                        variance replaced numerical_error
+                        variance replaced numerical_error kind
                     return matrix split_combinations = `combined'
                 }
             }

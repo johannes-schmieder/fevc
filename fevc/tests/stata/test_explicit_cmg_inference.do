@@ -18,7 +18,7 @@ if _rc {
     di as txt "SKIP test_explicit_cmg_inference.do: no loadable plugin"
     exit
 }
-local native_split = (r(component_split_api)==11)
+local native_split = (r(component_split_api)==12)
 if r(component_repeat_api)!=1 | r(component_mixed_api)!=1 {
     di as txt "SKIP test_explicit_cmg_inference.do: plugin predates repeat-measurement standard errors"
     exit

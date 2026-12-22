@@ -9,12 +9,15 @@
 //! kernel images of its pseudo-noise and its rows of the kernel, and a combination of these is formed
 //! by unit. The combinations are taken as many at a time as there are targets, in an evaluation of
 //! their own beside that of the four components, whose numbers they leave as they are.
+//!
+//! The correlation and the shares of the components are treated as the combination whose weights are
+//! their gradient at the point estimates (the delta method).
 
 use super::split_panel_attachment::{
     control_loads, slices, with_weights, ControlLoads, JointShift, LeftOut,
 };
 use super::*;
-use crate::component_inference::{SplitCombination, SplitCombinations};
+use crate::component_inference::SplitCombination;
 use crate::residual_noise::ControlAdjustment;
 use crate::split_panel::{
     combine, Combined, ControlOutcome, PanelOutcome, PanelReport, StayerBlocks, Weights, FIRM,
@@ -39,17 +42,16 @@ fn multiple_of_firm(weights: &Weights) -> bool {
     weights[0] == 0.0 && weights[2] == 0.0
 }
 
-/// The combinations of a request that need an evaluation, in batches.
+/// The quantities of a request that need an evaluation, in batches.
 pub(super) fn batches(
-    request: &SplitCombinations,
+    quantities: &[SplitCombination],
     ratios: &[Vec<f64>; PRIMITIVE_TARGETS],
     pairs_of_draws: usize,
 ) -> Vec<Batch> {
-    let wanted: Vec<Weights> = request
-        .weights
+    let wanted: Vec<Weights> = quantities
         .iter()
-        .copied()
-        .filter(|w| !multiple_of_firm(w))
+        .filter(|x| x.formed && !multiple_of_firm(&x.weights))
+        .map(|x| x.weights)
         .collect();
     wanted
         .chunks(TARGETS)
@@ -147,12 +149,11 @@ impl Loads {
     }
 }
 
-/// The variances of the combinations of a request in its order.
+/// The quantities of a request with their variances.
 pub(super) fn results(
-    request: &SplitCombinations,
+    quantities: &[SplitCombination],
     batches: &[Batch],
     report: &PanelReport,
-    estimate: [f64; PRIMITIVE_TARGETS],
 ) -> Result<Vec<SplitCombination>> {
     let mut evaluated = batches.iter().flat_map(|batch| {
         (0..TARGETS).map(move |t| {
@@ -162,10 +163,13 @@ pub(super) fn results(
                 .map(|x| (x.variance[t], x.replaced[t], x.numerical_error[t]))
         })
     });
-    request
-        .weights
+    quantities
         .iter()
-        .map(|weights| {
+        .map(|quantity| {
+            if !quantity.formed {
+                return Ok(*quantity);
+            }
+            let weights = &quantity.weights;
             let (variance, replaced, numerical_error) = if multiple_of_firm(weights) {
                 let square = weights[FIRM] * weights[FIRM];
                 (
@@ -189,11 +193,10 @@ pub(super) fn results(
                 ));
             }
             Ok(SplitCombination {
-                weights: *weights,
-                estimate: combine(weights, estimate),
                 variance,
                 replaced,
                 numerical_error,
+                ..*quantity
             })
         })
         .collect()

@@ -5187,13 +5187,14 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     assert_eq!(vckss_rust_engine_release_v1(generation), 0);
 
     // Combinations of the components: none without a request; with one their estimates and variances
-    // in its order, that of (1, 1, 2) with the numbers of the sum. The request comes after the attachment
-    // and before the solve, and a malformed one is refused.
+    // in its order, that of (1, 1, 2) with the numbers of the sum, and then the correlation and the
+    // shares. The request comes after the attachment and before the solve, and a malformed one is
+    // refused.
     let mut weights = VckssSplitCombinationsRequestV1 {
         struct_size: 112,
-        schema_version: 1,
+        schema_version: 2,
         count: 2,
-        reserved: 0,
+        quantities: 3,
         weights: [[1.0, 1.0, 2.0], [1.0, -1.0, 0.0], [0.0; 3], [0.0; 3]],
     };
     let mut combined = VckssSplitCombinationsV1::default();
@@ -5219,7 +5220,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             0
         );
         assert_eq!(
-            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 248),
+            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 472),
             0
         );
         assert_eq!(
@@ -5228,11 +5229,11 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
                 combined.schema_version,
                 combined.generation
             ),
-            (248, 1, generation)
+            (472, 2, generation)
         );
         if named {
             let [sum, other, ..] = combined.combination;
-            assert_eq!((combined.count, combined.reserved), (2, 0));
+            assert_eq!((combined.count, combined.reserved), (6, 0));
             assert_eq!(
                 (sum.weights, other.weights),
                 (weights.weights[0], weights.weights[1])
@@ -5248,15 +5249,22 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             assert!(other.variance > 0.0 && other.numerical_error > 0.0);
             assert_ne!(other.variance, sum.variance);
             assert!(sum.estimate.is_finite() && other.estimate.is_finite());
+            let others = &combined.combination[2..6];
+            for (k, x) in others.iter().enumerate() {
+                assert_eq!(x.kind, k as u32 + 1);
+                assert!(x.replaced <= 2 && x.variance > 0.0 && x.estimate.is_finite());
+            }
+            let shares: f64 = others[1..].iter().map(|x| x.estimate).sum();
+            assert!((shares - 1.0).abs() < 1e-14);
             assert_eq!(
-                combined.combination[2..],
+                combined.combination[6..],
                 [VckssSplitCombinationV1::default(); 2]
             );
         } else {
             assert_eq!(combined.count, 0);
         }
         assert_eq!(
-            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 247),
+            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 471),
             ErrorCode::AbiMismatch as i32
         );
         assert_ne!(
@@ -5265,13 +5273,14 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         );
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
     }
-    for (count, row) in [
-        (0, [1.0, 0.0, 0.0]),
-        (5, [1.0, 0.0, 0.0]),
-        (1, [0.0; 3]),
-        (1, [f64::NAN, 0.0, 0.0]),
+    for (count, quantities, row) in [
+        (0, 0, [1.0, 0.0, 0.0]),
+        (5, 0, [1.0, 0.0, 0.0]),
+        (1, 4, [1.0, 0.0, 0.0]),
+        (1, 3, [0.0; 3]),
+        (1, 0, [f64::NAN, 0.0, 0.0]),
     ] {
-        (weights.count, weights.weights[0]) = (count, row);
+        (weights.count, weights.quantities, weights.weights[0]) = (count, quantities, row);
         let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
         assert_eq!(
             vckss_rust_engine_augment_match_component_inference_interrupt_v4(

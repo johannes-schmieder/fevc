@@ -19,7 +19,7 @@ use crate::model_operator::zeroed_f64_with_interrupt;
 use crate::model_solver::ModelCoefficients;
 use crate::problem::CompressedProblem;
 use crate::rng::{CounterRng, ProbeDomain};
-use crate::split_panel::Weights;
+use crate::split_panel::{combine, Weights};
 use crate::structured_variance::{
     StructuredVarianceModel, StructuredVarianceOptions, StructuredVarianceResult,
 };
@@ -236,16 +236,88 @@ pub struct ComponentQ1TargetResult {
 }
 
 /// Linear combinations of the components for which the split-sample pass gives a standard error, each
-/// estimated for the combination itself as the variance of the sum is.
+/// estimated for the combination itself as the variance of the sum is; and the correlation and the
+/// shares, by the delta method: the combination whose weights are the gradient at the point estimates.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SplitCombinations {
     /// Weights on the worker variance, the firm variance and the covariance.
     pub weights: Vec<Weights>,
+    /// Covariance over the root of the product of the two variances.
+    pub correlation: bool,
+    /// Worker variance, firm variance and twice the covariance over their sum.
+    pub shares: bool,
+}
+
+/// What a `SplitCombination` is an estimate of.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u32)]
+pub enum SplitQuantity {
+    #[default]
+    Combination = 0,
+    Correlation = 1,
+    WorkerShare = 2,
+    FirmShare = 3,
+    CovarianceShare = 4,
+}
+
+impl SplitQuantity {
+    /// The value at a worker variance w, a firm variance f and a covariance c, and its gradient; none
+    /// where a denominator is not positive.
+    fn at(self, weights: &Weights, [w, f, c]: [f64; 3]) -> Option<(f64, Weights)> {
+        let sum = w + f + 2.0 * c;
+        // u'x / sum has the gradient (u - (u'x / sum) (1, 1, 2)) / sum.
+        let share = |part: Weights| {
+            let value = combine(&part, [w, f, c]) / sum;
+            let gradient = [
+                (part[0] - value) / sum,
+                (part[1] - value) / sum,
+                (part[2] - 2.0 * value) / sum,
+            ];
+            (sum > 0.0).then_some((value, gradient))
+        };
+        let found = match self {
+            Self::Combination => Some((combine(weights, [w, f, c]), *weights)),
+            Self::Correlation => (w > 0.0 && f > 0.0).then(|| {
+                let root = (w * f).sqrt();
+                let value = c / root;
+                (value, [-0.5 * value / w, -0.5 * value / f, 1.0 / root])
+            }),
+            Self::WorkerShare => share([1.0, 0.0, 0.0]),
+            Self::FirmShare => share([0.0, 1.0, 0.0]),
+            Self::CovarianceShare => share([0.0, 0.0, 2.0]),
+        };
+        found.filter(|(value, x)| value.is_finite() && x.iter().all(|x| x.is_finite()))
+    }
 }
 
 impl SplitCombinations {
     /// The most combinations of one request.
     pub const LIMIT: usize = 4;
+
+    /// What the request asks for at the point estimates `point` of the primitive components, without
+    /// variances: the combinations in their order, then the correlation and the three shares.
+    pub fn quantities(&self, point: [f64; 3]) -> Vec<SplitCombination> {
+        use SplitQuantity::{Combination, Correlation, CovarianceShare, FirmShare, WorkerShare};
+        let own = self.weights.iter().map(|w| (Combination, *w));
+        let correlation = self.correlation.then_some(Correlation);
+        let shares = [WorkerShare, FirmShare, CovarianceShare].into_iter();
+        let others = correlation
+            .into_iter()
+            .chain(shares.filter(|_| self.shares));
+        own.chain(others.map(|kind| (kind, [0.0; 3])))
+            .map(|(kind, weights)| {
+                let found = kind.at(&weights, point);
+                let (estimate, weights) = found.unwrap_or((f64::NAN, [0.0; 3]));
+                SplitCombination {
+                    kind,
+                    weights,
+                    estimate,
+                    formed: found.is_some(),
+                    ..SplitCombination::default()
+                }
+            })
+            .collect()
+    }
 
     pub fn validate(&self) -> Result<()> {
         let usable = |w: &Weights| w.iter().all(|x| x.is_finite()) && w.iter().any(|&x| x != 0.0);
@@ -259,18 +331,24 @@ impl SplitCombinations {
         Ok(())
     }
 
-    /// The number of combinations, for the memory of the pass.
+    /// The number of variances, for the memory of the pass.
     pub(crate) fn len(&self) -> usize {
-        self.weights.len()
+        self.weights.len() + usize::from(self.correlation) + 3 * usize::from(self.shares)
     }
 }
 
-/// The split-sample variance of one combination.
+/// The split-sample variance of one combination, or of the correlation or a share.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SplitCombination {
+    pub kind: SplitQuantity,
+    /// The weights of the combination whose variance this is: for the correlation and the shares the
+    /// gradient at the point estimates.
     pub weights: Weights,
-    /// The combination of the point estimates.
+    /// The combination of the point estimates, or the correlation or the share at them.
     pub estimate: f64,
+    /// False where a denominator of the correlation or the shares is not positive: there is then no
+    /// estimate, and the variance is zero.
+    pub formed: bool,
     /// Its variance; zero where every one of its leave-out products vanishes, and then no estimate.
     pub variance: f64,
     /// 0: the split-sample estimate; 1: not positive, replaced by its first term; 2: by the bound.
@@ -3411,6 +3489,56 @@ mod tests {
             assert!(observed.mean[target].abs() <= 6.0 * standard_error + 1.0e-10);
         }
         let _ = y;
+    }
+
+    /// The weights of the correlation and the shares against central differences of the closed forms,
+    /// their values, and the cases without one.
+    #[test]
+    fn the_correlation_and_the_shares_have_their_gradients() {
+        let request = SplitCombinations {
+            weights: vec![[1.0, -1.0, 0.0]],
+            correlation: true,
+            shares: true,
+        };
+        let value = |k: usize, [w, f, c]: [f64; 3]| {
+            let sum = w + f + 2.0 * c;
+            [w - f, c / (w * f).sqrt(), w / sum, f / sum, 2.0 * c / sum][k]
+        };
+        for point in [[0.09, 0.02, 0.01], [0.09, 0.02, -0.03], [2.0, 0.5, 0.0]] {
+            let found = request.quantities(point);
+            assert_eq!((found.len(), request.len()), (5, 5));
+            for (k, x) in found.iter().enumerate() {
+                assert_eq!(x.kind as usize, k);
+                assert!(x.formed && (x.estimate - value(k, point)).abs() < 1e-15);
+                for t in 0..3 {
+                    let step = 1e-6;
+                    let at = |sign: f64| {
+                        let mut moved = point;
+                        moved[t] += sign * step;
+                        value(k, moved)
+                    };
+                    let slope = (at(1.0) - at(-1.0)) / (2.0 * step);
+                    let scale = 1.0 + slope.abs();
+                    assert!((x.weights[t] - slope).abs() < 1e-6 * scale, "{k} {t} {x:?}");
+                }
+            }
+            let shares: f64 = found[2..].iter().map(|x| x.estimate).sum();
+            assert!((shares - 1.0).abs() < 1e-15);
+        }
+        // Formed: the combination, the correlation, the shares.
+        for (point, formed) in [
+            ([0.09, -0.02, 0.01], [true, false, true]),
+            ([0.09, 0.0, 0.01], [true, false, true]),
+            ([-0.01, 0.02, 0.01], [true, false, true]),
+            ([0.09, 0.02, -0.06], [true, true, false]),
+        ] {
+            let found = request.quantities(point);
+            for (k, x) in found.iter().enumerate() {
+                assert_eq!(x.formed, formed[k.min(2)], "{point:?} {x:?}");
+                assert_eq!(x.estimate.is_nan(), !x.formed);
+                assert!(x.formed || x.weights == [0.0; 3]);
+            }
+        }
     }
 
     #[test]

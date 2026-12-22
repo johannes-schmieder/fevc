@@ -198,14 +198,20 @@ the reported ones. `e(stayernoise)` is `bound` or `independent` and
 `e(twomatch)` is `bound` or `symmetric`; neither is
 posted without split-sample standard errors. With `combinations()`,
 `e(combinations)` has one row for every combination of the components that was
-named, in that order, with the columns `w_worker`, `w_firm` and
+named, in that order (`combination_1` and so on), then `correlation`, then
+`share_worker`, `share_firm` and `share_covariance`, as far as they were
+asked for, with the columns `w_worker`, `w_firm` and
 `w_covariance` (its weights on the worker variance, the firm variance and
-the covariance), `estimate` (the combination of the reported estimates),
+the covariance; for the correlation and the shares the derivatives at the
+reported estimates), `estimate` (the combination, the correlation or the
+share of the reported estimates),
 `se`, `lb` and `ub` (the split-sample standard error of the combination
 itself and its normal interval at `level()`; missing only where the variance
 estimate is zero), `replaced` (0, 1 or 2, as in `e(split_panel)`) and
 `numerical_error` (the numerical standard error of the variance, `se`
-squared). It is posted under no other request. Also in
+squared). The row of the correlation is missing where the estimate of the
+worker variance or of the firm variance is not positive, and those of the
+shares where that of the sum is not. The matrix is posted under no other request. Also in
 `e(split_panel_design)`, one row with the columns `direct`, `shared`,
 `sampled_direct`, `sampled_shared`, `listed_pairs`, `mover_units`,
 `two_match_workers`, `one_prediction`, `stayers`, `plan_seconds`,
@@ -741,8 +747,9 @@ estimand. The catalog includes:
   `independent`; likewise `TWOMATCH_WITHOUT_SPLIT` and `INVALID_TWOMATCH`
   (return code 198) for `twomatch()`, whose values are `bound` and
   `symmetric`; and `COMBINATIONS_WITHOUT_SPLIT` and `INVALID_COMBINATIONS`
-  (return code 198) for `combinations()`, which takes one to four rows of
-  three weights, separated by backslashes, with none all zero;
+  (return code 198) for `combinations()`, which takes at most four rows of
+  three weights, none all zero, and the words `correlation` and `shares`,
+  separated by backslashes;
 - `INFERENCE_MODEL_WITH_SPLIT` (return code 198) for `inference(split)`
   with `inferencemodel(repeat_measurement)`: "inferencemodel() cannot be
   combined with inference(split)." The split-sample standard errors have no

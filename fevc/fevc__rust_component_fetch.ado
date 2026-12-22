@@ -322,17 +322,57 @@ program define fevc__rust_component_fetch, rclass
             local estimate = 0
             local size = 0
             forvalues column = 1/3 {
+                // Compared without a macro, which would round the 17th digit.
+                if `combined'[`named',`column']!=real("`: word `column' of `one''") local ok = 0
                 local weight = real("`: word `column' of `one''")
-                if `combined'[`named',`column']!=`weight' local ok = 0
                 local estimate = `estimate'+`weight'*`posted'[1,`column']
                 local size = `size'+abs(`weight'*`posted'[1,`column'])
             }
-            if abs(`combined'[`named',4]-`estimate')>1e-10*max(1,`size') local ok = 0
-            if missing(`combined'[`named',5]) | `combined'[`named',5]<0 |  ///
-                !inlist(`combined'[`named',6],0,1,2) |                     ///
-                missing(`combined'[`named',7]) | `combined'[`named',7]<0 local ok = 0
+            if abs(`combined'[`named',4]-`estimate')>1e-10*max(1,`size') | ///
+                `combined'[`named',8]!=0 | `combined'[`named',6]==3 local ok = 0
+        }
+        // Then the correlation and the shares at the posted estimates, with
+        // their gradients as weights; none (3) where a denominator is not
+        // positive.
+        local worker = `posted'[1,1]
+        local firm = `posted'[1,2]
+        local sorting = `posted'[1,3]
+        local sum = `worker'+`firm'+2*`sorting'
+        local kinds ""
+        if mod(real("0$VCKSS_SE_QUANTITIES"),2)==1 local kinds 1
+        if real("0$VCKSS_SE_QUANTITIES")>=2 local kinds `kinds' 2 3 4
+        foreach kind of local kinds {
+            local ++named
+            if `named'>`combined_rows' continue
+            if `combined'[`named',8]!=`kind' local ok = 0
+            local formed = cond(`kind'==1,`worker'>0 & `firm'>0,`sum'>0)
+            if (`combined'[`named',6]==3)==`formed' local ok = 0
+            if !`formed' continue
+            if `kind'==1 {
+                local root = sqrt(`worker'*`firm')
+                local value = `sorting'/`root'
+                local w1 = -`value'/(2*`worker')
+                local w2 = -`value'/(2*`firm')
+                local w3 = 1/`root'
+            }
+            else {
+                local value = cond(`kind'==2,`worker',cond(`kind'==3,`firm',2*`sorting'))/`sum'
+                local w1 = ((`kind'==2)-`value')/`sum'
+                local w2 = ((`kind'==3)-`value')/`sum'
+                local w3 = 2*((`kind'==4)-`value')/`sum'
+            }
+            if abs(`combined'[`named',4]-`value')>1e-9*max(1,abs(`value')) local ok = 0
+            forvalues column = 1/3 {
+                if abs(`combined'[`named',`column']-`w`column'')>          ///
+                    1e-9*(abs(`w1')+abs(`w2')+abs(`w3')) local ok = 0
+            }
         }
         if `named'!=`combined_rows' local ok = 0
+        forvalues row = 1/`combined_rows' {
+            if missing(`combined'[`row',5]) | `combined'[`row',5]<0 |      ///
+                !inlist(`combined'[`row',6],0,1,2,3) |                     ///
+                missing(`combined'[`row',7]) | `combined'[`row',7]<0 local ok = 0
+        }
     }
     // Why the results are refused, for the line that the user reads.
     local refusal "the standard errors returned by the plugin failed a check of their receipts"
@@ -506,7 +546,7 @@ program define fevc__rust_component_fetch, rclass
         matrix __fevc_split_combinations = J(`combined_rows',9,.)
         local combined_names ""
         forvalues row = 1/`combined_rows' {
-            local combined_names "`combined_names' combination_`row'"
+            local combined_names "`combined_names' `: word `=1+`combined'[`row',8]' of combination_`row' correlation share_worker share_firm share_covariance'"
             local se = cond(`combined'[`row',5]>0,sqrt(`combined'[`row',5]),.)
             forvalues column = 1/4 {
                 matrix __fevc_split_combinations[`row',`column'] = `combined'[`row',`column']
@@ -516,6 +556,12 @@ program define fevc__rust_component_fetch, rclass
             matrix __fevc_split_combinations[`row',7] = `combined'[`row',4]+`zcrit'*`se'
             matrix __fevc_split_combinations[`row',8] = `combined'[`row',6]
             matrix __fevc_split_combinations[`row',9] = `combined'[`row',7]
+            // No correlation or share: its row is missing.
+            if `combined'[`row',6]==3 {
+                forvalues column = 1/9 {
+                    matrix __fevc_split_combinations[`row',`column'] = .
+                }
+            }
         }
         matrix rownames __fevc_split_combinations = `combined_names'
         matrix colnames __fevc_split_combinations = w_worker w_firm        ///

@@ -1291,9 +1291,9 @@ int main(void)
     assert(vckss_probe() == 0 && saved_component_repeat_api == 0 && saved_component_residual_api == 1);
 
     /* Split-sample standard errors have their own core bit as well; the
-     * transport reports the eleventh version of the report. */
+     * transport reports the twelfth version of the report. */
     reset_transport();
-    assert(vckss_probe() == 0 && saved_component_split_api == 11 && saved_component_repeat_api == 1);
+    assert(vckss_probe() == 0 && saved_component_split_api == 12 && saved_component_repeat_api == 1);
     reset_transport();
     mock_component_split_ready = 0;
     assert(vckss_probe() == 0 && saved_component_split_api == 0 && saved_component_repeat_api == 1);
@@ -1303,49 +1303,67 @@ int main(void)
      * before the core sees it. */
     reset_transport();
     {
-        char *request[] = {"splitcombinations", "705", "R"};
+        char *request[] = {"splitcombinations", "705", "2", "R"};
         plugin.safematel = mock_matrix_element;
         plugin.matel = mock_matrix_element;
         plugin.ismissing = mock_is_missing;
         matrix_rows = 2;
         matrix_columns = 3;
-        assert(vckss_split_combinations(3, request) == 0 && split_request_calls == 1);
-        assert(split_request.struct_size == 112u && split_request.schema_version == 1u);
-        assert(split_request.count == 2u && split_request.reserved == 0u);
+        assert(vckss_split_combinations(4, request) == 0 && split_request_calls == 1);
+        assert(split_request.struct_size == 112u && split_request.schema_version == 2u);
+        assert(split_request.count == 2u && split_request.quantities == 2u);
         assert(split_request.weights[0][0] == 11.0 && split_request.weights[0][2] == -13.0);
         assert(split_request.weights[1][1] == 22.0 && split_request.weights[2][0] == 0.0);
+        /* The correlation and the shares without a combination. */
+        request[2] = "3";
+        assert(vckss_split_combinations(3, request) == 0 && split_request_calls == 2);
+        assert(split_request.count == 0u && split_request.quantities == 3u);
         matrix_columns = 4;
-        assert(vckss_split_combinations(3, request) == 198);
+        assert(vckss_split_combinations(4, request) == 198);
         matrix_columns = 3;
         matrix_rows = 5;
-        assert(vckss_split_combinations(3, request) == 198);
+        assert(vckss_split_combinations(4, request) == 198);
         matrix_rows = 0;
-        assert(vckss_split_combinations(3, request) == 198);
+        assert(vckss_split_combinations(4, request) == 198);
         matrix_rows = 1;
         missing_element = 1;
-        assert(vckss_split_combinations(3, request) == 198);
+        assert(vckss_split_combinations(4, request) == 198);
         missing_element = 0;
         assert(vckss_split_combinations(2, request) == 198);
+        request[2] = "4";
+        assert(vckss_split_combinations(4, request) == 198);
+        request[2] = "0";
+        assert(vckss_split_combinations(3, request) == 198);
         request[1] = "0";
-        assert(vckss_split_combinations(3, request) == 198 && split_request_calls == 1);
+        assert(vckss_split_combinations(4, request) == 198 && split_request_calls == 2);
     }
     /* And a result that holds an impossible number is refused. */
     {
         VckssSplitCombinationsV1 found;
         memset(&found, 0, sizeof(found));
         found.struct_size = (uint32_t)sizeof(found);
-        found.schema_version = 1u;
+        found.schema_version = 2u;
         found.generation = 705u;
         assert(vckss_check_combinations(&found, 705u) == 0);
         assert(vckss_check_combinations(&found, 706u) != 0);
-        found.count = 5u;
+        found.count = 9u;
         assert(vckss_check_combinations(&found, 705u) != 0);
-        found.count = 4u;
+        found.count = 8u;
         assert(vckss_check_combinations(&found, 705u) == 0);
-        found.combination[3].variance = -1.0;
+        found.combination[7].variance = -1.0;
         assert(vckss_check_combinations(&found, 705u) != 0);
-        found.combination[3].variance = 1.0;
-        found.combination[3].replaced = 3u;
+        /* A correlation without a positive denominator has no estimate and no
+         * variance; a combination always has both. */
+        found.combination[7].variance = 0.0;
+        found.combination[7].replaced = 3u;
+        found.combination[7].kind = 1u;
+        assert(vckss_check_combinations(&found, 705u) != 0);
+        found.combination[7].estimate = NAN;
+        assert(vckss_check_combinations(&found, 705u) == 0);
+        found.combination[7].kind = 0u;
+        assert(vckss_check_combinations(&found, 705u) != 0);
+        found.combination[7].kind = 1u;
+        found.combination[7].replaced = 0u;
         assert(vckss_check_combinations(&found, 705u) != 0);
     }
 
