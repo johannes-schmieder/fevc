@@ -167,8 +167,9 @@ These four estimates are the diagonal of `e(V)`. The off-diagonal elements are
 first-order approximations: the correlations of the units' influences on the
 targets, moved until the matrix reproduces the reported variance of the
 total. `e(V)` is positive semidefinite and satisfies
-`total=worker+firm+2*covariance`; tests and combinations across targets
-inherit the approximation. Where no covariance matrix has the four reported
+`total=worker+firm+2*covariance`, and guarantees nothing for another
+contrast across targets, whose variance through `e(V)` can be too small or much
+too large; `e(combinations)`, described below, holds the direct ones. Where no covariance matrix has the four reported
 variances, `e(V)` is not posted and `e(inference_joint_status)` is 2.
 `e(V_primitive)` is the block of `e(V)` for
 worker variance, firm variance and covariance. The report of the method is

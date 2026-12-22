@@ -583,6 +583,11 @@ if `native' {
     _split_note_shown `"`rows'"' ".25W - 1.75F + .125C  "
     _split_note_shown `"`rows'"' "Each standard error is estimated for the combination itself"
     _split_note_absent `"`rows'"' "a guide only"
+    * With e(V) posted, estat inference says what it is, and does not send the
+    * user to test and lincom.
+    assert e(inference_joint_posted)==1
+    _split_note_shown `"`rows'"' "the covariances are approximations that add up to the"
+    _split_note_absent `"`rows'"' "test and lincom use it."
     * The correlation and the shares after a combination, in any order in the
     * option: their values at e(b), and the standard errors of the combinations
     * whose weights are the gradients that e(combinations) lists.

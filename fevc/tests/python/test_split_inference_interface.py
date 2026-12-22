@@ -696,7 +696,8 @@ def test_help_says_what_e_V_is_under_split():
     for sentence in (
         "The diagonal of {cmd:e(V)} holds the four reported variances.",
         "until the matrix reproduces the reported variance of the sum",
-        "A test or a linear combination across components inherits the approximation",
+        "For any other contrast across components {cmd:lincom}, {cmd:nlcom} and {cmd:test} inherit the approximation",
+        "use it in place of {cmd:e(V)}",
         "no covariance matrix has the four reported variances",
     ):
         assert sentence in help_words

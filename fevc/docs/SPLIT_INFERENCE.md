@@ -644,11 +644,14 @@ which w'Rw is largest; if it is smaller, with the correlation matrix for which w
 lengths w close to a triangle, otherwise the square of the longest less the other two). The weight is the one that
 gives the reported variance of the sum, whose row and column then follow from sum = worker + firm + 2 covariance. A
 mixture of correlation matrices is one, so the result is positive semidefinite; it has the four reported variances
-and the adding-up identity exactly, and no other null contrast unless the reported variance of the sum is at an end
-of its range. Outside the range no covariance matrix has the four variances, and `e(V)` is not posted (joint status
+and the adding-up identity exactly. That is all it guarantees. Unless R itself is singular or the reported variance of the
+sum is at an end of its range, no other contrast has a variance of exactly zero, but the variance that the matrix gives
+a contrast can be well below the true one: for W - 4C on the design of the second outside review it is 0.45 of it with
+`twomatch(symmetric)` and 0.79 with `bound`. A contrast has a standard error of its own with `combinations()` (finding 5 of
+the second review, below). Outside the range no covariance matrix has the four variances, and `e(V)` is not posted (joint status
 2). In 2,400 draws of the simulated panels above, before and after, this never happened; the reported variance
 of the sum was between 7 and 32 per cent of the largest possible one. The rule for when `e(V)` is posted is otherwise unchanged:
-not when a component has the q = 1 interval. Tests across components inherit the approximation.
+not when a component has the q = 1 interval. `test`, `lincom` and `nlcom` across components inherit the approximation.
 
 ### Second outside review (December 21, 2026)
 
@@ -669,7 +672,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 2 | The proposed stayer bound with controls: the centre came from the fit to all records, and the change from the two-way kernel | the design only, never in a commit | avoided in 5dab32b6: a centre free of all the stayer's outcomes and the kernel of the reported estimate |
 | 3 | A variance under the null for the restriction test is biased down through a third-moment term (34 per cent rejection at a nominal 5) | 4.1 to 6.1 per cent rejection on 56 cells; fails with rare one-sided shocks | not offered; open with the restriction test |
 | 4 | Controls partialled out on the same outcomes miscentre the restriction statistic | a shift of 0.01 to 0.05 standard deviations with common year dummies, 0.12 with year-by-group dummies on two periods | dense reference only |
-| 5 | Tests across components with `e(V)` can reject far too often (22 per cent for one contrast) | matrix variance 0.99 to 4.4 times the true one for the correlation, the shares and differences of components; coverage 90 to 100 per cent | `e(V)` stays an approximation; a combination has a standard error of its own with `combinations()` (see below) |
+| 5 | Tests across components with `e(V)` can reject far too often (22 per cent for one contrast) | matrix variance 0.99 to 4.4 times the true one for the correlation, the shares and differences of components; coverage 90 to 100 per cent | `e(V)` stays an approximation, and the texts and the display say so; a combination, the correlation and the shares have standard errors of their own with `combinations()` (see below) |
 | 6 | The leave-out variance of the leading score with controls uses the two-way deletion geometry, and the remainder is recentred with a third number | 0.1 to 6.6 per cent low, most with about 50 dummies on two periods; the centre off by at most 0.036 standard errors | fixed for the joint estimate: the variance from the joint fit without each unit, which also recentres the square (see below); as before under `nuisance(fixedoffset)` |
 | 7 | One joint ratio per match in the loads with controls | at most -1.2 per cent of the standard error, usually too large | fixed: the exact correction by record on matches within which a control varies (see below) |
 | 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | documented: it stays the two-way kernel (see below) |

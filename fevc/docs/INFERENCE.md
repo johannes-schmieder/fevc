@@ -322,6 +322,8 @@ with repeat-measurement ones, then with the reason), what the lead share and the
 posted and why not, and, after `inference(highrank)`, how many components
 the lead-share rule would report with the `q = 1` interval. The display shows
 no p-values; `test` and `lincom` give them from `e(V)` when it is posted.
+After `inference(split)` the covariances in `e(V)` are approximations, and
+a contrast across components should take its standard error from `combinations()`.
 
 `estat inference` shows the rest, component by component: the
 normal-form standard error and interval, the `q = 1` interval with its

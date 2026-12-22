@@ -100,6 +100,11 @@ plugins `inference(split)` returns point estimates and says why.
   firm variance is poorly identified the standard error of the correlation is of no
   use, and the help file says so. The plugin interface moves to
   `component_split_api` 12.
+- The help file, the documentation and `estat inference` no longer send the
+  user to `test` and `lincom` for contrasts across components after
+  `inference(split)`. They say what `e(V)` is there: the four reported variances, and
+  between them approximations that add up to the variance of the sum, with no guarantee for
+  any other contrast. The matrix itself is unchanged.
 - With controls, the choice between two squares for a two-match worker whose
   match difference has a single prediction no longer sees the worker's own
   outcomes through the fitted coefficients. On simulated panels of realistic

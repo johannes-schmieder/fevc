@@ -268,7 +268,8 @@ component's estimated sampling variance carried by its leading direction
 variance of the sum, to which the rule does not apply). The heading states
 the rule or the request, and a few lines below the table say whether
 {cmd:e(V)} is posted. The display shows no p-values; when {cmd:e(V)} is
-posted, {cmd:test} and {cmd:lincom} give them. {cmd:estat inference} shows
+posted, {cmd:test} and {cmd:lincom} give them (after {cmd:inference(split)}
+only approximately across components; see {help fevc##split_V:below}). {cmd:estat inference} shows
 both intervals of every component, why it received the one reported, the
 leading direction and the method.
 
@@ -786,10 +787,14 @@ variance of the sum.
 {cmd:e(V)} is therefore positive semidefinite and satisfies the adding-up
 identity of the four components (total = worker + firm + 2 covariance), and
 {cmd:lincom worker_variance + firm_variance + 2*worker_firm_covariance}
-gives the standard error reported for {cmd:total_variance}. A test or a
-linear combination across components inherits the approximation: its standard
-error is not a split-sample estimate, and the bound that holds for each
-reported variance does not carry over to it. In rare cases no covariance
+gives the standard error reported for {cmd:total_variance}. For any other
+contrast across components {cmd:lincom}, {cmd:nlcom} and {cmd:test} inherit the approximation:
+the standard error is not a split-sample estimate, and the bound that holds for each
+reported variance does not carry over to it. It can be too small or much too
+large: in one simulated design an interval from {cmd:e(V)} with a nominal
+level of 95 percent covered 82 percent. {help fevc##combinations:combinations()}
+gives a contrast, the correlation and the shares standard errors of
+their own; use it in place of {cmd:e(V)}. In rare cases no covariance
 matrix has the four reported variances; {cmd:e(V)} is then not posted, and
 the display says so.
 

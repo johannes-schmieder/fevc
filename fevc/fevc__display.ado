@@ -852,7 +852,13 @@ program define _fevc_display_inference_details
     if `none' {
         di as txt "Note: a component has neither interval: its variance estimates are not positive."
     }
-    if e(inference_joint_posted)==1 {
+    if e(inference_joint_posted)==1 & "`e(inference_variance_fit)'"=="split_sample" {
+        di as txt "{p 0 2 2}e(V) is posted for the four components. Its diagonal holds the " ///
+            "reported variances; the covariances are approximations that add up to the "     ///
+            "variance of the sum. For a contrast across components, the correlation or "     ///
+            "the shares use combinations(), not test or lincom.{p_end}"
+    }
+    else if e(inference_joint_posted)==1 {
         di as txt "e(V) is posted for the four components; " as result "test" ///
             as txt " and " as result "lincom" as txt " use it."
     }
