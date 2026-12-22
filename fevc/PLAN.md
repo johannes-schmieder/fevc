@@ -147,13 +147,33 @@ Status (December 21, after the second outside review; development measurements, 
   has a standard deviation of 13 to 40 per cent over random relabellings on panels of 121 to 449
   coefficients and 1.6 on one of 1,039; with projections 14 per cent at 6,000 workers and 300 firms on
   two years, 4 at 20,000 workers, against about 2 from the seed. Every labelling gives a valid estimate;
-  the reported numerical error does not contain this noise. The texts are being corrected, and averaging
-  over several choices of prediction sets is being measured. (2) `inference(split)` with its defaults
-  stops on a panel with very long stayers (40 stayers of 320 records) through a rounding tolerance;
-  being fixed. (3) `algorithm(auto) engine(generic)` stops with return code 498 on small panels, also
-  without standard errors; whether it predates the branch is being checked.
-- **Next, in this order.** Those fixes and texts (in work). Then a
-  third outside review and a newly registered campaign
+  the reported numerical error does not contain this noise. The texts now say so (6ee69558).
+  (2) `fevc_test` has the same dependence: its standard error has a standard deviation of 8 to 24 per
+  cent over relabellings on four panels, with no decline in size, and z ran from -3.3 to -1.2 on one.
+  (3) `algorithm(auto) engine(generic)` stops with return code 498 on small panels, also without
+  standard errors; the released version has the same defect (the ado admits an automatic exact choice
+  only with `engine(auto)`); a one-line fix is in work.
+- **Done since, tenth part** (3a15f670, 6ee69558). `inference(split)` with its defaults stopped on panels
+  with very long stayers (1 of 12 seeds at 320 records per stayer, 12 of 12 at 1,000) through an
+  unsettled right-hand side at rounding level; every right-hand side of the pass is now settled. The
+  advice after a failed exact estimate no longer names `algorithm(exact)`.
+- **Measured, development runs.** Averaging the variance estimate over K random choices of the
+  prediction sets (by relabelling, four panels, 200 to 500 outcome draws): the label noise falls as
+  1/sqrt(K) and the mean does not move. On panels of 330 and 278 movers with exact geometry K = 8 lowers
+  the standard deviation of the firm variance's standard error over outcome draws from 37 to 26 and from
+  31 to 24 per cent and raises the normal interval's coverage from 92.8 to 96.4 and from 92.7 to 93.0 per
+  cent; on panels of 2,400 and 3,300 movers it moves little (12.8 to 11.8 and 8.4 to 7.0 per cent). The
+  worker variance and the sum do not gain under the defaults: their stayers' and two-match squares do
+  not depend on the labels. Not built yet; the third review is asked whether it is the right device.
+- **Speed: the plan's gate is missed.** On the simulated panel of 1.06 million records at 16 threads
+  `inference(split)` adds 2.25 times the point estimate's time (1.75 with year dummies), the default 0.83
+  (0.85); in instructions 1.09 (1.44) against 0.23 (0.69). The gate of December 16 is 1.0, the target 0.5,
+  and campaign 5 measured 0.51 on the paper's inputs. The largest items are the rows solved exactly for
+  about 35 units (3.5 s), the second and the first search of the leading directions (2.5 to 3.0 and 2.2
+  to 2.6 s), the pseudo-noise fits (1.3 s) and the replicate groups (0.8 to 1.1 s): many narrow solver
+  calls that use the threads badly. In work, with every number held to the bit.
+- **Next, in this order.** The speed work (in work) and the third outside review (sent on 6ee69558).
+  Then its findings, the averaging over prediction sets if it stands, and a newly registered campaign
   that includes skewed and light-tailed errors and designs with many controls, before any decision on the
   default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
@@ -174,8 +194,8 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at d7f30456.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (720 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
+- **Checks at 6ee69558.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (722 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path and of `fevc_test` pass on a development plugin built
   from the commit. Not run: the full Stata suite, an MSVC build.
 
