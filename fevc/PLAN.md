@@ -172,10 +172,36 @@ Status (December 21, after the second outside review; development measurements, 
   about 35 units (3.5 s), the second and the first search of the leading directions (2.5 to 3.0 and 2.2
   to 2.6 s), the pseudo-noise fits (1.3 s) and the replicate groups (0.8 to 1.1 s): many narrow solver
   calls that use the threads badly. In work, with every number held to the bit.
-- **Next, in this order.** The speed work (in work) and the third outside review (sent on 6ee69558).
-  Then its findings, the averaging over prediction sets if it stands, and a newly registered campaign
-  that includes skewed and light-tailed errors and designs with many controls, before any decision on the
-  default.
+- **Third outside review of 6ee69558** (December 22; not yet verified, three independent checks in
+  work). Its verdict: keep `inference(split)` an option, do not switch the default, and withhold the
+  claim that `fevc_test` allows any dependence within a match. It confirms as repaired or correct: the
+  two-match bound under a fixed centre, the stayers' blocks, the exact correction by record for controls
+  that vary within a match, the flagged unit's change of the joint estimate, exact point estimates beside
+  the split pass, direct standard errors of fixed combinations, the joint projections, rank and sample of
+  the restriction test. Its new counterexamples: (1) with controls `fevc_test` takes a stayer's records
+  as separate units, so dependence among them moves the null mean (59.6 per cent rejection in a design
+  with persistent errors and market-specific controls); (2) the leave-out variance of the leading score
+  with controls changes with the origin of a control (I confirmed the stored variance moves when 2,001 is
+  added to a control), which undoes the case for the sum's q = 1 interval; (3) with fitted controls the
+  variance of the restriction statistic, the square of a two-match worker's match and the pair term can
+  each be too small, also under independent normal errors and small measured control shares (0.625,
+  0.0003 and 0.54 of the truth in constructed designs); (4) centring at the sample mean leaves a term of
+  order 1/N outside the bound, large on tiny designs; (5) an off-diagonal entry of `e(V)` can have the
+  wrong sign (27.6 per cent rejection for one contrast, 5 with `combinations()`); (6) the projected route
+  of the test can accept a deletion that is not estimable, and rounding can become a significant test in
+  a nearly deterministic design; (7) the numerical error misses the stayers' ratios and the random
+  weights of the delta-method rows; the planning limit misses rerouted fits; two failure modes discard
+  usable results. It also gives a tighter two-match rule that needs no moment condition (only the larger
+  square where the two loads have the same sign; 14 to 15 per cent off the first terms on 100 movers),
+  shows that short prediction sets can understate the variance when wages depart from additivity in a
+  structured way (0.86 of the true standard deviation against 1.04 with wider sets in a constructed
+  example, which is the size of the gap to KSS's code on the observed samples), and judges averaging over
+  prediction sets sound.
+- **Next, in this order.** The speed work (in work); the verification of the third review, then its
+  fixes in the order it sets (the restriction test's units and centring; the leading score's invariance
+  and the q = 1 intervals; the three fitted-control understatements; the centring term; `e(V)`; the
+  refusals and numerical safeguards; the prediction sets). Then a fourth review of the changes and a
+  newly registered campaign, before any decision on the default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
   prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
   cent and the gap of 17 per cent sits in the pair term, that is in the prediction sets and the rule for
