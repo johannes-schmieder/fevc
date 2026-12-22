@@ -321,11 +321,14 @@ plugins `inference(split)` returns point estimates and says why.
 - Two failures of the standard-error passes now say what to try: when the
   repeat-measurement variance model cannot be fitted, `inference(split)` or
   `inference(none)`; when the projection estimate of a match's adjustment is
-  not positive, more `probes()` or `algorithm(exact)`.
+  not positive, more `probes()` or `algorithm(exact)`. After a failure of
+  `algorithm(exact)` itself, or of the standard errors beside it, the advice
+  no longer names it.
 - A constant added to every outcome (a wage in levels) no longer stops the
   standard errors of either method at an internal compatibility check
   while the point estimates run; a call that passed before is unchanged
-  bit for bit.
+  bit for bit. Stayers with hundreds of records no longer stop
+  `inference(split)` at the same check.
 - A design in which every worker is observed at every firm, where the
   covariance target is exactly zero, no longer stops the standard errors
   with `FULL_RESIDUAL_FAILED` in the search for the leading direction;

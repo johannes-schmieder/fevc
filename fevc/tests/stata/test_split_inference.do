@@ -1473,6 +1473,26 @@ if `native' {
     quietly fevc_rust snapshot
     assert r(state)==0 & r(handle)==0
     restore
+    * Stayers with very many records: the sums over them round by more than the
+    * solver allowed, and the default options stopped.
+    preserve
+    clear
+    set seed 20261222
+    quietly set obs 110
+    generate long worker_id = _n
+    generate byte mover = worker_id<=70
+    quietly expand cond(mover,4,1000)
+    bysort worker_id: generate int year = _n
+    generate long firm_id = 1+mod(worker_id,12)
+    quietly replace firm_id = 1+mod(worker_id+1+mod(floor(worker_id/12),5),12) if mover & year>2
+    generate double log_wage = .05*firm_id+.1*mod(worker_id,7)+.4*rnormal()
+    foreach treatment in "" "stayernoise(independent)" "algorithm(exact)" {
+        quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(split) ///
+            nodisplay `treatment'
+        assert "`e(inference)'"=="split" & `"`e(inference_auto_reason)'"'==""
+        assert e(inference_computed_targets)==4
+    }
+    restore
 }
 
 macro drop SPLIT_SAME_STATUS SPLIT_SAME_MODEL

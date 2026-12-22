@@ -82,7 +82,9 @@ program define fevc__rust_abort, eclass
         capture quietly fevc_rust release `handle'
     }
     capture quietly fevc_rust clear
-    quietly fevc__post_failure "`native_status'" `"`native_detail'"'
+    // algorithm(auto) may have chosen the exact algorithm.
+    local failed_algorithm = cond("`phase'"=="solve_exact","exact","")
+    quietly fevc__post_failure "`native_status'" `"`native_detail'"' `failed_algorithm'
     quietly fevc__control_failure_post `"`native_detail'"'
     ereturn scalar native_error_code = `native_code'
     ereturn local native_error_phase "`phase'"

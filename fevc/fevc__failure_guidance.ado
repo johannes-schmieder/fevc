@@ -1,10 +1,11 @@
 *! Maps failure statuses to explanations and suggested checks for users.
 *! The native detail, "STATUS [phase]: message", names the phase where one
-*! status has more than one cause.
+*! status has more than one cause. After a failure of algorithm(exact) the
+*! suggestion does not name it.
 
 program define fevc__failure_guidance, rclass
     version 15.0
-    args failure_status failure_detail
+    args failure_status failure_detail failed_algorithm
 
     local reason "The requested calculation did not pass a registered validation gate."
     local suggestion "Review the technical detail and the troubleshooting section of the help file before changing the model or sample."
@@ -18,6 +19,7 @@ program define fevc__failure_guidance, rclass
         strpos(`"`failure_detail'"', "[generic_jla_match_adjustment]") > 0 {
         local reason "The projection estimate of a match's leave-out adjustment is not positive: too few random projections for that match."
         local suggestion "Use more probes(), or algorithm(exact) where the design is small enough."
+        if "`failed_algorithm'"=="exact" local suggestion "Use more probes(): the exact point estimate needs none, but the standard errors beside it use them on a sample of this size. inference(none) leaves the standard errors out."
     }
     else if inlist("`failure_status'", "INVALID_DEPVAR",              ///
         "INVALID_CONTROLS", "INVALID_INPUT", "NONFINITE_INPUT", ///
@@ -106,6 +108,7 @@ program define fevc__failure_guidance, rclass
         "BLOCK_INVERSE_FAILED", "CONTROL_SCHUR_RESIDUAL_FAILED") {
         local reason "The full model, nuisance block, or at least one declared deletion could not be certified as identified and numerically stable."
         local suggestion "Inspect collinear or weakly supported controls and thin matches. For UNVERIFIED_DELETION_RANK, try algorithm(exact) on a feasible design or revise the controls; do not add a hidden ridge."
+        if "`failed_algorithm'"=="exact" local suggestion "Inspect collinear or weakly supported controls and thin matches, and revise the controls or the sample definition; do not add a hidden ridge."
     }
     else if inlist("`failure_status'", "EXACT_SIZE_LIMIT",       ///
         "BLOCK_SIZE_LIMIT") {

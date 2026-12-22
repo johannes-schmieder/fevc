@@ -200,6 +200,16 @@ impl Operator<'_, '_> {
             image.0.fill(0.0);
             image.1.fill(0.0);
         }
+        settle_kernel_rhs(
+            self.problem,
+            self.solver,
+            self.rows,
+            Some(&vector),
+            |_| 0.0,
+            &mut image.0,
+            &mut image.1,
+            interrupt,
+        )?;
         Ok(image)
     }
 

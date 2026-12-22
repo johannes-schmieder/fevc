@@ -352,16 +352,21 @@ input double(y worker firm match z)
 end
 replace y = _n
 
+// The advice names algorithm(exact) after a failure of the projections and
+// not after its own.
 capture noisily fevc y z, worker(worker) firm(firm) ///
     deletion(match) deletionid(match) algorithm(exact) nodisplay
 assert _rc == 498
 assert "`e(withholding_status)'" == "NONESTIMABLE_DELETION"
+assert strpos(`"`e(withholding_suggestion)'"', "algorithm(exact)") == 0
+assert strpos(`"`e(withholding_suggestion)'"', "Inspect collinear") > 0
 
 capture noisily fevc y z, worker(worker) firm(firm) ///
     deletion(match) deletionid(match) algorithm(jla) probes(2) ///
     seed(1) nodisplay
 assert _rc == 498
 assert "`e(withholding_status)'" == "UNVERIFIED_DELETION_RANK"
+assert strpos(`"`e(withholding_suggestion)'"', "try algorithm(exact)") > 0
 restore
 
 // An ill-conditioned control basis made both old numerical rank gates accept
@@ -430,5 +435,19 @@ assert strpos(`"`r(suggestion)'"', "probes()") > 0
 assert strpos(`"`r(suggestion)'"', "algorithm(exact)") > 0
 quietly fevc__failure_guidance "BLOCK_INVERSE_FAILED"
 assert strpos(`"`r(suggestion)'"', "Inspect collinear") > 0
+
+* After a failure of algorithm(exact), or of the standard errors beside it,
+* no advice names it.
+quietly fevc__failure_guidance "BLOCK_INVERSE_FAILED" ///
+    "BLOCK_INVERSE_FAILED [generic_jla_match_adjustment]: the collapsed-match finite-projection maker is nonpositive" exact
+assert strpos(`"`r(suggestion)'"', "more probes()") > 0
+assert strpos(`"`r(suggestion)'"', "algorithm(exact)") == 0
+foreach status in SINGULAR_INFORMATION NONESTIMABLE_DELETION UNVERIFIED_DELETION_RANK BLOCK_INVERSE_FAILED {
+    quietly fevc__failure_guidance "`status'" "`status' [phase]: a cause" exact
+    assert strpos(`"`r(suggestion)'"', "Inspect collinear") > 0
+    assert strpos(`"`r(suggestion)'"', "algorithm(exact)") == 0
+    quietly fevc__failure_guidance "`status'" "`status' [phase]: a cause" jla
+    assert strpos(`"`r(suggestion)'"', "try algorithm(exact)") > 0
+}
 
 di as result "PASS test_failures.do"

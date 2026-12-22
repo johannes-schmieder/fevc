@@ -3,8 +3,9 @@
 
 program define fevc__post_failure, eclass
     version 15.0
-    args failure_status failure_detail
-    quietly fevc__failure_guidance "`failure_status'" `"`failure_detail'"'
+    args failure_status failure_detail failed_algorithm
+    if "`failed_algorithm'"=="" local failed_algorithm "${VCKSS_ROUTE_ALGORITHM_REQUESTED}"
+    quietly fevc__failure_guidance "`failure_status'" `"`failure_detail'"' `failed_algorithm'
     local failure_reason `"`r(reason)'"'
     local failure_suggestion `"`r(suggestion)'"'
     if `"`failure_detail'"' == "" local failure_detail `"`failure_reason'"'

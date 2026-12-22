@@ -991,7 +991,7 @@ pub(super) fn two_way_residuals<const N: usize>(
 ) -> Result<[Vec<f64>; N]> {
     let (mut worker, mut firm) = (Vec::new(), Vec::new());
     for x in vectors {
-        let rhs = component_transpose_rhs(problem, units, x, interrupt)?;
+        let rhs = settled_transpose_rhs(problem, solver, units, |unit| x[unit], interrupt)?;
         worker.extend(rhs.0);
         firm.extend(rhs.1);
     }
@@ -1141,6 +1141,7 @@ pub(super) fn run(
         for index in 0..firms {
             firm[index] = b[index] + score.1[index];
         }
+        let fit = Some(fit);
         settle_kernel_rhs(problem, solver, units, fit, value, worker, firm, interrupt)
     };
     let finish = |image: &ModelCoefficients,
@@ -1718,7 +1719,8 @@ pub(super) fn run(
                 if centered {
                     center_units(outcome, mass, interrupt)?;
                 }
-                let rhs = component_transpose_rhs(problem, units, outcome, interrupt)?;
+                let value = |unit: usize| outcome[unit];
+                let rhs = settled_transpose_rhs(problem, solver, units, value, interrupt)?;
                 worker.copy_from_slice(&rhs.0);
                 firm.copy_from_slice(&rhs.1);
                 Ok(())
@@ -2272,7 +2274,8 @@ impl Center {
         let rhs = vectors
             .iter()
             .map(|ratio| {
-                component_transpose_rhs_by(problem, units, |u| ratio[u] * root[u], interrupt)
+                let value = |u: usize| ratio[u] * root[u];
+                settled_transpose_rhs(problem, solver, units, value, interrupt)
             })
             .collect::<Result<Vec<_>>>()?;
         let mut counted = 0;
@@ -2361,7 +2364,7 @@ impl Center {
 /// every accepted call, also when a later one fails, and they agree with the solver's count.
 fn solve_certified(
     solver: &PreparedModelSolver<'_>,
-    rhs: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)>,
+    rhs: Vec<(Vec<f64>, Vec<f64>)>,
     width: usize,
     (receipts, counted, deferred): (
         &mut Vec<ComponentInferenceSolveReceipt>,
@@ -2371,7 +2374,7 @@ fn solve_certified(
     interrupt: &mut dyn InterruptCheck,
 ) -> (Vec<ModelSolve>, Result<()>) {
     let mut out = Vec::with_capacity(rhs.len());
-    let mut call = |call: &[(Vec<f64>, Vec<f64>, Vec<f64>)],
+    let mut call = |call: &[(Vec<f64>, Vec<f64>)],
                     out: &mut Vec<ModelSolve>,
                     interrupt: &mut dyn InterruptCheck|
      -> Result<()> {
@@ -2681,7 +2684,7 @@ fn exact_rows(
         .iter()
         .map(|&u| {
             let one = |unit: usize| f64::from(u8::from(unit == u as usize));
-            component_transpose_rhs_by(problem, units, one, interrupt)
+            settled_transpose_rhs(problem, solver, units, one, interrupt)
         })
         .collect::<Result<Vec<_>>>()?;
     let none = (0, Vec::new());
@@ -2707,7 +2710,13 @@ fn exact_rows(
     let rhs = fit
         .iter()
         .flat_map(|fit| (0..PRIMITIVE_TARGETS).map(move |target| (fit, target)))
-        .map(|(fit, target)| primitive_target_rhs(problem, &fit.coefficients, target, interrupt))
+        .map(|(fit, target)| {
+            let fit = &fit.coefficients;
+            let (mut worker, mut firm, _) = primitive_target_rhs(problem, fit, target, interrupt)?;
+            let (fit, w, f) = (Some(fit), &mut worker, &mut firm);
+            settle_kernel_rhs(problem, solver, units, fit, |_| 0.0, w, f, interrupt)?;
+            Ok((worker, firm))
+        })
         .collect::<Result<Vec<_>>>()?;
     // One call for the three images of a unit. The direct solver refines all failing columns of
     // a call to one absolute target, set by the smallest right-hand side among them; an image of

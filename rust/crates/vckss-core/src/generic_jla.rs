@@ -7264,13 +7264,14 @@ fn transpose_rounding(
 /// component, so its right-hand sides are left as built. A component larger
 /// than the derived roundings of the construction, on top of the solver's
 /// own tolerance (which covers the last addition and the check itself), is
-/// not rounding: it is left in place and the solver rejects it.
+/// not rounding: it is left in place and the solver rejects it. Without a `fit`
+/// the right-hand side has no target image.
 #[allow(clippy::too_many_arguments)]
 fn settle_kernel_rhs(
     problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
     rows: ComponentInferenceRows<'_>,
-    fit: &ModelCoefficients,
+    fit: Option<&ModelCoefficients>,
     value_at: impl Fn(usize) -> f64,
     worker: &mut [f64],
     firm: &mut [f64],
@@ -7283,9 +7284,11 @@ fn settle_kernel_rhs(
     if component.is_nan() || component.abs() <= tolerance {
         return Ok(());
     }
-    let allowed = tolerance
-        + target_rhs_rounding(problem, fit, interrupt)?
-        + transpose_rounding(problem, rows, value_at, interrupt)?;
+    let image = match fit {
+        Some(fit) => target_rhs_rounding(problem, fit, interrupt)?,
+        None => 0.0,
+    };
+    let allowed = tolerance + image + transpose_rounding(problem, rows, value_at, interrupt)?;
     if !allowed.is_finite() || component.abs() > allowed {
         return Ok(());
     }
@@ -7299,6 +7302,30 @@ fn settle_kernel_rhs(
         *value += step;
     }
     Ok(())
+}
+
+/// The worker and firm parts of `X'v` as a right-hand side that `solver` accepts. The entries of
+/// a worker or firm with very many units round by more than the solver allows where the units
+/// have about the same small value, as the records of long stayers do.
+fn settled_transpose_rhs(
+    problem: &CompressedProblem,
+    solver: &PreparedModelSolver<'_>,
+    rows: ComponentInferenceRows<'_>,
+    value_at: impl Fn(usize) -> f64 + Copy,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let (mut worker, mut firm, _) = component_transpose_rhs_by(problem, rows, value_at, interrupt)?;
+    settle_kernel_rhs(
+        problem,
+        solver,
+        rows,
+        None,
+        value_at,
+        &mut worker,
+        &mut firm,
+        interrupt,
+    )?;
+    Ok((worker, firm))
 }
 
 fn component_predict(

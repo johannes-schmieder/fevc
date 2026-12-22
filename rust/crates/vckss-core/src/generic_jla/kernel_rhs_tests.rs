@@ -205,7 +205,7 @@ impl<'a> Gate<'a> {
             self.problem,
             solver,
             rows,
-            fit,
+            Some(fit),
             |_| 0.0,
             worker,
             firm,
@@ -349,6 +349,30 @@ fn the_direct_solver_receives_the_right_hand_side_as_built() {
         gate.settle_for(&reducing, &fit, &mut after.0, &mut after.1);
         assert!(!same(&image.0, &after.0), "target {target}");
     }
+}
+
+#[test]
+fn rounding_of_many_equal_units_in_one_firm_entry_is_removed() {
+    // Equal values round the same way in every addition, as the records of long stayers do.
+    let never = &mut NeverInterrupt;
+    let problem = two_firms(40_000);
+    let gate = Gate::new(&problem);
+    let plan = cell_units(&problem);
+    let rows = ComponentInferenceRows::Match {
+        plan: &plan,
+        mover_units: None,
+    };
+    let value = |unit: usize| 0.1 / (plan.physical_count[unit] as f64).sqrt();
+    let built = component_transpose_rhs_by(&problem, rows, value, never).unwrap();
+    assert!(rejected(gate.verdict(&built.0, &built.1)));
+    let settled = settled_transpose_rhs(&problem, &gate.reducing(), rows, value, never).unwrap();
+    gate.verdict(&settled.0, &settled.1).unwrap();
+    let (component, _) = crate::model_operator::null_component(&built.0, &built.1, never).unwrap();
+    let distance = moved(&(built.0.clone(), built.1.clone()), &settled);
+    assert!(distance <= 1.001 * component.abs(), "moved by {distance:e}");
+    // The direct solver receives it as built.
+    let direct = settled_transpose_rhs(&problem, &gate.direct(), rows, value, never).unwrap();
+    assert_eq!(moved(&(built.0, built.1), &direct), 0.0);
 }
 
 #[test]

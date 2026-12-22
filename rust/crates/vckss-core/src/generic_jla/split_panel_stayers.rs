@@ -559,7 +559,8 @@ pub(super) fn coefficients(
         let mut firm = Vec::with_capacity(columns * firms);
         for k in first..first + columns {
             let control = &inputs.control.collapsed[k * rows..(k + 1) * rows];
-            let rhs = component_transpose_rhs(problem, units, control, interrupt)?;
+            let value = |unit: usize| control[unit];
+            let rhs = settled_transpose_rhs(problem, solver, units, value, interrupt)?;
             worker.extend(rhs.0);
             firm.extend(rhs.1);
         }

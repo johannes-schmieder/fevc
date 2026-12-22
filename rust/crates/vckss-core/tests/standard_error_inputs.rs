@@ -59,6 +59,8 @@ type Match = (usize, usize, Vec<f64>);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Source {
     Split,
+    /// Split-sample standard errors with every stayer as one block, as the command asks for.
+    Blocks,
     Repeat,
 }
 
@@ -159,6 +161,13 @@ fn estimate(
     let never = &mut NeverInterrupt;
     let component = match source {
         Source::Split => prepare_split_sample_with_interrupt(&hybrid.problem, options, never),
+        Source::Blocks => {
+            prepare_split_sample_with_interrupt(&hybrid.problem, options, never).map(|mut x| {
+                x.stayer_blocks = true;
+                x.two_match_squares = true;
+                x
+            })
+        }
         Source::Repeat => prepare_repeat_measurement_with_interrupt(
             &hybrid.problem,
             ComponentInferenceUnit::Match,
@@ -362,6 +371,44 @@ fn standard_errors_run_on_two_firms_joined_by_many_workers() {
                 variance.iter().all(|x| x.is_finite() && *x > 0.0),
                 "{source:?} {workers} workers: {variance:?}"
             );
+        }
+    }
+}
+
+/// 70 movers with two matches of two records at 12 firms, and `stayers` stayers of `records` records.
+fn long_stayers(stayers: usize, records: usize, seed: u64) -> (Vec<Match>, Vec<Match>) {
+    let (firms, mut rng) = (12, Rng(seed));
+    let mut movers: Vec<Match> = (0..70)
+        .flat_map(|k| [(k, k % firms), (k, (k + 1 + k / firms % 5) % firms)])
+        .map(|(worker, firm)| (worker, firm, vec![0.0; 2]))
+        .collect();
+    let mut stayers: Vec<Match> = (0..stayers)
+        .map(|k| (k, k % firms, vec![0.0; records]))
+        .collect();
+    fill_outcomes(&mut movers, &mut stayers, firms, &mut rng);
+    (movers, stayers)
+}
+
+#[test]
+fn standard_errors_run_beside_stayers_with_very_many_records() {
+    // With stayers as blocks their records have no part in the pseudo-noise but its mean, so that
+    // a worker entry of the right-hand side of its fit sums 320 equal small terms and a firm
+    // entry a thousand. The solver refused what the additions round.
+    for (stayers, records, seed) in [(40, 320, 1), (40, 320, 2), (20, 1_000, 3)] {
+        let (movers, stayers) = long_stayers(stayers, records, seed);
+        for source in [Source::Blocks, Source::Split] {
+            for reference in [
+                ComponentReferenceDistribution::Q0,
+                ComponentReferenceDistribution::Q1,
+            ] {
+                let result = run(&movers, &stayers, 0.0, source, reference)
+                    .unwrap_or_else(|error| panic!("{source:?} {records} records: {error}"));
+                let variance = variances(&result);
+                assert!(
+                    variance.iter().all(|x| x.is_finite() && *x > 0.0),
+                    "{source:?} {records} records: {variance:?}"
+                );
+            }
         }
     }
 }
