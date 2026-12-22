@@ -102,8 +102,23 @@ Status (December 21, after the second outside review; development measurements, 
   identified; a combination whose loads cancel can have a variance far above the truth. The texts now
   say what `e(V)` holds under split and point to the option; `e(V)` itself is unchanged. Found and fixed:
   the C shim's transport test had not compiled since 5dab32b6.
-- **Next, in this order.** The restriction test as a command of its own (in work; KSS's
-  statistic, controls in both fits, no variance under the null); the labelled sensitivity rows (imputed
+- **Done since, seventh part** (53473c72, 79a6b6a5, 4abaeb0d). `fevc_test`, a command of its own: KSS's
+  test of many linear restrictions on the firm effects, for equality across groups of workers
+  (`equalgroups()`) and within classes of firms (`equalwithin()`), on a general panel, with controls in
+  both models and joint leave-out blocks, the variance with products made for a pair (KSS's pair rules as
+  `pairrule(kss)`), the upper tail of the normal distribution, exact geometry on small panels, a
+  numerical error and the planning limit. No variance under the null is offered. Given the reference's
+  predictions every term agrees with the dense reference to 1e-8 on six fixtures, two with controls;
+  26 deliberate breaks of the code are each caught by a test. Development runs through the native route,
+  56 cells of 5,000 null draws: rejection at a nominal 5 per cent 1.5 to 5.0 with the default rule and 0.8
+  to 3.3 with KSS's; power at 1, 2 and 4 null standard deviations about 14, 36 and 80 per cent; with year
+  and year-by-group controls 2.6 to 4.0. On a panel of 102,911 matches with 5,277 restrictions the test
+  takes 2.3 seconds on 24 threads and is very conservative (variance estimate 1.7 times the truth with
+  normal errors, 4.3 and 6.9 with skewed ones). `fevc` reports the same numbers bit for bit, and the
+  plugin exports the same symbols. Open: the name of the command is a working name; the result depends on
+  the order of the identifiers through ties between equally short predictions; KSS's published statistic
+  is not reproduced; no run on Linux, Windows or Intel.
+- **Next, in this order.** The labelled sensitivity rows (in work; imputed
   standard error, imputed point estimate); `inference(split)` under `algorithm(exact)` and `auto`, and the
   q = 1 interval for the sum where its lead share is large. Then a
   third outside review and a newly registered campaign
@@ -127,10 +142,10 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 9a386390.** 1,358 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (694 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean, and the C shim's own
-  three checks; the Stata test of the split
-  path passes on a development plugin built from the commit. Not run: the full Stata suite, an MSVC build.
+- **Checks at 4abaeb0d.** 1,363 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (714 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean, and the C shim's own
+  three checks; the Stata tests of the split path and of `fevc_test` pass on a development plugin built
+  from the commit. Not run: the full Stata suite, an MSVC build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
 [docs/DECISIONS.md](docs/DECISIONS.md)):
