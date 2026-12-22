@@ -83,6 +83,9 @@ pub struct PreparedComponentInferenceAugmentation {
     pub receipt: ComponentInferenceAugmentationReceipt,
     /// Execution-only intent; numeric V1--V4 attachment widths remain literal.
     pub automatic_batch: bool,
+    /// Split-sample standard errors: the user named the limit of the exact point estimate, which then
+    /// holds for the exact leave-out ratios behind them too, also where it is the default.
+    pub exact_limit_named: bool,
 }
 
 /// Diagnostic-only native wall-clock phases. These values never participate
@@ -858,6 +861,7 @@ impl PreparedProblemWithMask {
             .max(augmentation_peak_forecast_bytes);
         self.component_inference = Some(PreparedComponentInferenceAugmentation {
             automatic_batch: matches!(policy, ComponentInferencePolicy::DirectAutomaticV5 { .. }),
+            exact_limit_named: false,
             receipt: ComponentInferenceAugmentationReceipt {
                 rows,
                 variance_source,

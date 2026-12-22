@@ -476,8 +476,9 @@ under {help fevc##availability:Where it is available}.
 
 {pstd}
 {it:When} {cmd:inference(split)} {it:carries them.} Split-sample standard
-errors are available on the native backend with {cmd:algorithm(jla)} (the
-default; not {cmd:algorithm(auto)} or {cmd:algorithm(exact)}), with
+errors are available on the native backend with every {cmd:algorithm()}
+({cmd:algorithm(exact)} and {cmd:algorithm(auto)} need
+{cmd:preconditioner(auto)} and {cmd:batch(auto)}, the defaults), with
 {cmd:stayers(both)} or {cmd:stayers(movers)}, and without weights,
 {cmd:targetweight()}, {cmd:deletionid()} or {cmd:project()};
 {cmd:rng(stata)} and {cmd:engine(compressed)} do not carry them either.
@@ -637,13 +638,26 @@ estimate.
 and controls) and at most 10,000 deletion units the leave-out ratios behind
 split-sample standard errors are exact, not from random projections. The
 standard errors then do not change with {cmd:seed()}, {cmd:inferenceseed()}
-or {cmd:probes()}, and their numerical error is zero. The point estimate
-keeps its projections and its numerical MCSE, and a q = 1 interval keeps a
-simulated critical value. {cmd:exact_limit()} with another value than its
-default of 500 replaces the 2,000 here; {cmd:exact_limit(2)} gives the
-projections on every panel. The method needs {cmd:algorithm(jla)}, named or
-by default: {cmd:algorithm(exact)} and {cmd:algorithm(auto)} return point
-estimates only.
+or {cmd:probes()}, and their numerical error is zero. Under
+{cmd:algorithm(jla)}, the default, the point estimate keeps its projections
+and its numerical MCSE, and a q = 1 interval keeps a
+simulated critical value. A value given in {cmd:exact_limit()} replaces the
+2,000 here; {cmd:exact_limit(2)} gives the projections on every panel.
+
+{pstd}
+With {cmd:algorithm(exact)}, and with {cmd:algorithm(auto)} on a panel within
+{cmd:exact_limit()}, the point estimate is exact as well, the same as with
+{cmd:inference(none)}, and the intervals are centred at it. Nothing then
+depends on a seed except the simulated critical value of a q = 1 interval,
+the start of the search behind that interval, and the sample of pairs of
+matches on a panel with more than two million of a kind. The standard errors
+come from a second calculation; on a panel with more than 10,000 deletion
+units its leave-out ratios are projected, while the point estimate stays
+exact, and {cmd:estat inference} shows their numerical error. For example, on
+the data of Example 2:
+
+{p 8 12 2}{cmd:. fevc, simulate_data(ex2) clear}{p_end}
+{p 8 12 2}{cmd:. fevc log_wage, worker(worker_id) firm(firm_id) algorithm(exact) inference(split)}{p_end}
 
 {marker stayernoise}{...}
 {pstd}
@@ -1141,7 +1155,9 @@ See {help fevc##centering:Outcome centering}.
 The default {cmd:algorithm(jla)} uses a randomized approximation.
 {cmd:algorithm(exact)} uses deterministic linear algebra for small designs.
 {cmd:algorithm(auto)} chooses exact when the number of identified parameters
-is within {cmd:exact_limit()}, and JLA otherwise.
+is within {cmd:exact_limit()}, and JLA otherwise. {cmd:algorithm(exact)} and
+{cmd:algorithm(auto)} carry standard errors with {cmd:inference(split)} only
+(the first also {help fevc##availability:on the Mata backend}).
 
 {pstd}
 Automatic backend selection uses the Rust plugin when it supports the

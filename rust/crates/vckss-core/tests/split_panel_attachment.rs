@@ -9,7 +9,9 @@ use vckss_core::component_inference::{
     ComponentReferenceDistribution, PreparedComponentInference, SplitCombinations, SplitQuantity,
 };
 use vckss_core::error::{BackendError, ErrorCode};
-use vckss_core::exact_estimator::ExactStayerHybridPlan;
+use vckss_core::exact_estimator::{
+    run_exact_stayer_hybrid, ExactEstimatorOptions, ExactStayerHybridPlan,
+};
 use vckss_core::full_cmg::FullCmgPlanOptions;
 use vckss_core::generic_jla::{
     run_generic_jla_with_direct_attachments_interrupt,
@@ -2283,6 +2285,101 @@ fn the_correlation_and_the_shares_are_combinations_at_the_estimates() {
         assert!((found[4].estimate - correlation).abs() < 1e-15);
         let shares: f64 = found[5..].iter().map(|x| x.estimate).sum();
         assert!((shares - 1.0).abs() < 1e-14);
+    }
+}
+
+/// Standard errors beside an exact point estimate: the run takes that estimate as the reported one. The
+/// combinations, the correlation and the diagnostics are formed at it, and the numbers of the pass, whose
+/// own estimate with exact ratios is the exact one, stay as they are to the last bit. The exact estimate has
+/// certified every deletion, so a control that is constant within matches does not stop the run as it
+/// stops one that has to certify them itself.
+#[test]
+fn beside_an_exact_estimate_the_quantities_are_formed_at_it() {
+    let hybrid = prepare_with(&panel(20_261_217), true);
+    for nuisance in [NuisanceMode::Joint, NuisanceMode::FixedOffset] {
+        for constant in [false, true] {
+            let mut problem = hybrid.problem.clone();
+            if constant {
+                let of = |cell: u32| (f64::from(cell) * 0.7).sin();
+                problem.controls[0] = problem.row_cell.iter().map(|&cell| of(cell)).collect();
+            }
+            let exact = run_exact_stayer_hybrid(
+                &problem,
+                &hybrid.plan,
+                ExactEstimatorOptions {
+                    centering: Centering::Mean,
+                    nuisance,
+                    memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
+                    ..ExactEstimatorOptions::default()
+                },
+            )
+            .unwrap()
+            .estimator
+            .corrected;
+            let point = [exact.worker, exact.firm, exact.covariance];
+            let run = |reported: Option<[f64; 3]>| {
+                let set = |component: &mut PreparedComponentInference| {
+                    (component.stayer_blocks, component.two_match_squares) = (true, true);
+                    component.exact_limit = usize::MAX;
+                    component.reported_point = reported;
+                    component.combinations = SplitCombinations {
+                        weights: vec![[1.0, -1.0, 0.0]],
+                        correlation: true,
+                        shares: false,
+                        sensitivity: 21,
+                    };
+                };
+                let (plan, seeds) = (Some(&hybrid.plan), (8_675_309, 7));
+                let estimate = (nuisance, Centering::Mean);
+                engine_set(&problem, plan, seeds, (8, 200), estimate, &set)
+            };
+            let beside = run(Some(point)).unwrap().component_inference.unwrap();
+            let [difference, correlation] = &beside.split_combinations[..] else {
+                panic!("two quantities");
+            };
+            assert_eq!(difference.estimate, point[0] - point[1]);
+            let expected = point[2] / (point[0] * point[1]).sqrt();
+            assert!((correlation.estimate - expected).abs() < 1e-15);
+            if nuisance == NuisanceMode::FixedOffset {
+                // Under nuisance(joint) the leading squares are taken out of the fixed-offset estimate.
+                let leading = beside.split_leading.as_ref().unwrap();
+                for (t, x) in [exact.worker, exact.firm, exact.covariance, exact.total]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let gap = (leading.q1[t].point_estimate - x).abs();
+                    assert!(gap < 1e-9, "{t}: {gap:e}");
+                }
+            }
+            let alone = run(None);
+            if constant {
+                assert_eq!(alone.unwrap_err().code, ErrorCode::UnverifiedDeletionRank);
+                continue;
+            }
+            let alone = alone.unwrap();
+            let own = alone.corrected;
+            let alone = alone.component_inference.unwrap();
+            let numbers = |x: &ComponentInferenceResult| {
+                let mut report = x.split_panel.unwrap();
+                report.seconds = Default::default();
+                format!("{report:?} {:?} {:?}", x.split_leading, x.solve_receipts)
+            };
+            assert_eq!(numbers(&beside), numbers(&alone));
+            assert_eq!(
+                difference.variance.to_bits(),
+                alone.split_combinations[0].variance.to_bits()
+            );
+            let [a, b] = [&beside, &alone].map(|x| x.split_sensitivity.as_ref().unwrap());
+            assert_eq!(a.variance, b.variance);
+            for (k, shift) in [point[0] - own.worker, exact.total - own.total]
+                .into_iter()
+                .enumerate()
+            {
+                assert!(shift != 0.0);
+                let gap = a.by_record[k].estimate - b.by_record[k].estimate - shift;
+                assert!(gap.abs() < 1e-14, "{gap:e}");
+            }
+        }
     }
 }
 

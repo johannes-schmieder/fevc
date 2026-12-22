@@ -79,7 +79,7 @@ pub extern "C" fn vckss_rust_engine_component_inference_result_v5(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_component_inference_result_v5")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::invalid(
                 "component_result_v5",
                 "generic JLA required",
@@ -339,7 +339,7 @@ pub extern "C" fn vckss_rust_engine_leaveout_residual_diagnostic_v1(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_leaveout_residual_diagnostic")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_leaveout_residual_diagnostic",
@@ -423,7 +423,7 @@ pub extern "C" fn vckss_rust_engine_repeat_measurement_diagnostic_v1(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_repeat_measurement_diagnostic")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_repeat_measurement_diagnostic",
@@ -538,7 +538,7 @@ pub extern "C" fn vckss_rust_engine_repeat_measurement_leading_v1(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_repeat_measurement_leading")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_repeat_measurement_leading",
@@ -714,7 +714,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_split_panel_report")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_split_panel_report",
@@ -790,9 +790,11 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
 /// reports a standard error of its own: `count` rows of weights on the worker variance, the firm
 /// variance and the covariance, at most four, none of them all zero. `quantities` adds 1 for the
 /// correlation of the worker and firm effects and 2 for the shares of the worker variance, the firm
-/// variance and twice the covariance in their sum, and 4 for the sensitivity diagnostics; a request
-/// names at least one of all these. It comes between the attachment of the standard errors and the
-/// solve, and replaces an earlier one.
+/// variance and twice the covariance in their sum, 4 for the sensitivity diagnostics, and 8 where
+/// the user named the limit of the exact point estimate: the default of 500 in the solve request then
+/// holds for the exact leave-out ratios behind the standard errors too, which are otherwise taken up to
+/// 2,000 coefficients (any other limit holds for both); a request names at least one of all these. It
+/// comes between the attachment of the standard errors and the solve, and replaces an earlier one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitCombinationsRequestV1 {
@@ -965,9 +967,9 @@ pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
     ffi_status(|| {
         const PHASE: &str = "engine_split_combinations_request";
         let request = copy_sized_struct(request, "split-sample combinations request")?;
-        if request.schema_version != 3
+        if request.schema_version != 4
             || request.count > 4
-            || request.quantities > 7
+            || request.quantities > 15
             || request.count + request.quantities == 0
         {
             return Err(BackendError::invalid(
@@ -1001,6 +1003,7 @@ pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
                     )
                 })?;
             component.core.combinations = combinations;
+            component.exact_limit_named = request.quantities & 8 != 0;
             Ok(())
         })
     })
@@ -1022,10 +1025,9 @@ pub extern "C" fn vckss_rust_engine_split_combinations_v1(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine(PHASE)?;
         let solved = state.registry.result(handle)?;
-        let result = match &solved.result {
-            EngineEstimate::GenericJla(generic) => generic.component_inference.as_ref(),
-            _ => None,
-        };
+        let result = solved
+            .component_run()
+            .and_then(|generic| generic.component_inference.as_ref());
         let result = result.filter(|x| x.split_panel.is_some()).ok_or_else(|| {
             BackendError::new(
                 ErrorCode::UnsupportedFeature,
@@ -1103,7 +1105,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_solves_v1(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_split_panel_solves")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_split_panel_solves",

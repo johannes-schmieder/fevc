@@ -52,7 +52,7 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 13. `fevc/tests/stata/test_split_inference.do` checks
+`component_split_api` 14. `fevc/tests/stata/test_split_inference.do` checks
 the 24 columns of `e(split_panel_design)`.
 
 Combinations of the components. `combinations_reproduce_the_dense_reference`
@@ -153,6 +153,20 @@ estimator, which has its own dense algebra. The plugin test of observation
 units runs with exact geometry and with projections, and
 `test_split_inference.do` has a block on it; its other panels set
 `exact_limit(2)`.
+
+Beside an exact point estimate.
+`beside_an_exact_estimate_the_quantities_are_formed_at_it` (`tests/split_panel_attachment.rs`)
+gives the run the estimate of the dense estimator: the combinations, the correlation and the diagnostics
+move to it, no other number moves by a bit, the pass's own estimate with exact ratios is the dense one to
+1e-9, and a control that is constant within matches, which stops a run that must certify every
+deletion itself, does not stop it. The split-sample plugin test (`engine_ffi.rs`) solves one panel with the exact, the
+automatic and the projected algorithm and compares the estimates with the exact request alone and the
+standard errors with the projected one bit for bit, and
+`a_named_exact_limit_holds_for_split_sample_standard_errors` checks the two limits. In Stata
+`test_split_inference.do` repeats this with controls under both nuisance rules, movers alone, both values of
+`stayernoise()` and `twomatch()`, `combinations()` and `sensitivity`, checks that the pieces of the q = 1 interval
+add up to the reported estimate, and has a panel beyond 10,000 deletion units, one between 500 and 2,000
+coefficients, observation deletion and a posted `e(V)`.
 
 Limit on the planning work. In `tests/split_panel.rs`,
 `a_plan_beyond_its_steps_is_refused_and_no_path_is_cut` plans rings of firms

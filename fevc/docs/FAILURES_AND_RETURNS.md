@@ -240,7 +240,7 @@ solved for), `deferred_solves`, `deferred_residual`, `accurate_residual`,
 numerical error of the first term, three for each of eight groups of
 projections left out), `exact_geometry` (1 when the leave-out ratios and
 kernel entries behind the standard errors are exact: at most 2,000
-coefficients, or `exact_limit()` where it is not 500, and at most 10,000
+coefficients, or `exact_limit()` where it is given, and at most 10,000
 deletion units; otherwise 0) and `score_solves` (the solves for the loads of
 the remainders of the four leading directions with controls under
 `nuisance(joint)`: 4, otherwise 0). With exact ones `numerical_error` is zero unless
@@ -653,7 +653,7 @@ is empty without it. Under the switch it holds, in one line, why
 they do not support
 (`split-sample standard errors do not support weights`, and likewise
 `need the native backend`,
-`need algorithm(jla); on a small panel they then rest on exact leave-out ratios`,
+`with algorithm(exact) need preconditioner(auto) and batch(auto)` (or `algorithm(auto)`),
 `under deletion(observation) need nuisance(joint)`,
 `do not support targetweight()`, `deletionid()`, `project()`, `rng(stata)`
 or `engine(compressed)`), `split-sample standard errors under
@@ -720,6 +720,14 @@ are what `inference(none)` gives for the same call (`e(inference)` is
 `not implemented`, or `none` with `project()`, where the status is
 `KSS_PROJECTION_INFERENCE`), and none of the split-sample returns is
 posted. It never posts another kind of standard error in their place.
+With `algorithm(exact)`, and with `algorithm(auto)` where it selects the
+exact estimate, `e(algorithm)` and `e(result_family)` are `exact`, `e(probes)` is 0
+and the numerical MCSE is `exact_zero`, as without standard errors, and
+`e(b)`, `e(results)` and `e(decomposition)` are the same numbers. The scalars of
+the solves and the memory of the standard errors (`e(inference_...)`) are
+those of the run beside the exact estimate, `e(memory_forecast_bytes)` is the
+larger forecast of the two, and `e(inference_solver_selected)` is `native
+planner`.
 
 ## Withholding statuses
 

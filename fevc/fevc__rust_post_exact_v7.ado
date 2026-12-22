@@ -12,7 +12,10 @@ program define fevc__rust_post_exact_v7, eclass sortpreserve
         rustcoreflags rustsupportflags nodisplay deletionmode nuisance ///
         ranktol blocktol exactlimit physicallimit preconditionerrequested ///
         batchrequested targetweightsupplied cmdline wallsecondssupplied ///
-        wallseconds prepctx graphctx capctx stayersmode plancomplexity exactexecution nativethreads
+        wallseconds prepctx graphctx capctx stayersmode plancomplexity exactexecution nativethreads ///
+        covariance
+    // covariance: that of the components from the run with standard errors
+    // beside this one, or empty. e() takes it only together with e(b).
     if "`exactexecution'"=="" local exactexecution = 0
     if "`nativethreads'"=="" local nativethreads = 1
 
@@ -506,7 +509,7 @@ program define fevc__rust_post_exact_v7, eclass sortpreserve
         compression_import_rows
 
     ereturn clear
-    ereturn post `corrected', obs(`retained_physical') esample(`touse') ///
+    ereturn post `corrected' `covariance', obs(`retained_physical') esample(`touse') ///
         depname(`depvar')
     ereturn matrix results = `raw_results'
     ereturn matrix plugin = `plugin'

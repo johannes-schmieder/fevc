@@ -13,7 +13,7 @@ plugins `inference(split)` returns point estimates and says why.
   Saggio and Sølvsten 2020; no model of the error variances) on panels of
   any length, with or without controls, with one interval per component by
   the lead-share rule. They are carried by the native backend with
-  `algorithm(jla)` named or omitted, no weights, `targetweight()`,
+  every `algorithm()`, no weights, `targetweight()`,
   `deletionid()` or `project()`, an even `inferencedraws()` of at least 4,
   no `inferencemodel()`, and a plugin that carries them. The option is
   strict: for a request it does not carry it returns point estimates with a
@@ -115,6 +115,20 @@ plugins `inference(split)` returns point estimates and says why.
   `e(sensitivity_totals)`. No other number changes and no linear solve is
   added. Any other `inference()` refuses the option with return code 198. The plugin
   interface moves to `component_split_api` 13.
+- `inference(split)` reports standard errors with `algorithm(exact)` and
+  `algorithm(auto)`, which returned point estimates only. The point estimates of
+  an exact calculation are those of `inference(none)` to the last bit, the
+  intervals are centred at them, and the standard errors are the numbers of
+  `algorithm(jla)`, from exact leave-out ratios. No standard error then depends on a
+  seed, unless the panel has more than two million exceptional pairs of units of a kind. On a panel of more
+  than 10,000 deletion units the ratios behind the standard errors are projected, with
+  their numerical error reported, and the point estimate stays exact. On simulated
+  panels of 400 to 1,200 coefficients the standard errors add at most about a second to the
+  exact calculation. Both need `preconditioner(auto)` and `batch(auto)`, the defaults.
+- `exact_limit(500)` typed by the user now holds for the leave-out ratios behind
+  split-sample standard errors, as any other value does; before, it could not be told from the
+  default, which leaves them exact up to 2,000 coefficients. The plugin interface moves to
+  `component_split_api` 14.
 - The help file, the documentation and `estat inference` no longer send the
   user to `test` and `lincom` for contrasts across components after
   `inference(split)`. They say what `e(V)` is there: the four reported variances, and
@@ -182,10 +196,9 @@ plugins `inference(split)` returns point estimates and says why.
   variance estimates are within 1.4 per cent of the mean of four runs with
   16,000 projections on six
   panels. The point estimate and its numerical MCSE do not change. At the
-  limit the pass takes about 2 seconds more on two threads. An
-  `exact_limit()` other than its default of 500 replaces the 2,000, and
-  `exact_limit(2)` gives the projections as before. `algorithm(exact)` and
-  `algorithm(auto)` still return point estimates only.
+  limit the pass takes about 2 seconds more on two threads. A value given in
+  `exact_limit()` replaces the 2,000, and
+  `exact_limit(2)` gives the projections as before.
   `e(split_panel_design)` has the new column `exact_geometry`, and the plugin
   interface moves to `component_split_api` 8.
 - The planning work of split-sample standard errors has a limit. On a network

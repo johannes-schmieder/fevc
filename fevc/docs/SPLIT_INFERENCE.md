@@ -184,11 +184,46 @@ then in `numerical_error`. And the interval is centred on the point estimate, wh
 `exact_limit(#)` moves the limit, as it does for the exact point estimate. Its default there is 500 coefficients. The pass
 goes to 2,000, the largest value the option accepts, because the projections are at their worst just above 500: on the
 six-year panel of 766 coefficients they leave noise of 6, 12, 12 and 2 per cent in the four standard errors at 200
-projections, and the exact entries cost 0.2 seconds more. An `exact_limit()` other than 500 holds for both, so `exact_limit(2)` gives the projections
-on any panel; 500 itself is the default and means 2,000 here. Where the matrix of the network cannot be
-inverted to a residual of 1e-9 the pass keeps the projections, and the report says so. `algorithm(exact)` and
-`algorithm(auto)` still return point estimates only: the exact point estimate has a result layout of its own in the
-plugin, without a place for standard errors.
+projections, and the exact entries cost 0.2 seconds more. A value that is given holds for both, so `exact_limit(2)` gives the projections
+on any panel and `exact_limit(500)` gives them above 500. Where the matrix of the network cannot be
+inverted to a residual of 1e-9 the pass keeps the projections, and the report says so.
+
+**An exact point estimate.** `algorithm(exact)` carries split-sample standard errors, and so does `algorithm(auto)`. The
+second takes the exact estimate up to `exact_limit()` coefficients and projections above, as it does without
+standard errors. The dense estimator gives the point estimate and everything that is reported about it: `e(b)`, `e(results)` and the
+decomposition are those of `inference(none)` to the last bit, `e(algorithm)` is `exact`, `e(probes)` is zero and the numerical MCSE
+is `exact_zero`. A run of the generic engine beside it, in the same native call, gives the standard errors: the numbers of
+`algorithm(jla)`, bit for bit. That run has a point estimate from projections, which is not reported. The correlation, the shares, the
+combinations and the sensitivity diagnostics are formed at the exact estimate inside the run, since the weights of the first two depend
+on it.
+
+*The intervals.* The normal intervals are centred at the exact estimate. A q = 1 interval is built from the recentred leading square and the
+remainder of one decomposition, whose sum is the pass's own estimate with exact ratios; the command shifts it by the
+difference to the reported estimate, as on the other routes. Without controls and under `nuisance(fixedoffset)` that difference is
+rounding (at most 3e-11 on the test panels, 3e-9 under `centering(corrected)`). With jointly fitted controls the decomposition is that of the fixed-offset estimate,
+and the shift is the difference of the two estimators, as before.
+
+*The size of the panel.* The dense estimate exists up to 2,000 coefficients, within the limit of the exact ratios. Their second limit, 10,000
+deletion units, can be passed, when a few workers have very many records. The standard errors then rest on projected ratios, with
+`exact_geometry` at 0 and their noise in `numerical_error`, and the point estimate stays exact. A refusal would withhold usable standard errors for a noise
+that is reported.
+
+*Identified deletions.* The generic engine certifies from sums within matches that every deletion leaves the coefficients of the
+controls identified. That condition is sufficient only: movers alone, whose matches cover the same years, fail it with year dummies.
+The dense estimator checks every deletion itself, so the run beside it does not repeat the certificate, and such panels have standard
+errors under `algorithm(exact)` where `algorithm(jla)` gives no estimate at all.
+
+*Development runs* (simulated two-period panels without controls, one run each, a machine with other work on it). Seconds of the whole command and
+forecast memory. The dense estimator takes nearly all of the time; the standard errors add at most about a second.
+
+| Coefficients | exact, no standard errors | exact, `split` | `algorithm(jla)`, `split` | Memory, exact and `jla` (MB) |
+|---|---|---|---|---|
+| 419 | 2.7 | 2.7 | 0.5 | 103, 38 |
+| 579 | 6.8 | 6.8 | 0.6 | 180, 53 |
+| 1,219 | 73 | 72 | 1.0 | 734, 133 |
+
+`algorithm(exact)` and `algorithm(auto)` choose the preconditioner and the batch width themselves. With `preconditioner()` or `batch()` set they
+return point estimates with that reason.
 
 *Development runs* (native pass, one draw of the outcomes on each fixed panel, 2 threads, 200 projections, a machine
 with other work on it). The exact variance estimate over the mean of four runs with 16,000 projections, for the worker
@@ -421,7 +456,7 @@ routes on two-period and longer panels, with and without a control, and against 
 
 **Not supported** (the command returns point estimates with a reason): weights, `targetweight()`,
 `deletionid()`, `project()`, observation deletion with `nuisance(fixedoffset)` or with a mover match of
-two or more observations, `algorithm(exact)` and `algorithm(auto)`, `rng(stata)`,
+two or more observations, `algorithm(exact)` or `algorithm(auto)` with `preconditioner()` or `batch()` set, `rng(stata)`,
 `engine(compressed)`, the Mata backend, a plugin built before the method, and
 any run without the native plugin (the default method then runs on the Mata runtime; split has none).
 `inferencemodel()` in the same call, and an `inferencedraws()` that is odd or below 4, stop the command

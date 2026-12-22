@@ -1182,8 +1182,12 @@ typedef struct VckssSplitPanelSolvesV1 {
  * covariance, none of them all zero. quantities: 1 for the correlation of the
  * worker and firm effects plus 2 for the shares of the worker variance, the
  * firm variance and twice the covariance in their sum plus 4 for the
- * sensitivity diagnostics. A request names at least one of all these. It
- * comes between the attachment of the standard errors and the solve. */
+ * sensitivity diagnostics plus 8 where the user named the limit of the exact
+ * point estimate: an exact_estimator_limit of 500, the default, then holds for
+ * the exact leave-out ratios behind the standard errors too, which are
+ * otherwise taken up to 2,000 coefficients (any other limit holds for both).
+ * A request names at least one of all these. It comes between the attachment
+ * of the standard errors and the solve. */
 typedef struct VckssSplitCombinationsRequestV1 {
     uint32_t struct_size;
     uint32_t schema_version;

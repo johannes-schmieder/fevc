@@ -10,7 +10,8 @@ def test_unified_fitter_accounts_for_gram_solves_for_both_deletion_units():
     command = (ROOT / "fevc/fevc.ado").read_text()
     gram_assignment = [line.strip() for line in command.splitlines()
                        if "local component_gram_probes = `inferencegramprobes'" in line]
-    assert gram_assignment == ["if `component_requested' local component_gram_probes = `inferencegramprobes'"]
+    assert gram_assignment == ["if `component_in_result' local component_gram_probes = `inferencegramprobes'"]
+    assert "local component_in_result = `component_requested' & !`exact_selected_pre_rng'" in command
     assert "componentgramprobes(`component_gram_probes')" in command
 
 

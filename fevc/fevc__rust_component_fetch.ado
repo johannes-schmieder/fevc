@@ -389,7 +389,7 @@ program define fevc__rust_component_fetch, rclass
         }
         // sensitivity: present when named, and a number in every row with
         // status zero, positive for a variance.
-        if `diagnostic_present'!=(real("0$VCKSS_SE_QUANTITIES")>=4) local ok = 0
+        if `diagnostic_present'!=(mod(real("0$VCKSS_SE_QUANTITIES"),8)>=4) local ok = 0
         if `diagnostic_present' {
             forvalues row = 1/8 {
                 local status = `diagnostic'[`row',4]

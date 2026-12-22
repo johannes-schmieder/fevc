@@ -5192,7 +5192,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     // solve, and a malformed one is refused.
     let mut weights = VckssSplitCombinationsRequestV1 {
         struct_size: 112,
-        schema_version: 3,
+        schema_version: 4,
         count: 2,
         quantities: 7,
         weights: [[1.0, 1.0, 2.0], [1.0, -1.0, 0.0], [0.0; 3], [0.0; 3]],
@@ -5288,10 +5288,88 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         );
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
     }
+
+    // Beside an exact point estimate, named or chosen by the planner: the estimate is that of the
+    // exact request alone to the last bit, the standard errors are those of the request with
+    // projections, from the same exact ratios, and the combinations are formed at the exact estimate.
+    (weights.count, weights.quantities) = (2, 8);
+    let mut run = |algorithm: u32, attached: bool| {
+        let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
+        if attached {
+            let status = vckss_rust_engine_augment_match_component_inference_interrupt_v4(
+                generation,
+                &augmentation,
+                512,
+            );
+            assert_eq!(status, 0);
+            assert_eq!(
+                vckss_rust_engine_split_combinations_request_v1(generation, &weights),
+                0
+            );
+        }
+        let capability = planned_capability_request(
+            algorithm,
+            VCKSS_ENGINE_AUTO_OR_UNSPECIFIED,
+            VCKSS_ROUTE_AUTO,
+            VCKSS_DELETION_MATCH,
+            VCKSS_NUISANCE_FIXED_OFFSET,
+            0,
+            VCKSS_BATCH_MODE_AUTO,
+            VCKSS_BATCH_MODE_AUTO,
+        );
+        let mut solve = planned_solve_request(capability, 0, 0);
+        solve.v3.v2.v1.probes = 200;
+        assert_eq!(
+            vckss_rust_engine_solve_v4(generation, &solve),
+            0,
+            "{}",
+            unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
+        );
+        let mut result = VckssEngineResultV1::default();
+        assert_eq!(
+            vckss_rust_engine_result_v1(generation, &mut result, bytes::<VckssEngineResultV1>()),
+            0
+        );
+        let status = vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688);
+        let expected = if attached {
+            0
+        } else {
+            ErrorCode::UnsupportedFeature as i32
+        };
+        assert_eq!(status, expected);
+        if attached {
+            assert_eq!(
+                vckss_rust_engine_split_combinations_v1(generation, &mut combined, 2424),
+                0
+            );
+        }
+        assert_eq!(vckss_rust_engine_release_v1(generation), 0);
+        let point = result.corrected;
+        let numbers = (report.covariance, report.target, report.exact_geometry);
+        (
+            [point.worker, point.firm, point.covariance].map(f64::to_bits),
+            numbers,
+            [0, 1].map(|k| combined.combination[k]),
+        )
+    };
+    let (alone, ..) = run(VCKSS_ALGORITHM_EXACT, false);
+    let (projected, with_projections, _) = run(VCKSS_ALGORITHM_JLA, true);
+    assert_ne!(alone, projected);
+    for algorithm in [VCKSS_ALGORITHM_EXACT, VCKSS_ALGORITHM_AUTO] {
+        let (point, numbers, found) = run(algorithm, true);
+        assert_eq!(point, alone);
+        assert_eq!(numbers, with_projections);
+        assert_eq!(numbers.2, 1);
+        let [worker, firm, covariance] = point.map(f64::from_bits);
+        assert_eq!(found[0].estimate, worker + firm + 2.0 * covariance);
+        assert_eq!(found[1].estimate, worker - firm);
+        assert_eq!(found[0].variance, numbers.0[15]);
+    }
+
     for (count, quantities, row) in [
         (0, 0, [1.0, 0.0, 0.0]),
         (5, 0, [1.0, 0.0, 0.0]),
-        (1, 8, [1.0, 0.0, 0.0]),
+        (1, 16, [1.0, 0.0, 0.0]),
         (1, 3, [0.0; 3]),
         (1, 0, [f64::NAN, 0.0, 0.0]),
     ] {

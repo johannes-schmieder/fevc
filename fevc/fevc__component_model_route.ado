@@ -42,8 +42,15 @@ program define fevc__component_model_route, rclass
         inferencesimulations inferencebins inferenceseed backend rng  ///
         algorithm engine preconditioner batch stayers deletionid     ///
         targetweight deletion nuisance weighted inferencegramprobes ///
-        inferencedraws stayernoise twomatch combinations sensitivity
+        inferencedraws stayernoise twomatch combinations sensitivity     ///
+        exact_limit
     if "`inferencedraws'"=="" local inferencedraws = 8
+    // exact_limit() omitted arrives as the smallest integer that the syntax
+    // takes. The point estimate then has the limit 500, and the exact
+    // leave-out ratios behind split-sample standard errors one of their own;
+    // a value that is given holds for both (8 in combination_quantities).
+    local exact_limit_given = ("`exact_limit'"!="-2147483647")
+    if !`exact_limit_given' c_local exact_limit 500
     // inferencemodel() is empty or repeat_measurement here, and
     // inferencegramprobes() was not supplied (the removed action above). The
     // Gram count is a positional constant of the projection code.
@@ -219,6 +226,7 @@ program define fevc__component_model_route, rclass
         }
         local combination_quantities = `combination_quantities'+4
     }
+    local combination_quantities = `combination_quantities'+8*`exact_limit_given'
     local split_skip ""
     if `split_auto' {
         if strtrim(`"`inferencemodel'"')!="" {
@@ -382,19 +390,27 @@ program define fevc__component_model_route, rclass
     // they also need nuisance(joint) and every mover match to have one
     // observation, which _vckss_impl checks on the data before any native
     // call (and the plugin again on the retained sample). The reason
-    // names the option that rules them out. algorithm(auto) becomes exact or
-    // jla only after the data are prepared, later than this decision, so it
-    // is refused whatever it would become. The last reason is left for
-    // values of other options that the command rejects afterwards.
+    // names the option that rules them out. algorithm(exact), and
+    // algorithm(auto) where it becomes exact, carry them from a run of the
+    // generic engine beside the exact point estimate; both choose the
+    // preconditioner and the batch width themselves. The last reason is left
+    // for values of other options that the command rejects afterwards.
     // inference(split) then has no standard errors; inference(auto) under
     // split_first keeps the repeat-measurement ones on whichever route
     // carries them.
+    local split_dense = 0
     if `se_split' | (`split_auto' & "`split_skip'"=="") {
         local split_algorithm = lower(strtrim("`algorithm'"))
+        local split_dense = inlist("`split_algorithm'","auto","exact")
+        if `split_dense' local residual_native =                          ///
+            `residual' & !`project_supplied' &                            ///
+            inlist(lower(strtrim("`engine'")),"","auto","generic") &     ///
+            `residual_units_ok'
         local split_reason ""
         if !inlist("`backend_requested'","auto","rust") local split_reason "need the native backend"
-        else if "`split_algorithm'"=="auto" local split_reason "need algorithm(jla) named or algorithm() omitted; algorithm(auto) chooses the algorithm later, after the data are prepared"
-        else if !inlist("`split_algorithm'","","jla") local split_reason "need algorithm(jla); on a small panel they then rest on exact leave-out ratios"
+        else if !inlist("`split_algorithm'","","jla","auto","exact") local split_reason "need algorithm(jla), algorithm(exact) or algorithm(auto)"
+        else if `split_dense' & (!inlist(lower(strtrim("`preconditioner'")),"","auto") | ///
+            !inlist(lower(strtrim("`batch'")),"","auto")) local split_reason "with algorithm(`split_algorithm') need preconditioner(auto) and batch(auto)"
         else if "`rng_requested'"=="stata" local split_reason "do not support rng(stata)"
         else if lower(strtrim("`engine'"))=="compressed" local split_reason "do not support engine(compressed)"
         else if "`residual_deletion'"=="observation" &                    ///
@@ -411,7 +427,10 @@ program define fevc__component_model_route, rclass
                 local residual_reason "split-sample standard errors `split_reason'"
             }
         }
-        else if "`split_reason'"!="" local split_skip "split-sample standard errors `split_reason'"
+        else if "`split_reason'"!="" {
+            local split_skip "split-sample standard errors `split_reason'"
+            if `split_dense' local residual_native = 0
+        }
     }
     if `residual_native' {
         // A plugin that loads but predates the capability cannot carry them.
@@ -420,10 +439,10 @@ program define fevc__component_model_route, rclass
         local residual_rc = _rc
         if !`residual_rc' {
             // Read now: the version call below replaces r().
-            local split_api = (r(component_split_api)==13)
+            local split_api = (r(component_split_api)==14)
             if r(component_residual_api)!=1 | r(component_mixed_api)!=1 | ///
                 (`repeat' & r(component_repeat_api)!=1) |                ///
-                (`se_split' & r(component_split_api)!=13) {
+                (`se_split' & r(component_split_api)!=14) {
                 local residual_native = 0
                 local residual_reason "the installed native plugin predates them; reinstall the matching plugin"
             }
@@ -460,6 +479,8 @@ program define fevc__component_model_route, rclass
         local se_split = 1
         local inferencemodel split_sample
     }
+    // Only the split-sample method goes beside an exact point estimate.
+    if `split_dense' & !`se_split' local residual_native = 0
     // The rerun after a failed attempt with standard errors carries none.
     // It comes last, so that the reasons above are recorded in it as well.
     if `se_suppressed' {

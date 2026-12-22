@@ -155,7 +155,7 @@ def test_sensitivity_diagnostics_stay_apart_from_the_results():
     assert route.count("sensitivity requires inference(split)") == 2
     assert "local combination_quantities = `combination_quantities'+4" in route
     fetch = read("fevc/fevc__rust_component_fetch.ado")
-    assert 'if `diagnostic_present\'!=(real("0$VCKSS_SE_QUANTITIES")>=4) local ok = 0' in fetch
+    assert 'if `diagnostic_present\'!=(mod(real("0$VCKSS_SE_QUANTITIES"),8)>=4) local ok = 0' in fetch
     names = "reported diagnostic        ///\n            difference range_low range_high status replaced"
     assert f"matrix colnames __fevc_sensitivity_rows = {names}" in fetch
     post = read("fevc/fevc__residual_se_post.ado")
@@ -239,10 +239,10 @@ def test_report_export_layout():
     # small panel. 9: the solves for the remainders of the leading directions beside controls.
     # 10: the directions of the matrix with the controls' fit and their confirmation.
     # 11: standard errors of linear combinations of the components. 12: of the correlation and the shares.
-    # 13: the sensitivity diagnostics.
-    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 13u : 0u" in shim
+    # 13: the sensitivity diagnostics. 14: beside an exact point estimate, and a named exact_limit().
+    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 14u : 0u" in shim
     transport = read("rust/stata_backend/tests/cshim_error_transport_test.c")
-    assert "saved_component_split_api == 13" in transport
+    assert "saved_component_split_api == 14" in transport
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "colsof(__fevc_split_design)==24" in fetch
     assert "forvalues column = 1/24 {" in fetch
@@ -360,7 +360,16 @@ def test_stata_front_end_routes_and_posts_split():
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
-    assert "(`se_split' & r(component_split_api)!=13)" in route
+    assert "(`se_split' & r(component_split_api)!=14)" in route
+    # exact_limit() omitted is told from its default of 500, and a value that is given
+    # reaches the plugin as 8 in the quantities of the request.
+    command = read("fevc/fevc.ado")
+    assert "EXACT_limit(integer -2147483647)" in command
+    assert '("`exact_limit\'"!="-2147483647")' in route
+    assert "if !`exact_limit_given' c_local exact_limit 500" in route
+    assert "`combination_quantities'+8*`exact_limit_given'" in route
+    v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
+    assert "exact_limit_named = request.quantities & 8 != 0" in v5
     # The command knows the plugin's refusal of a plan with too much work by its first words.
     command = read("fevc/fevc.ado")
     refusal = "planning the split-sample standard errors"
@@ -371,11 +380,12 @@ def test_stata_front_end_routes_and_posts_split():
     reason = "more planning work than allowed (long detours)"
     assert f"need {reason}" in command
     assert f"needs {reason}" in _words("fevc/docs/FAILURES_AND_RETURNS.md")
-    # Every reason names the option; algorithm(auto) is resolved after the route.
+    # Every reason names the option. algorithm(exact) and algorithm(auto) carry them.
+    assert "local split_dense = inlist(\"`split_algorithm'\",\"auto\",\"exact\")" in route
     for reason in (
         '"need the native backend"',
-        '"need algorithm(jla) named or algorithm() omitted; algorithm(auto) chooses the algorithm later, after the data are prepared"',
-        '"need algorithm(jla); on a small panel they then rest on exact leave-out ratios"',
+        '"need algorithm(jla), algorithm(exact) or algorithm(auto)"',
+        '"with algorithm(`split_algorithm\') need preconditioner(auto) and batch(auto)"',
         '"do not support rng(stata)"',
         '"do not support engine(compressed)"',
         '"under deletion(observation) need nuisance(joint)"',

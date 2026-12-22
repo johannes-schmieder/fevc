@@ -10,8 +10,8 @@
 * sets, inference(auto) reports the same numbers, element by element,
 * wherever they are carried. Every request inference(split) cannot carry
 * (weights, backend(mata), targetweight(),
-* deletionid(), algorithm(auto), algorithm(exact), rng(stata),
-* engine(compressed)) and a plugin that predates them give the point
+* deletionid(), rng(stata), engine(compressed), algorithm(exact) or
+* algorithm(auto) with batch() or preconditioner()) and a plugin that predates them give the point
 * estimates and a one-line reason that names the option, never another kind
 * of standard error; for these requests inference(auto) is inference(model),
 * element by element, with the reason in e(inference_split_reason). So does
@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==13 local native 1
+    if r(component_split_api)==14 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -429,6 +429,166 @@ if `native' {
     quietly log close _split_footer
     _split_note_shown `"`footer'"' "Stayers: any dependence among the records of one worker (stayernoise(bound))." whole
     _split_note_shown `"`footer'"' "matches are assumed independent"
+    * algorithm(exact), and algorithm(auto) where it becomes exact: the point
+    * estimate is that of inference(none), its table without a digit of
+    * difference, and the standard errors are those of algorithm(jla) from
+    * exact leave-out ratios. No number moves with a seed or with probes().
+    * The combinations are formed at the reported estimate, and so are the
+    * intervals: the recentred leading square and the remainder of the pass add
+    * up to its own estimate, which is the reported one but for the estimator
+    * of the controls under nuisance(joint). On the first panel every component
+    * has the normal interval, and e(V) is posted with e(b).
+    preserve
+    clear
+    set seed 20261222
+    set obs 600
+    generate long worker_id = ceil(_n/4)
+    bysort worker_id: generate byte year = _n
+    generate int firm_id = ceil(8*runiform())
+    generate double log_wage = .05*mod(firm_id,7)+.1*mod(worker_id,7)+.4*rnormal()
+    tempname V projected_V
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) algorithm(jla)
+    matrix `projected_V' = e(V)
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) algorithm(exact)
+    matrix `V' = e(V)
+    assert e(inference_joint_posted)==1 & mreldif(`V',`projected_V')==0
+    quietly lincom worker_variance-firm_variance
+    assert reldif(r(estimate),_b[worker_variance]-_b[firm_variance])<1e-14 & r(se)>0 & !missing(r(se))
+    clear
+    set seed 20261222
+    set obs 110
+    generate long worker_id = _n
+    generate byte mover = worker_id<=70
+    expand 4
+    bysort worker_id: generate byte year = _n
+    generate int firm_id = 1+mod(worker_id,12)
+    replace firm_id = 1+mod(worker_id+1+mod(floor(worker_id/12),5),12) if mover & year>2
+    generate double x = rnormal()
+    generate double log_wage = .05*firm_id+.1*mod(worker_id,7)+.3*x+.4*rnormal()
+    foreach stayers in both movers {
+        foreach controls in "" "x i.year" {
+            foreach nuisance in joint fixedoffset {
+                if "`controls'"=="" & "`nuisance'"=="fixedoffset" continue
+                local request worker(worker_id) firm(firm_id) nodisplay stayers(`stayers') nuisance(`nuisance')
+                quietly fevc log_wage `controls', `request' algorithm(exact) inference(none)
+                tempname b0 r0 k0 b r projected errors table lead combined pieces
+                matrix `b0' = e(b)
+                matrix `r0' = e(results)
+                matrix `k0' = e(decomposition)
+                foreach treatment in "" "stayernoise(independent) twomatch(symmetric)" {
+                    local asked inference(split) `treatment' combinations(1 -1 0 \ correlation) sensitivity
+                    * Of the movers alone the sample has no year within a match
+                    * that the projections' rank certificate can use.
+                    capture quietly fevc log_wage `controls', `request' algorithm(jla) `asked'
+                    local projections = !_rc
+                    assert `projections' | ("`stayers'"=="movers" & "`controls'"!="")
+                    if `projections' {
+                        assert "`e(inference)'"=="split"
+                        matrix `projected' = e(component_inference)
+                        matrix `projected' = `projected'[1..4,2]
+                    }
+                    foreach algorithm in exact auto {
+                        quietly fevc log_wage `controls', `request' algorithm(`algorithm') `asked'
+                        assert "`e(inference)'"=="split" & "`e(inference_auto_reason)'"==""
+                        assert "`e(algorithm)'"=="exact" & "`e(result_family)'"=="exact"
+                        assert "`e(mcse_method)'"=="exact" & e(probes)==0
+                        matrix `b' = e(b)
+                        matrix `r' = e(results)
+                        assert mreldif(`b',`b0')==0 & mreldif(`r',`r0')==0
+                        matrix `r' = e(decomposition)
+                        assert mreldif(`r',`k0')==0
+                        assert el(e(split_panel_design),1,23)==1
+                        matrix `errors' = e(component_inference)
+                        matrix `r' = `errors'[1..4,1]'
+                        assert mreldif(`r',`b0')<1e-14
+                        matrix `errors' = `errors'[1..4,2]
+                        if `projections' assert mreldif(`errors',`projected')==0
+                        matrix `table' = e(inference_intervals)
+                        matrix `lead' = e(inference_leading)
+                        _split_regime_check
+                        forvalues t = 1/4 {
+                            scalar `pieces' = `lead'[`t',5]*(`lead'[`t',11]^2-`lead'[`t',12])+`lead'[`t',15]
+                            assert abs(`pieces'-`lead'[`t',10])<1e-12
+                            if "`controls'"=="" | "`nuisance'"=="fixedoffset" assert abs(`pieces'-`b0'[1,`t'])<1e-9
+                            assert abs(`table'[`t',5]-`lead'[`t',26]-`b0'[1,`t']+`lead'[`t',10])<1e-12
+                        }
+                        matrix `combined' = e(combinations)
+                        assert `combined'[1,4]==`b0'[1,1]-`b0'[1,2]
+                        assert reldif(`combined'[2,4],`b0'[1,3]/sqrt(`b0'[1,1]*`b0'[1,2]))<1e-14
+                        matrix `r' = e(sensitivity)
+                        assert `r'[5,1]==`b0'[1,1] & `r'[6,1]==`b0'[1,4]
+                        assert (e(inference_q1_components)==0)==(e(inference_joint_posted)==1)
+                        fevc__display
+                        estat inference
+                    }
+                    quietly fevc log_wage `controls', `request' algorithm(exact) `asked' seed(99) probes(20) inferenceseed(5)
+                    matrix `b' = e(b)
+                    matrix `r' = e(component_inference)
+                    matrix `r' = `r'[1..4,2]
+                    assert mreldif(`b',`b0')==0 & mreldif(`r',`errors')==0
+                }
+            }
+        }
+    }
+    * Above exact_limit() algorithm(auto) is algorithm(jla).
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) exact_limit(100)
+    assert "`e(algorithm)'"=="jla" & el(e(split_panel_design),1,23)==0
+    _split_same_save
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) exact_limit(100) algorithm(auto)
+    assert "`e(algorithm)'"=="jla"
+    _split_same_check
+    * With the test switch inference(auto) carries them too.
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) algorithm(exact)
+    _split_same_save
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(auto) algorithm(exact)
+    assert "`e(inference)'"=="split" & "`e(inference_split_reason)'"==""
+    _split_same_check
+    * Observation deletion, with one observation in every mover match.
+    keep if inlist(year,1,3)
+    quietly fevc log_wage x, worker(worker_id) firm(firm_id) nodisplay deletion(observation) algorithm(exact) inference(none)
+    matrix `b0' = e(b)
+    quietly fevc log_wage x, worker(worker_id) firm(firm_id) nodisplay deletion(observation) algorithm(jla) inference(split)
+    matrix `errors' = e(component_inference)
+    matrix `errors' = `errors'[1..4,2]
+    quietly fevc log_wage x, worker(worker_id) firm(firm_id) nodisplay deletion(observation) algorithm(exact) inference(split)
+    matrix `b' = e(b)
+    matrix `r' = e(component_inference)
+    matrix `r' = `r'[1..4,2]
+    assert "`e(inference)'"=="split" & mreldif(`b',`b0')==0 & mreldif(`r',`errors')==0
+    * More than 10,000 deletion units, nearly all of them stayers' records: the
+    * ratios are projected, the point estimate stays the exact one, and the
+    * numerical error is reported.
+    clear
+    set obs 370
+    generate long worker_id = _n
+    generate byte mover = worker_id<=70
+    expand cond(mover,4,40)
+    bysort worker_id: generate int year = _n
+    generate int firm_id = 1+mod(worker_id,12)
+    replace firm_id = 1+mod(worker_id+1+mod(floor(worker_id/12),5),12) if mover & year>2
+    generate double log_wage = .05*firm_id+.1*mod(worker_id,7)+.4*rnormal()
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay algorithm(exact) inference(none)
+    matrix `b0' = e(b)
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay algorithm(exact) inference(split)
+    matrix `b' = e(b)
+    assert "`e(inference)'"=="split" & mreldif(`b',`b0')==0
+    assert el(e(split_panel_design),1,23)==0 & el(e(split_panel),1,8)>0
+    * Between 500 and 2,000 coefficients an omitted exact_limit() leaves the
+    * ratios exact, and exact_limit(500), the default of the point estimate,
+    * turns them off like any other limit below the size of the panel.
+    clear
+    set obs 1120
+    generate long worker_id = ceil(_n/2)
+    bysort worker_id: generate byte year = _n
+    generate int firm_id = 1+mod(worker_id+cond(year==2,1+mod(floor(worker_id/20),6),0),20)
+    generate double log_wage = .05*firm_id+.1*mod(worker_id,7)+.4*rnormal()
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split)
+    assert e(parameters)>500 & el(e(split_panel_design),1,23)==1
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) exact_limit(500)
+    assert el(e(split_panel_design),1,23)==0
+    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) algorithm(auto)
+    assert "`e(algorithm)'"=="jla" & el(e(split_panel_design),1,23)==1
+    restore
     * With the test switch the option applies to inference(auto).
     quietly fevc log_wage, `common' inference(auto) stayernoise(independent) twomatch(symmetric)
     assert "`e(inference)'"=="split" & "`e(stayernoise)'"=="independent"
@@ -976,14 +1136,18 @@ _split_auto_is_model "do not support deletionid()" log_wage, `common' deletionid
 quietly fevc log_wage, `common' inference(split) deletionid(match_id)
 fevc__display
 estat inference
-* algorithm(auto) becomes exact or jla only after the data are prepared: the
-* reason says that algorithm(jla) must be named, here where it becomes exact
-* and wherever it would become jla.
-quietly fevc log_wage, `exact_common' inference(split) algorithm(auto)
-_split_point_only "need algorithm(jla) named or algorithm() omitted"
-quietly fevc log_wage, `exact_common' inference(split) algorithm(exact)
-_split_point_only "need algorithm(jla)"
-assert strpos(`"`e(inference_auto_reason)'"',"algorithm(auto)")==0
+* algorithm(exact) and algorithm(auto) choose the preconditioner and the batch
+* width themselves. The Mata runtime, which takes the first request, has none.
+quietly fevc log_wage, `exact_common' inference(split) algorithm(exact) batch(8)
+_split_point_only "with algorithm(exact) need preconditioner(auto) and batch(auto)"
+quietly fevc log_wage, `exact_common' inference(split) algorithm(auto) preconditioner(diagonal)
+_split_point_only "with algorithm(auto) need preconditioner(auto) and batch(auto)"
+quietly fevc log_wage, `exact_common' inference(split) algorithm(exact) backend(mata)
+_split_point_only "need the native backend"
+if !`native' {
+    quietly fevc log_wage, `exact_common' inference(split) algorithm(exact)
+    _split_point_only "native plugin"
+}
 quietly fevc log_wage, `common' inference(split) rng(stata)
 _split_point_only "do not support rng(stata)"
 fevc__display

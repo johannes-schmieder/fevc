@@ -247,13 +247,20 @@ pub extern "C" fn vckss_rust_engine_memory_forecast_v1(
                             result.receipt.peak_forecast_bytes,
                         ),
                     };
-                    let hybrid = solved
+                    // The runs beside the reported one follow it, and do not add to it.
+                    let others = solved
                         .stayer_hybrid
                         .as_ref()
-                        .map_or(0, |value| value.estimator.receipt.peak_forecast_bytes);
+                        .map_or(0, |value| value.estimator.receipt.peak_forecast_bytes)
+                        .max(
+                            solved
+                                .beside
+                                .as_ref()
+                                .map_or(0, |run| run.receipt.peak_forecast_bytes),
+                        );
                     (
-                        expected.max(hybrid),
-                        admission.max(hybrid),
+                        expected.max(others),
+                        admission.max(others),
                         solved
                             .preparation
                             .memory

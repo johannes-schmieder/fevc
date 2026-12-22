@@ -2365,6 +2365,9 @@ impl EngineEstimate {
 #[derive(Debug)]
 struct EngineSolved {
     result: EngineEstimate,
+    /// The run that gave the split-sample standard errors beside an exact point estimate. Its own
+    /// point estimate is not reported.
+    beside: Option<GenericJlaResult>,
     algorithm_requested: u32,
     algorithm_selected: u32,
     engine_requested: u32,
@@ -2398,6 +2401,16 @@ struct EngineSolved {
     exact_execution: Option<VckssExactExecutionReceiptV1>,
     numerical: Option<numerical_api::Attachment>,
     performance: NativePhaseTimings,
+}
+
+impl EngineSolved {
+    /// The run that carries the standard errors of the components.
+    fn component_run(&self) -> Option<&GenericJlaResult> {
+        match &self.result {
+            EngineEstimate::GenericJla(result) => Some(result),
+            _ => self.beside.as_ref(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -4973,8 +4986,16 @@ fn solve_engine_v4_with_numerical_attachment(
                 "numerical V1 does not support projection or component-inference intersections",
             ));
         }
+        // An exact point estimate carries split-sample standard errors, from a run of the generic
+        // engine beside it.
+        let split_beside_exact = prepared.component_inference.as_ref().filter(|component| {
+            estimator_plan.engine.selected == SelectedEngine::NotApplicable
+                && component.core.split_sample
+                && prepared.projection.is_none()
+        });
         if (prepared.projection.is_some() || prepared.component_inference.is_some())
             && estimator_plan.engine.selected != SelectedEngine::Generic
+            && split_beside_exact.is_none()
         {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
@@ -5032,6 +5053,45 @@ fn solve_engine_v4_with_numerical_attachment(
         let solve_start = Instant::now();
         let mut exact_execution = None;
         let mut numerical = None;
+        let mut beside = None;
+        let generic_options = |projection_columns: usize| -> Result<GenericJlaExecutionOptions> {
+            let (_, rhs_export_bytes) = generic_rhs_export_memory(
+                controls_count,
+                request.v3.v2.v1.probes,
+                nuisance,
+                projection_columns,
+            )?;
+            let (projection_result_bytes, projection_export_bytes) =
+                projection_result_memory(projection_columns)?;
+            let routing = model_routing_from_request(request.v3.v2.v1)?;
+            Ok(GenericJlaExecutionOptions {
+                estimator: GenericJlaOptions {
+                    centering: prepared.centering,
+                    memory_budget: prepared.receipt.memory.budget,
+                    seed: request.v3.v2.v1.seed,
+                    probes: request.v3.v2.v1.probes,
+                    leverage_batch_width: 1,
+                    target_batch_width: 1,
+                    deletion,
+                    nuisance,
+                    rank_tolerance: request.v3.v2.v1.rank_tolerance,
+                    block_tolerance: request.v3.v2.v1.block_tolerance,
+                    blocksize_limit,
+                    memory_limit_bytes,
+                    prepared_persistent_bytes,
+                    retained_mask_bytes,
+                    rhs_export_bytes,
+                    projection_columns,
+                    projection_result_bytes,
+                    projection_export_bytes,
+                    solver: routing.solver,
+                },
+                routing,
+                leverage_batch,
+                target_batch,
+                wallseconds,
+            })
+        };
         let (result, execution_plan, leverage_active, target_active, stayer_hybrid, full_cmg) =
             match estimator_plan.engine.selected {
                 SelectedEngine::NotApplicable => {
@@ -5099,6 +5159,40 @@ fn solve_engine_v4_with_numerical_attachment(
                     };
                     if numerical_enabled {
                         numerical = Some(numerical_api::Attachment::Exact);
+                    }
+                    if let Some(component) = split_beside_exact {
+                        let point = stayer_hybrid
+                            .as_ref()
+                            .map_or(&planned.estimator, |hybrid| &hybrid.estimator)
+                            .corrected;
+                        let mut core = component.core.clone();
+                        // The panel is within the limit of the point estimate.
+                        core.exact_limit = SPLIT_EXACT_LIMIT;
+                        core.reported_point = Some([point.worker, point.firm, point.covariance]);
+                        // The executor of a planned request with algorithm(jla), so that the
+                        // standard errors are the same numbers.
+                        let threads = match generic_execution {
+                            Some(
+                                GenericExecutionPlan::ExactParallel(threads)
+                                | GenericExecutionPlan::ResolvedExecution { threads, .. }
+                                | GenericExecutionPlan::NumericalResolved { threads, .. },
+                            ) => threads,
+                            _ => 1,
+                        };
+                        beside = Some(run_generic_jla_with_resolved_execution_interrupt(
+                            plan_problem,
+                            generic_options(0)?,
+                            None,
+                            Some(&core),
+                            stayer_augmentation.map(|value| &value.core.plan),
+                            threads,
+                            FullCmgPlanOptions::production(
+                                threads,
+                                request.v3.v2.v1.pcg_tolerance,
+                                None,
+                            ),
+                            interrupt,
+                        )?);
                     }
                     let plan = execution_plan_exact(
                         generation,
@@ -5187,50 +5281,17 @@ fn solve_engine_v4_with_numerical_attachment(
                 SelectedEngine::Generic => {
                     let projection = prepared.projection.as_ref();
                     let component_inference = prepared.component_inference.as_ref();
-                    let projection_columns = projection.map_or(0, |value| value.core.columns);
-                    let (_, rhs_export_bytes) = generic_rhs_export_memory(
-                        controls_count,
-                        request.v3.v2.v1.probes,
-                        nuisance,
-                        projection_columns,
-                    )?;
-                    let (projection_result_bytes, projection_export_bytes) =
-                        projection_result_memory(projection_columns)?;
-                    let routing = model_routing_from_request(request.v3.v2.v1)?;
-                    let options = GenericJlaExecutionOptions {
-                        estimator: GenericJlaOptions {
-                            centering: prepared.centering,
-                            memory_budget: prepared.receipt.memory.budget,
-                            seed: request.v3.v2.v1.seed,
-                            probes: request.v3.v2.v1.probes,
-                            leverage_batch_width: 1,
-                            target_batch_width: 1,
-                            deletion,
-                            nuisance,
-                            rank_tolerance: request.v3.v2.v1.rank_tolerance,
-                            block_tolerance: request.v3.v2.v1.block_tolerance,
-                            blocksize_limit,
-                            memory_limit_bytes,
-                            prepared_persistent_bytes,
-                            retained_mask_bytes,
-                            rhs_export_bytes,
-                            projection_columns,
-                            projection_result_bytes,
-                            projection_export_bytes,
-                            solver: routing.solver,
-                        },
-                        routing,
-                        leverage_batch,
-                        target_batch,
-                        wallseconds,
-                    };
+                    let options =
+                        generic_options(projection.map_or(0, |value| value.core.columns))?;
+                    let routing = options.routing;
                     let projection = projection.map(|value| &value.core);
                     // Split-sample standard errors take exact leave-out ratios on a small panel.
                     let split_component = component_inference
                         .filter(|value| value.core.split_sample)
                         .map(|value| {
                             let mut core = value.core.clone();
-                            core.exact_limit = split_exact_limit(exact_limit);
+                            core.exact_limit =
+                                split_exact_limit(exact_limit, value.exact_limit_named);
                             core
                         });
                     let component = split_component
@@ -5403,6 +5464,7 @@ fn solve_engine_v4_with_numerical_attachment(
         performance.solve_ns = duration_ns(solve_start.elapsed());
         Ok(EngineSolved {
             result,
+            beside,
             algorithm_requested: request.v3.v2.algorithm,
             algorithm_selected: algorithm_code(estimator_plan.algorithm.selected),
             engine_requested: request.v3.engine,
@@ -5647,6 +5709,7 @@ fn solve_engine_v3_numerical(
         performance.solve_ns = duration_ns(solve_start.elapsed());
         Ok(EngineSolved {
             result: EngineEstimate::GenericJla(result),
+            beside: None,
             algorithm_requested: VCKSS_ALGORITHM_JLA,
             algorithm_selected: VCKSS_ALGORITHM_JLA,
             engine_requested: VCKSS_ENGINE_GENERIC,
@@ -5881,6 +5944,7 @@ fn solve_engine_v2_execution(
         performance.solve_ns = duration_ns(solve_start.elapsed());
         Ok(EngineSolved {
             result,
+            beside: None,
             algorithm_requested,
             algorithm_selected: algorithm,
             engine_requested: VCKSS_ENGINE_AUTO_OR_UNSPECIFIED,
@@ -5997,6 +6061,7 @@ fn solve_engine(
         performance.solve_ns = duration_ns(solve_start.elapsed());
         Ok(EngineSolved {
             result: EngineEstimate::Jla(result),
+            beside: None,
             algorithm_requested: VCKSS_ALGORITHM_JLA,
             algorithm_selected: VCKSS_ALGORITHM_JLA,
             engine_requested: VCKSS_ENGINE_AUTO_OR_UNSPECIFIED,
@@ -6093,7 +6158,7 @@ pub extern "C" fn vckss_rust_engine_projection_result_v1(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_projection_result")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_projection_result",
@@ -6145,7 +6210,7 @@ pub extern "C" fn vckss_rust_engine_projection_result_receipt_v1(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_projection_result_receipt")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_projection_result_receipt",
@@ -6683,7 +6748,7 @@ fn component_inference_result_export(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_component_inference_result")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_component_inference_result",
@@ -6913,7 +6978,7 @@ pub extern "C" fn vckss_rust_engine_component_inference_result_v3(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_component_inference_result_v3")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_component_inference_result_v3",
@@ -7028,7 +7093,7 @@ pub extern "C" fn vckss_rust_engine_component_inference_result_v4(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_component_inference_result_v4")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_component_inference_result_v4",
@@ -7081,7 +7146,7 @@ pub extern "C" fn vckss_rust_engine_component_inference_unit_receipt_v1(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_component_inference_units")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_component_inference_units",
@@ -7141,7 +7206,7 @@ pub extern "C" fn vckss_rust_engine_component_inference_unit_receipt_v2(
         let handle = ContextHandle::from_generation(generation)?;
         let state = lock_engine("engine_component_inference_units")?;
         let solved = state.registry.result(handle)?;
-        let EngineEstimate::GenericJla(generic) = &solved.result else {
+        let Some(generic) = solved.component_run() else {
             return Err(BackendError::new(
                 ErrorCode::UnsupportedFeature,
                 "engine_component_inference_units",
@@ -10575,14 +10640,15 @@ fn model_routing_from_request(request: VckssEngineSolveRequestV1) -> Result<Mode
 /// this size the dense work takes a few seconds on two threads, while the
 /// projections can leave noise of 10 per cent in the standard error of a panel
 /// well above the default limit of the exact point estimate. A limit that the
-/// request names holds for both.
+/// request names holds for both: any but the default, and the default where the
+/// request says so.
 const SPLIT_EXACT_LIMIT: usize = 2_000;
 
-fn split_exact_limit(requested: usize) -> usize {
-    if requested == ExactEstimatorOptions::default().exact_limit {
-        SPLIT_EXACT_LIMIT
-    } else {
+fn split_exact_limit(requested: usize, named: bool) -> usize {
+    if named || requested != ExactEstimatorOptions::default().exact_limit {
         requested
+    } else {
+        SPLIT_EXACT_LIMIT
     }
 }
 
@@ -11070,6 +11136,15 @@ fn cstring_without_nul(value: &str) -> CString {
 
 #[cfg(test)]
 mod tests {
+    /// The default limit of the point estimate is not that of the ratios behind split-sample
+    /// standard errors unless the user named it; any other limit holds for both.
+    #[test]
+    fn a_named_exact_limit_holds_for_split_sample_standard_errors() {
+        let of = super::split_exact_limit;
+        assert_eq!([of(500, false), of(500, true)], [2_000, 500]);
+        assert_eq!([of(2, false), of(2, true), of(700, true)], [2, 2, 700]);
+    }
+
     #[test]
     fn q0_partial_export_requires_v5_without_restricting_q1() {
         use super::*;

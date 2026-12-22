@@ -1339,9 +1339,9 @@ int main(void)
     assert(vckss_probe() == 0 && saved_component_repeat_api == 0 && saved_component_residual_api == 1);
 
     /* Split-sample standard errors have their own core bit as well; the
-     * transport reports the thirteenth version of the report. */
+     * transport reports the fourteenth version of the report. */
     reset_transport();
-    assert(vckss_probe() == 0 && saved_component_split_api == 13 && saved_component_repeat_api == 1);
+    assert(vckss_probe() == 0 && saved_component_split_api == 14 && saved_component_repeat_api == 1);
     reset_transport();
     mock_component_split_ready = 0;
     assert(vckss_probe() == 0 && saved_component_split_api == 0 && saved_component_repeat_api == 1);
@@ -1358,7 +1358,7 @@ int main(void)
         matrix_rows = 2;
         matrix_columns = 3;
         assert(vckss_split_combinations(4, request) == 0 && split_request_calls == 1);
-        assert(split_request.struct_size == 112u && split_request.schema_version == 3u);
+        assert(split_request.struct_size == 112u && split_request.schema_version == 4u);
         assert(split_request.count == 2u && split_request.quantities == 2u);
         assert(split_request.weights[0][0] == 11.0 && split_request.weights[0][2] == -13.0);
         assert(split_request.weights[1][1] == 22.0 && split_request.weights[2][0] == 0.0);
@@ -1370,6 +1370,13 @@ int main(void)
         request[2] = "4";
         assert(vckss_split_combinations(3, request) == 0 && split_request_calls == 3);
         assert(split_request.count == 0u && split_request.quantities == 4u);
+        /* A named exact_limit() alone, and a number that means nothing. */
+        request[2] = "8";
+        assert(vckss_split_combinations(3, request) == 0 && split_request_calls == 4);
+        assert(split_request.count == 0u && split_request.quantities == 8u);
+        request[2] = "16";
+        assert(vckss_split_combinations(3, request) == 198 && split_request_calls == 4);
+        request[2] = "15";
         matrix_columns = 4;
         assert(vckss_split_combinations(4, request) == 198);
         matrix_columns = 3;
@@ -1382,12 +1389,12 @@ int main(void)
         assert(vckss_split_combinations(4, request) == 198);
         missing_element = 0;
         assert(vckss_split_combinations(2, request) == 198);
-        request[2] = "8";
+        request[2] = "16";
         assert(vckss_split_combinations(4, request) == 198);
         request[2] = "0";
         assert(vckss_split_combinations(3, request) == 198);
         request[1] = "0";
-        assert(vckss_split_combinations(4, request) == 198 && split_request_calls == 3);
+        assert(vckss_split_combinations(4, request) == 198 && split_request_calls == 4);
     }
     /* The restriction test: every used observation crosses, controls column by
      * column, and the sample and all named results come back. */

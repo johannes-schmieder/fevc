@@ -163,7 +163,7 @@ restore
 local help_split 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api) == 13 local help_split 1
+    if r(component_split_api) == 14 local help_split 1
 }
 if `help_split' {
     preserve
@@ -179,6 +179,11 @@ if `help_split' {
     assert rowsof(e(combinations))==2 & !missing(el(e(combinations),1,5),el(e(combinations),2,5))
     quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(split) combinations(correlation \ shares)
     assert rowsof(e(combinations))==4 & !missing(el(e(combinations),1,5),el(e(combinations),4,5))
+    * The example of an exact point estimate, on the data of Example 2.
+    quietly fevc, simulate_data(ex2) clear
+    fevc log_wage, worker(worker_id) firm(firm_id) algorithm(exact) inference(split)
+    assert "`e(algorithm)'"=="exact" & "`e(inference_model)'"=="split_sample"
+    assert el(e(split_panel_design),1,23)==1 & el(e(split_panel),1,8)==0
     * The example of sensitivity.
     quietly fevc, simulate_data(ex2) clear
     bysort worker_id (period): replace log_wage = log_wage-firm_fe+firm_fe[1] if worker_id>150

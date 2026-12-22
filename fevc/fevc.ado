@@ -2421,13 +2421,15 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
         matrix `component_batch_receipt' = r(receipt)
         local selected_inference_width = r(width)
     }
+    // An exact result holds no account of the run beside it.
+    local component_in_result = `component_requested' & !`exact_selected_pre_rng'
     local component_result_probes = 0
     local component_gram_probes = 0
-    if `component_requested' local component_result_probes = `inferencesimulations'
-    if `component_requested' local component_gram_probes = `inferencegramprobes'
+    if `component_in_result' local component_result_probes = `inferencesimulations'
+    if `component_in_result' local component_gram_probes = `inferencegramprobes'
     local result_execution = cond(`resolved_execution',0,`generic_execution')
     capture noisily fevc__rust_public_call result `handle',          ///
-        componentinference(`component_requested')                    ///
+        componentinference(`component_in_result')                    ///
         execution(`result_execution')                                ///
         exactexecution(`exact_execution') exactthreads(`native_threads') ///
         componentprobes(`component_result_probes') componentgramprobes(`component_gram_probes')
@@ -2491,6 +2493,8 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
 
     tempname component_b
     if `component_requested' {
+        // The exact result is the movers'; that of all workers is beside it.
+        if `native_result_engine'==3 & `stayers_code'==2 quietly fevc__rust_public_call stayerresult `handle'
         matrix `component_b' = r(result)
         matrix `component_b' = `component_b'[3,1..4]
     }
@@ -2550,6 +2554,7 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
     matrix `component_inference_receipt' = J(1,21,0)
     local ci_result_peak = 0
     local component_plan_rhs = 0
+    local component_joint_posted = 0
     if `component_requested' {
         capture noisily fevc__rust_component_fetch `handle'             ///
             `component_reference' `component_model' `inferencesimulations' ///
@@ -2567,6 +2572,20 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
             exit `failure_rc'
         }
         local ci_result_peak = r(peak)
+        if "`inference'"=="highrank" {
+            local component_joint_posted = (`component_inference_receipt'[1,24]==0)
+            forvalues column = 35/38 {
+                local component_joint_posted = `component_joint_posted' & (`component_inference_receipt'[1,`column']==0)
+            }
+        }
+        local component_post `component_model' `inference'               ///
+            `inferencesimulations' `inferenceseed' `level'               ///
+            `component_V_primitive' `component_inference_results'        ///
+            `component_trace_mcse' `component_spectrum'                  ///
+            `component_variance_summary' `component_fold_diagnostics'    ///
+            `component_cv_diagnostics' `component_inference_receipt'     ///
+            `component_aug_ctx' `component_q1_results' `component_q1_raw' ///
+            `component_unit_receipt' `deletionmode'
         // The plan holds the offset pass, which exact leave-out ratios on a
         // small panel leave out, with the three solves for the loads beside it.
         local component_plan_rhs = r(plan_rhs)+                          ///
@@ -2575,8 +2594,9 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
         // the first validated export after all auxiliary receipts are checked.
         if !`saved_cmg_result' {
             capture noisily fevc__rust_public_call result `handle',           ///
-                componentinference(1) execution(`generic_execution') componentprobes(`inferencesimulations') ///
-                componentgramprobes(`component_gram_probes')
+                componentinference(`component_in_result') execution(`generic_execution') ///
+                exactexecution(`exact_execution') exactthreads(`native_threads') ///
+                componentprobes(`component_result_probes') componentgramprobes(`component_gram_probes')
             if _rc {
                 local failure_rc = _rc
                 capture noisily fevc__rust_abort, rc(`failure_rc')            ///
@@ -2875,7 +2895,8 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
             `targetweightsupplied' `"`cmdline'"'                    ///
             `wallseconds_supplied_code' `wallseconds_value'         ///
             `exact_prep_ctx' `exact_graph_ctx' `exact_cap_ctx'      ///
-            `stayers_mode' `exact_plan_complexity' `exact_execution' `native_threads'
+            `stayers_mode' `exact_plan_complexity' `exact_execution' `native_threads' ///
+            `=cond(`component_joint_posted',"`component_V'","")'
         local exact_post_rc = _rc
         if !`exact_post_rc' & `stayers_code'==2 {
             capture noisily fevc__rust_post_stayer_hybrid `depvar' ///
@@ -2886,6 +2907,10 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
                 `hybrid_raw_ctx' `hybrid_source_ctx' `"`nodisplay'"'
             local exact_post_rc = _rc
             if `exact_post_rc' ereturn clear
+        }
+        if !`exact_post_rc' & `component_requested' {
+            quietly fevc__rust_component_post `component_post'
+            ereturn scalar inference_joint_posted = `component_joint_posted'
         }
         if !`exact_post_rc' {
             if `exact_execution' {
@@ -3922,13 +3947,6 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
         compression_import_rows
 
     ereturn clear
-    local component_joint_posted = 0
-    if `component_requested' & "`inference'"=="highrank" {
-        local component_joint_posted = (`component_inference_receipt'[1,24]==0)
-        forvalues target = 35/38 {
-            local component_joint_posted = `component_joint_posted' & (`component_inference_receipt'[1,`target']==0)
-        }
-    }
     if `component_joint_posted' {
         ereturn post `posted' `component_V', obs(`result_physical')      ///
             esample(`result_touse') depname(`depvar')
@@ -4351,14 +4369,7 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
     ereturn local status = cond(`projection_requested',               ///
         "KSS_PROJECTION_INFERENCE","KSS_POINT_ESTIMATES_ONLY")
     if `component_requested' {
-        quietly fevc__rust_component_post `component_model' `inference' ///
-            `inferencesimulations' `inferenceseed' `level'               ///
-            `component_V_primitive' `component_inference_results'        ///
-            `component_trace_mcse' `component_spectrum'                  ///
-            `component_variance_summary' `component_fold_diagnostics'    ///
-            `component_cv_diagnostics' `component_inference_receipt'     ///
-            `component_aug_ctx' `component_q1_results' `component_q1_raw' ///
-            `component_unit_receipt' `deletionmode'
+        quietly fevc__rust_component_post `component_post'
         ereturn scalar inference_joint_posted = `component_joint_posted'
     }
     quietly fevc__numerical post
@@ -4501,7 +4512,7 @@ program define _vckss_impl, eclass sortpreserve
         NATIVEThreads(string) MCSE(string) NUMERICALMCSE(string) CENTERING(string)                ///
         PREConditioner(string) MEMory_gib(string) MEMorycheck(string)                ///
         SEED(integer 8675309) TOLerance(string)                  ///
-        MAXIter(integer 10000) EXACT_limit(integer 500)          ///
+        MAXIter(integer 10000) EXACT_limit(integer -2147483647)  ///
         RANK_tolerance(real 1e-10) BLOCK_tolerance(real 1e-10)   ///
         BLOCKSIZE_limit(integer 5000)                            ///
         PHYSICAL_limit(integer 50000000)                         ///
@@ -4544,7 +4555,7 @@ program define _vckss_impl, eclass sortpreserve
         `"`preconditioner'"' `"`batch'"' `"`stayers'"'            ///
         `"`deletionid'"' `"`targetweight'"' `"`deletion'"'       ///
         `"`nuisance'"' `"`weight'"' `"`inferencegramprobes'"' `inferencedraws' ///
-        `"`stayernoise'"' `"`twomatch'"' `"`combinations'"' "`sensitivity'"
+        `"`stayernoise'"' `"`twomatch'"' `"`combinations'"' "`sensitivity'" `exact_limit'
     local backend_fallback = 0
     local backend_fallback_reason ""
     local backend_fallback_phase ""
@@ -4749,7 +4760,7 @@ program define _vckss_impl, eclass sortpreserve
         di as error "inference does not support algorithm(jla)"
         exit 498
     }
-    if `inference_requested' & "`algorithm'" == "auto" local algorithm exact
+    if `inference_requested' & "`algorithm'" == "auto" & !`scalable_component_requested' local algorithm exact
     if "`nuisance'" == "" local nuisance joint
     local nuisance = lower(strtrim("`nuisance'"))
     if !inlist("`nuisance'", "joint", "fixedoffset") {
@@ -4980,9 +4991,10 @@ program define _vckss_impl, eclass sortpreserve
             !`wallseconds_supplied' &                          ///
             "`preconditioner'" == "auto" &                   ///
             inlist("`engine_requested'", "auto", "generic")
+        // Standard errors go with the planned exact route in either population.
         local rust_exact_stayer_supported =                    ///
             `algorithm_supplied' & "`algorithm'" == "exact" & ///
-            "`stayers'" == "both" & "`deletion'" == "match" & ///
+            (("`stayers'" == "both" & "`deletion'" == "match") | `scalable_component_requested') & ///
             "`probeorder'" == "" & !`wallseconds_supplied' &  ///
             "`preconditioner'" == "auto" &                   ///
             "`batch_requested'" == "auto" &                  ///
@@ -5504,7 +5516,7 @@ program define _vckss_impl, eclass sortpreserve
             }
         }
         ereturn clear
-        if "`algorithm'" == "exact" & "`stayers'" == "movers" {
+        if "`algorithm'" == "exact" & "`stayers'" == "movers" & !`scalable_component_requested' {
             capture noisily _vckss_rexact `depvar'                  ///
                 `initial_worker' `initial_firm' `rust_deletion'     ///
                 `frequency' `target' `touse' `N_scope' `N_complete' ///

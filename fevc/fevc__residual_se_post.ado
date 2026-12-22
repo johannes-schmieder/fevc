@@ -515,6 +515,14 @@ program define _fevc_split_se_post, eclass
         "each variance estimated on its own; off-diagonal elements approximate, set so that the matrix gives the reported variance of the sum"
     ereturn local inference_capability                            ///
         "split-sample standard errors; generic JLA; `deletion' deletion; no weights, targetweight(), deletionid() or project()"
+    // Beside an exact point estimate they come from a run of the generic
+    // engine whose own point estimate is not reported.
+    if "`e(algorithm)'"=="exact" {
+        ereturn local result_family "exact"
+        ereturn local inference_capability                        ///
+            "split-sample standard errors; generic JLA beside the exact point estimate; `deletion' deletion; no weights, targetweight(), deletionid() or project()"
+        ereturn local inference_solver_selected "native planner"
+    }
     ereturn local inference_deletion "`deletion' deletion; `units_text'"
     ereturn local inference_independence "independence across deletion units"
     // What is assumed about the records of one stayer: nothing by default.

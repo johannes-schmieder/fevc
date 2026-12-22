@@ -2034,7 +2034,10 @@ fn run_generic_jla_with_execution_interrupt(
     // Representation error is certified in the full and every-deletion
     // residualized span. Geometry's inverse/factor checks certify the actual
     // computation; its coordinate-dependent rcond is a rank diagnostic.
-    let (deletion_rank_gap, deletion_whitener_norm) = if controls == 0 {
+    // The exact point estimate beside which the standard errors go has certified every deletion
+    // from its dense matrices; the certificate here is sufficient only, and refuses some panels.
+    let certified = component_inference.is_some_and(|prepared| prepared.reported_point.is_some());
+    let (deletion_rank_gap, deletion_whitener_norm) = if controls == 0 || certified {
         (1.0, 0.0)
     } else {
         deletion_rank_certificate(
@@ -2047,7 +2050,7 @@ fn run_generic_jla_with_execution_interrupt(
             interrupt,
         )?
     };
-    if controls > 0 {
+    if controls > 0 && !certified {
         enforce_control_span(
             &canonical.receipt,
             deletion_whitener_norm,
@@ -3169,11 +3172,13 @@ fn run_generic_jla_with_execution_interrupt(
     let split_inputs = (
         split_exact.as_ref(),
         canonical.columns.as_slice(),
-        [
-            plugin.worker - target.mean.worker,
-            plugin.firm - target.mean.firm,
-            plugin.covariance - target.mean.covariance,
-        ],
+        component_inference
+            .and_then(|prepared| prepared.reported_point)
+            .unwrap_or([
+                plugin.worker - target.mean.worker,
+                plugin.firm - target.mean.firm,
+                plugin.covariance - target.mean.covariance,
+            ]),
         offset_y.as_deref().unwrap_or(&working_y),
     );
     let numerical_result = numerical_state
@@ -11156,6 +11161,7 @@ mod tests {
             stayer_blocks: false,
             two_match_squares: false,
             exact_limit: 0,
+            reported_point: None,
             combinations: Default::default(),
             variance: Vec::new(),
             options: crate::component_inference::ComponentInferenceOptions {

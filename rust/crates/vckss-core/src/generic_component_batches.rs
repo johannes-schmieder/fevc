@@ -166,6 +166,7 @@ mod tests {
             stayer_blocks: false,
             two_match_squares: false,
             exact_limit: 0,
+            reported_point: None,
             combinations: Default::default(),
             variance: vec![0.04; 5],
             options: ComponentInferenceOptions {

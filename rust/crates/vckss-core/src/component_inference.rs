@@ -394,6 +394,11 @@ pub struct PreparedComponentInference {
     /// at most this many coefficients: the worker and firm effects less one, and the controls. Zero:
     /// the point estimate's projections on every panel.
     pub exact_limit: usize,
+    /// The estimates of the three primitive components that are reported, where the standard errors
+    /// go beside another point estimate, the exact one: the correlation, the shares, the combinations
+    /// and the sensitivity diagnostics are formed at them. That estimate has certified that every
+    /// deletion leaves the model identified. None: the estimate of the run itself.
+    pub reported_point: Option<[f64; PRIMITIVE_TARGETS]>,
     /// Quantities beside the four components for which the split-sample pass gives a standard error.
     pub combinations: SplitCombinations,
     pub variance: Vec<f64>,
@@ -557,6 +562,7 @@ pub fn prepare_oracle_component_inference_with_interrupt(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        reported_point: None,
         combinations: SplitCombinations::default(),
         variance: owned_variance,
         options,
@@ -622,6 +628,7 @@ pub fn prepare_structured_component_inference_with_interrupt(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        reported_point: None,
         combinations: SplitCombinations::default(),
         variance: Vec::new(),
         options,
@@ -679,6 +686,7 @@ pub fn prepare_residual_noise_with_interrupt(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        reported_point: None,
         combinations: SplitCombinations::default(),
         variance: Vec::new(),
         options,
@@ -1012,6 +1020,7 @@ pub fn prepare_grouped_structured_component_inference(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        reported_point: None,
         combinations: SplitCombinations::default(),
         variance: Vec::new(),
         options,
@@ -1051,6 +1060,7 @@ pub fn prepare_grouped_oracle_component_inference(
         stayer_blocks: false,
         two_match_squares: false,
         exact_limit: 0,
+        reported_point: None,
         combinations: SplitCombinations::default(),
         variance: variance.to_vec(),
         options,

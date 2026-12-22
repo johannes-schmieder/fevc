@@ -949,8 +949,10 @@ static int vckss_probe(void)
              * 11: a request can name linear combinations of the components,
              * and the results hold their standard errors.
              * 12: it can also name the correlation and the shares.
-             * 13: and the sensitivity diagnostics. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 13u : 0u)) != 0 ||
+             * 13: and the sensitivity diagnostics.
+             * 14: they go beside an exact point estimate too, and a request
+             * says whether exact_limit() was given. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 14u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -2326,10 +2328,11 @@ static int vckss_augment_component_inference(int argc, char *argv[], int match, 
 }
 
 /* splitcombinations generation quantities [matrix]: quantities is 1 for the
- * correlation plus 2 for the shares plus 4 for the sensitivity
- * diagnostics, or 0; the rows of the matrix are weights on the worker
- * variance, the firm variance and the covariance. They come in a Stata
- * matrix, since the plugin tokenizer splits negative numbers. */
+ * correlation plus 2 for the shares plus 4 for the sensitivity diagnostics
+ * plus 8 where exact_limit() was given, or 0; the rows of the matrix are
+ * weights on the worker variance, the firm variance and the covariance. They
+ * come in a Stata matrix, since the plugin tokenizer splits negative
+ * numbers. */
 static int vckss_split_combinations(int argc, char *argv[])
 {
     VckssSplitCombinationsRequestV1 request;
@@ -2340,11 +2343,11 @@ static int vckss_split_combinations(int argc, char *argv[])
 
     memset(&request, 0, sizeof(request));
     if ((argc != 3 && argc != 4) || vckss_parse_u64(argv[1], &generation) != 0 || generation == 0 ||
-        vckss_parse_u32(argv[2], &request.quantities) != 0 || request.quantities > 7u ||
+        vckss_parse_u32(argv[2], &request.quantities) != 0 || request.quantities > 15u ||
         (argc == 3 && request.quantities == 0u))
         return vckss_usage("Rust splitcombinations requires a generation, quantities and a matrix");
     request.struct_size = (uint32_t)sizeof(request);
-    request.schema_version = 3u;
+    request.schema_version = 4u;
     if (argc == 4) {
         if (SF_col(argv[3]) != 3 || SF_row(argv[3]) < 1 || SF_row(argv[3]) > 4)
             return vckss_usage("Rust splitcombinations requires one to four rows of three weights");
