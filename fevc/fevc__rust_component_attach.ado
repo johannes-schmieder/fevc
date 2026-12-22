@@ -77,7 +77,8 @@ program define fevc__rust_component_attach, rclass
         augmentation_peak persistent prepared
     matrix `receiptout' = `receipt'
     // combinations(): the weights go to the attached request, one row each,
-    // with the number that names the correlation and the shares.
+    // with the number that names the correlation, the shares and the
+    // diagnostics of the option sensitivity.
     if "`model'"=="split_sample" & ("$VCKSS_SE_COMBINATIONS"!="" | "$VCKSS_SE_QUANTITIES">"0") {
         tempname weights
         local rows 0

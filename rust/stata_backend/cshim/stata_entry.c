@@ -948,8 +948,9 @@ static int vckss_probe(void)
              * matrix with their fit, and a second search confirms them.
              * 11: a request can name linear combinations of the components,
              * and the results hold their standard errors.
-             * 12: it can also name the correlation and the shares. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 12u : 0u)) != 0 ||
+             * 12: it can also name the correlation and the shares.
+             * 13: and the sensitivity diagnostics. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 13u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -2325,9 +2326,10 @@ static int vckss_augment_component_inference(int argc, char *argv[], int match, 
 }
 
 /* splitcombinations generation quantities [matrix]: quantities is 1 for the
- * correlation plus 2 for the shares, or 0; the rows of the matrix are weights
- * on the worker variance, the firm variance and the covariance. They come in
- * a Stata matrix, since the plugin tokenizer splits negative numbers. */
+ * correlation plus 2 for the shares plus 4 for the sensitivity
+ * diagnostics, or 0; the rows of the matrix are weights on the worker
+ * variance, the firm variance and the covariance. They come in a Stata
+ * matrix, since the plugin tokenizer splits negative numbers. */
 static int vckss_split_combinations(int argc, char *argv[])
 {
     VckssSplitCombinationsRequestV1 request;
@@ -2338,11 +2340,11 @@ static int vckss_split_combinations(int argc, char *argv[])
 
     memset(&request, 0, sizeof(request));
     if ((argc != 3 && argc != 4) || vckss_parse_u64(argv[1], &generation) != 0 || generation == 0 ||
-        vckss_parse_u32(argv[2], &request.quantities) != 0 || request.quantities > 3u ||
+        vckss_parse_u32(argv[2], &request.quantities) != 0 || request.quantities > 7u ||
         (argc == 3 && request.quantities == 0u))
         return vckss_usage("Rust splitcombinations requires a generation, quantities and a matrix");
     request.struct_size = (uint32_t)sizeof(request);
-    request.schema_version = 2u;
+    request.schema_version = 3u;
     if (argc == 4) {
         if (SF_col(argv[3]) != 3 || SF_row(argv[3]) < 1 || SF_row(argv[3]) > 4)
             return vckss_usage("Rust splitcombinations requires one to four rows of three weights");
@@ -2360,13 +2362,49 @@ static int vckss_split_combinations(int argc, char *argv[])
     return status != 0 ? vckss_rust_failure(status) : 0;
 }
 
+/* The sensitivity diagnostics: a number for every row that is given and none
+ * for the others, and lengths in order whose stayers add up. */
+static int vckss_check_sensitivity(const VckssSplitSensitivityV1 *found)
+{
+    uint32_t i;
+    uint64_t stayers = 0u;
+    uint64_t extrapolated = 0u;
+    uint64_t pooled = 0u;
+
+    if (found->present > 1u || found->lengths > 41u) return 1;
+    if (!isfinite(found->unit_variance) || !isfinite(found->record_variance)) return 1;
+    for (i = 0; i < 8u; ++i) {
+        const VckssSplitSensitivityRowV1 *x = &found->row[i];
+        const int range = x->status == 0u || (x->status == 4u && i >= 4u);
+        if (x->status > 6u || (x->status == 3u && i >= 4u) || (x->status >= 4u && i < 4u)) return 1;
+        if (!isfinite(x->value) || !isfinite(x->low) || !isfinite(x->high)) return 1;
+        if (x->status != 0u && x->value != 0.0) return 1;
+        if (!range && (x->low != 0.0 || x->high != 0.0)) return 1;
+        if (x->status == 0u && (x->value < x->low || x->value > x->high)) return 1;
+        if (i < 4u && x->status == 0u && found->present && !(x->value > 0.0)) return 1;
+        if (x->low > x->high || x->replaced > (i < 4u && x->status == 0u ? 1u : 0u)) return 1;
+    }
+    for (i = 0; i < found->lengths; ++i) {
+        const VckssSplitLengthV1 *x = &found->length[i];
+        if (x->records == 0u || x->source > x->records || !isfinite(x->variance) ||
+            (i > 0u && x->records <= found->length[i - 1u].records)) return 1;
+        stayers += x->stayers;
+        /* The place for more than 40 records does not say which have donors. */
+        if (x->records == 41u) pooled = x->stayers;
+        else if (x->source != x->records) extrapolated += x->stayers;
+    }
+    return stayers != found->stayers || found->extrapolated < extrapolated ||
+        found->extrapolated > extrapolated + pooled;
+}
+
 /* The combinations of a solved generation beside its split-sample report. */
 static int vckss_check_combinations(const VckssSplitCombinationsV1 *found, uint64_t generation)
 {
     uint32_t i;
     uint32_t j;
 
-    if (found->struct_size != sizeof(*found) || found->schema_version != 2u ||
+    if (found->struct_size != sizeof(*found) || found->schema_version != 3u ||
+        vckss_check_sensitivity(&found->sensitivity) != 0 ||
         found->generation != generation || found->count > 8u || found->reserved != 0u) return 1;
     for (i = 0; i < found->count; ++i) {
         const VckssSplitCombinationV1 *x = &found->combination[i];
@@ -4726,6 +4764,44 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 for (index = 0; index < 8u; ++index) {
                     snprintf(name, sizeof(name), "__vckss_sc_%u_%u", target_index + 1u, index + 1u);
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
+                }
+            }
+            /* Of the sensitivity diagnostics the number of lengths, zero
+             * without a request, then the totals, the rows and the lengths. */
+            {
+                const VckssSplitSensitivityV1 *found = &combined.sensitivity;
+                const double totals[6] = {
+                    (double)found->donors, found->unit_variance, found->record_variance,
+                    (double)found->singles, (double)found->stayers, (double)found->extrapolated
+                };
+                if ((status = vckss_save_u64("__vckss_ss_present", found->present)) != 0 ||
+                    (status = vckss_save_u64("__vckss_ss_lengths", found->lengths)) != 0) return status;
+                for (index = 0; found->present && index < 6u; ++index) {
+                    snprintf(name, sizeof(name), "__vckss_ss_t_%u", index + 1u);
+                    if ((status = vckss_save_double(name, totals[index])) != 0) return status;
+                }
+                for (target_index = 0; found->present && target_index < 8u; ++target_index) {
+                    const VckssSplitSensitivityRowV1 *x = &found->row[target_index];
+                    const double range = x->status == 0u || x->status == 4u ? 0.0 : SV_missval;
+                    const double values[5] = {
+                        x->status == 0u ? x->value : SV_missval, range == 0.0 ? x->low : range,
+                        range == 0.0 ? x->high : range, (double)x->status, (double)x->replaced
+                    };
+                    for (index = 0; index < 5u; ++index) {
+                        snprintf(name, sizeof(name), "__vckss_ss_%u_%u", target_index + 1u, index + 1u);
+                        if ((status = vckss_save_double(name, values[index])) != 0) return status;
+                    }
+                }
+                for (target_index = 0; target_index < found->lengths; ++target_index) {
+                    const VckssSplitLengthV1 *x = &found->length[target_index];
+                    const double values[5] = {
+                        (double)x->records, (double)x->donors, (double)x->stayers,
+                        (double)x->source, x->variance
+                    };
+                    for (index = 0; index < 5u; ++index) {
+                        snprintf(name, sizeof(name), "__vckss_sl_%u_%u", target_index + 1u, index + 1u);
+                        if ((status = vckss_save_double(name, values[index])) != 0) return status;
+                    }
                 }
             }
         }

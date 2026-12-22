@@ -268,6 +268,35 @@ impl<'a> Stayers<'a> {
         })
     }
 
+    /// The same quantities for another vector by unit in place of the deviations from the centres.
+    pub(super) fn of_vector(
+        inputs: &Inputs<'_>,
+        coefficients: &'a Coefficients,
+        vector: Vec<f64>,
+    ) -> Self {
+        let q = inputs.controls();
+        let of = |g: usize| -> Vec<f64> {
+            let mut score = vec![0.0; q];
+            for &u in inputs.panel.stayer(g) {
+                for (score, z) in score.iter_mut().zip(inputs.row(u)) {
+                    *score += z * vector[u as usize];
+                }
+            }
+            (0..q)
+                .map(|k| inner(&inputs.control.precision[k * q..(k + 1) * q], &score))
+                .collect()
+        };
+        let stayers = inputs.panel.stayer_count();
+        let fitted: Vec<Vec<f64>> = inputs
+            .panel
+            .install(|| (0..stayers).into_par_iter().map(of).collect());
+        Self {
+            fitted: fitted.concat(),
+            deviation: vector,
+            coefficients,
+        }
+    }
+
     /// d'C_gg d of the estimate less that of the two-way kernel with the ratios `own`. With `joint`,
     /// the ratios of the joint estimate, the kernel is that of the joint estimate,
     ///     C = R'B_0 R - (1/2)(K D_J M_J + M_J D_J'K),

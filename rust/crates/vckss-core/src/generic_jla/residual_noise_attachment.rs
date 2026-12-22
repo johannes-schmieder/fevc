@@ -532,6 +532,16 @@ pub(super) fn peak_bytes(
                     "split-sample combinations of the components",
                 )?,
             },
+            // The sensitivity diagnostics: the outcome's products once more, and beside controls three
+            // vectors with their quadratic forms and fits by stayer.
+            if prepared.combinations.sensitivity > 0 {
+                checked_product(
+                    &[units, 32 + controls, 8],
+                    "split-sample sensitivity diagnostics",
+                )?
+            } else {
+                0
+            },
             // The joint fit's outcome and ratios, and what they add to the loads. And by record of a
             // match within which a control varies, 112 bytes of the joint correction's actions and
             // up to 112 of what follows from them by match. Such a match has two or more records, so

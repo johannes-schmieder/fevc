@@ -698,7 +698,8 @@ program define fevc_rust, rclass
     // Weights of linear combinations of the components for an attached
     // request for split-sample standard errors: at most four rows of three,
     // read by the plugin element by element, without rounding. quantities()
-    // adds 1 for the correlation and 2 for the shares.
+    // adds 1 for the correlation, 2 for the shares and 4 for the sensitivity
+    // diagnostics.
     if "`subcommand'" == "splitcombinations" {
         gettoken handle 0 : 0, parse(" ,")
         capture confirm integer number `handle'
@@ -818,6 +819,7 @@ program define fevc_rust, rclass
         capture scalar drop __vckss_rse_draws
         capture scalar drop __vckss_sp_draws
         capture scalar drop __vckss_sc_count
+        capture scalar drop __vckss_ss_present
         if "`reference'" == "q1" {
             fevc__rust_plugin_call `plugin', `result_command' `handle' q1       ///
                 `primitive' `covariance' `mcse' `spectrum' `q1'              ///
@@ -953,6 +955,48 @@ program define fevc_rust, rclass
                     matrix colnames `combined' = w_worker w_firm w_covariance estimate ///
                         variance replaced numerical_error kind
                     return matrix split_combinations = `combined'
+                }
+            }
+            // Sensitivity diagnostics: the variances of the four components
+            // and four point estimates (number, two ends, status, replaced),
+            // the lengths of the matches (records, donors, stayers, length of
+            // the donors, variance), and the totals.
+            capture confirm scalar __vckss_ss_present
+            if !_rc {
+                local sensitivity = scalar(__vckss_ss_present)
+                local lengths = scalar(__vckss_ss_lengths)
+                capture scalar drop __vckss_ss_present __vckss_ss_lengths
+                return scalar split_sensitivity_present = `sensitivity'
+                if `sensitivity'==1 {
+                    tempname found by_length totals
+                    matrix `found' = J(8,5,.)
+                    matrix `totals' = J(1,6,.)
+                    forvalues column = 1/6 {
+                        matrix `totals'[1,`column'] = scalar(__vckss_ss_t_`column')
+                        capture scalar drop __vckss_ss_t_`column'
+                    }
+                    forvalues row = 1/8 {
+                        forvalues column = 1/5 {
+                            matrix `found'[`row',`column'] = scalar(__vckss_ss_`row'_`column')
+                            capture scalar drop __vckss_ss_`row'_`column'
+                        }
+                    }
+                    matrix colnames `found' = value low high status replaced
+                    matrix colnames `totals' = donors unit_variance record_variance ///
+                        singles stayers extrapolated
+                    if `lengths'>0 {
+                        matrix `by_length' = J(`lengths',5,.)
+                        forvalues row = 1/`lengths' {
+                            forvalues column = 1/5 {
+                                matrix `by_length'[`row',`column'] = scalar(__vckss_sl_`row'_`column')
+                                capture scalar drop __vckss_sl_`row'_`column'
+                            }
+                        }
+                        matrix colnames `by_length' = records donors stayers source variance
+                        return matrix split_sensitivity_lengths = `by_length'
+                    }
+                    return matrix split_sensitivity = `found'
+                    return matrix split_sensitivity_totals = `totals'
                 }
             }
         }

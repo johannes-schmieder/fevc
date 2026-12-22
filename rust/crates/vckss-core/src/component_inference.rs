@@ -246,6 +246,9 @@ pub struct SplitCombinations {
     pub correlation: bool,
     /// Worker variance, firm variance and twice the covariance over their sum.
     pub shares: bool,
+    /// The sensitivity diagnostics beside these variances, with averages over at least this many donors;
+    /// zero for none.
+    pub sensitivity: usize,
 }
 
 /// What a `SplitCombination` is an estimate of.
@@ -435,6 +438,8 @@ pub struct ComponentInferenceResult {
     pub split_leading: Option<crate::residual_noise::RepeatLeading>,
     /// The further quantities of `PreparedComponentInference::combinations`, in their order.
     pub split_combinations: Vec<SplitCombination>,
+    /// The sensitivity diagnostics of the split-sample pass, when requested.
+    pub split_sensitivity: Option<crate::split_panel::Sensitivity>,
     /// Row-major covariance; diagnostic raw values only when joint_status fails.
     pub primitive_covariance: [f64; PRIMITIVE_TARGETS * PRIMITIVE_TARGETS],
     /// Exact structural map of `primitive_covariance` to the four public
@@ -944,6 +949,7 @@ pub(crate) fn residual_noise_result(
         split_panel: None,
         split_leading: None,
         split_combinations: Vec::new(),
+        split_sensitivity: None,
         primitive_covariance: covariance.primitive,
         covariance: reported,
         influence_term: covariance.signal,
@@ -2217,6 +2223,7 @@ pub fn finish_component_covariance_with_reporting(
         split_panel: None,
         split_leading: None,
         split_combinations: Vec::new(),
+        split_sensitivity: None,
         primitive_covariance: primitive,
         covariance,
         influence_term,
@@ -3499,6 +3506,7 @@ mod tests {
             weights: vec![[1.0, -1.0, 0.0]],
             correlation: true,
             shares: true,
+            sensitivity: 0,
         };
         let value = |k: usize, [w, f, c]: [f64; 3]| {
             let sum = w + f + 2.0 * c;

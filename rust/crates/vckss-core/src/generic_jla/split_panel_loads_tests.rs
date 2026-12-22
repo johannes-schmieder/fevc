@@ -33,6 +33,11 @@ impl Uniform {
 /// frequency two, and three stayers. Two controls drawn per record vary within the matches, and
 /// with `constant` do not. The matches have fewer rows than the controls and one, and more.
 fn panel(constant: bool) -> PreparedExactStayerHybrid {
+    panel_with(constant, false)
+}
+
+/// With `copies` a row of frequency two is two rows.
+fn panel_with(constant: bool, copies: bool) -> PreparedExactStayerHybrid {
     let mut rng = Uniform(20_261_222);
     let empty = || InputColumns {
         worker: Vec::new(),
@@ -62,16 +67,23 @@ fn panel(constant: bool) -> PreparedExactStayerHybrid {
                     control = [rng.next(), rng.next() + 0.3 * (worker % 2) as f64];
                 }
                 let frequency = 1 + u64::from(mover && record == 2);
-                input.worker.push(own as u64 + 1);
-                input.firm.push(((worker + m) % 4) as u64 + 1);
-                input.deletion.push(matches);
-                input.outcome.push(
-                    2.0 + control[0] - 2.0 * control[1] + 0.2 * (worker % 5) as f64 + rng.next(),
-                );
-                input.frequency.push(frequency);
-                input.target_weight.push(frequency as f64);
-                for (column, x) in input.controls.iter_mut().zip(control) {
-                    column.push(x);
+                let outcome =
+                    2.0 + control[0] - 2.0 * control[1] + 0.2 * (worker % 5) as f64 + rng.next();
+                let (rows, frequency) = if copies {
+                    (frequency, 1)
+                } else {
+                    (1, frequency)
+                };
+                for _ in 0..rows {
+                    input.worker.push(own as u64 + 1);
+                    input.firm.push(((worker + m) % 4) as u64 + 1);
+                    input.deletion.push(matches);
+                    input.outcome.push(outcome);
+                    input.frequency.push(frequency);
+                    input.target_weight.push(frequency as f64);
+                    for (column, x) in input.controls.iter_mut().zip(control) {
+                        column.push(x);
+                    }
                 }
             }
         }
@@ -124,12 +136,24 @@ fn engine_result(
     centering: Centering,
     exact_limit: usize,
 ) -> GenericJlaResult {
+    let estimate = (centering, NuisanceMode::Joint);
+    engine_with(hybrid, outcome, estimate, exact_limit, 0)
+}
+
+/// The same under either nuisance rule, and with sensitivity diagnostics from `least` donors on.
+fn engine_with(
+    hybrid: &PreparedExactStayerHybrid,
+    outcome: &[f64],
+    (centering, nuisance): (Centering, NuisanceMode),
+    exact_limit: usize,
+    least: usize,
+) -> GenericJlaResult {
     let problem = with_outcome(hybrid, outcome);
     let execution = GenericJlaExecutionOptions {
         estimator: GenericJlaOptions {
             centering,
             deletion: DeletionMode::Match,
-            nuisance: NuisanceMode::Joint,
+            nuisance,
             probes: 40,
             seed: 8_675_309,
             memory_budget: MemoryBudget::Unspecified,
@@ -151,6 +175,7 @@ fn engine_result(
     let mut component =
         prepare_split_sample_with_interrupt(&problem, options, &mut NeverInterrupt).unwrap();
     component.exact_limit = exact_limit;
+    component.combinations.sensitivity = least;
     run_generic_jla_with_resolved_execution_interrupt(
         &problem,
         execution,
@@ -310,6 +335,151 @@ fn with_exact_geometry_the_loads_are_the_derivative_of_the_exact_estimate() {
             );
         }
         eprintln!("constant {constant} {centering:?}: {worst:e}");
+    }
+}
+
+/// The forms of the stayers behind the sensitivity diagnostics, sum_r (C_gg 1)_r e_r^2 - e'C_gg e, against the
+/// kernel of the exact estimate, whose entries within a stayer are the exact estimator's own second
+/// differences along pairs of records. The sum 1'C_gg 1 is (n/N)(1 - n/N) beside controls. The
+/// diagnostics are the estimate plus the forms, less these weights times the noise of the record
+/// means. For both nuisance rules, since the kernels differ.
+#[test]
+fn the_stayers_forms_are_those_of_the_exact_estimates_kernel() {
+    use crate::exact_estimator::{run_exact_stayer_hybrid, ExactEstimatorOptions};
+    for (constant, centering, nuisance) in [
+        (false, Centering::Mean, NuisanceMode::Joint),
+        (false, Centering::None, NuisanceMode::Joint),
+        (true, Centering::Mean, NuisanceMode::FixedOffset),
+    ] {
+        let hybrid = panel(constant);
+        let (y, records) = (
+            hybrid.problem.outcome.clone(),
+            hybrid.problem.physical_total,
+        );
+        let estimate = |y: &[f64]| -> [f64; 2] {
+            let options = ExactEstimatorOptions {
+                centering,
+                nuisance,
+                memory_budget: MemoryBudget::Unspecified,
+                ..ExactEstimatorOptions::default()
+            };
+            let problem = with_outcome(&hybrid, y);
+            let found = run_exact_stayer_hybrid(&problem, &hybrid.plan, options).unwrap();
+            let x = found.estimator.corrected;
+            [x.worker, x.total]
+        };
+        let result = engine_with(&hybrid, &y, (centering, nuisance), usize::MAX, 1);
+        let point = [result.corrected.worker, result.corrected.total];
+        let found = result
+            .component_inference
+            .unwrap()
+            .split_sensitivity
+            .unwrap();
+        let taken = TAKEN.take();
+        let stayer = |rows: &Vec<usize>| hybrid.plan.stayer_rows[rows[0]];
+        let rows: Vec<usize> = taken
+            .rows
+            .iter()
+            .filter(|x| stayer(x))
+            .flatten()
+            .copied()
+            .collect();
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for r in rows {
+            let worker = hybrid.problem.row_worker[r];
+            match groups.last_mut() {
+                Some(x) if hybrid.problem.row_worker[x[0]] == worker => x.push(r),
+                _ => groups.push(vec![r]),
+            }
+        }
+        assert_eq!(groups.len(), 3);
+        let (mut expected, mut apart) = (point, 0.0_f64);
+        for (g, group) in groups.iter().enumerate() {
+            // Half the second difference at zero outcomes is the form itself.
+            let form = |step: &dyn Fn(usize) -> f64| -> [f64; 2] {
+                let mut moved = vec![0.0; y.len()];
+                for (k, &r) in group.iter().enumerate() {
+                    moved[r] = step(k);
+                }
+                estimate(&moved)
+            };
+            let n = group.len();
+            let entry: Vec<[f64; 2]> = (0..n * n)
+                .map(|x| {
+                    let (i, j) = (x / n, x % n);
+                    let one = |k: usize| f64::from(u8::from(k == i));
+                    let two = |k: usize| f64::from(u8::from(k == j));
+                    let [sum, gap] = [1.0, -1.0].map(|s| form(&|k| one(k) + s * two(k)));
+                    [0, 1].map(|t| (sum[t] - gap[t]) / 4.0)
+                })
+                .collect();
+            let mean = group.iter().map(|&r| taken.net[r]).sum::<f64>() / n as f64;
+            let e: Vec<f64> = group.iter().map(|&r| taken.net[r] - mean).collect();
+            let share = n as f64 / records as f64;
+            let weight = share * (1.0 - share);
+            let square = e.iter().map(|e| e * e).sum::<f64>();
+            for t in 0..2 {
+                let (mut one, mut q) = (0.0, 0.0);
+                for (x, entry) in entry.iter().enumerate() {
+                    let (i, j) = (x / n, x % n);
+                    one += entry[t];
+                    q += entry[t] * (e[i] * e[i] - e[i] * e[j]);
+                }
+                assert!((one - weight).abs() < 1e-10, "{one} against {weight}");
+                let got = taken.forms[t][g];
+                assert!((got - q).abs() < 1e-9 * q.abs(), "stayer {g}: {got} {q}");
+                let plain = weight * square / (n - 1) as f64;
+                apart = apart.max((q / plain - 1.0).abs());
+                expected[t] += got - weight * found.record_variance;
+            }
+        }
+        // On this small panel the controls' part of the kernel is large for some stayer.
+        eprintln!(
+            "constant {constant} {centering:?} {nuisance:?}: up to {apart:.3} from no controls"
+        );
+        assert!(apart > 0.05);
+        // Controls that are constant within the matches flag every mover here, and none is a donor.
+        assert_eq!(found.donors == 0, constant);
+        for (got, want) in found.by_record.iter().zip(expected).filter(|_| !constant) {
+            assert!((got.estimate - want).abs() < 1e-11, "{got:?} {want}");
+        }
+    }
+}
+
+/// The sensitivity diagnostics count a row of frequency two as two records: with exact geometry they are
+/// those of the panel in which it is two rows.
+#[test]
+fn the_sensitivity_diagnostics_count_copies_as_records() {
+    let [stored, copied] = [false, true].map(|copies| {
+        let hybrid = panel_with(false, copies);
+        let y = hybrid.problem.outcome.clone();
+        let estimate = (Centering::Mean, NuisanceMode::Joint);
+        let result = engine_with(&hybrid, &y, estimate, usize::MAX, 1);
+        let point = [result.corrected.worker, result.corrected.total];
+        let inference = result.component_inference.unwrap();
+        (y.len(), point, inference.split_sensitivity.unwrap())
+    });
+    assert!(copied.0 > stored.0 && stored.2.donors > 0);
+    let same = |a: f64, b: f64| assert!((a - b).abs() < 1e-9 * a.abs().max(1e-3), "{a} {b}");
+    let (a, b) = (&stored.2, &copied.2);
+    assert_eq!((a.donors, a.singles), (b.donors, b.singles));
+    same(a.unit_variance, b.unit_variance);
+    same(a.record_variance, b.record_variance);
+    for (x, y) in a.lengths.iter().zip(&b.lengths) {
+        assert_eq!((x.records, x.donors), (y.records, y.donors));
+        assert_eq!(x.source, y.source);
+        same(x.variance, y.variance);
+    }
+    for t in 0..4 {
+        assert_eq!(a.variance[t].status, b.variance[t].status);
+        same(a.variance[t].variance, b.variance[t].variance);
+    }
+    // The point estimates have the noise of their projections, which differ; the corrections do not.
+    for t in 0..2 {
+        same(
+            a.by_record[t].estimate - stored.1[t],
+            b.by_record[t].estimate - copied.1[t],
+        );
     }
 }
 

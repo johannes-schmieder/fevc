@@ -244,12 +244,17 @@ pub(super) struct JointFit {
 }
 
 /// The plan of the pass with the entries recorded for it, the leave-out residuals beside controls,
-/// the exact geometry of a small panel, the controls by stored row and the point estimates of the
-/// primitive components.
+/// the exact geometry of a small panel, the controls by stored row, the point estimates of the
+/// primitive components and the outcomes net of the fitted controls by stored row.
 pub(super) type Parts<'a> = (
     SplitPanel,
     Option<LeftOut>,
-    (Option<&'a Exact>, &'a [Vec<f64>], [f64; PRIMITIVE_TARGETS]),
+    (
+        Option<&'a Exact>,
+        &'a [Vec<f64>],
+        [f64; PRIMITIVE_TARGETS],
+        &'a [f64],
+    ),
 );
 
 impl LeftOut {
@@ -259,6 +264,20 @@ impl LeftOut {
 
     pub(super) fn residuals(&self) -> (&[f64], &[f64]) {
         (&self.sum, &self.within)
+    }
+
+    /// The ratios of the joint fit for combinations of the primitive targets, with what the units of
+    /// `JointFit::blocks` add to their level: the kernel of `Stayers::estimate`.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn joint_ratios(
+        &self,
+        weights: &[Weights; TARGETS],
+    ) -> Option<([Vec<f64>; TARGETS], Option<[Vec<f64>; TARGETS]>)> {
+        self.joint.as_ref().map(|fit| {
+            let level = fit.blocks.as_ref();
+            let level = level.map(|x| with_weights(&x.level, weights));
+            (with_weights(&fit.ratio, weights), level)
+        })
     }
 }
 
@@ -566,6 +585,8 @@ pub(super) struct Taken {
     pub(super) left_out: Vec<f64>,
     pub(super) net: Vec<f64>,
     pub(super) loads: Vec<ControlLoads>,
+    /// `split_panel_sensitivity::forms` of the worker variance and the sum.
+    pub(super) forms: Vec<Vec<f64>>,
     /// The flags, and `flagged_blocks`.
     pub(super) flagged: Vec<bool>,
     pub(super) own: [Vec<f64>; TARGETS],
@@ -1090,7 +1111,7 @@ pub(super) fn run(
     deleted_adjusted: &[f64],
     addresses: &ComponentInferenceAddresses,
     mass: Option<&[f64]>,
-    (mut panel, left_out, (exact, columns, point)): Parts<'_>,
+    (mut panel, left_out, (exact, columns, point, net)): Parts<'_>,
     control: Option<&ControlAdjustment>,
     peak_forecast_bytes: u64,
     counter_plan: ComponentInferenceCounterPlan,
@@ -1489,11 +1510,7 @@ pub(super) fn run(
             interrupt,
         )?;
         let kernel = |weights: &[Weights; TARGETS], ratios: &[Vec<f64>; TARGETS]| {
-            let joint = left_out.joint.as_ref().map(|fit| {
-                let level = fit.blocks.as_ref();
-                let level = level.map(|x| with_weights(&x.level, weights));
-                (with_weights(&fit.ratio, weights), level)
-            });
+            let joint = left_out.joint_ratios(weights);
             let joint = joint.as_ref().map(|(ratio, level)| (ratio, level.as_ref()));
             found.estimate(problem, inputs, weights, ratios, joint)
         };
@@ -1989,6 +2006,40 @@ pub(super) fn run(
     }
     let split_combinations = combinations::results(&quantities, &batches, &report)?;
     drop(batches);
+    let split_sensitivity = match prepared.combinations.sensitivity {
+        0 => None,
+        least => {
+            interrupt.checkpoint("split_panel_sensitivity")?;
+            let plan = match_units(units)?;
+            let of_controls = match (control, &factor, &left_out) {
+                (Some(control), Some(factor), Some(left_out)) => {
+                    Some(split_panel_sensitivity::Controls {
+                        inputs: Inputs {
+                            panel: &panel,
+                            plan,
+                            control,
+                            factor,
+                            centered,
+                            records: problem.physical_total as f64,
+                        },
+                        coefficients: control_coefficients.as_ref(),
+                        left_out,
+                        ratios: &all_ratios,
+                    })
+                }
+                _ => None,
+            };
+            Some(split_panel_sensitivity::diagnostics(
+                problem,
+                &panel,
+                (plan, movers),
+                (input, &report),
+                (net, point),
+                of_controls,
+                least,
+            )?)
+        }
+    };
     report.replicate_solves = replicate_solves;
     report.seconds.solves = solves;
     report.stayer_solves = stayer_solves;
@@ -2108,6 +2159,7 @@ pub(super) fn run(
     result.split_panel = Some(report);
     result.split_leading = split_leading;
     result.split_combinations = split_combinations;
+    result.split_sensitivity = split_sensitivity;
     Ok(result)
 }
 

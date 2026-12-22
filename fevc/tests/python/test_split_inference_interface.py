@@ -109,7 +109,7 @@ def test_combinations_travel_as_weights_and_come_back_with_variances():
     v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
     header = read("rust/stata_backend/include/vckss_rust.h")
     abi = read("rust/stata_backend/tests/abi_header_compat_test.c")
-    for name, size in (("RequestV1", 112), ("V1", 472)):
+    for name, size in (("RequestV1", 112), ("V1", 2424)):
         assert f"const _: [(); {size}] = [(); size_of::<VckssSplitCombinations{name}>()];" in v5
         assert f"}} VckssSplitCombinations{name};" in header
         assert f"sizeof(VckssSplitCombinations{name}) == {size}" in abi
@@ -134,6 +134,42 @@ def test_combinations_travel_as_weights_and_come_back_with_variances():
     display = read("fevc/fevc__display.ado")
     assert display.count("_fevc_display_combinations") == 2
     assert display.count("_fevc_display_combination_notes") == 3
+
+
+def test_sensitivity_diagnostics_stay_apart_from_the_results():
+    """sensitivity: the request is a bit beside combinations(), the results have matrices of their own, and
+    neither the table, the intervals nor e(V) read them. Every text says what they are not."""
+    v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
+    abi = read("rust/stata_backend/tests/abi_header_compat_test.c")
+    for name, size in (("SensitivityRowV1", 32), ("LengthV1", 40), ("SensitivityV1", 1952)):
+        assert f"const _: [(); {size}] = [(); size_of::<VckssSplit{name}>()];" in v5
+        assert f"sizeof(VckssSplit{name}) == {size}" in abi
+    assert "sensitivity: if request.quantities & 4 != 0 {\n                LEAST_DONORS" in v5
+    assert "pub const LEAST_DONORS: usize = 30;" in read(
+        "rust/crates/vckss-core/src/split_panel/estimator/sensitivity.rs"
+    )
+    assert "LEAST = 30" in read("fevc/tools/split_inference/stayer_sensitivity.py")
+    command = read("fevc/fevc.ado")
+    assert "COMBinations(string) SENSitivity " in command and '`"`combinations\'"\' "`sensitivity\'"' in command
+    route = read("fevc/fevc__component_model_route.ado")
+    assert route.count("sensitivity requires inference(split)") == 2
+    assert "local combination_quantities = `combination_quantities'+4" in route
+    fetch = read("fevc/fevc__rust_component_fetch.ado")
+    assert 'if `diagnostic_present\'!=(real("0$VCKSS_SE_QUANTITIES")>=4) local ok = 0' in fetch
+    names = "reported diagnostic        ///\n            difference range_low range_high status replaced"
+    assert f"matrix colnames __fevc_sensitivity_rows = {names}" in fetch
+    post = read("fevc/fevc__residual_se_post.ado")
+    for name, source in (("", "rows"), ("_totals", "totals"), ("_donors", "lengths")):
+        assert f"ereturn matrix sensitivity{name} = __fevc_sensitivity_{source}" in post
+    # They are read by one display program, which the table of the components does not call.
+    display = read("fevc/fevc__display.ado")
+    table = display[display.index("program define _fevc_display_intervals") :]
+    assert "sensitivity" not in table[: table.index("\nend\n")]
+    assert display.count("_fevc_display_sensitivity") == 3 and display.count("e(sensitivity)") == 2
+    heading = "Sensitivity diagnostics (not bounds, and not used for any interval or e(V))"
+    assert heading in display and "off in either direction" in display
+    for path in ("fevc/fevc.sthlp", "fevc/docs/SPLIT_INFERENCE.md", "fevc/docs/INFERENCE.md"):
+        assert "not bounds" in _words(path)
 
 
 def test_receipts_report_the_split_source_before_the_repeat_flag():
@@ -203,9 +239,10 @@ def test_report_export_layout():
     # small panel. 9: the solves for the remainders of the leading directions beside controls.
     # 10: the directions of the matrix with the controls' fit and their confirmation.
     # 11: standard errors of linear combinations of the components. 12: of the correlation and the shares.
-    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 12u : 0u" in shim
+    # 13: the sensitivity diagnostics.
+    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 13u : 0u" in shim
     transport = read("rust/stata_backend/tests/cshim_error_transport_test.c")
-    assert "saved_component_split_api == 12" in transport
+    assert "saved_component_split_api == 13" in transport
     fetch = read("fevc/fevc__rust_component_fetch.ado")
     assert "colsof(__fevc_split_design)==24" in fetch
     assert "forvalues column = 1/24 {" in fetch
@@ -323,7 +360,7 @@ def test_stata_front_end_routes_and_posts_split():
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
-    assert "(`se_split' & r(component_split_api)!=12)" in route
+    assert "(`se_split' & r(component_split_api)!=13)" in route
     # The command knows the plugin's refusal of a plan with too much work by its first words.
     command = read("fevc/fevc.ado")
     refusal = "planning the split-sample standard errors"

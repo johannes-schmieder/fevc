@@ -6,8 +6,9 @@
 use vckss_core::error::{ErrorCode, Result};
 use vckss_core::split_inference::{certify_paths, SplitPaths};
 use vckss_core::split_panel::{
-    combine, ControlOutcome, Leading, Network, PanelOptions, PanelOutcome, PanelUnits,
-    PredictionOptions, SplitPanel, StayerBlocks, Weights,
+    combine, ControlOutcome, Leading, Network, PanelOptions, PanelOutcome, PanelReport, PanelUnits,
+    PredictionOptions, Sensitivity, SensitivityInput, SensitivityStatus, SplitPanel, StayerBlocks,
+    StayerForms, Weights,
 };
 
 struct Fixture {
@@ -422,6 +423,258 @@ fn stayers_as_blocks_reproduce_the_dense_reference() {
         }
     }
     assert!(replaced[2] > 0, "{replaced:?}");
+}
+
+/// The sensitivity diagnostics against the dense reference, for at least 3 and at least 30 donors, with the
+/// stayers as blocks and with independent records: the donors, the averages by length, the variances
+/// with what stands for them and the point estimates with their ranges. The panel with controls has
+/// flagged units and the forms of its own kernel. The rule for two matches and the number of threads
+/// change no bit.
+#[test]
+fn sensitivity_diagnostics_reproduce_the_dense_reference() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/split_panel/sensitivity.txt"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().map(|l| -> Vec<f64> {
+        let numbers = l.split(' ').filter(|x| !x.is_empty());
+        numbers.map(|x| x.parse().unwrap()).collect()
+    });
+    let mut next = || lines.next().unwrap();
+    let mut seen = [0; 5];
+    for name in ["dense", "medium", "sparse", "controls", "pairs"] {
+        let x = Fixture::read(name);
+        let none = vec![false; x.mass.len()];
+        let plan = |(two_match_squares, threads): (bool, usize)| {
+            let network = Network::new(x.units()).unwrap();
+            let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+            let options = PanelOptions {
+                pairs: usize::MAX >> 1,
+                alternatives: false,
+                reroute: false,
+                two_match_squares,
+                threads,
+                ..PanelOptions::default()
+            };
+            let mut panel =
+                SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+            panel.set_exact(|u, v| x.exact(u, v));
+            panel
+        };
+        let panels = [(false, 1), (true, 4)].map(plan);
+        for draw in &x.draws {
+            let (squares, point, forms) = (next(), next(), [next(), next()]);
+            let deviation = panels[0]
+                .stayer_deviations(&draw.blocks.residual, &draw.blocks.effect)
+                .unwrap();
+            let (flagged, bound, records) = match &draw.flagged {
+                Some((flags, bound, rows)) => (flags, bound, rows),
+                None => (&none, &draw.within, &draw.expected),
+            };
+            for least in [3, 30] {
+                let (averages, lengths) = (next(), next());
+                let variance: Vec<Vec<f64>> = (0..8).map(|_| next()).collect();
+                let points: Vec<Vec<f64>> = (0..4).map(|_| next()).collect();
+                for blocks in [true, false] {
+                    let input = PanelOutcome {
+                        outcome: &draw.outcome,
+                        load: slices(&draw.load),
+                        ratio: slices(&x.ratio),
+                        left_out: &draw.left_out,
+                        maker_inverse: &x.maker_inverse,
+                        records: x.records,
+                        controls: (name == "controls").then(|| ControlOutcome {
+                            within: slices(&draw.within),
+                            flagged,
+                            bound: slices(bound),
+                            own_square: None,
+                        }),
+                        blocks: blocks.then(|| StayerBlocks {
+                            deviation: &deviation,
+                            pairs: [0, 1, 2, 3].map(|t| draw.blocks.expected[t][4]),
+                            centered: false,
+                            controls: None,
+                        }),
+                        leading: None,
+                    };
+                    let separable = [0, 1, 2, 3].map(|t| {
+                        if blocks {
+                            draw.blocks.expected[t][0]
+                        } else {
+                            records[t][0]
+                        }
+                    });
+                    let of = |panel: &SplitPanel, given: bool| {
+                        let report = panel.report(input, separable, [0.0; 4]).unwrap();
+                        let more = SensitivityInput {
+                            point: [point[0], point[1]],
+                            within: &squares,
+                            forms: if given {
+                                StayerForms::Given([&forms[0], &forms[1]])
+                            } else {
+                                StayerForms::TwoWay
+                            },
+                            least,
+                        };
+                        (panel.sensitivity(input, &report, more).unwrap(), report)
+                    };
+                    let (found, report) = of(&panels[0], name == "controls");
+                    assert_eq!(found, of(&panels[1], name == "controls").0);
+                    let label = format!("{name} least {least} blocks {blocks}: {found:?}");
+                    let same = |a: f64, b: f64, scale: f64| {
+                        assert!(close(a, b, scale), "{a} against {b}, {label}");
+                    };
+                    assert_eq!(found.donors as f64, averages[0], "{label}");
+                    same(found.unit_variance, averages[1], averages[1].abs());
+                    same(found.record_variance, averages[2], averages[2].abs());
+                    let stayers = found.lengths.iter().filter(|x| x.stayers > 0);
+                    if !lengths.is_empty() {
+                        assert_eq!(stayers.clone().count(), lengths.len() / 4);
+                    }
+                    for (got, want) in stayers.zip(lengths.chunks(4)) {
+                        let got_counts = [got.records, got.donors, got.source].map(|x| x as f64);
+                        assert_eq!(got_counts[..], want[..3], "{label}");
+                        same(got.variance, want[3], averages[1]);
+                    }
+                    for t in 0..4 {
+                        let want = &variance[4 * usize::from(!blocks) + t];
+                        let got = &found.variance[t];
+                        same(got.variance, want[0], report.terms[t].fallback);
+                        let codes = [got.status as u32, u32::from(got.replaced)].map(f64::from);
+                        assert_eq!(codes[..], want[1..], "{label}");
+                        seen[got.status as usize] += 1;
+                    }
+                    let every = found.by_length.iter().chain(&found.by_record);
+                    for (got, want) in every.zip(&points) {
+                        same(got.estimate, want[0], 1e-2);
+                        same(got.range[0], want[1], 1e-2);
+                        same(got.range[1], want[2], 1e-2);
+                        assert_eq!(f64::from(got.status as u32), want[3], "{label}");
+                        seen[got.status as usize] += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(lines.next().is_none());
+    // Numbers, averages and first terms that are not positive, and ranges alone.
+    assert!([0, 2, 3, 4].iter().all(|&k| seen[k] > 0), "{seen:?}");
+}
+
+/// Without controls the forms of the stayers follow from the variance of their records, and values that
+/// cannot be formed carry the reason.
+#[test]
+fn sensitivity_diagnostics_say_why_a_number_is_missing() {
+    let x = Fixture::read("medium");
+    let network = Network::new(x.units()).unwrap();
+    let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+    let options = PanelOptions {
+        pairs: usize::MAX >> 1,
+        ..PanelOptions::default()
+    };
+    let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+    panel.set_exact(|u, v| x.exact(u, v));
+    let draw = &x.draws[0];
+    let input = PanelOutcome {
+        outcome: &draw.outcome,
+        load: slices(&draw.load),
+        ratio: slices(&x.ratio),
+        left_out: &draw.left_out,
+        maker_inverse: &x.maker_inverse,
+        records: x.records,
+        controls: None,
+        blocks: None,
+        leading: None,
+    };
+    let mut report = panel.report(input, [0.0; 4], [0.0; 4]).unwrap();
+    let within = vec![0.0; x.movers];
+    let run = |report: &PanelReport, forms, least| {
+        let more = SensitivityInput {
+            point: [0.1, 0.2],
+            within: &within,
+            forms,
+            least,
+        };
+        panel.sensitivity(input, report, more)
+    };
+    let status = |x: &Sensitivity| (x.variance[0].status, x.by_length[0].status);
+    let missing = run(&report, StayerForms::Missing, 3).unwrap();
+    assert_eq!(missing.by_record[1].status, SensitivityStatus::NoKernel);
+    assert_eq!(missing.by_record[1].estimate, 0.0);
+    let few = run(&report, StayerForms::TwoWay, 1_000).unwrap();
+    let want = SensitivityStatus::FewDonors;
+    assert_eq!(status(&few), (want, want));
+    assert!(few.donors > 0 && few.lengths.iter().all(|x| x.variance == 0.0));
+    // A pair sum that takes all of the first term, and a first term that is not positive.
+    let given = run(&report, StayerForms::TwoWay, 3).unwrap();
+    for (movers, pair, status) in [
+        (report.terms[3].movers, 1.0, SensitivityStatus::Given),
+        (-1.0, 1.0, SensitivityStatus::NoFirstTerm),
+    ] {
+        (report.terms[3].movers, report.terms[3].pair) = (movers, pair);
+        let found = run(&report, StayerForms::TwoWay, 3).unwrap();
+        assert_eq!(found.variance[3].status, status);
+        assert_eq!(
+            found.variance[3].replaced,
+            status == SensitivityStatus::Given
+        );
+        assert_eq!(found.variance[3].variance > 0.0, movers > 0.0);
+        assert_eq!(found.variance[0], given.variance[0]);
+        assert_eq!(found.by_record, given.by_record);
+    }
+    let short = [0.0];
+    assert!(run(&report, StayerForms::Given([&short, &short]), 3).is_err());
+    // With the stayers as blocks the pair term is the movers', and what they add does not hide a movers'
+    // part that is not positive. A pair term just below the whole first term, which is below the
+    // movers' part and more.
+    report.terms[3] = panel.report(input, [0.0; 4], [0.0; 4]).unwrap().terms[3];
+    let of = |report: &PanelReport, input: PanelOutcome<'_>| {
+        let more = SensitivityInput {
+            point: [0.1, 0.2],
+            within: &within,
+            forms: StayerForms::TwoWay,
+            least: 3,
+        };
+        panel.sensitivity(input, report, more).unwrap().variance[3]
+    };
+    report.terms[3].pair = 0.0;
+    let first = of(&report, input).variance;
+    report.terms[3].pair = first * (1.0 - 1e-6);
+    let deviation = vec![0.0; x.mass.len()];
+    let blocks = PanelOutcome {
+        blocks: Some(StayerBlocks {
+            deviation: &deviation,
+            pairs: [0.0; 4],
+            centered: false,
+            controls: None,
+        }),
+        ..input
+    };
+    let (records, movers) = (of(&report, input), of(&report, blocks));
+    assert!(!records.replaced && (records.variance / first / 1e-6 - 1.0).abs() < 1e-6);
+    assert!(movers.replaced && movers.variance == first);
+    // What a projected ratio leaves on the diagonal of the kernel is taken out of a stayer's load.
+    report.terms[3].pair = 0.0;
+    let (mut ratio, mut load) = (x.ratio.clone(), draw.load.clone());
+    let mut size = vec![0.0; x.workers];
+    for u in x.movers..x.mass.len() {
+        size[x.worker[u] as usize] += 1.0;
+    }
+    for t in 0..4 {
+        for u in x.movers..x.mass.len() {
+            let noise = ratio[t][u] * [0.3, -0.2, 0.1][u % 3];
+            ratio[t][u] += noise;
+            load[t][u] -= (1.0 - 1.0 / size[x.worker[u] as usize]) * noise * draw.outcome[u];
+        }
+    }
+    let projected = PanelOutcome {
+        load: slices(&load),
+        ratio: slices(&ratio),
+        ..input
+    };
+    let gap = of(&report, projected).variance / first - 1.0;
+    assert!(gap.abs() < 1e-12, "{gap:e}");
 }
 
 /// Every match of a two-match worker, and each of two independent records of a stayer, with its own

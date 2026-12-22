@@ -22,6 +22,9 @@ program define fevc__rust_component_fetch, rclass
     capture matrix drop __fevc_split_panel
     capture matrix drop __fevc_split_design
     capture matrix drop __fevc_split_combinations
+    foreach name in rows lengths totals {
+        capture matrix drop __fevc_sensitivity_`name'
+    }
     capture noisily fevc__rust_public_call componentresultv5 `handle', reference(`reference')
     // The owning fevc program releases the prepared generation on any error;
     // its private abort routine is not visible from an autoloaded helper.
@@ -74,6 +77,17 @@ program define fevc__rust_component_fetch, rclass
     if r(split_combinations_count)>0 & !missing(r(split_combinations_count)) {
         matrix `combined' = r(split_combinations)
         local combined_rows = rowsof(`combined')
+    }
+    // The diagnostics of the option sensitivity: the rows, the lengths of
+    // the matches (none on a panel without donors and stayers) and the totals.
+    tempname diagnostic diagnostic_lengths diagnostic_totals
+    local diagnostic_present = (r(split_sensitivity_present)==1)
+    local diagnostic_rows = 0
+    if `diagnostic_present' {
+        matrix `diagnostic' = r(split_sensitivity)
+        matrix `diagnostic_totals' = r(split_sensitivity_totals)
+        capture matrix `diagnostic_lengths' = r(split_sensitivity_lengths)
+        if !_rc local diagnostic_rows = rowsof(`diagnostic_lengths')
     }
     tempname repeat_shape
     local repeat_present = 0
@@ -340,7 +354,7 @@ program define fevc__rust_component_fetch, rclass
         local sum = `worker'+`firm'+2*`sorting'
         local kinds ""
         if mod(real("0$VCKSS_SE_QUANTITIES"),2)==1 local kinds 1
-        if real("0$VCKSS_SE_QUANTITIES")>=2 local kinds `kinds' 2 3 4
+        if inlist(mod(real("0$VCKSS_SE_QUANTITIES"),4),2,3) local kinds `kinds' 2 3 4
         foreach kind of local kinds {
             local ++named
             if `named'>`combined_rows' continue
@@ -372,6 +386,19 @@ program define fevc__rust_component_fetch, rclass
             if missing(`combined'[`row',5]) | `combined'[`row',5]<0 |      ///
                 !inlist(`combined'[`row',6],0,1,2,3) |                     ///
                 missing(`combined'[`row',7]) | `combined'[`row',7]<0 local ok = 0
+        }
+        // sensitivity: present when named, and a number in every row with
+        // status zero, positive for a variance.
+        if `diagnostic_present'!=(real("0$VCKSS_SE_QUANTITIES")>=4) local ok = 0
+        if `diagnostic_present' {
+            forvalues row = 1/8 {
+                local status = `diagnostic'[`row',4]
+                if !inrange(`status',0,6) | (`status'==0)==missing(`diagnostic'[`row',1]) local ok = 0
+                if `row'<=4 & `status'==0 & !(`diagnostic'[`row',1]>0) local ok = 0
+            }
+            forvalues column = 1/6 {
+                if missing(`diagnostic_totals'[1,`column']) local ok = 0
+            }
         }
     }
     // Why the results are refused, for the line that the user reads.
@@ -566,6 +593,58 @@ program define fevc__rust_component_fetch, rclass
         matrix rownames __fevc_split_combinations = `combined_names'
         matrix colnames __fevc_split_combinations = w_worker w_firm        ///
             w_covariance estimate se lb ub replaced numerical_error
+    }
+    // The diagnostics beside the reported numbers, for the posting helper:
+    // standard errors, then point estimates with the ends of their ranges.
+    if `variance_fit'==5 & `diagnostic_present' {
+        // Scalars, not macros, which would round the 17th digit.
+        tempname value reported
+        matrix __fevc_sensitivity_rows = J(8,7,.)
+        forvalues row = 1/8 {
+            local own = cond(`row'<=4,`row',cond(mod(`row',2)==1,1,4))
+            scalar `value' = `diagnostic'[`row',1]
+            scalar `reported' = `posted'[1,`own']
+            if `row'<=4 {
+                scalar `value' = sqrt(`value')
+                scalar `reported' = cond(`target_status'[`own',1]>0,sqrt(`target_status'[`own',1]),.)
+            }
+            else {
+                matrix __fevc_sensitivity_rows[`row',4] = `diagnostic'[`row',2]
+                matrix __fevc_sensitivity_rows[`row',5] = `diagnostic'[`row',3]
+            }
+            matrix __fevc_sensitivity_rows[`row',1] = `reported'
+            matrix __fevc_sensitivity_rows[`row',2] = `value'
+            // In per cent of the reported number, by its size.
+            matrix __fevc_sensitivity_rows[`row',3] = 100*(`value'-`reported')/abs(`reported')
+            matrix __fevc_sensitivity_rows[`row',6] = `diagnostic'[`row',4]
+            matrix __fevc_sensitivity_rows[`row',7] = `diagnostic'[`row',5]
+        }
+        matrix rownames __fevc_sensitivity_rows = se_worker se_firm          ///
+            se_covariance se_sum length_worker length_sum record_worker record_sum
+        matrix colnames __fevc_sensitivity_rows = reported diagnostic        ///
+            difference range_low range_high status replaced
+        matrix __fevc_sensitivity_totals = `diagnostic_totals'
+        matrix rownames __fevc_sensitivity_totals = all
+        if `diagnostic_rows'>0 {
+            matrix __fevc_sensitivity_lengths = `diagnostic_lengths'
+            local length_names ""
+            forvalues row = 1/`diagnostic_rows' {
+                local records = `diagnostic_lengths'[`row',1]
+                // The last place holds all matches of more than 40 records.
+                if `records'==41 {
+                    local length_names "`length_names' over_40"
+                    matrix __fevc_sensitivity_lengths[`row',4] = .
+                    matrix __fevc_sensitivity_lengths[`row',5] = .
+                }
+                else {
+                    local length_names "`length_names' records_`records'"
+                    // No stayers of this length: nothing was taken for them.
+                    if `diagnostic_lengths'[`row',5]==0 ///
+                        matrix __fevc_sensitivity_lengths[`row',5] = .
+                }
+            }
+            matrix rownames __fevc_sensitivity_lengths = `length_names'
+        }
     }
     matrix `outreceipt' = `receipt'
     matrix `outunits' = `units'

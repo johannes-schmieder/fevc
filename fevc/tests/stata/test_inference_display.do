@@ -35,7 +35,7 @@ if !_rc {
 local native_split 0
 if `native' {
     quietly fevc_rust probe
-    if r(component_split_api)==12 local native_split 1
+    if r(component_split_api)==13 local native_split 1
 }
 global DISP_FILE `"`c(tmpdir)'/fevc_inference_display_test.log"'
 

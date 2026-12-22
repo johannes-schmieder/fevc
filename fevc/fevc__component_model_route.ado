@@ -42,7 +42,7 @@ program define fevc__component_model_route, rclass
         inferencesimulations inferencebins inferenceseed backend rng  ///
         algorithm engine preconditioner batch stayers deletionid     ///
         targetweight deletion nuisance weighted inferencegramprobes ///
-        inferencedraws stayernoise twomatch combinations
+        inferencedraws stayernoise twomatch combinations sensitivity
     if "`inferencedraws'"=="" local inferencedraws = 8
     // inferencemodel() is empty or repeat_measurement here, and
     // inferencegramprobes() was not supplied (the removed action above). The
@@ -206,6 +206,18 @@ program define fevc__component_model_route, rclass
             di as error "combinations() requires inference(split)"
             exit 198
         }
+    }
+    // sensitivity: diagnostics beside the split-sample results for the units
+    // that cannot be predicted from two disjoint sets of others (4 in
+    // combination_quantities, which goes to the attached request).
+    if "`sensitivity'"!="" {
+        if !`se_split' & !`split_auto' {
+            quietly _fevc_component_route_failure "SENSITIVITY_WITHOUT_SPLIT" ///
+                "sensitivity requires inference(split)."
+            di as error "sensitivity requires inference(split)"
+            exit 198
+        }
+        local combination_quantities = `combination_quantities'+4
     }
     local split_skip ""
     if `split_auto' {
@@ -408,10 +420,10 @@ program define fevc__component_model_route, rclass
         local residual_rc = _rc
         if !`residual_rc' {
             // Read now: the version call below replaces r().
-            local split_api = (r(component_split_api)==12)
+            local split_api = (r(component_split_api)==13)
             if r(component_residual_api)!=1 | r(component_mixed_api)!=1 | ///
                 (`repeat' & r(component_repeat_api)!=1) |                ///
-                (`se_split' & r(component_split_api)!=12) {
+                (`se_split' & r(component_split_api)!=13) {
                 local residual_native = 0
                 local residual_reason "the installed native plugin predates them; reinstall the matching plugin"
             }

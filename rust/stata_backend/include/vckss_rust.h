@@ -1181,9 +1181,9 @@ typedef struct VckssSplitPanelSolvesV1 {
  * most four, of weights on the worker variance, the firm variance and the
  * covariance, none of them all zero. quantities: 1 for the correlation of the
  * worker and firm effects plus 2 for the shares of the worker variance, the
- * firm variance and twice the covariance in their sum. A request names at
- * least one of all these. It comes between the attachment of the standard
- * errors and the solve. */
+ * firm variance and twice the covariance in their sum plus 4 for the
+ * sensitivity diagnostics. A request names at least one of all these. It
+ * comes between the attachment of the standard errors and the solve. */
 typedef struct VckssSplitCombinationsRequestV1 {
     uint32_t struct_size;
     uint32_t schema_version;
@@ -1208,8 +1208,53 @@ typedef struct VckssSplitCombinationV1 {
     uint32_t kind;
 } VckssSplitCombinationV1;
 
+/* One sensitivity diagnostic: a variance, or a point estimate with its two
+ * ends. status: 0 given, 1 too few donors, 2 an average of the donors is not
+ * positive, 3 neither the variance nor its first term is, 4 a range alone,
+ * 5 no stayers, 6 the stayers' part of the kernel is not at hand. A number
+ * that is not there is zero. replaced: the variance was not positive, and its
+ * first term stands for it. */
+typedef struct VckssSplitSensitivityRowV1 {
+    double value;
+    double low;
+    double high;
+    uint32_t status;
+    uint32_t replaced;
+} VckssSplitSensitivityRowV1;
+
+/* The matches with one number of records: donors, stayers, the length of the
+ * donors that stand for these (0: the variance of one record from all donors)
+ * and the error variance of the match mean that they are given. */
+typedef struct VckssSplitLengthV1 {
+    uint64_t records;
+    uint64_t donors;
+    uint64_t stayers;
+    uint64_t source;
+    double variance;
+} VckssSplitLengthV1;
+
+/* The sensitivity diagnostics, all zero without a request. row: the variances
+ * of the four components, the worker variance and the sum with the variance
+ * of a match mean by length, and the two with the variance of one record.
+ * singles: the movers' units and contrasts with one prediction. extrapolated:
+ * the stayers without donors of their own length. length: by number of
+ * records; the 41st holds all matches of more than 40. */
+typedef struct VckssSplitSensitivityV1 {
+    uint32_t present;
+    uint32_t lengths;
+    uint64_t donors;
+    uint64_t singles;
+    uint64_t stayers;
+    uint64_t extrapolated;
+    double unit_variance;
+    double record_variance;
+    VckssSplitSensitivityRowV1 row[8];
+    VckssSplitLengthV1 length[41];
+} VckssSplitSensitivityV1;
+
 /* The combinations of a solved generation in the order of the request, then
- * the correlation and the three shares; count is zero without a request. */
+ * the correlation and the three shares; count is zero without a request. Then
+ * the sensitivity diagnostics. */
 typedef struct VckssSplitCombinationsV1 {
     uint32_t struct_size;
     uint32_t schema_version;
@@ -1217,6 +1262,7 @@ typedef struct VckssSplitCombinationsV1 {
     uint32_t count;
     uint32_t reserved;
     VckssSplitCombinationV1 combination[8];
+    VckssSplitSensitivityV1 sensitivity;
 } VckssSplitCombinationsV1;
 
 typedef struct VckssComponentVectorV1 {

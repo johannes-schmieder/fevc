@@ -30,6 +30,8 @@ estimated as one quadratic form with its own kernel: for every one, with twomatc
 units, the three first terms, the pair term, the estimate, the bound on every unit and the sum of the
 stayers' squares (with the flags of the panel with controls).
 
+sensitivity.txt holds the sensitivity diagnostics on the same draws, panel by panel (diagnostics below).
+
 one_prediction.txt is a panel of four two-match workers (firms AB, BC, AC, AC with 1, 1, 3 and 1
 records per match) whose contrasts AB and BC have one prediction: the design, the exact entries
 of the firm variance, its kernel, the four equiprobable outcomes of the case and the reference's
@@ -47,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from split_inference import panel_design as PD  # noqa: E402
 from split_inference import panel_split as PS  # noqa: E402
+from split_inference import stayer_sensitivity as SS  # noqa: E402
 from split_inference.reference import pinv_sym, target_kernel  # noqa: E402
 import q1_reference as Q  # noqa: E402
 
@@ -94,6 +97,7 @@ def masked_draw(units, X, P, plan, C):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    sensitivity = {name: [] for name, *_ in PANELS}
     for name, seed, workers, firms in PANELS:
         with_controls = name == "controls"
         PD.MATCH_SHARES = SHARES.get(name, VENETO)
@@ -279,8 +283,63 @@ def main():
                             "first_E", "first_N", "first_D", "pair", "estimate", "conservative", "stayers")])
             for row in block_rows + single_rows + combined_rows:
                 lines.append(" ".join(f"{x:.17g}" for x in row))
+            squares, forms = None, None
+            if with_controls:
+                groups = [np.array([np.flatnonzero(units.rec_unit == u)[0] for u in g]) for g in PS.stayer_groups(units)]
+                record = Yrec[len(sensitivity[name])]
+                net = record - Z @ (rec.H.T @ record)
+                squares = SS.within_squares(net, units)
+                forms = [SS.stayer_forms(net, rec.kernels[k], groups)[1] for k in ("worker", "sum")]
+            sensitivity[name].append(diagnostics(
+                units, plan, y, kernels, terms, (left_out, maker), squares, forms, dict(flagged=flag) if with_controls else {}))
         (OUT / f"{name}.txt").write_text("\n".join(lines) + "\n")
         print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})
+    rows = [row for draws in sensitivity.values() for draw in draws for row in draw]
+    (OUT / "sensitivity.txt").write_text("\n".join(" ".join(f"{x:.17g}" for x in row) for row in rows) + "\n")
+
+
+def diagnostics(units, plan, y, kernels, terms, left_out, squares, forms, flags):
+    """The rows of one draw in sensitivity.txt (stayer_sensitivity): the centred sums of squares of the
+    records of the movers' units, drawn here where the panel has none; the point estimates; the stayers'
+    forms of the worker variance and the sum, by stayer; and for at least 3 and at least 30 donors, the
+    donors, their average product and variance of a record, the lengths of the stayers' matches with the
+    donors, the length they are taken from and the variance; per component the variance, its status and
+    whether its first term stands for it, with the stayers as blocks and then with independent records;
+    and for the worker variance and the sum the estimate, the two ends of its range and its status by
+    length and by record. A number that is withheld is zero."""
+    n, m = units.n, int(units.mover.sum())
+    point, groups = np.array([0.09, 0.12]), PS.stayer_groups(units)
+    size = np.array([len(g) for g in groups])
+    if squares is None:
+        squares = (0.04 * np.random.RandomState(n).chisquare(np.maximum(units.mass - 1, 1e-300)))[None]
+        weight = size / units.mass.sum() * (1 - size / units.mass.sum())
+        forms = [np.array([[w * np.var(y[g], ddof=1) for w, g in zip(weight, groups)]])] * 2
+    spread = np.array([[np.sum((y[g] - y[g].mean()) ** 2) for g in groups]])
+    weight = size / units.mass.sum() * (1 - size / units.mass.sum())
+    found = SS.donors(y, plan, units, squares, flags.get("flagged"))
+    rows = [squares[0, :m], point, *(q[0] for q in forms)]
+    for least in (3, 30):
+        lengths = SS.by_length(found, size, least)
+        every = [] if lengths is None else [
+            x for k in sorted(set(size)) for x in (k, lengths.count[k], lengths.source[k], lengths.mean[k][0])]
+        rows.append([len(found.size), found.product.mean(), found.record.mean()])
+        rows.append(every)
+        for blocks in (np.zeros((1, n)), None):
+            for k in ("worker", "firm", "sorting", "sum"):
+                C, (load, within) = kernels[k], terms[k]
+                changes = PS.Changes(C, plan, units) if k == "firm" else None
+                same = dict(shift=(load - C @ y)[None], within=within[None], changes=changes,
+                            left_out=(left_out[0][None], left_out[1]), **flags)
+                if flags:
+                    same["bound"] = (load * left_out[0] + within)[None]
+                pair = PS.estimate(y, C, plan, np.zeros(n), units.mass, blocks=blocks, **same)["pair"]
+                one = SS.imputed_variance(y, C, plan, units, lengths=lengths, pair=pair, beside=int(blocks is not None), **same)
+                rows.append([float(x[0]) for x in one])
+        for version in ("length", "record"):
+            for t in range(2):
+                x = SS.point_estimates(point[t], weight, forms[t], size, spread, lengths)[version]
+                rows.append([float(np.ravel(v)[0]) for v in x])
+    return [np.nan_to_num(np.array(row, dtype=float)) for row in rows]
 
 
 def one_prediction():

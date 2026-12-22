@@ -163,7 +163,7 @@ restore
 local help_split 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api) == 12 local help_split 1
+    if r(component_split_api) == 13 local help_split 1
 }
 if `help_split' {
     preserve
@@ -179,6 +179,16 @@ if `help_split' {
     assert rowsof(e(combinations))==2 & !missing(el(e(combinations),1,5),el(e(combinations),2,5))
     quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(split) combinations(correlation \ shares)
     assert rowsof(e(combinations))==4 & !missing(el(e(combinations),1,5),el(e(combinations),4,5))
+    * The example of sensitivity.
+    quietly fevc, simulate_data(ex2) clear
+    bysort worker_id (period): replace log_wage = log_wage-firm_fe+firm_fe[1] if worker_id>150
+    bysort worker_id (period): replace firm_id = firm_id[1] if worker_id>150
+    fevc log_wage, worker(worker_id) firm(firm_id) inference(split) sensitivity
+    matrix list e(sensitivity)
+    assert rowsof(e(sensitivity))==8 & el(e(sensitivity),1,6)==0
+    * Every stayer has six observations and every mover's match two.
+    assert el(e(sensitivity),5,6)==4 & el(e(sensitivity),7,6)==0
+    assert el(e(sensitivity_totals),1,5)==50 & el(e(sensitivity_totals),1,6)==50
     restore
 }
 matrix drop `help_model'

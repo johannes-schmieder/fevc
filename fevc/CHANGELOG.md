@@ -100,6 +100,21 @@ plugins `inference(split)` returns point estimates and says why.
   firm variance is poorly identified the standard error of the correlation is of no
   use, and the help file says so. The plugin interface moves to
   `component_split_api` 12.
+- New option `sensitivity` for `inference(split)`: a block of diagnostics after the
+  table that shows how much rests on the matches whose error variance the data do not
+  identify, a mover's match with one prediction and every stayer's match. Averages
+  over the movers' matches with two predictions take their place: in the standard errors of the
+  four components, and in the estimates of the worker variance and of the sum, which are too large when the
+  errors within a stayer's job are positively correlated. The
+  estimates come in two versions, one with the variance of a match mean from
+  movers' matches of the same length and one with the variance of a single
+  observation. Both rest on the assumption that the matches are alike. They are
+  not bounds, can be off in either direction, and enter no interval and not
+  `e(V)`. A number that cannot be formed is withheld with the reason. The
+  results are in `e(sensitivity)`, `e(sensitivity_donors)` and
+  `e(sensitivity_totals)`. No other number changes and no linear solve is
+  added. Any other `inference()` refuses the option with return code 198. The plugin
+  interface moves to `component_split_api` 13.
 - The help file, the documentation and `estat inference` no longer send the
   user to `test` and `lincom` for contrasts across components after
   `inference(split)`. They say what `e(V)` is there: the four reported variances, and

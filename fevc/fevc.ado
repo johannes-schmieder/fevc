@@ -4441,6 +4441,40 @@ program define _vckss_mata_stayer_hybrid, rclass sortpreserve
     return matrix source = `source'
 end
 
+/* An inference request outside the tuples that the native backend carries stops
+   where that backend, or its random numbers, were asked for by name. Kept
+   apart from _vckss_impl for Stata's limit on the size of a program. */
+program define _vckss_inference_tuple, eclass
+    version 15.0
+    args backend_requested rng_requested project_supplied
+    if "`backend_requested'"=="rust" {
+        if `project_supplied' {
+            quietly _vckss_post_failure "RUST_INFERENCE_UNSUPPORTED" ///
+                "Rust project() requires the explicit qualified JLA generic-engine tuple with observation or match deletion and diagonal PCG or forced CMG."
+            di as error "backend(rust) project() is outside the qualified sparse tuple"
+        }
+        else {
+            quietly _vckss_post_failure "RUST_INFERENCE_UNSUPPORTED" ///
+                "Rust component inference requires the repeat-measurement tuple."
+            di as error "backend(rust) component inference is outside its tuple"
+        }
+        exit 498
+    }
+    if "`rng_requested'"=="counter_v1" {
+        if `project_supplied' {
+            quietly _vckss_post_failure "COUNTER_INFERENCE_UNSUPPORTED" ///
+                "Counter-V1 project() requires the explicit qualified JLA generic-engine tuple with observation or match deletion and diagonal PCG or forced CMG."
+            di as error "rng(counter_v1) project() is outside the qualified sparse tuple"
+        }
+        else {
+            quietly _vckss_post_failure "COUNTER_INFERENCE_UNSUPPORTED" ///
+                "Counter-V1 component inference requires the repeat-measurement tuple."
+            di as error "rng(counter_v1) component inference is outside its tuple"
+        }
+        exit 498
+    }
+end
+
 program define _vckss_impl, eclass sortpreserve
     version 15.0
     local cmdline `"fevc `0'"'
@@ -4478,7 +4512,7 @@ program define _vckss_impl, eclass sortpreserve
         INFERENCEGRAMProbes(string)                               ///
         INFERENCEBins(string)                                     ///
         INFERENCEDraws(integer 8) STAYERNOISE(string) TWOMATCH(string) ///
-        COMBinations(string)                                      ///
+        COMBinations(string) SENSitivity                          ///
         PROJECT(varlist numeric) PROJECTEffect(string)            ///
         PROJECTWeight(string) NODISPlay NOLOG VERBOSE                           ///
     ]
@@ -4510,7 +4544,7 @@ program define _vckss_impl, eclass sortpreserve
         `"`preconditioner'"' `"`batch'"' `"`stayers'"'            ///
         `"`deletionid'"' `"`targetweight'"' `"`deletion'"'       ///
         `"`nuisance'"' `"`weight'"' `"`inferencegramprobes'"' `inferencedraws' ///
-        `"`stayernoise'"' `"`twomatch'"' `"`combinations'"'
+        `"`stayernoise'"' `"`twomatch'"' `"`combinations'"' "`sensitivity'"
     local backend_fallback = 0
     local backend_fallback_reason ""
     local backend_fallback_phase ""
@@ -4533,33 +4567,9 @@ program define _vckss_impl, eclass sortpreserve
             "diagonal", "cmg") &                                 ///
         inlist(lower(strtrim(`"`engine'"')), "", "auto", "generic")
 
-    if `inference_requested' & "`backend_requested'"=="rust" & ///
+    if `inference_requested' & ///
         !(`scalable_project_requested' | `scalable_component_requested') {
-        if `project_supplied' {
-            quietly _vckss_post_failure "RUST_INFERENCE_UNSUPPORTED" ///
-                "Rust project() requires the explicit qualified JLA generic-engine tuple with observation or match deletion and diagonal PCG or forced CMG."
-            di as error "backend(rust) project() is outside the qualified sparse tuple"
-        }
-        else {
-            quietly _vckss_post_failure "RUST_INFERENCE_UNSUPPORTED" ///
-                "Rust component inference requires the repeat-measurement tuple."
-            di as error "backend(rust) component inference is outside its tuple"
-        }
-        exit 498
-    }
-    if `inference_requested' & "`rng_requested'"=="counter_v1" & ///
-        !(`scalable_project_requested' | `scalable_component_requested') {
-        if `project_supplied' {
-            quietly _vckss_post_failure "COUNTER_INFERENCE_UNSUPPORTED" ///
-                "Counter-V1 project() requires the explicit qualified JLA generic-engine tuple with observation or match deletion and diagonal PCG or forced CMG."
-            di as error "rng(counter_v1) project() is outside the qualified sparse tuple"
-        }
-        else {
-            quietly _vckss_post_failure "COUNTER_INFERENCE_UNSUPPORTED" ///
-                "Counter-V1 component inference requires the repeat-measurement tuple."
-            di as error "rng(counter_v1) component inference is outside its tuple"
-        }
-        exit 498
+        _vckss_inference_tuple "`backend_requested'" "`rng_requested'" `project_supplied'
     }
 
     global VCKSS_ROUTE_METADATA_READY 1

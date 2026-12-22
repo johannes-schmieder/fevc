@@ -418,6 +418,7 @@ controls are not silently dropped. See the
     {cmd:twomatch(bound|symmetric)}{col 40}two-match workers under split; default bound
     {cmd:combinations(}{it:list}{cmd:)}{col 40}standard errors of combinations, the
 {col 40}correlation and the shares, under split
+    {cmd:sensitivity}{col 40}diagnostics for what split bounds
     {cmd:inferencedraws(}{it:#}{cmd:)}{col 40}pseudo-noise draws; default 8
     {cmd:level(}{it:#}{cmd:)}{col 40}confidence level; default 95
     {cmd:inferenceseed(}{it:#}{cmd:)}{col 40}inference seed; default 8675309
@@ -771,6 +772,68 @@ denominator as well measured. Where the firm variance is poorly
 identified, with an estimate that is not many times its standard error, the
 correlation can lie outside -1 and 1, its standard error can be of any size, and
 neither should be used. The interval is not cut off at -1 and 1 or, for a share, at 0 and 1.
+
+{marker sensitivity}{...}
+{pstd}
+{it:Sensitivity diagnostics.} {cmd:sensitivity} adds a block of numbers that shows how
+much of the results rests on matches whose error variance the data do not
+identify: a mover's match that cannot be predicted from two disjoint sets of other
+matches, and every stayer's match. The numbers put variances from the movers' matches that
+can be predicted twice in their place, as if the two kinds were alike. That is an
+assumption that the data cannot check. The numbers are not bounds, they can be off
+in either direction, and they enter no interval and not {cmd:e(V)}. The option
+changes no other result and adds no linear solve. For example, on the data of
+Example 2 with the last 50 workers kept in their first firm:
+
+{p 8 12 2}{cmd:. fevc, simulate_data(ex2) clear}{p_end}
+{p 8 12 2}{cmd:. bysort worker_id (period): replace log_wage = log_wage-firm_fe+firm_fe[1] if worker_id>150}{p_end}
+{p 8 12 2}{cmd:. bysort worker_id (period): replace firm_id = firm_id[1] if worker_id>150}{p_end}
+{p 8 12 2}{cmd:. fevc log_wage, worker(worker_id) firm(firm_id) inference(split) sensitivity}{p_end}
+{p 8 12 2}{cmd:. matrix list e(sensitivity)}{p_end}
+
+{phang2}{it:Standard errors.} The reported standard errors bound what these matches
+add. The diagnostic ones take it from averages: a mover's match with one
+prediction has the average error variance of the others, and a stayer's match of n
+observations that of the movers' matches of n observations. Workers
+with two matches are treated as under {cmd:twomatch(symmetric)}. Read the row as the
+standard error that would result if the matches were alike, not as a better one. It
+can also be too small where they are: the variance of an estimate depends on third and
+fourth moments of a stayer's errors, which the average variances do not hold. In
+one simulated design with very skewed errors common to a stayer's
+observations it had about half of the true variance.{p_end}
+{phang2}{it:Estimates by length.} The estimates of the worker variance and of the total are
+too large when the errors of a stayer's observations are positively correlated
+({help fevc##stayernoise:above}). This version removes the noise of a stayer's mean wage
+with the error variance of the mean of a mover's match of the same number of
+observations.{p_end}
+{phang2}{it:Estimates by record.} This version takes from the movers the error variance of
+a single observation. With the variance of the stayer's own observations around their mean
+that gives the noise of the mean, whatever the correlation. It needs no matches of the
+same length, but it is wrong where the observations of stayers are more or less noisy than
+those of movers.{p_end}
+
+{pstd}
+The version by length needs movers' matches as long as the stayers'. With fewer than 30
+of a length it takes the nearest shorter length with 30, and the variance of one
+observation if there is none; a line says for what share of the stayers. The
+column {cmd:Range} then has two ends: the observations beyond that
+length add nothing to the precision of the mean, which gives the lower estimate, or
+as much as independent ones, which gives the higher one. Where no stayer has
+movers' matches of its own length, as on a two-year panel, only the range is
+given. Neither end is a bound.
+
+{pstd}
+Nothing is reported where it cannot be formed, and a line says why: with fewer
+than 30 movers' matches with two predictions, where an average variance is not positive, or
+without stayers. A diagnostic variance that is not positive is replaced by its first
+term, with a line; if that is not positive either, there is none. No
+numerical error is reported for the diagnostics. With controls the numbers are formed net of
+them, with the part of the controls in the correction for the stayers. The firm
+variance and the covariance have no diagnostic estimate: without controls their correction for
+stayers is zero, and with controls it is usually small. The
+numbers are in {cmd:e(sensitivity)}, {cmd:e(sensitivity_donors)} and
+{cmd:e(sensitivity_totals)}, and {cmd:estat inference} repeats the block. It cannot be combined
+with another {cmd:inference()}: the command stops with return code 198.
 
 {marker split_V}{...}
 {pstd}
@@ -1547,7 +1610,28 @@ then {cmd:correlation}, and {cmd:share_worker}, {cmd:share_firm} and
 correlation and the shares the derivatives),
 {cmd:estimate}, {cmd:se}, {cmd:lb} and {cmd:ub} (the normal interval),
 {cmd:replaced} and {cmd:numerical_error} (as in {cmd:e(split_panel)}, of
-the variance of the combination). {cmd:e(split_panel_design)} has one row: the numbers
+the variance of the combination). With {cmd:sensitivity}
+{cmd:e(sensitivity)} has the rows {cmd:se_worker}, {cmd:se_firm},
+{cmd:se_covariance} and {cmd:se_sum} (standard errors), {cmd:length_worker} and
+{cmd:length_sum} (estimates by length), and {cmd:record_worker} and
+{cmd:record_sum} (estimates by record), and the columns {cmd:reported},
+{cmd:diagnostic}, {cmd:difference} (in percent of the reported number),
+{cmd:range_low} and {cmd:range_high} (not bounds; for estimates),
+{cmd:status} (0 given; 1 too few donors; 2 an average variance is not
+positive; 3 neither the variance nor its first term is positive; 4 a range alone;
+5 no stayers; 6 the stayers' part of the controls is not at hand) and
+{cmd:replaced} (1 where the first term stands for the variance).
+{cmd:e(sensitivity_donors)} has one row for each number of observations of a match
+({cmd:records_1} and so on, and {cmd:over_40} for all longer ones) and the columns {cmd:records},
+{cmd:donors} (the movers' matches or pairs of equally long matches of one worker that
+the averages rest on), {cmd:stayers}, {cmd:source} (the length whose average the
+stayers take; 0 for the variance of one observation) and {cmd:variance} (that
+average, the error variance of a match mean).
+{cmd:e(sensitivity_totals)} has one row: {cmd:donors},
+{cmd:unit_variance} (their average variance per observation, as a match with one prediction
+takes it), {cmd:record_variance} (of one observation), {cmd:singles} (the
+movers' matches, or pairs of matches, with one prediction), {cmd:stayers} and
+{cmd:extrapolated} (the stayers that take a shorter length). {cmd:e(split_panel_design)} has one row: the numbers
 of pairs of units of the two kinds whose products are not independent
 ({cmd:direct}, {cmd:shared}) and how many of each were sampled, the listed
 pairs, the mover units, the two-match workers, the units or two-match

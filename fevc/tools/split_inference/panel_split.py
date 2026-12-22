@@ -1309,6 +1309,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                                     "branch_a_share", "first_D_raw", "first_D_unbiased_only",
                                     "pair_unbiased", "pair_addback", "conservative", "stayers", "g11", "g12", "s11", "s12", "f11", "f12", "f22")}
     out["blocks"], out["changes"] = stayer_blocks, np.zeros((R, len(stayer_blocks)))
+    out["own_square"] = np.zeros((R, nc), bool)      # the cells that enter with the contrast itself
     m1, m2, m3 = case == 1, case == 2, case == 3
     m4, m5, m6 = (case == 4), (case == 5), (case == 6)
     for r in range(R):
@@ -1351,6 +1352,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                 own = ~plan.cell_two & (count > 0) & (s2 > 0) & (kappa**2 * d2 < s2 * (1.0 / (M[a] + M[b]) - 1.0))
                 if choice is not None:
                     own = ~plan.cell_two & choice[r]
+                out["own_square"][r] = own
                 alone_cell = np.where(own, z, alone_cell)
         F2 = 4.0 * bound[r] ** 2 if fl.any() else None
         termE = 4.0 * cy**2 * split

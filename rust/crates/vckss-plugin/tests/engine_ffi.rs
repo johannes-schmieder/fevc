@@ -4790,7 +4790,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         vckss_rust_engine_split_combinations_request_v1, vckss_rust_engine_split_combinations_v1,
         vckss_rust_engine_split_panel_report_v1, vckss_rust_engine_split_panel_solves_v1,
         VckssSplitCombinationV1, VckssSplitCombinationsRequestV1, VckssSplitCombinationsV1,
-        VckssSplitPanelReportV1, VckssSplitPanelSolvesV1,
+        VckssSplitPanelReportV1, VckssSplitPanelSolvesV1, VckssSplitSensitivityV1,
     };
     let _guard = TEST_LOCK.lock().expect("test lock");
     reset();
@@ -5188,13 +5188,13 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
 
     // Combinations of the components: none without a request; with one their estimates and variances
     // in its order, that of (1, 1, 2) with the numbers of the sum, and then the correlation and the
-    // shares. The request comes after the attachment and before the solve, and a malformed one is
-    // refused.
+    // shares, and the sensitivity diagnostics. The request comes after the attachment and before the
+    // solve, and a malformed one is refused.
     let mut weights = VckssSplitCombinationsRequestV1 {
         struct_size: 112,
-        schema_version: 2,
+        schema_version: 3,
         count: 2,
-        quantities: 3,
+        quantities: 7,
         weights: [[1.0, 1.0, 2.0], [1.0, -1.0, 0.0], [0.0; 3], [0.0; 3]],
     };
     let mut combined = VckssSplitCombinationsV1::default();
@@ -5220,7 +5220,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             0
         );
         assert_eq!(
-            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 472),
+            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 2424),
             0
         );
         assert_eq!(
@@ -5229,9 +5229,23 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
                 combined.schema_version,
                 combined.generation
             ),
-            (472, 2, generation)
+            (2424, 3, generation)
         );
+        let sensitivity = combined.sensitivity;
         if named {
+            // A panel of movers: four variances, and no estimate to correct.
+            assert_eq!((sensitivity.present, sensitivity.stayers), (1, 0));
+            assert!(sensitivity.donors >= 30, "{sensitivity:?}");
+            for row in &sensitivity.row[..4] {
+                assert_eq!((row.status, row.low, row.high), (0, row.value, row.value));
+                assert!(row.value > 0.0);
+            }
+            for row in &sensitivity.row[4..] {
+                assert_eq!((row.value, row.low, row.high), (0.0, 0.0, 0.0));
+                assert_eq!((row.status, row.replaced), (5, 0));
+            }
+            let lengths = &sensitivity.length[..sensitivity.lengths as usize];
+            assert!(!lengths.is_empty() && lengths.iter().all(|x| x.donors > 0));
             let [sum, other, ..] = combined.combination;
             assert_eq!((combined.count, combined.reserved), (6, 0));
             assert_eq!(
@@ -5262,9 +5276,10 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             );
         } else {
             assert_eq!(combined.count, 0);
+            assert_eq!(sensitivity, VckssSplitSensitivityV1::default());
         }
         assert_eq!(
-            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 471),
+            vckss_rust_engine_split_combinations_v1(generation, &mut combined, 2423),
             ErrorCode::AbiMismatch as i32
         );
         assert_ne!(
@@ -5276,7 +5291,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     for (count, quantities, row) in [
         (0, 0, [1.0, 0.0, 0.0]),
         (5, 0, [1.0, 0.0, 0.0]),
-        (1, 4, [1.0, 0.0, 0.0]),
+        (1, 8, [1.0, 0.0, 0.0]),
         (1, 3, [0.0; 3]),
         (1, 0, [f64::NAN, 0.0, 0.0]),
     ] {

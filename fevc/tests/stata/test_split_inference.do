@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==12 local native 1
+    if r(component_split_api)==13 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -654,6 +654,113 @@ if `native' {
     _split_note_shown `"`rows'"' "Correlation: not formed; the estimate of the worker variance or"
     _split_note_absent `"`rows'"' "Shares: not formed"
     restore
+    * sensitivity: every other result stays as it is, and the diagnostics have
+    * matrices of their own. The movers' matches have two observations and
+    * the stayers' four: no stayer has donors of its own length, and the
+    * version by length has a range alone.
+    foreach controls in "" "i.year" {
+        foreach treatment in "" "stayernoise(independent) twomatch(symmetric)" {
+            quietly fevc log_wage `controls', `common' inference(split) `treatment'
+            foreach name in sensitivity sensitivity_donors sensitivity_totals {
+                capture confirm matrix e(`name')
+                assert _rc
+            }
+            tempname b ci S D T
+            matrix `b' = e(b)
+            matrix `ci' = e(component_inference)
+            _split_same_save
+            quietly fevc log_wage `controls', `common' inference(split) `treatment' sensitivity
+            _split_same_check
+            capture confirm matrix e(combinations)
+            assert _rc
+            matrix `S' = e(sensitivity)
+            matrix `D' = e(sensitivity_donors)
+            matrix `T' = e(sensitivity_totals)
+            assert "`: rownames `S''"=="se_worker se_firm se_covariance se_sum length_worker length_sum record_worker record_sum"
+            assert "`: colnames `S''"=="reported diagnostic difference range_low range_high status replaced"
+            assert "`: rownames `D''"=="records_1 records_2 records_4"
+            assert "`: colnames `D''"=="records donors stayers source variance"
+            assert "`: colnames `T''"=="donors unit_variance record_variance singles stayers extrapolated"
+            assert `D'[1,2]==0 & `D'[2,2]>=30 & `D'[3,2]==0 & `D'[3,3]==`T'[1,5]
+            assert `D'[3,4]==2 & `D'[3,5]>0 & `D'[1,4]==0 & `D'[1,5]==`T'[1,3]
+            assert `T'[1,6]==`T'[1,5] & `T'[1,5]==el(e(split_panel_design),1,9)
+            forvalues t = 1/4 {
+                assert reldif(`S'[`t',1],`ci'[`t',2])<1e-14 & `S'[`t',2]>0 & `S'[`t',6]==0
+                assert missing(`S'[`t',4]) & missing(`S'[`t',5])
+                assert reldif(`S'[`t',3],100*(`S'[`t',2]/`S'[`t',1]-1))<1e-10
+            }
+            foreach row in 5 6 {
+                assert `S'[`row',6]==4 & missing(`S'[`row',2]) & missing(`S'[`row',3])
+                assert `S'[`row',4]<`S'[`row',5]
+                assert `S'[`row',1]==`b'[1,cond(`row'==5,1,4)]
+                local own = `row'+2
+                assert `S'[`own',6]==0 & `S'[`own',4]==`S'[`own',2] & `S'[`own',5]==`S'[`own',2]
+                assert abs((`S'[`own',2]-`S'[`own',1])-(`S'[7,2]-`S'[7,1]))<1e-5
+            }
+            if "`controls'"!="" continue
+            * By hand without controls: the estimate plus the sum over the
+            * stayers of w (s^2 - m), and by length w (s^2/n - v).
+            preserve
+            quietly keep if e(sample)
+            local records = _N
+            bysort worker_id (firm_id): generate byte stays = firm_id[1]==firm_id[_N]
+            quietly keep if stays
+            collapse (sd) s=log_wage (count) n=log_wage, by(worker_id)
+            assert n==4 & _N==`T'[1,5]
+            generate double w = n/`records'*(1-n/`records')
+            generate double record = w*(s^2-`T'[1,3])
+            generate double low = w*(s^2/n-`D'[3,5])
+            generate double high = w*(s^2/n-`D'[3,5]*2/n)
+            collapse (sum) record low high
+            assert abs(`S'[7,2]-`S'[7,1]-record)<1e-9 & abs(`S'[8,2]-`S'[8,1]-record)<1e-9
+            assert abs(`S'[5,4]-`S'[5,1]-low)<1e-9 & abs(`S'[6,5]-`S'[6,1]-high)<1e-9
+            restore
+        }
+    }
+    * The block after the table, in a replay and in estat inference: what is
+    * assumed and what the numbers are not, and the range without a number.
+    tempfile block
+    quietly log using `"`block'"', text replace name(_split_block)
+    fevc
+    quietly log close _split_block
+    foreach line in "Sensitivity diagnostics (not bounds, and not used for any interval or e(V))" ///
+        "Standard errors with such variances"                                  ///
+        "Estimates, stayers' match means as noisy as movers' of equal length"   ///
+        "Estimates, stayers' single records as noisy as movers'" {
+        _split_note_shown `"`block'"' "`line'" whole
+    }
+    _split_note_shown `"`block'"' "the numbers can be off in either direction."
+    _split_note_shown `"`block'"' "Estimates by length: none; no stayer has movers' matches of its own length;"
+    _split_note_shown `"`block'"' "100.0 per cent of the stayers have a match of a length with fewer than 30 of"
+    quietly log using `"`block'"', text replace name(_split_block)
+    estat inference
+    quietly log close _split_block
+    _split_note_shown `"`block'"' "Sensitivity diagnostics (not bounds, and not used for any interval or e(V))" whole
+    * Without stayers there is no point estimate to correct, and with few
+    * movers no average: the display says why.
+    quietly log using `"`block'"', text replace name(_split_block)
+    fevc log_wage, worker(worker_id) firm(firm_id) inference(split) stayers(movers) sensitivity
+    quietly log close _split_block
+    matrix `S' = e(sensitivity)
+    assert `S'[5,6]==5 & `S'[8,6]==5 & missing(`S'[5,4]) & `S'[1,6]==0
+    _split_note_shown `"`block'"' "Estimates by length: none; there are no stayers." whole
+    * Combinations and diagnostics in one request.
+    quietly fevc log_wage, `common' inference(split) sensitivity combinations(shares \ 1 -1 0)
+    assert rowsof(e(combinations))==4 & rowsof(e(sensitivity))==8
+    preserve
+    quietly fevc, simulate_data(ex4) clear
+    quietly keep if worker_id<=12
+    quietly log using `"`block'"', text replace name(_split_block)
+    fevc log_wage, worker(worker_id) firm(firm_id) inference(split) sensitivity
+    quietly log close _split_block
+    display `"few movers: `e(status)' `e(inference_auto_reason)'"'
+    assert "`e(inference)'"=="split"
+    matrix `S' = e(sensitivity)
+    matrix `T' = e(sensitivity_totals)
+    assert `T'[1,1]<30 & `S'[1,6]==1 & missing(`S'[1,2])
+    _split_note_shown `"`block'"' "Standard errors: none; there are fewer than 30 movers' matches with two"
+    restore
+
     * An explicit native route and stayers(movers).
     quietly fevc log_wage, `common' inference(none) stayers(movers)
     matrix point_movers = e(b)
@@ -945,6 +1052,9 @@ foreach mode in auto model highrank q1 none {
     capture fevc log_wage, `common' inference(`mode') combinations(1 -1 0)
     assert _rc==198 & "`e(withholding_status)'"=="COMBINATIONS_WITHOUT_SPLIT"
     assert strpos(`"`e(withholding_detail)'"',"combinations() requires inference(split)")>0
+    capture fevc log_wage, `common' inference(`mode') sensitivity
+    assert _rc==198 & "`e(withholding_status)'"=="SENSITIVITY_WITHOUT_SPLIT"
+    assert strpos(`"`e(withholding_detail)'"',"sensitivity requires inference(split)")>0
 }
 * combinations() takes at most four rows of three numbers, none all zero, and
 * the words correlation and shares.
@@ -962,9 +1072,11 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 quietly fevc log_wage, `common' inference(split) stayernoise(independent) twomatch(symmetric) backend(mata)
 _split_point_only "native backend"
 assert "`e(stayernoise)'"=="" & "`e(twomatch)'"==""
-quietly fevc log_wage, `common' inference(split) combinations(1 -1 0) backend(mata)
+quietly fevc log_wage, `common' inference(split) combinations(1 -1 0) sensitivity backend(mata)
 _split_point_only "native backend"
 capture confirm matrix e(combinations)
+assert _rc
+capture confirm matrix e(sensitivity)
 assert _rc
 assert "$VCKSS_SE_COMBINATIONS$VCKSS_SE_QUANTITIES"==""
 

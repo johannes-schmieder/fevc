@@ -21,7 +21,8 @@ use vckss_core::model_solver::ModelSolverRoute;
 use vckss_core::problem::{CanonicalInput, CompressedProblem};
 use vckss_core::split_inference::driver::bridges;
 use vckss_core::split_panel::{
-    PanelOptions, PanelOutcome, PanelReport, PanelUnits, SplitPanel, TargetVariance,
+    PanelOptions, PanelOutcome, PanelReport, PanelUnits, SensitivityStatus, SplitPanel,
+    TargetVariance,
 };
 use vckss_core::stayer_hybrid::{
     prepare_exact_stayer_hybrid, PreparedExactStayerHybrid, StayerAugmentationInput,
@@ -2253,6 +2254,7 @@ fn the_correlation_and_the_shares_are_combinations_at_the_estimates() {
                     weights: weights.to_vec(),
                     correlation: others,
                     shares: others,
+                    sensitivity: 0,
                 };
             };
             let (plan, seeds) = (Some(&hybrid.plan), (8_675_309, 7));
@@ -2281,6 +2283,102 @@ fn the_correlation_and_the_shares_are_combinations_at_the_estimates() {
         assert!((found[4].estimate - correlation).abs() < 1e-15);
         let shares: f64 = found[5..].iter().map(|x| x.estimate).sum();
         assert!((shares - 1.0).abs() < 1e-14);
+    }
+}
+
+/// The sensitivity diagnostics are an addition: with them the pass makes the same solves and reports the
+/// same numbers bit for bit, and they do not depend on the treatment of two matches or on the widths of the
+/// batches. The point estimates that they start from are the reported ones. Without controls the
+/// version by record is the reported estimate plus sum w_g (s_g^2 - m) from the outcomes themselves.
+#[test]
+fn sensitivity_diagnostics_change_nothing_else() {
+    let p = panel(20_261_217);
+    for (control, exact, blocks) in [
+        (false, 0, true),
+        (false, usize::MAX, false),
+        (true, 0, true),
+        (true, usize::MAX, false),
+    ] {
+        let hybrid = prepare_with(&p, control);
+        let run = |least: usize, squares: bool, draws: u32| {
+            let set = |component: &mut PreparedComponentInference| {
+                (component.stayer_blocks, component.two_match_squares) = (blocks, squares);
+                component.exact_limit = exact;
+                component.combinations.sensitivity = least;
+            };
+            let (plan, seeds) = (Some(&hybrid.plan), (8_675_309, 7));
+            let estimate = (NuisanceMode::Joint, Centering::Mean);
+            let result =
+                engine_set(&hybrid.problem, plan, seeds, (draws, 200), estimate, &set).unwrap();
+            (result.corrected, result.component_inference.unwrap())
+        };
+        let (_, plain) = run(0, true, 8);
+        assert_eq!(plain.split_sensitivity, None);
+        // Matches of two records alone have as many donors; those of one take the variance of a record.
+        const LEAST: usize = 21;
+        let (point, mut with) = run(LEAST, true, 8);
+        let found = with.split_sensitivity.take().unwrap();
+        let bits = |x: &ComponentInferenceResult| {
+            let mut x = x.clone();
+            x.peak_forecast_bytes = 0;
+            let report = x.split_panel.as_mut().unwrap();
+            report.seconds = Default::default();
+            format!("{x:?}")
+        };
+        assert_eq!(bits(&plain), bits(&with), "control {control}");
+        assert_eq!(run(LEAST, false, 8).1.split_sensitivity.unwrap(), found);
+        let label = format!("control {control}: {found:?}");
+        let given = SensitivityStatus::Given;
+        assert!(found.variance.iter().all(|x| x.status == given), "{label}");
+        assert!(found.by_length.iter().all(|x| x.status == given), "{label}");
+        assert_eq!(found.stayers as usize, p.stayers.len());
+        assert!(found.extrapolated > 0 && found.extrapolated < found.stayers);
+        // What replaces the bound of the stayers and of the units with one prediction is smaller.
+        let report = with.split_panel.unwrap();
+        let (diagnostic, reported) = (found.variance[3].variance, report.covariance[15]);
+        assert!(diagnostic < reported, "{label}");
+        if control {
+            // All of it is net of the control: five times the control more in every outcome changes nothing.
+            let mut moved = panel(20_261_217);
+            let mut rng = Rng(20_261_219);
+            for m in moved.movers.iter_mut().chain(&mut moved.stayers) {
+                for y in &mut m.outcomes {
+                    *y += 5.0 * rng.normal();
+                }
+            }
+            let hybrid = prepare_with(&moved, true);
+            let set = |component: &mut PreparedComponentInference| {
+                (component.stayer_blocks, component.two_match_squares) = (blocks, true);
+                (component.exact_limit, component.combinations.sensitivity) = (exact, LEAST);
+            };
+            let (plan, seeds) = (Some(&hybrid.plan), (8_675_309, 7));
+            let estimate = (NuisanceMode::Joint, Centering::Mean);
+            let other = engine_set(&hybrid.problem, plan, seeds, (8, 200), estimate, &set).unwrap();
+            let other = other
+                .component_inference
+                .unwrap()
+                .split_sensitivity
+                .unwrap();
+            let gap = (other.record_variance / found.record_variance - 1.0).abs();
+            assert!(gap < 1e-8, "{gap:e}");
+            assert_eq!(other.donors, found.donors);
+            for (a, b) in other.lengths.iter().zip(&found.lengths) {
+                assert!((a.variance - b.variance).abs() < 1e-8 * found.unit_variance);
+            }
+            continue;
+        }
+        let records: f64 = hybrid.problem.physical_total as f64;
+        let mut expected = 0.0;
+        for m in &p.stayers {
+            let n = m.outcomes.len() as f64;
+            let mean = m.outcomes.iter().sum::<f64>() / n;
+            let square = m.outcomes.iter().map(|y| (y - mean).powi(2)).sum::<f64>();
+            let weight = n / records * (1.0 - n / records);
+            expected += weight * (square / (n - 1.0) - found.record_variance);
+        }
+        for (got, point) in found.by_record.iter().zip([point.worker, point.total]) {
+            assert!((got.estimate - point - expected).abs() < 1e-12, "{label}");
+        }
     }
 }
 

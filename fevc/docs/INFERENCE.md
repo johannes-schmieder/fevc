@@ -60,7 +60,7 @@ repeat-measurement method of the released versions 0.6.0 and 0.6.1.
   `deletion(observation)` the model has `nuisance(joint)` and every mover
   match of the estimation sample has one observation (checked before the
   network is pruned; the plugin checks the retained sample again); and the
-  native plugin loads and carries them (`r(component_split_api) == 12` from
+  native plugin loads and carries them (`r(component_split_api) == 13` from
   `fevc_rust probe`, interface version 4). `stayernoise(bound)`, its default,
   allows any dependence among the observations of a stayer;
   `stayernoise(independent)` takes each as a unit of its own.
@@ -72,7 +72,11 @@ repeat-measurement method of the released versions 0.6.0 and 0.6.1.
   estimated for the combination itself as that of the sum is, and by the
   delta method for the correlation and the shares
   ([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), finding 5 of the second outside
-  review).
+  review). `sensitivity` adds a block of diagnostics under the assumption that
+  matches without two disjoint predictions, among them every stayer's, have
+  error variances like the movers' matches with two: standard errors, and
+  estimates of the worker variance and of the sum. They are not bounds, can be
+  off in either direction, and enter no interval and not `e(V)` (findings 11 and 22 there).
   For any other request it
   returns point estimates with a reason that names the option, for example
   `split-sample standard errors do not support weights`; it never reports
@@ -597,7 +601,7 @@ the shared pass) and `vckss_rust_engine_repeat_measurement_diagnostic_v1`
 are additive. The plugins distributed with 0.5.2 predate bits 18 and 19, so
 with them `inference(auto)` and `inference(model)` return point estimates
 and say why. Split-sample standard errors need bit 20 as well
-(`r(component_split_api) == 10`); with a plugin without it
+(`r(component_split_api) == 13`); with a plugin without it
 `inference(split)` returns point estimates and says why. The Mata routes
 (`backend(mata)`, or `rng(stata)` under `backend(auto)`, with
 `algorithm(jla)` or `algorithm(exact)`) carry the model without a plugin;

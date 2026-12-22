@@ -97,6 +97,7 @@ program define fevc__display
     }
     else if "`e(inference_variance_fit)'"=="split_sample" {
         _fevc_display_split_notes
+        _fevc_display_sensitivity
         local se_details 1
     }
     else if "`e(inference_variance_fit)'"!="" & e(inference_joint_posted)==0 {
@@ -456,6 +457,76 @@ program define _fevc_display_combinations
     local names : rownames `table'
     if strpos(" `names' "," correlation ") di as txt "Correlation: of worker and firm effects, C/sqrt(W F)."
     if strpos(" `names' "," share_worker ") di as txt "Shares: of W, F and 2C in their sum, the total worker-firm variance."
+end
+
+// The option sensitivity: diagnostics in a block of their own after the
+// table, never in it. The heading says what is assumed and what they are not.
+program define _fevc_display_sensitivity
+    version 15.0
+    capture confirm matrix e(sensitivity)
+    if _rc exit
+    tempname rows totals
+    matrix `rows' = e(sensitivity)
+    matrix `totals' = e(sensitivity_totals)
+    di as txt _newline "Sensitivity diagnostics (not bounds, and not used for any interval or e(V))"
+    di as txt "{p 0 0 2}Assumed: matches that cannot be predicted from two disjoint sets of " ///
+        "others, among them every stayer's, have error variances like the movers' matches "   ///
+        "that can. Where that is wrong the numbers can be off in either direction.{p_end}"
+    di as txt "{hline 78}"
+    di as txt %-20s "" %12s "Reported" %12s "Diagnostic" %10s "Diff. %" %24s "Range"
+    di as txt "{hline 78}"
+    forvalues row = 1/8 {
+        if `row'==1 di as txt "Standard errors with such variances"
+        if `row'==5 di as txt "Estimates, stayers' match means as noisy as movers' of equal length"
+        if `row'==7 di as txt "Estimates, stayers' single records as noisy as movers'"
+        local component = cond(`row'<=4,`row',cond(mod(`row',2)==1,1,4))
+        local row_label : word `component' of "Worker variance" "Firm variance" "Worker-firm cov." "Total worker-firm"
+        local range ""
+        if !missing(`rows'[`row',4]) & `rows'[`row',4]!=`rows'[`row',5] {
+            local low : display %9.0g `rows'[`row',4]
+            local high : display %9.0g `rows'[`row',5]
+            local range = strtrim("`low'")+" to "+strtrim("`high'")
+        }
+        di as txt %-20s "  `row_label'" as result "   " %9.0g `rows'[`row',1] ///
+            "   " %9.0g `rows'[`row',2]                                        ///
+            %10.1f cond(abs(`rows'[`row',3])<.05,0,`rows'[`row',3]) %24s "`range'"
+    }
+    di as txt "{hline 78}"
+    // Counts, and why a number is missing or stands for another.
+    local donors : display %15.0fc `totals'[1,1]
+    local singles : display %15.0fc `totals'[1,4]
+    local stayers : display %15.0fc `totals'[1,5]
+    di as txt "{p 0 2 2}Variances from " strtrim("`donors'") " movers' matches or pairs of matches with " ///
+        "two predictions, for " strtrim("`singles'") " with one prediction and "                 ///
+        strtrim("`stayers'") " stayers.{p_end}"
+    if `totals'[1,6]>0 & inlist(`rows'[5,6],0,4) {
+        local share : display %5.1f 100*`totals'[1,6]/`totals'[1,5]
+        di as txt "{p 0 2 2}" strtrim("`share'") " per cent of the stayers have a match of a length " ///
+            "with fewer than 30 of these movers' matches, and take the nearest shorter length with " ///
+            "30, or the variance of one record (e(sensitivity_donors)). Range: the records beyond that length add nothing to the "   ///
+            "precision of the match mean, or as much as independent ones.{p_end}"
+    }
+    // These reasons are the same for every row of a group.
+    foreach row in 1 5 7 {
+        local why ""
+        local status = `rows'[`row',6]
+        if `status'==1 local why "there are fewer than 30 movers' matches with two predictions"
+        if `status'==2 local why "an average variance of the movers' matches is not positive"
+        if `status'==4 local why "no stayer has movers' matches of its own length; the range alone is shown"
+        if `status'==5 local why "there are no stayers"
+        if `status'==6 local why "the stayers' part of the kernel beside the controls is not at hand"
+        if "`why'"=="" continue
+        local what = cond(`row'==1,"Standard errors",                        ///
+            cond(`row'==5,"Estimates by length","Estimates by record"))
+        di as txt "{p 0 2 2}`what': none; `why'.{p_end}"
+    }
+    forvalues row = 1/4 {
+        local row_label : word `row' of "Worker variance" "Firm variance" "Worker-firm cov." "Total worker-firm"
+        if `rows'[`row',6]==3 di as txt "{p 0 2 2}`row_label': no standard error; " ///
+            "neither the diagnostic variance nor its first term is positive.{p_end}"
+        if `rows'[`row',7]==1 di as txt "{p 0 2 2}`row_label': the diagnostic "    ///
+            "variance was not positive; its first term is shown.{p_end}"
+    }
 end
 
 // What a user should know of the combinations: a variance estimate that was
@@ -1081,6 +1152,7 @@ program define _fevc_display_split_details
         }
         _fevc_display_combination_notes
     }
+    _fevc_display_sensitivity
     local units : display %15.0fc `design'[1,6]
     local stayers : display %15.0fc `design'[1,9]
     local pairs : display %15.0fc `design'[1,5]

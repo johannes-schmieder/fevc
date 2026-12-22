@@ -340,7 +340,8 @@ construction without a proof of coverage. The lead share and the test for a repl
 interval are formed with independent records under either option (columns `share_variance`, `share_replaced` and
 `share_score` of `e(split_panel)`), at no extra solve, so that the bound does not hide a leading direction. The point
 estimates do not change with the option: they
-correct the worker variance and the sum with products within a stayer, which dependence within a job biases.
+correct the worker variance and the sum with products within a stayer, which dependence within a job biases. The option
+`sensitivity` puts numbers on that bias under an assumption (findings 11 and 22 of the second outside review, below).
 
 *Checks.* The engine run again for every stayer with its outcomes at the centre gives the same sum of
 squares to 1e-12 relative for the joint and the fixed-offset estimate, also where one stayer alone
@@ -678,7 +679,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | documented: it stays the two-way kernel (see below) |
 | 9 | The bound of a flagged unit is none with fitted controls, and the flag depended on the basis of the controls | within 1.2 per cent for the joint estimate; with 20 to 50 dummies the old flag caught 14 to 96 per cent of the units and about doubled the standard error | the flag: fixed, 5dab32b6; the bound: fixed for the joint estimate (see below), a documented limit under `nuisance(fixedoffset)` |
 | 10 | The choice of the smaller square for a contrast with one prediction sees the contrast's own outcome through the fitted controls (22 and 2 per cent of the truth in an example) | no detectable effect | fixed: the choice is made at the coefficients of the fit without the contrast's worker (see below) |
-| 11 | An imputed standard error misses higher moments | a design idea, not in the package | sensitivity check at most |
+| 11 | An imputed standard error misses higher moments: with comparable donors and very skewed errors common to a match it has 0.52 of the true variance | on the panels of the check its mean is 1.1 to 2.2 times the true variance of the sum and of the worker variance, and it is withheld in up to 30 per cent of the draws of the sparse one | a labelled diagnostic only, with the option `sensitivity`: not a bound, in no interval and not in `e(V)` (see below) |
 | 12 | The reported numerical error can be zero while the standard error varies by the seed | 2,684 units at 200 projections: the standard error moves 9 to 15 per cent by seed, and the reported error is 5 to 15 per cent of that | fixed: the reported error covers the first term too (see below), and up to 2,000 coefficients exact ratios leave none |
 | 13 | Projected ratios in the restriction statistic break its invariances | an offset of at most 0.005 standard deviations | fixed in `fevc_test`: one ratio per two-match worker, from the contrast, the jackknife over the projections and a centred outcome; no projections on small panels, and the error of the statistic is reported |
 | 14 | The draft of the stayer bound overwrote its groups of stayers when products were made for pairs | a bug of the draft | not in 5dab32b6; a regression test there |
@@ -689,6 +690,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 19 | The chi-square reference of the variance in 3 has no general justification, and its power can vanish | | not offered: `fevc_test` uses the upper tail of the normal distribution |
 | 20 | A small residual does not show that a direction is the leading one, and the search takes the plug-in matrix without the controls | no miss in 447 searches; with age squared on two periods the sum's leading share rises from 0.002 to 0.75 | fixed for split: a second search from another start, and the matrix with the controls' fit (see below); the sum keeps the normal interval, with a warning where its lead share is above 10 per cent |
 | 21 | A stayer took the leave-out ratio of its first record, and first paths have no cap on their length | 0.003 to 0.03 per cent of the variance estimate with six records | the ratio: fixed, 5dab32b6; the paths: a limit on the planning work, never a cut path |
+| 22 | An imputed point estimate for the bias from dependence within a stayer has the right algebra and rests on an assumption; a second version, with the variance of one record, needs no matches of equal length | the reported worker variance is 5 to 9 per cent too high with dependent errors; the versions are off by -3.4 to +1.1 per cent where their assumption holds about right, and the second by +13 to +15 where stayers' errors have twice the variance | both are diagnostics of the option `sensitivity`, with a range where the lengths differ (see below) |
 
 **Finding 1, the fix.** For the worker variance and the sum, and for the q = 1 remainder of the covariance, the
 kernel joins the two matches of a two-match worker. Under `twomatch(bound)`, the default, each of the two then
@@ -1048,6 +1050,108 @@ settled in 10 to 35 steps, three solves in one call each. On 1,062,806 records o
 27 to 111 solves (109 with year dummies), which adds 3.7 per cent to the instructions of the whole command and 3.0 per cent with year dummies.
 CPU time, on a busy machine, in four interleaved pairs: 132 against 118 seconds without controls and 180 against 192 with them, so
 within the noise. Peak memory does not move (2.2 to 3.0 and 3.0 to 3.8 GB in both versions).
+
+**Findings 11 and 22: the option `sensitivity`.** Two kinds of matches have an error variance that the data do not identify:
+a mover's match (or the contrast of a two-match worker) with one prediction, and every stayer's match. The standard errors bound
+what they add. The point estimates of the worker variance and of the sum take the noise of a stayer's mean from the differences of
+its records, and are too high when the errors within the match are positively correlated; no unbiased estimate exists for workers with one match
+under unrestricted dependence. The option shows how much rests on this, under the assumption that these matches are like the
+movers' matches with two predictions (the donors). The numbers are diagnostics and not bounds. They can be off in either direction,
+and no interval and not `e(V)` reads them. The dense reference is `fevc/tools/split_inference/stayer_sensitivity.py`.
+
+*Donors.* A donor's product of two residuals is unbiased for n v, n its records and v the error variance of its mean (for a contrast, for the
+weighted average of its two matches). v(n) is the average of v over the donors of n records, a contrast counting where its two matches
+are equally long. With the centred sum of squares SS of the records, (product + SS)/n is unbiased for the average variance of one record under any
+dependence; m is its average over all donors. Every average needs 30 donors. A stayer whose length has fewer takes the nearest shorter length that has them, and the
+variance of one record comes from m where fewer than 30 donors have one record. Units flagged for the controls' leverage are
+no donors and keep their bounds.
+
+*The standard errors.* In the first term, taken with the contrast rule for two matches, the square of a unit with one prediction is replaced by 4 a² times the donors'
+average product, a its load, and what a stayer adds by 4 (Σ L)² v(n) + 4 v(1) Σ (L − mean L)², L the loads of its records. The pair term stays that of the
+reported estimate. A value that is not positive is replaced by its first term, judged for the movers' part under `stayernoise(bound)`.
+
+*The point estimates.* A stayer g with error covariance matrix Ω moves the mean of the estimate by tr(C_gg Ω), C the record kernel.
+With one variance m on the diagonal of Ω, whatever its other entries, this is m 1'C_gg1 − E q with q = Σ_r (C_gg1)_r e_r² − e'C_gg e and e the
+deviations of the outcomes from their mean. For the worker variance and the sum 1'C_gg1 is ω = (n/N)(1 − n/N), with controls too, since a stayer's rows of the residualized controls
+sum to zero. Without controls q = ω s², and the two versions are
+
+    by length:  T + Σ ω (s²/n − v(n)),        by record:  T + Σ ω (s² − m).
+
+With controls, C_gg is the kernel of the joint estimate (or of the fixed-offset one) that the stayer bound already has in closed form, and q follows from three of its
+quadratic forms, with no solve. The version by length puts v(n) + (n − 1)s²/n in the place of m. Where stayers take a shorter length l there is a
+range: v(n) = v(l), if the further records add nothing to the precision of the mean, and v(n) = v(l) l/n, if they add as much as independent ones. The estimate shown
+is the first end. Where no stayer has donors of its own length, as on every two-period panel, only the range is given.
+
+*Withheld.* A number is missing, with the reason in `status`, where there are fewer than 30 donors, where an average that it needs is not positive, where neither the
+variance nor its first term is positive, and without stayers. The firm variance and the covariance have no point row: their ω is zero.
+
+*Checks.* The mean of the imputed part equals the first-term target to rounding with independent records of one variance and the variance known.
+With estimated averages the loads and the donors share errors, and the mean differs by 2(a'Ωb)(a'Ωc) for each donor's residuals b'y and c'y, a term of either sign
+(below 10 per cent of the target on the test panel). The corrections equal tr(C_gg Ω) computed by brute force for any Ω with a constant
+diagonal, for all three kernels. The outside review's examples come out as in its report: 0.52 of the true variance of the sum on 32 movers and 192 stayers with
+comparable donors, and biases of the worker variance of 0.03046 (reported), −0.02793 (nearest length) and 0 (by record) on its second design, where the
+other end of the range is 0.0163. In the native pass every number agrees with the dense reference to the fixtures' tolerance, and the kernel within the stayers with second
+differences of the exact estimator.
+
+*Development runs* (native pass through the engine, exact leave-out ratios behind the variances, 200 projections for the point estimate, 800 draws of normal errors on each fixed panel;
+no registered protocol). The panels are those of the design study: two periods (2,600 records, 886 stayers, 414 donors, all of one record), six years
+(2,572 records, 292 stayers, 199 of them with six records; about 120, 50 and 40 donors of one, two and three records) and a sparse six-year panel (2,263 records, 255 stayers). The errors are independent (A), have
+serial correlation 0.6 within a match (B) or a shock common to the match with half the variance (C), or are independent with twice the variance for stayers (D). Error variances
+differ across matches. The first table has the bias in per cent of the truth, for the worker variance and then for the sum; simulation errors are 0.1 to 0.3. By length the first number is the mean
+over the draws in which it is given, and the range follows.
+
+| Panel, errors | Reported | By length | Range | By record |
+|---|---|---|---|---|
+| two periods, A | -0.2, -0.2 | range only | -7.8 to -0.2, -5.9 to -0.1 | -0.2, -0.1 |
+| two periods, B | +8.8, +6.7 | range only | -3.3 to +4.3, -2.5 to +3.2 | -0.3, -0.2 |
+| two periods, C | +7.5, +5.7 | range only | -3.8 to +3.7, -2.9 to +2.8 | 0.0, 0.0 |
+| two periods, D | -0.3, -0.2 | range only | -0.3 to +7.3, -0.2 to +5.5 | +14.9, +11.3 |
+| six years, A | -0.1, 0.0 | -2.6, -1.9 | -2.6 to -0.4, -1.9 to -0.2 | -0.8, -0.6 |
+| six years, B | +5.0, +4.0 | -2.6, -1.9 | -2.6 to +1.4, -1.9 to +1.2 | -0.9, -0.6 |
+| six years, C | +6.8, +5.3 | -1.4, -1.0 | -1.4 to +2.8, -1.0 to +2.2 | -0.7, -0.5 |
+| six years, D | -0.1, 0.0 | 0.0, +0.1 | 0.0 to +2.2, +0.1 to +1.8 | +12.8, +10.0 |
+| sparse, A | -0.1, 0.0 | -3.4, -2.6 | -3.4 to -0.9, -2.6 to -0.7 | +0.9, +0.8 |
+| sparse, B | +4.8, +3.8 | -3.3, -2.5 | -3.3 to +0.9, -2.5 to +0.7 | +0.8, +0.7 |
+| sparse, C | +6.6, +5.1 | -1.5, -1.1 | -1.5 to +2.6, -1.1 to +2.1 | +1.1, +0.9 |
+| sparse, D | -0.1, -0.1 | -0.9, -0.7 | -0.9 to +1.6, -0.7 to +1.3 | +14.1, +10.8 |
+
+The second table has the mean variance estimate over the true variance of the reported estimate and the share of draws, in per cent, in which a normal interval of that width would cover the mean of the
+estimate. This describes the size of the diagnostic; it is no use that it may be put to. For the worker variance and then the sum:
+
+| Panel, errors | `stayernoise(bound)` | `stayernoise(independent)` | Diagnostic | Withheld |
+|---|---|---|---|---|
+| two periods, A | 5.16 (100), 6.30 (100) | 3.22 (100), 2.71 (99.9) | 1.94 (99.4), 1.87 (99.2) | 0 |
+| two periods, B | 4.51 (100), 5.02 (100) | 1.91 (99.4), 1.12 (96.2) | 1.56 (97.9), 1.36 (98.1) | 0 |
+| two periods, C | 4.66 (100), 5.18 (100) | 2.14 (99.8), 1.32 (97.5) | 1.65 (99.0), 1.43 (98.0) | 0 |
+| two periods, D | 3.64 (100), 3.90 (99.9) | 3.43 (100), 3.05 (99.9) | 1.32 (97.2), 1.11 (96.2) | 0 |
+| six years, A | 8.82 (100), 12.89 (100) | 2.83 (99.4), 1.90 (98.9) | 2.04 (99.3), 1.82 (97.9) | 15 |
+| six years, B | 5.68 (99.9), 6.84 (100) | 2.19 (99.2), 1.11 (95.2) | 1.72 (98.3), 1.44 (96.4) | 6 |
+| six years, C | 5.35 (100), 6.12 (100) | 1.99 (99.1), 0.93 (94.0) | 1.63 (98.0), 1.28 (95.6) | 7 |
+| six years, D | 6.84 (100), 8.50 (100) | 2.41 (99.4), 1.60 (98.4) | 1.55 (98.8), 1.17 (95.6) | 15 |
+| sparse, A | 6.77 (100), 11.16 (100) | 3.65 (99.8), 2.37 (99.9) | 2.23 (98.2), 2.16 (98.4) | 30 |
+| sparse, B | 5.43 (100), 6.35 (100) | 3.28 (99.4), 1.53 (97.9) | 1.99 (97.3), 1.68 (96.8) | 18 |
+| sparse, C | 5.42 (100), 5.80 (100) | 3.25 (99.6), 1.33 (97.5) | 1.98 (97.1), 1.48 (96.1) | 19 |
+| sparse, D | 5.94 (100), 7.84 (100) | 3.29 (99.8), 1.96 (99.6) | 1.93 (97.7), 1.48 (97.0) | 30 |
+
+For the firm variance the diagnostic covers 92 to 94 per cent against 94 to 96 for the reported standard error, and for the covariance 92 to 95 against 98 to 100. With a trend as a control the six-year
+panel gives the same numbers to 0.1 per cent of the truth and 0.05 of the variance. With skewed errors (centred squares of normal draws) on the first two panels, A and B, the biases move
+by at most 0.4 points and the diagnostic covers 96 per cent or more for the worker variance and the sum.
+
+*Cost.* On the simulated panel of 1.06 million records, 8 threads, three interleaved runs on a machine with other load, the option adds 0.1 per cent to the instructions of the call without controls and 0.3 with year
+dummies. Elapsed time (23 to 28 seconds, and 39 to 41 with the dummies) and peak memory (2.5 to 3.0 GB, and 3.1 to 3.4) are within the noise of the runs. No solve is added, and no other number changes by a bit.
+
+*Where the diagnostics mislead.*
+
+- *Stayers unlike movers.* With twice the error variance for stayers the reported estimates are right and the version by record is 10 to 15 per cent too high: it is
+  the worse number, and nothing in the data says so. By length the error is smaller here only because the extrapolation errs the other way.
+- *Extrapolated lengths.* With independent errors, where the reported estimates are right, the version by length is 1.9 to 3.4 per cent too low on six years, and the end of the range at the nearest
+  length 5.9 to 7.8 too low on two periods. With dependent errors the truth lay in the range in every cell; with independent ones it lay 0.1 to 0.9 per cent above its upper
+  end. The range is about the precision of long matches and nothing else.
+- *Withheld draws are not random.* The averages rest on few donors on panels of this size (about 40 of three records), and one that is not positive withholds the standard errors and the version by
+  length. In the draws that remain the average is too large: with every average taken as it is, the mean of the version by length is 1.8 per cent low on the six-year panel with
+  independent errors (an exact calculation in the dense reference), not 2.6. The version by record was never withheld.
+- *Moments.* The diagnostic standard error knows variances only. In the review's design with gamma errors common to both records it has half of the true variance although every donor is comparable.
+- *Not always smaller.* Where stayers' matches are longer than the donors', the diagnostic standard error can exceed the reported one, since v(l) is that of a shorter and usually less precise mean.
 
 **Finding 12, the fix.** The reported numerical error is now that of the whole variance estimate (see "The reported
 numerical error" above). In the reviewer's example, two movers between two firms and one stayer, all movers' units

@@ -16,6 +16,9 @@ program define fevc__residual_se_post, eclass
         capture matrix drop __fevc_split_panel
         capture matrix drop __fevc_split_design
         capture matrix drop __fevc_split_combinations
+        foreach name in rows lengths totals {
+            capture matrix drop __fevc_sensitivity_`name'
+        }
         capture macro drop VCKSS_SE_ANY_Q1
         exit
     }
@@ -567,6 +570,14 @@ program define _fevc_split_se_post, eclass
     // combinations(): one row per combination.
     capture confirm matrix __fevc_split_combinations
     if !_rc ereturn matrix combinations = __fevc_split_combinations
+    // sensitivity: the diagnostics, their donors by number of records, totals.
+    capture confirm matrix __fevc_sensitivity_rows
+    if !_rc {
+        ereturn matrix sensitivity = __fevc_sensitivity_rows
+        ereturn matrix sensitivity_totals = __fevc_sensitivity_totals
+        capture confirm matrix __fevc_sensitivity_lengths
+        if !_rc ereturn matrix sensitivity_donors = __fevc_sensitivity_lengths
+    }
     ereturn local status "FEVC_SPLIT_SAMPLE_SE"
     if e(inference_computed_targets)<4 ereturn local status "FEVC_SPLIT_SAMPLE_SE_PARTIAL"
     if e(inference_computed_targets)==0 ereturn local status "FEVC_STRUCTURED_INFERENCE_UNAVAILABLE"

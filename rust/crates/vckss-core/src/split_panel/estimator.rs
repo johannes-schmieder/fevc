@@ -26,6 +26,8 @@ use super::replicates::{Groups, Without};
 use crate::error::{BackendError, ErrorCode, Result};
 use crate::split_inference::SplitPaths;
 
+pub mod sensitivity;
+
 /// Worker variance, firm variance, covariance, variance of the sum.
 pub const TARGETS: usize = 4;
 
@@ -675,6 +677,9 @@ pub struct TargetVariance {
     /// when a stayer's outcomes are replaced by their centres. It is part of `variance`, of
     /// `fallback` and of the first term, and in none of the first term's three parts.
     pub stayers: f64,
+    /// The movers' first term with the contrast rule for two-match workers, whichever way they are
+    /// treated. The sensitivity diagnostics start from it.
+    pub movers: f64,
     /// `variance`, its first term and `fallback` with independent records of the stayers and
     /// the contrast rule for two-match workers, whichever way either is treated.
     pub records: [f64; 3],
@@ -2025,6 +2030,19 @@ impl SplitPanel {
         [first, products.firm]
     }
 
+    /// By stayer, d'C_gg d for the vector d in place of the deviations from the centres and the kernel C
+    /// of the estimate.
+    pub(crate) fn stayer_quadratics(
+        &self,
+        input: &PanelOutcome<'_>,
+        blocks: &StayerBlocks<'_>,
+    ) -> Vec<Each> {
+        let of = |k: usize| stayer_parts(input, &WORKER, blocks, (k, self.stayer(k)))[1];
+        within(&self.pool, || {
+            (0..self.stayers.len()).into_par_iter().map(of).collect()
+        })
+    }
+
     /// Sum of C_uv^2 a_u a_v over the ordered pairs of two stayers' records, a record with itself
     /// included, with `product` the leave-out products of `leave_out_products`, zero for a flagged
     /// unit. Records of different stayers have the entry -1/N^2 of the centred worker variance
@@ -2519,8 +2537,19 @@ fn stayer_change(
     input: &PanelOutcome<'_>,
     worker: &Each,
     blocks: &StayerBlocks<'_>,
-    (k, group): (usize, &[u32]),
+    stayer: (usize, &[u32]),
 ) -> Each {
+    let [linear, quadratic] = stayer_parts(input, worker, blocks, stayer);
+    core::array::from_fn(|t| 2.0 * linear[t] - quadratic[t])
+}
+
+/// d'(Cy)_g and d'C_gg d.
+fn stayer_parts(
+    input: &PanelOutcome<'_>,
+    worker: &Each,
+    blocks: &StayerBlocks<'_>,
+    (k, group): (usize, &[u32]),
+) -> [Each; 2] {
     let entry = stayer_entry(input, worker, group);
     let mut sum = 0.0;
     let [mut linear, mut ratio, mut square, mut total] = [[0.0; TARGETS]; 4];
@@ -2542,12 +2571,12 @@ fn stayer_change(
     } else {
         0.0
     };
-    core::array::from_fn(|t| {
-        let quadratic = entry[t] * sum * sum + sum * ratio[t] / size - square[t]
+    let quadratic = core::array::from_fn(|t| {
+        entry[t] * sum * sum + sum * ratio[t] / size - square[t]
             + share * (ratio[t] - sum * total[t] / size)
-            + blocks.controls.map_or(0.0, |x| x[t][k]);
-        2.0 * linear[t] - quadratic
-    })
+            + blocks.controls.map_or(0.0, |x| x[t][k])
+    });
+    [linear, quadratic]
 }
 
 /// The changes of the estimate, or of a remainder, when either record of a stayer with two
@@ -3133,6 +3162,7 @@ impl Evaluation<'_> {
                 entry_error: 2.0 * (entries[t] + own_noise[t]).sqrt(),
                 fallback,
                 stayers: block[t],
+                movers: split[t] + one[t] + contrast_share[t],
                 records: match self.input.blocks {
                     None => [variance + share_records, first + share_records, fallback],
                     Some(blocks) => {

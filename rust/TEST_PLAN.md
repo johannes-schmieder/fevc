@@ -52,7 +52,7 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 12. `fevc/tests/stata/test_split_inference.do` checks
+`component_split_api` 13. `fevc/tests/stata/test_split_inference.do` checks
 the 24 columns of `e(split_panel_design)`.
 
 Combinations of the components. `combinations_reproduce_the_dense_reference`
@@ -77,6 +77,26 @@ lists the cases without an estimate, and
 combinations with these weights. The request and result structs cross the boundary in
 `tests/engine_ffi.rs`, `abi_header_compat_test.c` and
 `cshim_error_transport_test.c`.
+
+Sensitivity diagnostics. `sensitivity_diagnostics_reproduce_the_dense_reference`
+(`tests/split_panel.rs`) compares the donors, their averages by length, the four variances and
+the four point estimates with the dense reference
+(`fevc/tools/split_inference/stayer_sensitivity.py`) on every draw of the five panels, for at least 3
+and at least 30 donors, with the stayers as blocks and with independent records, and with
+flagged units; the numbers are the same bits on one and on four threads and under either rule for two
+matches. `sensitivity_diagnostics_say_why_a_number_is_missing` covers the withheld numbers.
+`sensitivity_diagnostics_change_nothing_else` (`tests/split_panel_attachment.rs`)
+runs the pass with and without the request, with and without a control and with exact and
+projected geometry: the whole result is the same bit for bit, receipts included, and
+without controls the version by record follows from the outcomes by hand.
+`the_stayers_forms_are_those_of_the_exact_estimates_kernel`
+(`generic_jla/split_panel_loads_tests.rs`) takes the kernel within every stayer from second
+differences of the exact estimator, beside controls and under either nuisance rule, and
+`the_sensitivity_diagnostics_count_copies_as_records` compares rows of frequency two with
+two rows. The dense reference
+is checked in `fevc/tests/python/test_stayer_sensitivity.py`: the mean of the
+imputed first term against its target, the corrections against the bias of the stayers' terms under
+any covariance matrix, and the outside review's two examples.
 
 Leading directions of the split pass. In
 `generic_jla/leading_direction_tests.rs`,

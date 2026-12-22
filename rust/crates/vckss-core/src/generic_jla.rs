@@ -35,6 +35,7 @@ mod split_panel_exact;
 mod split_panel_loads_tests;
 mod split_panel_replicates;
 mod split_panel_score;
+mod split_panel_sensitivity;
 mod split_panel_stayers;
 mod statistical_batches;
 pub use numerical::{NumericalMcResult, NumericalReplayRhs, NumericalRhsPhase};
@@ -3163,7 +3164,8 @@ fn run_generic_jla_with_execution_interrupt(
             ))
         }
     };
-    // The point estimates of the three primitive components, for combinations of them.
+    // The point estimates of the three primitive components, for combinations of them, and the
+    // outcomes net of the fitted controls.
     let split_inputs = (
         split_exact.as_ref(),
         canonical.columns.as_slice(),
@@ -3172,6 +3174,7 @@ fn run_generic_jla_with_execution_interrupt(
             plugin.firm - target.mean.firm,
             plugin.covariance - target.mean.covariance,
         ],
+        offset_y.as_deref().unwrap_or(&working_y),
     );
     let numerical_result = numerical_state
         .map(|state| {

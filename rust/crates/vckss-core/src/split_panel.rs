@@ -13,6 +13,10 @@ pub mod predictions;
 mod replicates;
 pub mod restriction;
 
+pub use estimator::sensitivity::{
+    ImputedPoint, ImputedVariance, LengthDonors, Sensitivity, SensitivityInput, SensitivityStatus,
+    StayerForms, CORRECTED, LEAST_DONORS,
+};
 pub use estimator::{
     combine, Combined, ControlOutcome, Leading, LeadingCovariance, PanelBytes, PanelOptions,
     PanelOutcome, PanelReport, Seconds, SplitPanel, StayerBlocks, TargetVariance, Weights, FIRM,

@@ -212,7 +212,24 @@ estimate is zero), `replaced` (0, 1 or 2, as in `e(split_panel)`) and
 `numerical_error` (the numerical standard error of the variance, `se`
 squared). The row of the correlation is missing where the estimate of the
 worker variance or of the firm variance is not positive, and those of the
-shares where that of the sum is not. The matrix is posted under no other request. Also in
+shares where that of the sum is not. The matrix is posted under no other request.
+With `sensitivity`, three matrices hold diagnostics that rest on an assumption about the
+matches without two disjoint predictions. They are not bounds, and no other result reads
+them. `e(sensitivity)` has the rows `se_worker`, `se_firm`, `se_covariance`,
+`se_sum`, `length_worker`, `length_sum`, `record_worker` and `record_sum`, and the columns
+`reported`, `diagnostic`, `difference` (in per cent of the reported number), `range_low`,
+`range_high`, `status` and `replaced` (1 where the first term stands for a variance that is
+not positive). A number that cannot be formed is missing, never filled from elsewhere, and
+`status` says why: 0 given; 1 fewer than 30 donors; 2 an average variance of the donors
+that the row needs is not positive; 3 neither the variance nor its first term is
+positive; 4 no stayer has donors of its own length, so there is a range but no estimate; 5 no
+stayers; 6 the controls' part of the stayers' kernel is not at hand (it is in every
+request that the command makes). `e(sensitivity_donors)` has one row for each
+number of records of a match (`records_1` and so on; `over_40` for all longer ones)
+with the columns `records`, `donors`, `stayers`, `source` (the length whose average the
+stayers take, 0 for the variance of one record from all donors) and `variance`.
+`e(sensitivity_totals)` has one row with the columns `donors`,
+`unit_variance`, `record_variance`, `singles`, `stayers` and `extrapolated`. Also in
 `e(split_panel_design)`, one row with the columns `direct`, `shared`,
 `sampled_direct`, `sampled_shared`, `listed_pairs`, `mover_units`,
 `two_match_workers`, `one_prediction`, `stayers`, `plan_seconds`,
@@ -750,7 +767,8 @@ estimand. The catalog includes:
   `symmetric`; and `COMBINATIONS_WITHOUT_SPLIT` and `INVALID_COMBINATIONS`
   (return code 198) for `combinations()`, which takes at most four rows of
   three weights, none all zero, and the words `correlation` and `shares`,
-  separated by backslashes;
+  separated by backslashes; and `SENSITIVITY_WITHOUT_SPLIT` (return code 198) for
+  `sensitivity` with any other `inference()`;
 - `INFERENCE_MODEL_WITH_SPLIT` (return code 198) for `inference(split)`
   with `inferencemodel(repeat_measurement)`: "inferencemodel() cannot be
   combined with inference(split)." The split-sample standard errors have no

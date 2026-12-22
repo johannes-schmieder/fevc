@@ -102,8 +102,14 @@ _Static_assert(sizeof(VckssSplitCombinationV1) == 56, "split-sample combination 
 _Static_assert(offsetof(VckssSplitCombinationV1, replaced) == 48, "split-sample combination replacement offset");
 _Static_assert(offsetof(VckssSplitCombinationV1, kind) == 52, "split-sample combination kind offset");
 _Static_assert(offsetof(VckssSplitCombinationsRequestV1, quantities) == 12, "split-sample quantities offset");
-_Static_assert(sizeof(VckssSplitCombinationsV1) == 472, "split-sample combinations size");
+_Static_assert(sizeof(VckssSplitCombinationsV1) == 2424, "split-sample combinations size");
 _Static_assert(offsetof(VckssSplitCombinationsV1, combination) == 24, "split-sample combinations offset");
+_Static_assert(offsetof(VckssSplitCombinationsV1, sensitivity) == 472, "split-sample sensitivity offset");
+_Static_assert(sizeof(VckssSplitSensitivityV1) == 1952, "split-sample sensitivity size");
+_Static_assert(offsetof(VckssSplitSensitivityV1, row) == 56, "split-sample sensitivity rows offset");
+_Static_assert(offsetof(VckssSplitSensitivityV1, length) == 312, "split-sample sensitivity lengths offset");
+_Static_assert(sizeof(VckssSplitSensitivityRowV1) == 32, "split-sample sensitivity row size");
+_Static_assert(sizeof(VckssSplitLengthV1) == 40, "split-sample length size");
 _Static_assert(offsetof(VckssRepeatMeasurementLeadingTargetV1, eigenvalue) == 16, "repeat-measurement leading eigenvalue offset");
 _Static_assert(offsetof(VckssRepeatMeasurementDiagnosticV1, scale_floored) == 24, "repeat-measurement floor count offset");
 _Static_assert(offsetof(VckssRepeatMeasurementDiagnosticV1, scale_floor) == 56, "repeat-measurement scale floor offset");

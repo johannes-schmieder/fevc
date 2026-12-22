@@ -3,6 +3,7 @@
 //! Additive individual-result transport. Legacy result ABIs remain strict.
 use super::*;
 use vckss_core::component_inference::{ComponentJointStatus, ComponentQ0Status, SplitCombinations};
+use vckss_core::split_panel::{Sensitivity, LEAST_DONORS};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
@@ -789,8 +790,9 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
 /// reports a standard error of its own: `count` rows of weights on the worker variance, the firm
 /// variance and the covariance, at most four, none of them all zero. `quantities` adds 1 for the
 /// correlation of the worker and firm effects and 2 for the shares of the worker variance, the firm
-/// variance and twice the covariance in their sum; a request names at least one of all these. It
-/// comes between the attachment of the standard errors and the solve, and replaces an earlier one.
+/// variance and twice the covariance in their sum, and 4 for the sensitivity diagnostics; a request
+/// names at least one of all these. It comes between the attachment of the standard errors and the
+/// solve, and replaces an earlier one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitCombinationsRequestV1 {
@@ -820,8 +822,122 @@ pub struct VckssSplitCombinationV1 {
     pub kind: u32,
 }
 
+/// One sensitivity diagnostic: a variance, or a point estimate with its two ends. `status` is 0 where
+/// it is given; 1 with too few donors; 2 where an average of the donors is not positive; 3 where a variance
+/// and its first term are not; 4 for a point estimate with a range alone; 5 without stayers; 6 where the
+/// stayers' part of the kernel is not at hand. A number that is not there is zero. `replaced` is 1 for a
+/// variance that was not positive, whose first term stands for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct VckssSplitSensitivityRowV1 {
+    pub value: f64,
+    pub low: f64,
+    pub high: f64,
+    pub status: u32,
+    pub replaced: u32,
+}
+
+/// The matches with one number of records: donors, stayers, the length of the donors that stand for these (0
+/// for the variance of one record from all donors) and the error variance of the match mean they are
+/// given.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct VckssSplitLengthV1 {
+    pub records: u64,
+    pub donors: u64,
+    pub stayers: u64,
+    pub source: u64,
+    pub variance: f64,
+}
+
+/// The sensitivity diagnostics of a solved generation; all zero without a request (`present` is 0).
+/// `row` holds the variances of the four components, then the worker variance and the sum with the
+/// variance of a match mean by length, then these two with the variance of one record. `singles` are the
+/// movers' units and contrasts with one prediction, `extrapolated` the stayers without donors of their
+/// own length. The last place of `length` holds all matches of more than 40 records together, without a
+/// source and a variance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct VckssSplitSensitivityV1 {
+    pub present: u32,
+    pub lengths: u32,
+    pub donors: u64,
+    pub singles: u64,
+    pub stayers: u64,
+    pub extrapolated: u64,
+    pub unit_variance: f64,
+    pub record_variance: f64,
+    pub row: [VckssSplitSensitivityRowV1; 8],
+    pub length: [VckssSplitLengthV1; 41],
+}
+
+impl Default for VckssSplitSensitivityV1 {
+    fn default() -> Self {
+        Self {
+            present: 0,
+            lengths: 0,
+            donors: 0,
+            singles: 0,
+            stayers: 0,
+            extrapolated: 0,
+            unit_variance: 0.0,
+            record_variance: 0.0,
+            row: [VckssSplitSensitivityRowV1::default(); 8],
+            length: [VckssSplitLengthV1::default(); 41],
+        }
+    }
+}
+
+impl VckssSplitSensitivityV1 {
+    fn of(found: &Sensitivity) -> Self {
+        let mut out = Self {
+            present: 1,
+            donors: found.donors,
+            singles: found.singles,
+            stayers: found.stayers,
+            extrapolated: found.extrapolated,
+            unit_variance: found.unit_variance,
+            record_variance: found.record_variance,
+            ..Self::default()
+        };
+        let variances = found.variance.iter().map(|x| VckssSplitSensitivityRowV1 {
+            value: x.variance,
+            low: x.variance,
+            high: x.variance,
+            status: x.status as u32,
+            replaced: u32::from(x.replaced),
+        });
+        let points = found.by_length.iter().chain(&found.by_record);
+        let points = points.map(|x| VckssSplitSensitivityRowV1 {
+            value: x.estimate,
+            low: x.range[0],
+            high: x.range[1],
+            status: x.status as u32,
+            replaced: 0,
+        });
+        for (out, row) in out.row.iter_mut().zip(variances.chain(points)) {
+            *out = row;
+        }
+        let longest = out.length.len() as u64;
+        for x in &found.lengths {
+            let pooled = x.records >= longest;
+            let same = out.lengths > 0 && out.length[out.lengths as usize - 1].records == longest;
+            out.lengths += u32::from(!(pooled && same));
+            let one = &mut out.length[out.lengths as usize - 1];
+            one.records = x.records.min(longest);
+            one.donors += x.donors;
+            one.stayers += x.stayers;
+            if !pooled {
+                (one.source, one.variance) = (x.source, x.variance);
+            }
+        }
+        out
+    }
+}
+
 /// The combinations of a solved generation in the order of the request, then the correlation and the
-/// three shares; the places beyond `count` are zero, and `count` is zero without a request.
+/// three shares; the places beyond `count` are zero, and `count` is zero without a request. Then the
+/// sensitivity diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitCombinationsV1 {
@@ -831,11 +947,15 @@ pub struct VckssSplitCombinationsV1 {
     pub count: u32,
     pub reserved: u32,
     pub combination: [VckssSplitCombinationV1; 8],
+    pub sensitivity: VckssSplitSensitivityV1,
 }
 
 const _: [(); 112] = [(); size_of::<VckssSplitCombinationsRequestV1>()];
 const _: [(); 56] = [(); size_of::<VckssSplitCombinationV1>()];
-const _: [(); 472] = [(); size_of::<VckssSplitCombinationsV1>()];
+const _: [(); 32] = [(); size_of::<VckssSplitSensitivityRowV1>()];
+const _: [(); 40] = [(); size_of::<VckssSplitLengthV1>()];
+const _: [(); 1952] = [(); size_of::<VckssSplitSensitivityV1>()];
+const _: [(); 2424] = [(); size_of::<VckssSplitCombinationsV1>()];
 
 #[no_mangle]
 pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
@@ -845,9 +965,9 @@ pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
     ffi_status(|| {
         const PHASE: &str = "engine_split_combinations_request";
         let request = copy_sized_struct(request, "split-sample combinations request")?;
-        if request.schema_version != 2
+        if request.schema_version != 3
             || request.count > 4
-            || request.quantities > 3
+            || request.quantities > 7
             || request.count + request.quantities == 0
         {
             return Err(BackendError::invalid(
@@ -859,6 +979,11 @@ pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
             weights: request.weights[..request.count as usize].to_vec(),
             correlation: request.quantities & 1 != 0,
             shares: request.quantities & 2 != 0,
+            sensitivity: if request.quantities & 4 != 0 {
+                LEAST_DONORS
+            } else {
+                0
+            },
         };
         combinations.validate()?;
         let handle = ContextHandle::from_generation(generation)?;
@@ -901,21 +1026,23 @@ pub extern "C" fn vckss_rust_engine_split_combinations_v1(
             EngineEstimate::GenericJla(generic) => generic.component_inference.as_ref(),
             _ => None,
         };
-        let found = result
-            .filter(|x| x.split_panel.is_some())
-            .map(|x| x.split_combinations.as_slice())
-            .ok_or_else(|| {
-                BackendError::new(
-                    ErrorCode::UnsupportedFeature,
-                    PHASE,
-                    "the generation has no split-sample standard errors",
-                )
-            })?;
+        let result = result.filter(|x| x.split_panel.is_some()).ok_or_else(|| {
+            BackendError::new(
+                ErrorCode::UnsupportedFeature,
+                PHASE,
+                "the generation has no split-sample standard errors",
+            )
+        })?;
+        let found = result.split_combinations.as_slice();
+        let sensitivity = result.split_sensitivity.as_ref();
         let mut out = VckssSplitCombinationsV1 {
             struct_size: struct_size_u32::<VckssSplitCombinationsV1>()?,
-            schema_version: 2,
+            schema_version: 3,
             generation,
             count: found.len() as u32,
+            sensitivity: sensitivity
+                .map(VckssSplitSensitivityV1::of)
+                .unwrap_or_default(),
             ..VckssSplitCombinationsV1::default()
         };
         if found.len() > out.combination.len() {
@@ -1009,4 +1136,57 @@ pub extern "C" fn vckss_rust_engine_split_panel_solves_v1(
         );
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vckss_core::split_panel::{ImputedPoint, ImputedVariance, LengthDonors, SensitivityStatus};
+
+    /// The rows in their order, and the matches of more than 40 records in one place without a source.
+    #[test]
+    fn long_matches_share_the_last_place() {
+        let length = |records: u64| LengthDonors {
+            records,
+            donors: 1,
+            stayers: 2,
+            source: 1,
+            variance: 0.5,
+        };
+        let mut found = Sensitivity {
+            stayers: 12,
+            lengths: [2, 39, 40, 41, 60, 300].map(length).to_vec(),
+            ..Sensitivity::default()
+        };
+        found.variance[3] = ImputedVariance {
+            variance: 4.0,
+            replaced: true,
+            status: SensitivityStatus::Given,
+        };
+        found.by_record[1] = ImputedPoint {
+            estimate: 0.0,
+            range: [1.0, 2.0],
+            status: SensitivityStatus::RangeOnly,
+        };
+        let out = VckssSplitSensitivityV1::of(&found);
+        assert_eq!((out.present, out.lengths, out.stayers), (1, 4, 12));
+        let records: Vec<u64> = out.length[..5].iter().map(|x| x.records).collect();
+        assert_eq!(records, [2, 39, 40, 41, 0]);
+        assert_eq!((out.length[2].source, out.length[2].variance), (1, 0.5));
+        let last = VckssSplitLengthV1 {
+            records: 41,
+            donors: 3,
+            stayers: 6,
+            source: 0,
+            variance: 0.0,
+        };
+        assert_eq!(out.length[3], last);
+        let row = |k: usize| {
+            let x = out.row[k];
+            (x.value, x.low, x.high, x.status, x.replaced)
+        };
+        assert_eq!(row(3), (4.0, 4.0, 4.0, 0, 1));
+        assert_eq!(row(7), (0.0, 1.0, 2.0, 4, 0));
+        assert_eq!(row(6), (0.0, 0.0, 0.0, 0, 0));
+    }
 }
