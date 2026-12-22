@@ -67,7 +67,8 @@ __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_desi
            "stayer_deviations", "stayer_deviations_controls", "block_kernel",
            "coefficients_without_worker", "contrast_choice", "StayerSplits",
            "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
-           "reported_variance", "leading_matrix", "true_variance", "second_order_terms", "COMPONENTS"]
+           "reported_variance", "score_products", "score_remainder_kernel", "leading_matrix",
+           "true_variance", "second_order_terms", "COMPONENTS"]
 
 COMPONENTS = ("firm", "sorting", "worker", "sum")
 ZERO_TOL = 1e-10          # a within-pair coefficient below this share of max |C| is zero
@@ -1518,10 +1519,47 @@ def reported_variance(out):
     return np.choose(code, [movers, first, bound]) + out["stayers"], code
 
 
+def score_products(rec: Records, units: Units, w, center: bool = True):
+    """The leave-out variance of the leading score w'(y - Z delta_hat) with the controls fitted jointly.
+
+    w holds the direction's weights by unit. The score is a'y with a = R'w, R = I - Z H'. Its variance
+    is the sum over the units g of a_g'Omega_g a_g, and the fit without the unit gives
+        V = sum_g [a_g'(y_g - Z_g delta_(-g))] [a_g'r_g],
+    r_g the residuals of the unit from the joint fit without it, delta_(-g) the control coefficients
+    of that fit, delta_hat - (Z'M_0 Z)^{-1} (M_0 Z)_g'r_g. The outcomes are net of their mean with
+    center (the correction outcome of the point estimate). Raw outcomes in the first factor would
+    make V unbiased, with the level of the controls' part as noise; net of the controls both
+    factors hold an error of the fit without the unit, and V has a mean slightly off the variance.
+    Returns (P, Q), units by records, with V = sum_g (P y)_g (Q y)_g.
+    """
+    N, p = rec.Z.shape
+    member = (rec.E != 0).astype(float)
+    R = np.eye(N) - rec.Z @ rec.H.T
+    a = R.T @ (rec.E @ w)
+    net = R - R.mean(axis=0) if center else R
+    Q = member.T @ (a[:, None] * rec.R)
+    # sum over the unit's records of a_r Z_r (Z'M_0 Z)^{-1} times (M_0 Z)_g'r_g.
+    left = (member.T @ (a[:, None] * rec.Z)) @ np.linalg.inv(rec.ZMZ)
+    MZ = rec.H @ rec.ZMZ
+    P = member.T @ (a[:, None] * net)
+    for j in range(p):
+        P += left[:, j][:, None] * (member.T @ (MZ[:, j][:, None] * rec.R))
+    return P, Q
+
+
+def score_remainder_kernel(C, rec: Records, units: Units, w, value, products):
+    """The record kernel of the remainder of the q = 1 interval, y'Cy - value ((a'y)^2 - V), for the
+    kernel C of the joint estimate and the products of score_products."""
+    a = (np.eye(len(rec.Z)) - rec.H @ rec.Z.T) @ (rec.E @ w)
+    form = products[0].T @ products[1]
+    return C - value * (np.outer(a, a) - (form + form.T) / 2.0)
+
+
 def leading_matrix(out, leave_out, tol: float = 1e-8):
     """The matrix (11, 12, 22) of the leading score and the remainder that the q = 1 interval uses, for
     the estimates of `estimate` with lead, and which it is: 0 the estimate with the leave-out variance
-    `leave_out` of the score in its 11 entry, 1 the estimate, 2 the bound, the last two with the 11
+    `leave_out` of the score in its 11 entry (with the controls fitted jointly that of score_products,
+    over the movers' units where the stayers are blocks), 1 the estimate, 2 the bound, the last two with the 11
     entry raised to `leave_out`. The first that is positive definite is taken, judged for the movers' part
     alone (leave_out is theirs); the stayers' outer products are added afterwards."""
     stayers = np.stack([out["g11"], out["g12"], out["stayers"]])

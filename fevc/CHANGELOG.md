@@ -148,6 +148,20 @@ plugins `inference(split)` returns point estimates and says why.
   and no other method is used. A ring with one mover between neighbours passes up to about 880 firms; simulated
   panels of the usual shape, with up to 6 million workers, stay well below
   the limit, and no number changes where the plan is allowed.
+- With controls under `nuisance(joint)` the q = 1 interval of split-sample
+  standard errors takes the variance of the leading score from the joint fit
+  without each unit, and recentres the leading square with the same number.
+  The variance used the leave-out factors of the worker and firm effects
+  alone and was 0.1 to 5.5 per cent too low on simulated panels of about 2,600
+  records, most with some 50 dummies on two periods; it is now 0.1 to 6.4 per
+  cent above the truth there. In an example of the outside review with 12
+  controls on 80 records the interval of the firm variance covers 99 in place
+  of 91 per cent and is nearly twice as long; on three simulated panels of
+  about 800 records the coverage changes by at most 0.1 points. This takes
+  four more solves (`score_solves`, a new column of
+  `e(split_panel_design)`); the plugin interface moves to
+  `component_split_api` 9. Standard errors, intervals without controls and
+  everything under `nuisance(fixedoffset)` are unchanged.
 - `stayernoise()` can change the kind of interval, though seldom, and the
   help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement

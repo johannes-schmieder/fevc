@@ -848,11 +848,16 @@ standard errors, and with split-sample standard errors the leave-out
 estimate where it is usable (otherwise the larger of the two). Under
 {cmd:stayernoise(bound)} the stayers' part of that value is the sum of the
 squared changes of the score, one per stayer. With
-split-sample standard errors and fitted controls, that leave-out estimate
-has the score's control-adjusted weights, and {cmd:var_b1_leaveout}, which
-recentres the leading square, does not. With split-sample standard errors a
-component whose search for its direction stopped at the cap without
-converging has no q = 1 interval: its {cmd:q1_status} in
+split-sample standard errors and controls under {cmd:nuisance(joint)}, the
+leave-out estimate is that of the joint fit without each unit, and
+{cmd:var_b1_leaveout}, which recentres the leading square, is the same number.
+Under {cmd:nuisance(fixedoffset)} the estimate has the score's
+control-adjusted weights and the leave-out factors of the worker and firm
+effects alone, which makes it too small by up to a few per cent with many
+controls, and {cmd:var_b1_leaveout} has neither.
+With split-sample standard errors a component whose search for its direction
+stopped at the cap without converging has no q = 1 interval: its
+{cmd:q1_status} in
 {cmd:e(inference_intervals)} is 6, an uncertified mode, and it keeps the
 normal interval.
 {cmd:estat inference} shows them and warns when that weight exceeds 0.1
@@ -1471,8 +1476,10 @@ residual of each check among them ({cmd:deferred_residual},
 leverage of the controls ({cmd:flagged_solves}), the largest share of what
 identifies a coefficient of the controls that one match or one stayer holds
 ({cmd:control_share}), the solves for the numerical error
-({cmd:replicate_solves}), and whether the leave-out ratios are exact, 1 on a
-small panel and otherwise 0 ({cmd:exact_geometry}).
+({cmd:replicate_solves}), whether the leave-out ratios are exact, 1 on a
+small panel and otherwise 0 ({cmd:exact_geometry}), and the solves for what
+the leading directions leave of the estimates beside controls under
+{cmd:nuisance(joint)}, one for each component ({cmd:score_solves}).
 {cmd:e(inference_support_status)} and {cmd:e(inference_qualification)}
 state what the method rests on.
 {cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1

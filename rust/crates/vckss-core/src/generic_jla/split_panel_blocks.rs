@@ -72,6 +72,8 @@ pub(super) struct BlockParts {
 /// By primitive target, for one unit.
 pub(super) struct BlockPart {
     pub(super) unit: usize,
+    /// Its projected two-way leverage, one number for all targets.
+    pub(super) leverage: f64,
     /// c'B_gg T_g e_g and c'T_g B_gg z_g.
     pub(super) residual: [f64; PRIMITIVE_TARGETS],
     pub(super) outcome: [f64; PRIMITIVE_TARGETS],
@@ -330,49 +332,26 @@ impl BlockActions {
         level: &mut [Vec<f64>; PRIMITIVE_TARGETS],
     ) -> Option<BlockPart> {
         let (q, unit) = (inputs.control.controls, self.unit[block] as usize);
-        let residualized = &inputs.control.residualized;
-        let units = residualized.len() / q;
         let range = self.start[block]..self.start[block + 1];
         let (records, sums) = (&self.record[range.clone()], &self.sum[range]);
         let n = records.len();
-        let mass: f64 = records.iter().map(|x| x.root * x.root).sum();
-        let common: Vec<f64> = records.iter().map(|x| x.root / mass.sqrt()).collect();
-        let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() };
-        // The records' controls less their mean, and with the unit's part of M_0 Z the rows of M_0 Z:
-        // the two-way fit is the same for all records of a unit.
-        let mut within = vec![0.0; n * q];
-        let mut rows = vec![0.0; n * q];
-        for (k, x) in inputs.controls.iter().enumerate() {
-            let sum: f64 = records.iter().map(|r| r.root * r.root * x[r.row]).sum();
-            let own = residualized[k * units + unit];
-            for (i, r) in records.iter().enumerate() {
-                within[i * q + k] = r.root * (x[r.row] - sum / mass);
-                rows[i * q + k] = common[i] * own + within[i * q + k];
-            }
-        }
-        // F with M_gg = I - F F'.
-        let (leverage, effective) = (inputs.leverage[unit], inputs.maker_inverse[unit]);
-        let width = q + 1;
-        let mut low = vec![0.0; n * width];
-        for i in 0..n {
-            low[i * width] = leverage.max(0.0).sqrt() * common[i];
-            for j in 0..q {
-                low[i * width + 1 + j] = (j..q).map(|k| rows[i * q + k] * factor[k * q + j]).sum();
-            }
-        }
-        // M_gg^-1 on c and on B_gg z_g and B_gg 1_g of every target, by column.
+        let roots: Vec<(usize, f64)> = records.iter().map(|x| (x.row, x.root)).collect();
+        let leverage = inputs.leverage[unit];
+        let controls = (inputs.controls, inputs.control, factor);
+        let factors = (leverage, inputs.maker_inverse[unit]);
+        let geometry = UnitGeometry::new(&roots, unit, controls, factors)?;
+        let (common, within, rows) = (&geometry.common, &geometry.within, &geometry.rows);
+        // M_gg^-1 on B_gg z_g and B_gg 1_g of every target, by column.
         let column = |t: usize, v: usize| sums.iter().map(move |x| x[t][v] / self.probes as f64);
-        let mut solved = common.clone();
+        let mut images = Vec::with_capacity(2 * PRIMITIVE_TARGETS * n);
         for t in 0..PRIMITIVE_TARGETS {
-            solved.extend(column(t, 1));
-            solved.extend(column(t, 2));
+            images.extend(column(t, 1));
+            images.extend(column(t, 2));
         }
-        apply_inverse(&low, width, n, &mut solved)?;
-        let (inverse_common, images) = solved.split_at(n);
-        let own = dot(&common, inverse_common);
-        let extra = (effective - own) / (own * own);
+        apply_inverse(&geometry.low, q + 1, n, &mut images)?;
         let mut out = BlockPart {
             unit,
+            leverage,
             residual: [0.0; PRIMITIVE_TARGETS],
             outcome: [0.0; PRIMITIVE_TARGETS],
             within: [0.0; PRIMITIVE_TARGETS],
@@ -384,14 +363,14 @@ impl BlockActions {
             // T_g on the two images: c'M_gg^-1 x is the common part of M_gg^-1 x.
             let [outcome, ones] = [0, 1].map(|v| -> Vec<f64> {
                 let image = &images[(2 * t + v) * n..(2 * t + v + 1) * n];
-                let shift = extra * dot(&common, image);
-                let terms = image.iter().zip(inverse_common);
+                let shift = geometry.extra * dot(common, image);
+                let terms = image.iter().zip(&geometry.inverse_common);
                 terms.map(|(x, w)| x + shift * w).collect()
             });
             let residual: Vec<f64> = column(t, 0).collect();
-            out.residual[t] = dot(&common, &residual);
-            out.outcome[t] = dot(&common, &outcome);
-            out.ones[t] = dot(&common, &ones);
+            out.residual[t] = dot(common, &residual);
+            out.outcome[t] = dot(common, &outcome);
+            out.ones[t] = dot(common, &ones);
             for i in 0..n {
                 out.ones_bound[t] += (ones[i] - common[i] * out.ones[t]) * records[i].vector[0];
                 let rest = outcome[i] - common[i] * out.outcome[t];
@@ -405,6 +384,117 @@ impl BlockActions {
             }
         }
         Some(out)
+    }
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// The records of a unit within which a control varies, and T_g on them.
+pub(super) struct UnitGeometry {
+    /// The unit vector c along the records' roots.
+    common: Vec<f64>,
+    /// The records' controls less their mean, D, and with the unit's part of M_0 Z the rows of M_0 Z:
+    /// the two-way fit is the same for all records of a unit.
+    within: Vec<f64>,
+    rows: Vec<f64>,
+    /// F with M_gg = I - F F': the root of the leverage times c, and the rows of M_0 Z times L.
+    low: Vec<f64>,
+    /// M_gg^-1 c, and the k of T_g.
+    inverse_common: Vec<f64>,
+    extra: f64,
+}
+
+impl UnitGeometry {
+    /// `records` holds the stored row and the root of the frequency of every record, `factor` is L with
+    /// L L' the inverse of Z'M_0 Z, and the last argument the unit's projected two-way leverage and its
+    /// leave-out factor c'T_g c. None where the residual maker is singular.
+    pub(super) fn new(
+        records: &[(usize, f64)],
+        unit: usize,
+        (controls, control, factor): (&[Vec<f64>], &ControlAdjustment, &[f64]),
+        (leverage, effective): (f64, f64),
+    ) -> Option<Self> {
+        let (q, n) = (control.controls, records.len());
+        let units = control.residualized.len() / q;
+        let mass: f64 = records.iter().map(|x| x.1 * x.1).sum();
+        let common: Vec<f64> = records.iter().map(|x| x.1 / mass.sqrt()).collect();
+        let mut within = vec![0.0; n * q];
+        let mut rows = vec![0.0; n * q];
+        for (k, x) in controls.iter().enumerate() {
+            let sum: f64 = records.iter().map(|&(r, root)| root * root * x[r]).sum();
+            let own = control.residualized[k * units + unit];
+            for (i, &(r, root)) in records.iter().enumerate() {
+                within[i * q + k] = root * (x[r] - sum / mass);
+                rows[i * q + k] = common[i] * own + within[i * q + k];
+            }
+        }
+        let width = q + 1;
+        let mut low = vec![0.0; n * width];
+        for i in 0..n {
+            low[i * width] = leverage.max(0.0).sqrt() * common[i];
+            for j in 0..q {
+                low[i * width + 1 + j] = (j..q).map(|k| rows[i * q + k] * factor[k * q + j]).sum();
+            }
+        }
+        let mut inverse_common = common.clone();
+        apply_inverse(&low, width, n, &mut inverse_common)?;
+        let own = dot(&common, &inverse_common);
+        let extra = (effective - own) / (own * own);
+        Some(Self {
+            common,
+            within,
+            rows,
+            low,
+            inverse_common,
+            extra,
+        })
+    }
+
+    /// D'D x.
+    pub(super) fn square_times(&self, x: &[f64]) -> Vec<f64> {
+        let mut out = vec![0.0; x.len()];
+        for row in self.within.chunks(x.len()) {
+            let value = dot(row, x);
+            for (out, z) in out.iter_mut().zip(row) {
+                *out += value * z;
+            }
+        }
+        out
+    }
+
+    /// T_g (c level + D rest) as such a sum. With y = M_gg^-1 x, y = x + F F'y, whose part in D is that
+    /// of x plus L times the entries of F'y that belong to the controls. None where the residual maker
+    /// is singular.
+    pub(super) fn image(
+        &self,
+        level: f64,
+        rest: &[f64],
+        factor: &[f64],
+    ) -> Option<(f64, Vec<f64>)> {
+        let (q, n) = (rest.len(), self.common.len());
+        let mut y: Vec<f64> = (0..n)
+            .map(|i| level * self.common[i] + dot(&self.within[i * q..(i + 1) * q], rest))
+            .collect();
+        apply_inverse(&self.low, q + 1, n, &mut y)?;
+        // T_g x = M_gg^-1 (x + k (c'M_gg^-1 x) c).
+        let shift = self.extra * dot(&self.common, &y);
+        for (y, w) in y.iter_mut().zip(&self.inverse_common) {
+            *y += shift * w;
+        }
+        let mut product = vec![0.0; q];
+        for (y, row) in y.iter().zip(self.low.chunks(q + 1)) {
+            for (product, f) in product.iter_mut().zip(&row[1..]) {
+                *product += y * f;
+            }
+        }
+        let rest = rest
+            .iter()
+            .enumerate()
+            .map(|(k, x)| x + dot(&factor[k * q..k * q + k + 1], &product))
+            .collect();
+        Some((dot(&self.common, &y), rest))
     }
 }
 

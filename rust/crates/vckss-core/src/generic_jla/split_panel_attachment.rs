@@ -237,8 +237,12 @@ pub(super) struct JointFit {
 }
 
 /// The plan of the pass with the entries recorded for it, the leave-out residuals beside controls,
-/// and the exact geometry of a small panel.
-pub(super) type Parts<'a> = (SplitPanel, Option<LeftOut>, Option<&'a Exact>);
+/// the exact geometry of a small panel, and the controls by stored row.
+pub(super) type Parts<'a> = (
+    SplitPanel,
+    Option<LeftOut>,
+    (Option<&'a Exact>, &'a [Vec<f64>]),
+);
 
 impl LeftOut {
     pub(super) fn set_joint_fit(&mut self, fit: JointFit) {
@@ -546,6 +550,10 @@ pub(super) struct Taken {
     /// The flags, and `flagged_blocks`.
     pub(super) flagged: Vec<bool>,
     pub(super) own: [Vec<f64>; TARGETS],
+    /// The leading directions by unit, and the leave-out variances of their scores over all units and
+    /// over the movers'.
+    pub(super) mode: Vec<Vec<f64>>,
+    pub(super) score: [[f64; TARGETS]; 2],
 }
 
 #[cfg(test)]
@@ -710,6 +718,54 @@ struct BlockLoad {
 }
 
 impl JointShift {
+    /// The shift of the remainders' loads when the leave-out variance V of `score` recentres the leading
+    /// squares in place of the two-way one, and the change of the remainders, their product with the
+    /// `outcome`. The loads change by the eigenvalue times the vectors of `split_panel_score`, whose
+    /// parts x_1 and M_0 x_2 along the unit sums are its `own` and `residual_of_solve`; as in
+    /// `joint_shift` the fit to the controls takes Z'x_1 and (M_0 Z)'x_2.
+    fn recentred(
+        &self,
+        value: impl Iterator<Item = f64>,
+        score: &split_panel_score::ScoreVariance,
+        residual_of_solve: &[Vec<f64>; TARGETS],
+        outcome: &[f64],
+    ) -> Result<(Self, [f64; TARGETS])> {
+        let mut out = self.clone();
+        let mut change = [0.0; TARGETS];
+        let half: Vec<f64> = value.map(|x| 0.5 * x).collect();
+        for t in 0..TARGETS {
+            let added: Vec<f64> = score.own[t]
+                .iter()
+                .zip(&residual_of_solve[t])
+                .map(|(a, b)| half[t] * (a + b))
+                .collect();
+            change[t] = component_prediction_inner(&added, outcome)?;
+            for (load, added) in out.unit[t].iter_mut().zip(&added) {
+                *load += added;
+            }
+            for (fit, x) in out.score[t].iter_mut().zip(&score.score[t]) {
+                *fit += half[t] * x;
+            }
+        }
+        for (unit, within, bound) in &score.within {
+            let scaled = |x: &[f64; TARGETS]| core::array::from_fn(|t| half[t] * x[t]);
+            let block = BlockLoad {
+                unit: *unit,
+                within: scaled(within),
+                bound: scaled(bound),
+            };
+            for (change, x) in change.iter_mut().zip(&block.within) {
+                *change += x;
+            }
+            out.blocks.push(block);
+        }
+        let mut values = out.unit.iter().chain(&out.score).flatten();
+        if values.any(|x| !x.is_finite()) {
+            return Err(nonfinite("the loads of a remainder are nonfinite"));
+        }
+        Ok((out, change))
+    }
+
     /// With (1/2) Z'x added to the score, x by primitive target: what loads that already hold
     /// -(1/2) x take too much of the score.
     pub(super) fn with_residuals(
@@ -865,25 +921,24 @@ fn flagged_blocks(
     Ok(with_sum(&out))
 }
 
-/// x less its two-way fit, for one vector over the units per primitive target: one solve each.
-pub(super) fn two_way_residuals(
+/// x less its two-way fit, for one vector over the units per target: one solve each.
+pub(super) fn two_way_residuals<const N: usize>(
     problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
     units: ComponentInferenceRows<'_>,
-    vectors: &[Vec<f64>; PRIMITIVE_TARGETS],
+    vectors: &[Vec<f64>; N],
     (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
     interrupt: &mut dyn InterruptCheck,
-) -> Result<[Vec<f64>; PRIMITIVE_TARGETS]> {
+) -> Result<[Vec<f64>; N]> {
     let (mut worker, mut firm) = (Vec::new(), Vec::new());
     for x in vectors {
         let rhs = component_transpose_rhs(problem, units, x, interrupt)?;
         worker.extend(rhs.0);
         firm.extend(rhs.1);
     }
-    let width = PRIMITIVE_TARGETS;
-    let solved = deferred.solve(solver, &worker, &firm, width, width, interrupt)?;
+    let solved = deferred.solve(solver, &worker, &firm, N, N, interrupt)?;
     let mut prediction = vec![0.0; vectors[0].len()];
-    let mut out: [Vec<f64>; PRIMITIVE_TARGETS] = core::array::from_fn(|_| Vec::new());
+    let mut out: [Vec<f64>; N] = core::array::from_fn(|_| Vec::new());
     for (t, out) in out.iter_mut().enumerate() {
         let solution = &solved.solution[t];
         component_predict(
@@ -987,7 +1042,7 @@ pub(super) fn run(
     deleted_adjusted: &[f64],
     addresses: &ComponentInferenceAddresses,
     mass: Option<&[f64]>,
-    (mut panel, left_out, exact): Parts<'_>,
+    (mut panel, left_out, (exact, columns)): Parts<'_>,
     control: Option<&ControlAdjustment>,
     peak_forecast_bytes: u64,
     counter_plan: ComponentInferenceCounterPlan,
@@ -1182,6 +1237,78 @@ pub(super) fn run(
     };
     #[cfg(test)]
     TAKEN.with_borrow_mut(|x| x.loads = controls.iter().map(|x| x.0.clone()).collect());
+    let movers = match units {
+        ComponentInferenceRows::Match { mover_units, .. } => mover_units.unwrap_or(rows),
+        ComponentInferenceRows::Observation { .. } => 0,
+    };
+    // The scores of the leading directions as forms in the outcomes. With the controls fitted
+    // jointly their leave-out variance is that of the joint fit, which also recentres the leading
+    // squares, and the loads of the remainders follow it.
+    let mode_loads = match (&leading, control, &left_out) {
+        (Some(state), Some(control), Some(left_out)) => Some(control_loads(
+            control,
+            left_out.residuals(),
+            state.modes(),
+            None,
+        )?),
+        _ => None,
+    };
+    let score_inputs = match (&leading, &mode_loads, control, &controls, &left_out) {
+        (Some(state), Some(adjusted), Some(control), Some((_, _, factor)), Some(left_out)) => {
+            left_out.joint.as_ref().map(|fit| -> Result<_> {
+                Ok(split_panel_score::Inputs {
+                    problem,
+                    panel: &panel,
+                    plan: match_units(units)?,
+                    movers,
+                    columns,
+                    control,
+                    factor,
+                    left_out,
+                    fit,
+                    mode: state.modes(),
+                    adjusted,
+                    outcome: working_y,
+                    two_way: (deleted_adjusted, maker_inverse),
+                    centered,
+                    blocks: prepared.stayer_blocks,
+                })
+            })
+        }
+        _ => None,
+    }
+    .transpose()?;
+    let joint_score = match (&leading, &score_inputs, &joint) {
+        (Some(state), Some(inputs), Some(joint)) => {
+            let variance = inputs.variance(interrupt)?;
+            #[cfg(test)]
+            TAKEN.with_borrow_mut(|x| {
+                x.mode = state.modes().map(<[f64]>::to_vec).to_vec();
+                x.score = [variance.all, variance.movers];
+            });
+            let residual_of_solve = match exact {
+                Some(exact) => exact.residuals(problem, match_units(units)?, &variance.solve),
+                None => two_way_residuals(
+                    problem,
+                    solver,
+                    units,
+                    &variance.solve,
+                    (&mut receipts, &mut deferred),
+                    interrupt,
+                )?,
+            };
+            let value = state.direction.iter().map(|x| x.eigenvalue);
+            let (shift, change) =
+                joint.recentred(value, &variance, &residual_of_solve, working_y)?;
+            Some(JointScore {
+                variance,
+                shift,
+                change,
+                solves: if exact.is_some() { 0 } else { TARGETS as u32 },
+            })
+        }
+        _ => None,
+    };
     // Which contrasts with one prediction take their own square, chosen from outcomes net of the
     // controls at the coefficients of the fit without the contrast's worker.
     let own_square = match (control, &controls, &left_out) {
@@ -1206,10 +1333,6 @@ pub(super) fn run(
             }
         }
     }
-    let movers = match units {
-        ComponentInferenceRows::Match { mover_units, .. } => mover_units.unwrap_or(rows),
-        ComponentInferenceRows::Observation { .. } => 0,
-    };
     // The solver takes at most `admitted` columns in one call, fewer than the planned width
     // where a memory budget lowered its capacity.
     let admitted = solver.owned_batch_capacity()?.unwrap_or(usize::MAX).max(1);
@@ -1274,12 +1397,12 @@ pub(super) fn run(
         });
         let joint = joint.as_ref().map(|(ratio, level)| (ratio, level.as_ref()));
         let estimate = found.estimate(problem, &inputs, &all_ratios, joint)?;
-        if let Some(state) = &leading {
-            let modes = core::array::from_fn(|t| state.direction[t].mode.as_slice());
-            let weight = control_loads(control, left_out.residuals(), modes, None)?.unit;
-            let own = &all_ratios;
+        if let (Some(state), Some(weight)) = (&leading, &mode_loads) {
+            let weight = slices(&weight.unit);
+            let score = score_inputs.as_ref().zip(joint_score.as_ref());
+            let score = score.map(|(inputs, x)| (inputs, &x.variance));
             stayer_controls =
-                Some(found.remainder(&inputs, &estimate, own, state, slices(&weight))?);
+                Some(found.remainder(&inputs, &estimate, &all_ratios, state, weight, score)?);
         }
         stayer_solves = control.controls as u32;
         block_controls = Some(estimate);
@@ -1726,14 +1849,24 @@ pub(super) fn run(
     report.seconds.solves = solves;
     report.stayer_solves = stayer_solves;
     report.flagged_solves = flagged_solves;
+    report.score_solves = joint_score.as_ref().map_or(0, |x| x.solves);
     report.control_share = left_out.as_ref().map_or(0.0, |x| x.share);
     let split_leading = match leading {
         Some(state) => {
             let inputs = (residual, maker_inverse, proxy);
-            let all = score_leave_out(&state, control, inputs, None, interrupt)?;
-            let of_movers = match &deviation {
-                Some(_) => score_leave_out(&state, control, inputs, Some(movers), interrupt)?,
-                None => all,
+            let (of_movers, all) = match (&joint_score, &deviation) {
+                (Some(score), Some(_)) => (score.variance.movers, score.variance.all),
+                (Some(score), None) => (score.variance.all, score.variance.all),
+                (None, blocks) => {
+                    let all = score_leave_out(&state, control, inputs, None, interrupt)?;
+                    let of_movers = match blocks {
+                        Some(_) => {
+                            score_leave_out(&state, control, inputs, Some(movers), interrupt)?
+                        }
+                        None => all,
+                    };
+                    (of_movers, all)
+                }
             };
             let (found, score) = finish_leading(
                 (of_movers, all),
@@ -1754,8 +1887,8 @@ pub(super) fn run(
                     leading: None,
                 },
                 &state,
-                control.zip(left_out.as_ref()),
-                joint.as_ref(),
+                control.zip(left_out.as_ref()).zip(mode_loads.as_ref()),
+                joint_score.as_ref(),
                 controls.as_ref().map(|x| x.1.as_slice()),
                 own_square.as_deref(),
                 (remainder, core::array::from_fn(|t| mean[t] + pairs[t])),
@@ -2380,27 +2513,24 @@ fn finish_leading(
     panel: &SplitPanel,
     input: PanelOutcome<'_>,
     state: &LeadingState,
-    control: Option<(&ControlAdjustment, &LeftOut)>,
+    // With controls also the loads of the leading scores.
+    control: Option<((&ControlAdjustment, &LeftOut), &ControlLoads)>,
     // The remainder is the estimate less the recentred leading square, a form in the outcome net
-    // of the fitted controls, so the joint fit adds to its loads what it adds to the estimate's.
-    joint: Option<&JointShift>,
+    // of the fitted controls: the joint fit adds to its loads what it adds to the estimate's, and what
+    // the leave-out variance of the joint fit changes in the square.
+    joint: Option<&JointScore>,
     flagged: Option<&[bool]>,
     own_square: Option<&[bool]>,
     (separable, full): ([f64; TARGETS], [f64; TARGETS]),
     draws: u32,
 ) -> Result<(crate::residual_noise::RepeatLeading, [f64; TARGETS])> {
-    let modes: [&[f64]; TARGETS] = core::array::from_fn(|t| state.direction[t].mode.as_slice());
+    let modes = state.modes();
     let adjusted = control
-        .map(|(control, left_out)| -> Result<_> {
-            Ok((
-                control_loads(
-                    control,
-                    left_out.residuals(),
-                    slices(&state.influence),
-                    joint,
-                )?,
-                control_loads(control, left_out.residuals(), modes, None)?,
-            ))
+        .map(|((control, left_out), modes)| -> Result<_> {
+            let influence = slices(&state.influence);
+            let shift = joint.map(|x| &x.shift);
+            let loads = control_loads(control, left_out.residuals(), influence, shift)?;
+            Ok((loads, modes))
         })
         .transpose()?;
     #[cfg(test)]
@@ -2459,9 +2589,12 @@ fn finish_leading(
         };
         let determinant = standardized_determinant(chosen);
         let score = state.leading_score[t];
-        let recentered = found.eigenvalue * (score * score - state.leading_leave_out[t]);
+        let (leave_out, change) = joint.map_or((state.leading_leave_out[t], 0.0), |x| {
+            (x.variance.all[t], x.change[t])
+        });
+        let recentered = found.eigenvalue * (score * score - leave_out);
         let remainder = state.point_estimate[t] - recentered;
-        let error = (remainder - state.direct_remainder[t]).abs();
+        let error = (remainder - (state.direct_remainder[t] + change)).abs();
         let scale = state.point_estimate[t].abs().max(remainder.abs()).max(1.0);
         if !error.is_finite() || error > state.identity_tolerance[t] * scale {
             return Err(BackendError::new(
@@ -2475,7 +2608,7 @@ fn finish_leading(
                 status,
                 point_estimate: state.point_estimate[t],
                 leading_score: score,
-                leading_variance_correction: state.leading_leave_out[t],
+                leading_variance_correction: leave_out,
                 leading_variance: leading,
                 leading_recentered_component: recentered,
                 remainder_estimate: remainder,
@@ -2539,7 +2672,17 @@ fn finish_leading(
     Ok((out, share_score))
 }
 
-/// The leave-out estimate of the variance of every leading score. With fitted controls the score
+/// With the controls fitted jointly: the leave-out variance of the leading scores, the shift of the
+/// remainders' loads and the change of the remainders that recentring with it brings, and the solves.
+struct JointScore {
+    variance: split_panel_score::ScoreVariance,
+    shift: JointShift,
+    change: [f64; TARGETS],
+    solves: u32,
+}
+
+/// The leave-out estimate of the variance of every leading score without controls and under
+/// `nuisance(fixedoffset)`; for the joint fit see `split_panel_score`. With fitted controls the score
 /// is `mode'(y - Z delta)`, whose first-order variance has the control-adjusted direction and
 /// its within-unit part, as on the repeat-measurement route; the leave-out variance with `mode`
 /// itself still recentres the leading square. With `movers` the sum runs over the first so many

@@ -84,7 +84,8 @@ _Static_assert(offsetof(VckssSplitPanelTargetV1, pair_error) == 88, "split-sampl
 _Static_assert(offsetof(VckssSplitPanelTargetV1, stayers) == 64, "split-sample stayers offset");
 _Static_assert(VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES == 7u, "split-sample request with single matches");
 _Static_assert(VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES == 8u, "split-sample request with stayers as blocks and single matches");
-_Static_assert(sizeof(VckssSplitPanelReportV1) == 680, "split-sample report size");
+_Static_assert(sizeof(VckssSplitPanelReportV1) == 688, "split-sample report size");
+_Static_assert(offsetof(VckssSplitPanelReportV1, score_solves) == 680, "split-sample score solves offset");
 _Static_assert(offsetof(VckssSplitPanelReportV1, replicate_solves) == 672, "split-sample replicate solves offset");
 _Static_assert(offsetof(VckssSplitPanelReportV1, exact_geometry) == 676, "split-sample exact geometry offset");
 _Static_assert(offsetof(VckssSplitPanelReportV1, control_share) == 664, "split-sample control share offset");

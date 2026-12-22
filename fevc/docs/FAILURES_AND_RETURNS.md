@@ -205,12 +205,14 @@ posted without split-sample standard errors. Also in
 solved for), `deferred_solves`, `deferred_residual`, `accurate_residual`,
 `flagged_solves`, `control_share`, `replicate_solves` (the solves for the
 numerical error of the first term, three for each of eight groups of
-projections left out) and `exact_geometry` (1 when the leave-out ratios and
+projections left out), `exact_geometry` (1 when the leave-out ratios and
 kernel entries behind the standard errors are exact: at most 2,000
 coefficients, or `exact_limit()` where it is not 500, and at most 10,000
-deletion units; otherwise 0). With exact ones `numerical_error` is zero unless
+deletion units; otherwise 0) and `score_solves` (the solves for the loads of
+the remainders of the four leading directions with controls under
+`nuisance(joint)`: 4, otherwise 0). With exact ones `numerical_error` is zero unless
 the pairs of units were sampled, and `exact_solves`, `exact_units`,
-`flagged_solves` and `replicate_solves` are zero. `flagged_solves` counts the solves for
+`flagged_solves`, `replicate_solves` and `score_solves` are zero. `flagged_solves` counts the solves for
 the bounds of units on whose products the fitted controls have a large
 leverage: 3 under `nuisance(joint)` with centring where a unit is flagged,
 otherwise 0. `control_share` is, over all directions of the controls, the

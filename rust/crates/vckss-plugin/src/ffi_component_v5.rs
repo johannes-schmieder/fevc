@@ -666,7 +666,8 @@ pub struct VckssSplitPanelTargetV1 {
 /// one stayer holds; 0 without controls. `replicate_solves` counts the solves for the
 /// numerical error of the first term, three for each group of projections left out.
 /// `exact_geometry` is 1 when the leave-out ratios and kernel entries are exact, on a small
-/// panel, and 0 when they come from the projections.
+/// panel, and 0 when they come from the projections. `score_solves` counts the solves for the
+/// remainders' loads beside controls that are fitted jointly, one for each leading direction, 0 or 4.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelReportV1 {
@@ -689,10 +690,12 @@ pub struct VckssSplitPanelReportV1 {
     pub control_share: f64,
     pub replicate_solves: u32,
     pub exact_geometry: u32,
+    pub score_solves: u32,
+    pub reserved: u32,
 }
 
 const _: [(); 96] = [(); size_of::<VckssSplitPanelTargetV1>()];
-const _: [(); 680] = [(); size_of::<VckssSplitPanelReportV1>()];
+const _: [(); 688] = [(); size_of::<VckssSplitPanelReportV1>()];
 
 #[no_mangle]
 pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
@@ -732,7 +735,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
             output,
             VckssSplitPanelReportV1 {
                 struct_size: struct_size_u32::<VckssSplitPanelReportV1>()?,
-                schema_version: 6,
+                schema_version: 7,
                 generation,
                 listed_pairs: report.listed_pairs,
                 frame_direct: report.frame.direct,
@@ -773,6 +776,8 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
                 control_share: report.control_share,
                 replicate_solves: report.replicate_solves,
                 exact_geometry: u32::from(report.exact),
+                score_solves: report.score_solves,
+                reserved: 0,
             },
         );
         Ok(())

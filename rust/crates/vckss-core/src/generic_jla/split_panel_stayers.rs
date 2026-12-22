@@ -317,7 +317,8 @@ impl Stayers {
     /// The same for the remainder of the estimate net of its leading direction. The remainder's
     /// kernel is the estimate's less that of the recentred leading square, a form in the outcome
     /// net of the fitted controls: B_0 loses value w w', and the ratios change with it. `weight`
-    /// holds the weights w net of the controls' fit, R'w.
+    /// holds the weights w net of the controls' fit, R'w. With `score` the leave-out variance of the
+    /// joint fit recentres the square in place of the two-way form that the change of the ratios stands for.
     pub(super) fn remainder(
         &self,
         inputs: &Inputs<'_>,
@@ -325,6 +326,10 @@ impl Stayers {
         own: &[Vec<f64>; TARGETS],
         state: &LeadingState,
         weight: [&[f64]; TARGETS],
+        score: Option<(
+            &split_panel_score::Inputs<'_>,
+            &split_panel_score::ScoreVariance,
+        )>,
     ) -> Result<[Vec<f64>; TARGETS]> {
         self.collect(inputs, |t| {
             let change: Vec<f64> = state.ratio[t]
@@ -344,8 +349,19 @@ impl Stayers {
                         .sum()
                 };
                 let square = sum(&direction.mode).powi(2) - sum(weight[t]).powi(2);
-                estimate[t][g] + direction.eigenvalue * square
-                    - self.offset(inputs, &change, &moments, &level, g)
+                let recentring = match score {
+                    None => -self.offset(inputs, &change, &moments, &level, g),
+                    Some((score, variance)) => {
+                        let fitted = self.fitted(inputs, g);
+                        let total: f64 = group.iter().map(|&u| self.deviation[u as usize]).sum();
+                        let mean = self.share(inputs, total - inner(&level, fitted));
+                        let stayer = (group, self.deviation.as_slice());
+                        direction.eigenvalue * score.of_stayer(variance, t, stayer, (fitted, mean))
+                    }
+                };
+                estimate[t][g]
+                    + direction.eigenvalue * square
+                    + recentring
                     + self.two_way(inputs, &change, g)
             }
         })

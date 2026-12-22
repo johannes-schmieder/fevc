@@ -31,6 +31,7 @@ mod split_panel_exact;
 #[cfg(test)]
 mod split_panel_loads_tests;
 mod split_panel_replicates;
+mod split_panel_score;
 mod split_panel_stayers;
 mod statistical_batches;
 pub use numerical::{NumericalMcResult, NumericalReplayRhs, NumericalRhsPhase};
@@ -3154,6 +3155,7 @@ fn run_generic_jla_with_execution_interrupt(
             ))
         }
     };
+    let split_inputs = (split_exact.as_ref(), canonical.columns.as_slice());
     let numerical_result = numerical_state
         .map(|state| {
             state.replay(
@@ -3294,7 +3296,7 @@ fn run_generic_jla_with_execution_interrupt(
                         counter_plan,
                         split_panel
                             .take()
-                            .map(|panel| (panel, split_left_out.take(), split_exact.as_ref())),
+                            .map(|panel| (panel, split_left_out.take(), split_inputs)),
                         interrupt,
                     )?;
                     for values in [&mut result.leverage, &mut result.maker_inverse]
@@ -3332,7 +3334,7 @@ fn run_generic_jla_with_execution_interrupt(
                     counter_plan,
                     split_panel
                         .take()
-                        .map(|panel| (panel, split_left_out.take(), split_exact.as_ref())),
+                        .map(|panel| (panel, split_left_out.take(), split_inputs)),
                     interrupt,
                 )?
             }
@@ -3468,7 +3470,7 @@ fn run_generic_jla_with_execution_interrupt(
                     counter_plan,
                     split_panel
                         .take()
-                        .map(|panel| (panel, split_left_out.take(), split_exact.as_ref())),
+                        .map(|panel| (panel, split_left_out.take(), split_inputs)),
                     interrupt,
                 )?
             }

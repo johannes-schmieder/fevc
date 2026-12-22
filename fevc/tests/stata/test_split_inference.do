@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==8 local native 1
+    if r(component_split_api)==9 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -186,10 +186,13 @@ program define _split_check
     matrix `design' = e(split_panel_design)
     assert rowsof(`panel')==4 & colsof(`panel')==13
     assert "`e(stayernoise)'"=="bound"
-    assert rowsof(`design')==1 & colsof(`design')==23
+    assert rowsof(`design')==1 & colsof(`design')==24
     * Three solves for each of eight groups of projections left out, for the
     * numerical error of the first term.
     assert `design'[1,22]==24 & `design'[1,23]==0
+    * One solve for the remainder of every leading direction beside controls that
+    * are fitted jointly.
+    assert `design'[1,24]==cond(e(controls_count)>0 & "`e(nuisance)'"=="joint",4,0)
     * Solves for the bounds of flagged units, and the largest share of a control
     * direction in one match or stayer: none without controls.
     assert inlist(`design'[1,20],0,3) & inrange(`design'[1,21],0,1)

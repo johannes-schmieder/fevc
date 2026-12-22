@@ -313,6 +313,131 @@ fn with_exact_geometry_the_loads_are_the_derivative_of_the_exact_estimate() {
     }
 }
 
+/// Inverse of a positive definite matrix by Gauss-Jordan elimination.
+fn inverse(mut a: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+    let n = a.len();
+    for (i, row) in a.iter_mut().enumerate() {
+        row.extend((0..n).map(|j| f64::from(u8::from(i == j))));
+    }
+    for k in 0..n {
+        let largest = |&i: &usize, &j: &usize| a[i][k].abs().total_cmp(&a[j][k].abs());
+        let pivot = (k..n).max_by(largest).unwrap();
+        a.swap(k, pivot);
+        let scale = a[k][k];
+        assert!(scale.abs() > 1e-10);
+        a[k].iter_mut().for_each(|x| *x /= scale);
+        let own = a[k].clone();
+        for (_, row) in a.iter_mut().enumerate().filter(|x| x.0 != k) {
+            let factor = row[k];
+            for (x, y) in row.iter_mut().zip(&own) {
+                *x -= factor * y;
+            }
+        }
+    }
+    a.into_iter().map(|row| row[n..].to_vec()).collect()
+}
+
+/// With exact geometry the leave-out variance of a leading score is the sum over the units of the
+/// score's weights times the outcomes, net of the controls at the coefficients of the fit without the
+/// unit, and the same weights times the residuals of that fit. The fits are least squares over the
+/// other rows, one for each unit, and the weights follow from the direction and the full fit.
+#[test]
+fn the_variance_of_a_score_is_that_of_the_fits_without_each_unit() {
+    for (constant, centering) in [
+        (false, Centering::Mean),
+        (false, Centering::None),
+        (true, Centering::Mean),
+    ] {
+        let hybrid = panel(constant);
+        let problem = &hybrid.problem;
+        let y = &problem.outcome;
+        let q1 = engine_result(&hybrid, y, centering, usize::MAX);
+        let q1 = q1.component_inference.unwrap().split_leading.unwrap().q1;
+        let taken = TAKEN.take();
+        let weight = |r: usize| problem.frequency[r] as f64;
+        let (workers, firms) = (problem.workers(), problem.firms());
+        let first = workers + firms - 1;
+        let row = |r: usize| -> Vec<f64> {
+            let mut x = vec![0.0; first + 2];
+            x[problem.row_worker[r] as usize] = 1.0;
+            let firm = workers + problem.row_firm[r] as usize;
+            if firm < first {
+                x[firm] = 1.0;
+            }
+            for k in 0..2 {
+                x[first + k] = problem.controls[k][r];
+            }
+            x
+        };
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        // The inverse cross product and the coefficients over the rows not in `out`.
+        let fit = |out: &[usize]| {
+            let mut a = vec![vec![0.0; first + 2]; first + 2];
+            let mut b = vec![0.0; first + 2];
+            for r in (0..y.len()).filter(|r| !out.contains(r)) {
+                let x = row(r);
+                for i in 0..x.len() {
+                    b[i] += weight(r) * x[i] * y[r];
+                    for j in 0..x.len() {
+                        a[i][j] += weight(r) * x[i] * x[j];
+                    }
+                }
+            }
+            let inverse = inverse(a);
+            let beta: Vec<f64> = inverse.iter().map(|row| dot(row, &b)).collect();
+            (inverse, beta)
+        };
+        let (full, beta) = fit(&[]);
+        let index = |r: usize, beta: &[f64]| -> f64 { dot(&row(r)[first..], &beta[first..]) };
+        let total: f64 = (0..y.len()).map(weight).sum();
+        let net = (0..y.len()).map(|r| weight(r) * (y[r] - index(r, &beta)));
+        let mean = match centering {
+            Centering::None => 0.0,
+            _ => net.sum::<f64>() / total,
+        };
+        for t in 0..4 {
+            // The weight of a row before the fit of the controls, and after it.
+            let mut plain = vec![0.0; y.len()];
+            for (rows, mode) in taken.rows.iter().zip(&taken.mode[t]) {
+                let mass: f64 = rows.iter().map(|&r| weight(r)).sum();
+                for &r in rows {
+                    plain[r] = mode * weight(r) / mass.sqrt();
+                }
+            }
+            let slope = [0, 1].map(|k| dot(&plain, &problem.controls[k]));
+            let own: Vec<f64> = (0..y.len())
+                .map(|r| {
+                    let x = row(r);
+                    let of = |k: usize| slope[k] * dot(&full[first + k], &x);
+                    plain[r] - weight(r) * (of(0) + of(1))
+                })
+                .collect();
+            assert!((dot(&own, y) - q1[t].leading_score).abs() < 1e-8);
+            let mut want = [0.0; 2];
+            for (unit, rows) in taken.rows.iter().enumerate() {
+                let without = fit(rows).1;
+                let (mut p, mut q) = (0.0, 0.0);
+                for &r in rows {
+                    p += own[r] * (y[r] - index(r, &without) - mean);
+                    q += own[r] * (y[r] - dot(&row(r), &without));
+                }
+                want[0] += p * q;
+                if !hybrid.plan.stayer_rows[rows[0]] {
+                    want[1] += p * q;
+                }
+                assert!(unit < taken.mode[t].len());
+            }
+            for (found, want) in [taken.score[0][t], taken.score[1][t]].iter().zip(want) {
+                assert!(
+                    (found - want).abs() < 1e-8 * want.abs().max(1e-3),
+                    "constant {constant} {centering:?} target {t}: {found:e} against {want:e}"
+                );
+            }
+            assert_eq!(q1[t].leading_variance_correction, taken.score[0][t]);
+        }
+    }
+}
+
 /// A flagged unit enters with the squared change of the estimate when its outcomes are replaced by
 /// their prediction from the fit without it, 2 d'(Cy)_g - d'C_gg d. The first term is tested above.
 /// The second is what the centring leaves of C_gg: the engine's second differences along d with

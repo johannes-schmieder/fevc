@@ -52,8 +52,20 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 8. `fevc/tests/stata/test_split_inference.do` checks
-the 23 columns of `e(split_panel_design)`.
+`component_split_api` 9. `fevc/tests/stata/test_split_inference.do` checks
+the 24 columns of `e(split_panel_design)`.
+
+Leading score with jointly fitted controls. In
+`generic_jla/split_panel_loads_tests.rs`,
+`the_variance_of_a_score_is_that_of_the_fits_without_each_unit` compares the
+leave-out variance under exact geometry with least-squares fits without each
+unit, over all units and over the movers', and
+`the_loads_are_the_derivative_of_the_reported_joint_estimate` holds the
+remainder's loads to the symmetric differences of the engine's own remainder.
+`the_leading_variance_with_a_control_has_the_adjusted_weights` in
+`tests/split_observation_units.rs` takes a design whose score has the
+variance 5. The dense reference has the same comparison and the exact means
+on that design (`fevc/tests/python/test_panel_split.py`).
 
 Numerical error of the split-sample estimate. In
 `tests/split_panel_attachment.rs`,

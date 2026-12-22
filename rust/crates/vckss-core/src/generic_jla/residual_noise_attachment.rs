@@ -33,6 +33,13 @@ pub(super) struct LeadingState {
     pub(super) kernel_solves: u32,
 }
 
+impl LeadingState {
+    /// Unit-space weights of the four directions.
+    pub(super) fn modes(&self) -> [&[f64]; REPORTED_TARGETS] {
+        core::array::from_fn(|t| self.direction[t].mode.as_slice())
+    }
+}
+
 fn reported_diagonal(target_diagonal: &[Vec<f64>; PRIMITIVE_TARGETS], target: usize) -> Vec<f64> {
     if target < PRIMITIVE_TARGETS {
         return target_diagonal[target].clone();
@@ -512,6 +519,9 @@ pub(super) fn peak_bytes(
                 )?;
                 checked_sum(&[
                     checked_product(&[units, 20, 8], "split-sample joint loads")?,
+                    // The leave-out variances of the leading scores: for each direction two vectors,
+                    // the two-way residuals of one, and the shift of the remainder's loads.
+                    checked_product(&[units, 16, 8], "split-sample leading scores")?,
                     checked_product(
                         &[repeated.min(stored), 224],
                         "split-sample joint correction",

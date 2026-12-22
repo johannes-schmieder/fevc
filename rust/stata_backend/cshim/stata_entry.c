@@ -941,8 +941,10 @@ static int vckss_probe(void)
              * and the report gives the part of the pair sum and the solves
              * for the other part.
              * 8: a small panel takes exact leave-out ratios and entries, and
-             * the report says so. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 8u : 0u)) != 0 ||
+             * the report says so.
+             * 9: the leading square is recentred with the leave-out variance
+             * of the joint fit, and the report counts the solves for it. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 9u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -4388,19 +4390,23 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 receipt.solver_columns !=
                     (uint64_t)base->probes + 2u * (uint64_t)noise.draws + 3u +
                         split.counts[4] + split.stayer_solves + split.flagged_solves +
-                        split.replicate_solves + noise.offset_pass_solves +
+                        split.replicate_solves + split.score_solves +
+                        noise.offset_pass_solves +
                         (noise.offset_pass_solves > 0u ? 3u : 0u) + leading_solves ||
                 /* Two solves more per draw than fit 4: the firm variance
                  * has pseudo-noise of its own. Three more give the loads of
                  * the joint estimate where an offset pass ran. The solves for exact rows
                  * of the kernel, for stayers as blocks, for the bounds of flagged
-                 * units, which need an offset pass, and for the numerical error of
+                 * units, which need an offset pass, for the numerical error of
                  * the first term, three for each of at most eight groups of
-                 * projections, are counted in the report. */
+                 * projections, and for the remainders of the leading directions
+                 * beside an offset pass, one each, are counted in the report. */
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
-                split.struct_size != sizeof(split) || split.schema_version != 6u ||
+                split.struct_size != sizeof(split) || split.schema_version != 7u ||
+                split.reserved != 0u || split.score_solves !=
+                    (noise.offset_pass_solves > 0u && leading_solves > 0u ? 4u : 0u) ||
                 split.generation != generation ||
                 split.stayer_blocks > 1u ||
                 split.two_match_squares > 1u ||
@@ -4586,12 +4592,13 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
              * with their largest direct and model-operator residuals, the
              * solves for the bounds of flagged units, the largest share
              * of a control direction in one block, the solves for the
-             * numerical error of the first term, and whether the leave-out
-             * ratios and entries are exact. */
+             * numerical error of the first term, whether the leave-out
+             * ratios and entries are exact, and the solves for the remainders
+             * of the leading directions beside jointly fitted controls. */
             char name[32];
             unsigned int index;
             unsigned int target_index;
-            const double design[23] = {
+            const double design[24] = {
                 (double)split.frame_direct, (double)split.frame_shared,
                 (double)split.frame_sampled_direct, (double)split.frame_sampled_shared,
                 (double)split.listed_pairs, (double)split.counts[0],
@@ -4601,7 +4608,8 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 (double)split_solves.exact_units, (double)split_solves.deferred_columns,
                 split_solves.deferred_residual, split_solves.accurate_residual,
                 (double)split.flagged_solves, split.control_share,
-                (double)split.replicate_solves, (double)split.exact_geometry
+                (double)split.replicate_solves, (double)split.exact_geometry,
+                (double)split.score_solves
             };
             if ((status = vckss_save_leading(&leading)) != 0) return status;
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
@@ -4623,7 +4631,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
                 }
             }
-            for (index = 0; index < 23u; ++index) {
+            for (index = 0; index < 24u; ++index) {
                 snprintf(name, sizeof(name), "__vckss_sp_d_%u", index + 1u);
                 if ((status = vckss_save_double(name, design[index])) != 0) return status;
             }

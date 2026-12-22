@@ -429,12 +429,12 @@ impl Exact {
             .collect()
     }
 
-    pub(super) fn residuals(
+    pub(super) fn residuals<const N: usize>(
         &self,
         problem: &CompressedProblem,
         plan: &MatchPlan,
-        vectors: &[Vec<f64>; PRIMITIVE_TARGETS],
-    ) -> [Vec<f64>; PRIMITIVE_TARGETS] {
+        vectors: &[Vec<f64>; N],
+    ) -> [Vec<f64>; N] {
         vectors.each_ref().map(|x| self.residual(problem, plan, x))
     }
 

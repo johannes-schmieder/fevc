@@ -439,6 +439,9 @@ pub struct PanelReport {
     /// Solves for the bounds of flagged units, one per primitive target where the controls are fitted
     /// jointly and the outcome of the correction is centred, filled in likewise.
     pub flagged_solves: u32,
+    /// Solves for the loads of the remainders, one per component where the controls are fitted jointly
+    /// and leading directions are taken out, filled in likewise.
+    pub score_solves: u32,
     /// With fitted controls: over all directions of the controls, the largest share of a
     /// direction's variation net of the worker and firm effects that one mover's match or one stayer
     /// holds, filled in likewise. Zero without controls.
@@ -2050,6 +2053,7 @@ impl SplitPanel {
             stayer_blocks: input.blocks.is_some(),
             stayer_solves: 0,
             flagged_solves: 0,
+            score_solves: 0,
             control_share: 0.0,
             two_match_squares: self.options.two_match_squares,
             replaced,

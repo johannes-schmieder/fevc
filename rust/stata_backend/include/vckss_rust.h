@@ -1118,7 +1118,9 @@ typedef struct VckssSplitPanelTargetV1 {
  * without controls. replicate_solves: solves for the numerical error of the
  * first term, three for each group of projections left out. exact_geometry:
  * 1 when the leave-out ratios and kernel entries are exact, on a small
- * panel, 0 when they come from the projections. */
+ * panel, 0 when they come from the projections. score_solves: solves for the
+ * remainders' loads beside controls that are fitted jointly, one for each
+ * leading direction, 0 or 4. */
 typedef struct VckssSplitPanelReportV1 {
     uint32_t struct_size;
     uint32_t schema_version;
@@ -1139,6 +1141,8 @@ typedef struct VckssSplitPanelReportV1 {
     double control_share;
     uint32_t replicate_solves;
     uint32_t exact_geometry;
+    uint32_t score_solves;
+    uint32_t reserved;
 } VckssSplitPanelReportV1;
 
 /* Solves of the split-sample pass. exact_units: units whose rows of the

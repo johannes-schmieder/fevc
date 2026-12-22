@@ -104,9 +104,11 @@ about 1 per cent.
 **The variance of the leading score.** The q = 1 interval uses as the variance of the leading score
 the leave-out estimate that recentres the leading square, which is the 11 entry of KSS's own covariance
 estimate (their Section 6.2; for observations without a second prediction their supplement uses the centred
-square there, and the leave-out estimate is kept here; with fitted controls it is formed, as on the default
-route, with the control-adjusted weights of the score and their within-unit terms, while the leave-out
-estimate with the direction itself still recentres the square), wherever it is positive and gives a positive definite matrix with the pass's
+square there, and the leave-out estimate is kept here; with the controls fitted jointly it is that of the joint
+fit without each unit, and the same number recentres the square, see finding 6 of the second outside review; under
+`nuisance(fixedoffset)` it is formed, as on the default route, with the control-adjusted weights of the score,
+their within-unit terms and the two-way leave-out factors, and the leave-out estimate with the direction itself
+recentres the square), wherever it is positive and gives a positive definite matrix with the pass's
 estimates of the covariance and of the remainder's variance. Where it does not, the matrix is the pass's
 estimate, or its bound if that is not positive definite, with the variance of the score raised to the
 leave-out estimate where that is larger. Both estimates of the score's variance rest on the few units that
@@ -646,9 +648,9 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 3 | A variance under the null for the restriction test is biased down through a third-moment term (34 per cent rejection at a nominal 5) | 4.1 to 6.1 per cent rejection on 56 cells; fails with rare one-sided shocks | not offered; open with the restriction test |
 | 4 | Controls partialled out on the same outcomes miscentre the restriction statistic | a shift of 0.01 to 0.05 standard deviations with common year dummies, 0.12 with year-by-group dummies on two periods | dense reference only |
 | 5 | Tests across components with `e(V)` can reject far too often (22 per cent for one contrast) | matrix variance 0.99 to 4.4 times the true one for the correlation, the shares and differences of components; coverage 90 to 100 per cent | documented as an approximation; a direct standard error for a combination is open |
-| 6 | The leave-out variance of the leading score with controls uses the two-way deletion geometry | 0.1 to 6.6 per cent low, most with about 50 dummies on two periods | open |
+| 6 | The leave-out variance of the leading score with controls uses the two-way deletion geometry, and the remainder is recentred with a third number | 0.1 to 6.6 per cent low, most with about 50 dummies on two periods; the centre off by at most 0.036 standard errors | fixed for the joint estimate: the variance from the joint fit without each unit, which also recentres the square (see below); as before under `nuisance(fixedoffset)` |
 | 7 | One joint ratio per match in the loads with controls | at most -1.2 per cent of the standard error, usually too large | fixed: the exact correction by record on matches within which a control varies (see below) |
-| 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | open |
+| 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | documented: it stays the two-way kernel (see below) |
 | 9 | The bound of a flagged unit is none with fitted controls, and the flag depended on the basis of the controls | within 1.2 per cent for the joint estimate; with 20 to 50 dummies the old flag caught 14 to 96 per cent of the units and about doubled the standard error | the flag: fixed, 5dab32b6; the bound: fixed for the joint estimate (see below), a documented limit under `nuisance(fixedoffset)` |
 | 10 | The choice of the smaller square for a contrast with one prediction sees the contrast's own outcome through the fitted controls (22 and 2 per cent of the truth in an example) | no detectable effect | fixed: the choice is made at the coefficients of the fit without the contrast's worker (see below) |
 | 11 | An imputed standard error misses higher moments | a design idea, not in the package | sensitivity check at most |
@@ -785,6 +787,68 @@ measurements of the check of finding 7 on the same panels (-0.14, 0.00, -0.03 an
 -0.21 with 23 dummies). A single draw moves by up to 7 per cent of its standard error. The
 mean variance estimate over the exact variance of the joint estimate stays as it was, for the firm variance 0.98 to 1.01 on
 the dense six-year panels with up to 6 controls and larger elsewhere.
+
+**Finding 6, the fix.** With the controls fitted jointly the score of a leading direction w is a'y with a = R'w, R y the wage net of
+the fitted controls. Its variance is the sum over the units g of a_g'Ω_g a_g. The pass now estimates it by the sum of
+[a_g'(y_g − Z_g δ_(−g))] [a_g'r_g], with r_g the residuals of the unit from the joint fit without it and δ_(−g) that fit's
+coefficients of the controls, δ less (Z'M_0 Z)^-1 (M_0 Z)_g'r_g. No solve is needed: about q² products for every unit and
+direction, and a system of the size of the match, or of one more than the number of controls, where a control varies
+within a match. Net of the controls both factors hold the error of the fit without the unit, so the mean is slightly
+above the variance. The raw wage in the first factor would remove that and bring in the level of the controls' part as
+noise (with a year effect of 0.30 the check found a coefficient of variation of 2.3 against 0.8, and 205 in place of 291 usable
+draws of 300).
+
+The same number V now recentres the leading square, λ(b² − V), and what is left of the joint estimate is the remainder. The
+remainder's loads follow from the derivative of V, at one solve for each of the four directions (`score_solves` of
+`e(split_panel_design)`; none with exact ratios), and so does the change of the remainder at a stayer's centre. Under
+`nuisance(fixedoffset)` nothing changes: that pass has no joint fit without a unit, its point estimate is
+corrected with the two-way ratios, and the variance of its score stays 0.1 to 6.6 per cent low on such panels.
+
+*Checks.* The dense reference (`score_products`) equals least-squares fits without each unit, for controls that vary within
+matches, and has the exact means below. In the engine with exact ratios V equals such fits to 1e-8 on matches of one to six
+rows, some of frequency two, with centring and without; with projections the remainder's loads equal the symmetric
+differences of the engine's own remainder to 1e-5 of the largest, the accuracy of the direction, and the changes at the stayers'
+centres equal those of the engine run again. In the reviewer's design (64 movers and 96 stayers, a score of
+variance 5) the mean of the variance goes from 4.958 to 5.042 with one control and from 3 to 9 with 48; there the controls
+take half of the stayers' residual variation, and what the two-way form lacks the joint one now has too much. On panels of
+realistic shape (four panels of about 2,600 records, two seeds, four components) the exact mean over the true variance and
+the largest error of the centre in standard errors of the component are:
+
+| Controls | Mean over truth, before | After | Centre, before | After |
+|---|---|---|---|---|
+| trend, year dummies | 0.997 to 0.999 | 1.000 to 1.004 | 0.001 | 0.001 |
+| year dummies and age squared | 0.996 to 0.999 | 1.001 to 1.005 | 0.002 | 0.001 |
+| 19 to 23 occupation-by-year dummies | 0.978 to 0.990 | 1.012 to 1.030 | 0.019 | 0.011 |
+| 47 to 51 occupation-by-year dummies | 0.945 to 0.979 | 1.023 to 1.064 | 0.036 | 0.022 |
+
+*Development runs.* The native pass before and after on the same draws, 2,000 for each panel with normal errors, with exact
+leave-out ratios (all four panels have fewer than 2,000 coefficients), `stayernoise(independent)` and
+`twomatch(symmetric)`. The entries are the coverage of the q = 1 interval, taken in every draw, in per cent for the worker variance, the
+firm variance and the covariance, and its median length in true standard deviations. A coverage of 95 has a standard error of 0.5.
+
+| Panel, controls | Coverage, before | After | Length, before | After |
+|---|---|---|---|---|
+| the reviewer's design, 80 records, 12 controls | 89.2, 90.8, 90.5 | 99.1, 99.2, 99.1 | 3.2, 3.4, 3.3 | 6.1, 6.0, 6.0 |
+| six years, 816 records, 23 dummies | 99.3, 98.7, 99.9 | 99.4, 98.7, 99.8 | 5.5, 5.1, 6.5 | 5.6, 5.2, 6.7 |
+| six years, 816 records, year dummies | 98.7, 96.3, 97.8 | 98.7, 96.4, 97.8 | 4.9, 4.7, 5.5 | 4.9, 4.7, 5.5 |
+| two years, 800 records, year and age squared | 99.7, 96.0, 97.6 | 99.7, 96.1, 97.6 | 5.8, 4.2, 4.9 | 5.9, 4.2, 5.0 |
+
+With 200 projections in place of the exact ratios the first 400 of these draws give the same picture (88.2 to 90.7 before and 99.3 after on
+the first panel, within 0.5 points of each other on the others). The interval of the first panel is now too long: 1.8
+times the true variance of the score on average. The standard errors, the intervals without controls and all results under
+`nuisance(fixedoffset)` are the same bit for bit. The pass takes four more solves. On the simulated panel of 1.06 million records with year
+dummies and 8 threads the call takes 172 seconds of processor time before and 174 after (medians of five interleaved runs from 162 to
+198, on a machine with other load; 39 and 42 seconds of elapsed time) and 3.2 to 3.8 GB in either version.
+
+**Finding 8, what stays.** The kernel of the pair term stays that of the two-way fit, C_0, beside the loads of the joint estimate.
+The second-order part of the joint estimate's own kernel was at least that of C_0 on all 60 panels and seeds of the check, so
+the present estimate, which subtracts the smaller one, errs on the large side there: by up to 3.3 per cent of the standard error (sum) and 2.5
+(worker variance) on two periods with age squared, 4.7 per cent (sum) with 51 dummies and the units' flags left out, and below 0.3 on
+six years. The reviewer's example, where the estimate is 0.33 and 0.46 of the variance, needs the noise to sit on the
+contrasts that a control absorbs. The exact kernel would take 3q solves for C_0 Z and about q products for every listed
+pair, and it has an entry between the two matches of a two-match worker where C_0 has none, which would switch workers whose
+contrast has one prediction to another rule and raise the standard error by 3 to 10 per cent for no reason. That is a
+large change for a small gain in width, so it is not made.
 
 **Finding 9, the fix.** A flagged unit g entered with 4 (d'(Cy)_g)², d its leave-out residuals. The squared change of the
 estimate when the unit's outcomes are replaced by their prediction from the fit without it is (2 d'(Cy)_g - d'C_gg d)², whose

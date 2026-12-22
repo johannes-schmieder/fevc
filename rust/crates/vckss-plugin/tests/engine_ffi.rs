@@ -4974,14 +4974,14 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
 
     let mut report = VckssSplitPanelReportV1::default();
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
         0,
         "{}",
         unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
     );
     assert_eq!(
         (report.struct_size, report.schema_version, report.generation),
-        (680, 6, generation)
+        (688, 7, generation)
     );
     assert_eq!((report.stayer_blocks, report.stayer_solves), (0, 0));
     assert_eq!((report.two_match_squares, report.flagged_solves), (0, 0));
@@ -5154,7 +5154,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     assert_eq!(leading.direction_solves, steps);
     assert_eq!((leading.influence_solves, leading.kernel_solves), (4, 32));
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
         0
     );
     assert_eq!(
@@ -5194,7 +5194,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     );
     assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(
@@ -5227,7 +5227,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             "{message}"
         );
         assert_ne!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
             0
         );
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
@@ -5553,7 +5553,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         );
         let mut report = VckssSplitPanelReportV1::default();
         assert_eq!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 680),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
             0,
             "{}",
             last_error()
@@ -5580,7 +5580,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         assert_eq!((noise.working_floor, noise.signal_truncation), (0.0, 0.0));
         assert_eq!(
             (report.struct_size, report.schema_version, report.generation),
-            (680, 6, generation)
+            (688, 7, generation)
         );
         assert_eq!(report.stayer_blocks, u32::from(blocks));
         assert_eq!(report.two_match_squares, u32::from(squares));
@@ -5588,6 +5588,9 @@ fn split_sample_standard_errors_carry_observation_units() {
         assert_eq!(report.stayer_solves, u32::from(blocks && with_control));
         // Three for the bounds of flagged units, which only a control can flag.
         assert!(report.flagged_solves == 0 || (with_control && report.flagged_solves == 3));
+        // One for the remainder of each leading direction beside a jointly fitted control.
+        let remainders = if with_control && q1 && !exact { 4 } else { 0 };
+        assert_eq!((report.score_solves, report.reserved), (remainders, 0));
         assert_eq!(report.control_share > 0.0, with_control);
         assert!(report.control_share <= 1.0);
         // The movers' observations and the stayers; the stayers'
@@ -5615,6 +5618,7 @@ fn split_sample_standard_errors_carry_observation_units() {
                 + 3
                 + if with_control && !exact { 3 } else { 0 }
                 + u64::from(report.stayer_solves + report.flagged_solves + report.replicate_solves)
+                + u64::from(report.score_solves)
                 + report.counts[4]
                 + noise.offset_pass_solves
                 + u64::from(leading_solves)

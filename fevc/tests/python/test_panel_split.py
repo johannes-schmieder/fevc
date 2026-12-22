@@ -522,6 +522,66 @@ def test_the_outside_reviews_three_workers_get_the_loads_of_their_estimate():
     assert np.allclose(np.sort(bound(blocks)), [0.0133333, 0.0141235], atol=1e-7)
 
 
+@pytest.mark.parametrize("center", [True, False])
+def test_the_variance_of_a_score_is_that_of_the_fits_without_each_unit(center):
+    # Controls that vary across the records of a match. By unit g: the weights of the score times the
+    # outcomes net of the controls at the coefficients of the fit without g, and the weights times the
+    # residuals of that fit, from least squares.
+    w = np.repeat(np.arange(9), [5, 4, 6, 4, 5, 4, 4, 3, 2])
+    f = np.array([0, 0, 0, 1, 1, 1, 1, 2, 2, 0, 0, 0, 0, 2, 2, 0, 0, 1, 1, 1, 1, 2, 2, 2,
+                  0, 0, 2, 2, 0, 1, 1, 1, 1, 1, 1, 2, 2])
+    rng = np.random.RandomState(17)
+    Z = np.column_stack([rng.standard_normal(len(w)), np.arange(len(w)) % 3 == 1])
+    units = PS.collapse(w, f)
+    targets = PS.design(w, f, units)[1]
+    rec = PS.record_design(w, f, units, Z, targets, "joint", center=center)
+    y = 1.0 + Z @ [0.5, -1.0] + 0.3 * rng.standard_normal(len(w))
+    direction = rng.standard_normal(units.n)
+    P, Q = PS.score_products(rec, units, direction, center)
+    X = np.hstack([np.eye(9)[w], np.eye(3)[f], Z])
+    delta = np.linalg.pinv(X)[-2:]                              # the coefficients as forms in y
+    score = rec.E @ direction - delta.T @ (Z.T @ (rec.E @ direction))
+    mean = (y - Z @ (delta @ y)).mean() if center else 0.0
+    for g in range(units.n):
+        own = units.rec_unit == g
+        beta = np.linalg.pinv(X[~own]) @ y[~own]
+        assert np.isclose(P[g] @ y, score[own] @ (y[own] - Z[own] @ beta[-2:] - mean), rtol=1e-9, atol=1e-11)
+        assert np.isclose(Q[g] @ y, score[own] @ (y[own] - X[own] @ beta), rtol=1e-9, atol=1e-11)
+    # The remainder's kernel gives the estimate less the recentred square.
+    C = PS.score_remainder_kernel(rec.kernels["firm"], rec, units, direction, 0.7, (P, Q))
+    want = y @ rec.kernels["firm"] @ y - 0.7 * ((score @ y) ** 2 - np.sum((P @ y) * (Q @ y)))
+    assert np.abs(C - C.T).max() < 1e-12 and np.isclose(y @ C @ y, want, rtol=1e-10)
+
+
+@pytest.mark.parametrize("k, count, before, after", [(32, 1, 4.958333, 5.042105), (32, 48, 3.0, 9.0),
+                                                     (8, 12, 3.0, 9.0)])
+def test_the_outside_reviews_score_has_a_leave_out_variance_not_below_its_own(k, count, before, after):
+    # k movers between firms A and B, k between B and C, 3k stayers with two records, standard normal
+    # errors: with the controls the score has the variance 5. They load on the leading direction, and
+    # `count` groups of them take up the stayers' residual variation. The two-way geometry falls short
+    # by the share that they take; the fit without the unit adds that share.
+    w = np.repeat(np.arange(5 * k), 2)
+    f = np.repeat([[0, 1], [1, 2], [0, 0], [2, 2]], [k, k, 3 * k // 2, 3 * k // 2], axis=0).ravel()
+    sign, size = np.tile([1.0, -1.0], 5 * k), 3 * k // count
+    Z = np.zeros((10 * k, count))
+    Z[:4 * k] = 2.0 * sign[:4 * k, None] / np.sqrt(4 * k * count)
+    Z[np.arange(4 * k, 10 * k), np.arange(6 * k) // (2 * size)] = sign[4 * k:] / np.sqrt(2 * size)
+    units = PS.collapse(w, f)
+    X, targets, _, P0 = PS.design(w, f, units)
+    rec = PS.record_design(w, f, units, Z, targets)
+    direction = np.where(np.arange(10 * k) < 4 * k, sign, 0.0) / np.sqrt(4 * k)
+    a = rec.E @ direction - rec.H @ (Z.T @ (rec.E @ direction))
+    assert np.isclose(a @ a, 5.0)
+    P, Q = PS.score_products(rec, units, direction)
+    assert np.isclose(np.sum(P * Q), after, atol=1e-6)
+    # Until December 22, 2026: the squared weights times the leave-out products of the two-way fit.
+    net = np.eye(10 * k) - Z @ rec.H.T
+    M = np.eye(units.n) - P0
+    left = (M @ rec.E.T @ net) / np.diag(M)[:, None]
+    old = np.sum((rec.E.T @ a)[:, None] ** 2 * (rec.E.T @ (net - net.mean(axis=0))) * left)
+    assert np.isclose(old, before, atol=1e-6)
+
+
 def _flagged_example(nuisance):
     """The outside review's two examples of a flagged unit's bound: three workers with one record at
     every firm, one control and one stochastic wage, y plus 1 with probability 1 - p, less p / (1 - p)."""

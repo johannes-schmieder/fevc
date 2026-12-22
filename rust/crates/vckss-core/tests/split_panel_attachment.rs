@@ -1521,8 +1521,9 @@ fn stayers_as_blocks_through_the_engine() {
 ///
 /// The same runs give the literal changes of the leading score and of the remainder of the q = 1
 /// interval, whose outer products the pass adds to the matrix of the two. Its first entry is the
-/// movers' part of the leave-out variance of the score plus the stayers' squares; the movers' part
-/// is formed here from the weights of the score, one engine run per mover unit, and a dense fit.
+/// movers' part of the leave-out variance of the score plus the stayers' squares. For the fixed-offset
+/// estimate the movers' part is formed here from the weights of the score, one engine run per mover
+/// unit, and a dense fit; that of the joint estimate has a test beside the loads in the engine.
 #[test]
 fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
     let p = panel(20_261_217);
@@ -1533,6 +1534,7 @@ fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
     let tolerance = 1e-8;
     for (own, varying, nuisance, centering) in [
         (false, false, joint, Centering::Mean),
+        (false, false, offset, Centering::Mean),
         (true, false, joint, Centering::Mean),
         (false, true, offset, Centering::Mean),
         (false, true, joint, Centering::Mean),
@@ -1655,8 +1657,9 @@ fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
             let mut replaced = y.clone();
             if own && worker == marked {
                 let center = mean(&|r| y[r]);
+                // The records keep the order of their outcomes, which addresses their projections.
                 for &r in &group {
-                    replaced[r] = center;
+                    replaced[r] = center + 1e-10 * (y[r] - center);
                 }
             } else {
                 let mut a = vec![vec![0.0; parameters]; parameters];
@@ -1709,10 +1712,10 @@ fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
                 );
             }
         }
-        // The movers' part of the leave-out variance of the score: the squared weights of the units
+        // The movers' part of the fixed-offset leave-out variance of the score: the squared weights of the units
         // times their leave-out products. Without variation of the controls within a mover's
         // match the deviations within the match have no part.
-        if !varying && !own {
+        if !varying && matches!(nuisance, NuisanceMode::FixedOffset) {
             let mut a = vec![vec![0.0; parameters]; parameters];
             let mut b = vec![0.0; parameters];
             for r in 0..rows.len() {
