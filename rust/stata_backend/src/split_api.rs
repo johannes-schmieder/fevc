@@ -13,9 +13,11 @@ use vckss_core::split_inference::driver::{
     equal_schedules, firm_variance, firm_variance_point, user_restrictions, with_threads,
     ComponentOutput, DriverOptions, Predictions, TestOutput, WorkerRows,
 };
+use vckss_core::split_inference::inference::normal_upper;
 use vckss_core::split_inference::{
     BulkMode, GroupOptions, PairRule, SketchOptions, SplitResult, Withheld,
 };
+use vckss_core::split_panel::restriction::{Hypothesis, RestrictionTest, TestInput, TestOptions};
 
 pub const SPLIT_OUTPUT_LEN: usize = 96;
 /// Schema 4: 56 slots (raw estimate, fallback code and prediction-set telemetry appended) and
@@ -24,7 +26,8 @@ pub const SPLIT_OUTPUT_LEN: usize = 96;
 /// joint-year point, fevc's default), 4 (first-order variance of the year change) and 5
 /// (KSS q = 1 inference); slots 56-86 hold the joint and fixed points and the q = 1 pieces.
 /// Schema 7: the match-bound entry returns 72 slots, 63-67 the worker-level max bound.
-pub const SPLIT_SCHEMA_V1: u32 = 7;
+/// Schema 8: mode 5, the test of many restrictions on a general panel (`restriction_test`).
+pub const SPLIT_SCHEMA_V1: u32 = 8;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -148,6 +151,67 @@ fn fill_paths(out: &mut [f64], p: &vckss_core::split_inference::graph::PathTelem
     out[45] = p.one_path as f64;
 }
 
+/// One test of many linear restrictions on the firm effects (mode 5). The outputs are named in the
+/// same order by `vckss_test_names` in cshim/stata_entry.c; append only.
+fn restriction_test(
+    input: TestInput<'_>,
+    outcome: &[f64],
+    options: TestOptions,
+    out: &mut [f64],
+) -> Result<Vec<bool>, BackendError> {
+    let test = RestrictionTest::new(input, options)?;
+    let start = std::time::Instant::now();
+    let x = test.evaluate(outcome)?;
+    let count = |x: usize| x as f64;
+    let values = [
+        x.theta,
+        count(x.rank),
+        x.gain,
+        x.correction,
+        x.variance,
+        f64::from(x.replaced),
+        x.estimate,
+        x.first.split,
+        x.first.single,
+        x.first.contrast,
+        x.first.stayers,
+        x.first.bound,
+        x.separable,
+        x.dependence,
+        x.pair_correction,
+        x.z.unwrap_or(f64::NAN),
+        x.z.map_or(f64::NAN, normal_upper),
+        x.variance_error,
+        x.error_parts[0],
+        x.error_parts[1],
+        x.error_parts[2],
+        x.error_parts[3],
+        x.theta_error,
+        x.largest_gain,
+        x.largest_share,
+        x.trace_error,
+        f64::from(u8::from(x.exact)),
+        count(x.units[0]),
+        count(x.units[1]),
+        count(x.units[2]),
+        count(x.records),
+        count(x.matches),
+        count(x.workers[0]),
+        count(x.workers[1]),
+        count(x.firms[0]),
+        count(x.firms[1]),
+        count(x.firms[2]),
+        count(x.groups),
+        x.pairs as f64,
+        x.solves as f64,
+        test.seconds[0],
+        test.seconds[1],
+        start.elapsed().as_secs_f64(),
+    ];
+    out[..values.len()].copy_from_slice(&values);
+    Ok(test.keep().to_vec())
+}
+
 /// Run one split-sample request.
 ///
 /// mode 1: firm variance with SE; mode 2: equal firm schedules across `group` (0/1);
@@ -162,6 +226,13 @@ fn fill_paths(out: &mut [f64], p: &vckss_core::split_inference::graph::PathTelem
 /// Version 3 adds `flags` (bit 0: remove a fixed full-sample year offset; firm variance;
 /// bit 1: KSS predictions, local least-squares fits on two disjoint sets of movers; bit 2:
 /// KSS's replacement of a nonpositive firm-variance estimate).
+///
+/// Mode 5 is the test of many linear restrictions on a general panel, with one row per record and
+/// its own reading of the arguments: `firm1` holds the workers, `firm2` the firms, `dy` the outcomes,
+/// `r_firm` the groups of workers or classes of firms and `r_weight` the `r_rows` controls, one after
+/// the other; `r_count` is `rows`, and `group`, `r_row`, `n_firms`, `alpha` and `entry_probes` are not
+/// read. `bulk` is 0 for groups of workers and 1 for classes of firms, `rule` 1 for KSS's pair rules,
+/// `flags` bit 0 leaves the outcome as it is instead of net of its mean.
 ///
 /// # Safety
 /// As for `vckss_rust_split_inference_v1`.
@@ -374,6 +445,51 @@ unsafe fn split_inference_impl(
                 slice::from_raw_parts_mut(keep, n),
             )
         };
+        if mode == 5 {
+            let width = r_rows as usize;
+            let read = r_firm.is_null() || (width > 0 && r_weight.is_null());
+            if read || r_count != rows || bulk > 1 || rule > 1 || flags > 1 {
+                return Err(BackendError::invalid(
+                    "split_ffi",
+                    "invalid restriction-test request",
+                ));
+            }
+            // SAFETY: lengths are guaranteed by the caller contract above.
+            let code = unsafe { slice::from_raw_parts(r_firm, n) };
+            let controls: Vec<&[f64]> = (0..width)
+                // SAFETY: as above, `width` columns of `n` values.
+                .map(|k| unsafe { slice::from_raw_parts(r_weight.add(k * n), n) })
+                .collect();
+            let hypothesis = if bulk == 0 {
+                Hypothesis::EqualGroups
+            } else {
+                Hypothesis::EqualWithin
+            };
+            let options = TestOptions {
+                kss_pairs: rule == 1,
+                probes: projections as usize,
+                draws: draws as usize,
+                seed,
+                threads: threads as usize,
+                center: flags & 1 == 0,
+                ..TestOptions::new(hypothesis)
+            };
+            let input = TestInput {
+                worker: f1,
+                firm: f2,
+                code,
+                outcome: y,
+                controls: &controls,
+            };
+            out.fill(f64::NAN);
+            for (k, m) in keep
+                .iter_mut()
+                .zip(restriction_test(input, y, options, out)?)
+            {
+                *k = u8::from(m);
+            }
+            return Ok(());
+        }
         let groups = if mode == 2 {
             if group.is_null() {
                 return Err(BackendError::invalid("split_ffi", "group column required"));

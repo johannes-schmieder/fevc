@@ -15,6 +15,8 @@ and the installed `help fevc`.
   limitations, and the models removed in 0.6.0. The derivation and the
   comparison with KSS are in the
   [standard-error document](../../docs/feasible-standard-errors.pdf).
+- [Test of many linear restrictions](RESTRICTION_TEST.md) on the firm effects,
+  `fevc_test`: the statistic, its variance, what it assumes and does not offer.
 - [Pooled mover–stayer inference](POOLED_COMPONENT_INFERENCE.md) and its
   [development assessment](POOLED_COMPONENT_ASSESSMENT.md): design records of
   the structured models removed from the command in 0.6.0.

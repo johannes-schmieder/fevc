@@ -277,6 +277,12 @@ method with the lead-share rule name `inference(model)`.
   by element; and a request that the native
   preflight moves to Mata, which returns point estimates and never the
   variance of another method.
+- `test_restriction_test.do` checks `fevc_test`: the statistic, the number of
+  restrictions and the counts against the dense reference, with groups and
+  classes and with and without controls; the variance on a panel where every
+  prediction is the only one; the order of the data, the threads and the
+  reported numerical error; `r()`, `e()` and the marked sample; and every
+  refusal. Without a plugin that carries the test it checks return code 199.
 - `test_help_examples.do` runs the help's examples through `fevc_run`,
   including Examples 6 (`inference(highrank)`: normal intervals, `e(V)` and
   the leading directions' shares) and 7 (`inference(q1)` on the bottleneck

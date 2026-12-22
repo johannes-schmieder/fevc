@@ -54,6 +54,7 @@ do `"`pkgroot'/tests/stata/test_default_inference.do"' `"`pkgroot'"'
 * Outside the native block below: without a plugin that carries
 * inference(split) the file still checks every fallback and its reason.
 do `"`pkgroot'/tests/stata/test_split_inference.do"' `"`pkgroot'"'
+do `"`pkgroot'/tests/stata/test_restriction_test.do"' `"`pkgroot'"'
 do `"`pkgroot'/tests/stata/test_projection_mean.do"' `"`pkgroot'"'
 do `"`pkgroot'/tests/stata/test_centering_exact.do"' `"`pkgroot'"' mata
 do `"`pkgroot'/tests/stata/test_centering_jla.do"' `"`pkgroot'"' mata

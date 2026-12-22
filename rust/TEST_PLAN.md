@@ -217,6 +217,38 @@ on the panel of seed 20,261,218 and for none on that of 20,261,217;
 the C ABI; and `test_leading_variance_floor` in
 `cshim_error_transport_test.c` checks the shim's validation of the record.
 
+## Test of many linear restrictions (`fevc_test`)
+
+`split_panel/restriction/tests.rs` reads the panels that
+`make_restriction_fixtures.py` writes from the dense reference: groups on two
+and six years, classes, a thin network, and year dummies alone and by group as
+controls. With exact entries and the reference's predictions the sample, the
+units, the rank, every entry of the two projections, the ratios, the loads,
+the leave-out residuals, the statistic and every term of both variances agree
+to 1e-8 of their scale; with controls also the correction by blocks and the
+kernel between units. `projections_are_right_on_average_and_their_error_is_reported`
+compares 160 seeds with the exact numbers, the statistic, the variance and
+its parts, and the reported numerical errors with the spread.
+`projected_ratios_have_little_bias` and `projected_pair_terms_have_little_bias`
+do so on a star, over 600 to 3,000 seeds, for the jackknife, the two halves of
+the projections and the entry of a unit with itself, and
+`the_draws_apply_the_kernel_of_the_pairs` compares the solves of a draw with the
+entries. `projected_ratios_keep_the_worker_effects_of_two_matches_out` moves the
+wage level of every two-match worker, `the_trace_shows_a_wrong_restricted_model`
+merges firms that the hypothesis keeps apart, `iterative_and_direct_fits_agree`
+compares the two solvers, and
+`the_order_of_the_records_and_the_threads_do_not_matter` compares whole reports
+bit for bit. The refusals, the limit on the planning work, overlapping groups,
+a single class, the rank with controls that one model absorbs and the
+replacement of an estimate that is not positive have tests of their own.
+
+The test crosses the plugin as mode 5 of `vckss_rust_split_inference_v3`
+(split schema 8), so the list of exported symbols does not change.
+`cshim_error_transport_test.c` checks the columns that cross, the names of the
+results and the refusals of the shim; `test_restriction_interface.py` that the
+Rust, C and Stata layers name the same results in the same order; and
+`fevc/tests/stata/test_restriction_test.do` runs the command.
+
 ## November 13 implementation checkpoint (historical)
 
 Focused gates: `cargo test -p vckss-core residual_noise` now also runs the

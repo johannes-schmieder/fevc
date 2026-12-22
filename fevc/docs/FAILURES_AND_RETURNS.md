@@ -948,6 +948,31 @@ Strict Rust or Counter requests withhold before native preparation/RNG.
 Match-mode `e(N_stayers)`/`e(N_stayer_rows)` count original one-block histories;
 observation-mode counts still use original one-firm histories.
 
+## fevc_test
+
+`fevc_test` stores its results in `r()`, listed in `help fevc_test`, and leaves
+`e()` as it is. `r(replaced)` is 0 when the variance is the split-sample
+estimate, 1 when that was not positive and its first term replaced it, and 2
+when a bound with one square per unit replaced both. `r(withheld)` is empty,
+or says why `r(z)` and `r(p)` are missing: no estimate of the variance is
+positive. A refusal has no results, a message and one of these return codes:
+
+| Code | Reason |
+|---|---|
+| 101 | weights |
+| 110 | `generate()` names a variable that exists |
+| 198 | none or both of `equalgroups()` and `equalwithin()`; `pairrule()`, `probes()`, `inferencedraws()`, `seed()` or `nativethreads()` outside its range |
+| 199 | no native plugin, or one that predates the test (split schema below 8) |
+| 459 | the group is not constant within worker or takes one value, or the class is not constant within firm; a group, or the sample, has no movers in a leave-out connected set; two connected parts tie for the largest; the hypothesis restricts nothing, also once the controls are in both models; the rank with controls is not determined; with the controls a match or record has no prediction from the others |
+| 498 | planning the predictions takes too much work on this network, or the native calculation failed: a solve above its residual limit, or a trace of the two fits that is not the rank |
+| 2000 | no observations |
+
+The native error detail of the last call is in the message. The plugin's codes
+are those of the engine: `GRAPH_EMPTY`, `GRAPH_UNIDENTIFIED`,
+`SINGULAR_INFORMATION`, `AMBIGUOUS_CONTROL_BASIS` and `NONESTIMABLE_DELETION`
+give 459, `RESOURCE_LIMIT`, `ACCOUNTING_IDENTITY_FAILED` and
+`FULL_RESIDUAL_FAILED` 498.
+
 ## Candidate control-span failure diagnostics
 
 The generic Rust control-span certificate emits `FEVC_CONTROL_CERT_V1` in

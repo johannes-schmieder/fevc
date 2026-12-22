@@ -140,5 +140,7 @@ fevc/fevc_scale.mata
 fevc/fevc_scale_engine.mata
 fevc/fevc_scale_runtime.mata
 fevc/fevc_solver.mata
+fevc/fevc_test.ado
+fevc/fevc_test.sthlp
 fevc/fevc_timer.mata
 fevc/stata.toc

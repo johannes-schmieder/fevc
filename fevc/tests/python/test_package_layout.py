@@ -52,6 +52,8 @@ def test_package_manifest_is_complete() -> None:
         "fevc__control_failure_post.ado",
         "fevc_estat.ado",
         "fevc_run.ado",
+        "fevc_test.ado",
+        "fevc_test.sthlp",
         "fevc__simulate_data.ado",
         "fevc_rust.ado",
         "fevc__rust_plugin_call.ado",

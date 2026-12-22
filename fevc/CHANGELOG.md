@@ -330,6 +330,20 @@ plugins `inference(split)` returns point estimates and says why.
   (`docs/DECISIONS.md`, 2026-12-20).
 - The help's Example 8 names `inference(model)`, whose numbers its text
   describes.
+- New command `fevc_test`: the test of many linear restrictions on the firm
+  effects of Kline, Saggio and Sølvsten (2020, Remark 6) on panels of any
+  length, with their split-sample variance and the upper tail of the normal
+  distribution. `equalgroups()` tests that the firm effects of groups of
+  workers differ by constants only, `equalwithin()` that firm effects are
+  equal within classes of firms. The sample is the leave-out set of `fevc`,
+  for every group by itself. Controls enter both models and the correction
+  leaves out whole matches, so the statistic is centred also with controls that
+  differ between groups. `pairrule(kss)` takes the pair rules of KSS's
+  supplement. On small panels nothing is random; on larger ones the output
+  states the numerical error. The test rejects fewer true hypotheses than its nominal
+  level in the simulations, which is not a guarantee (`docs/RESTRICTION_TEST.md`).
+  It needs a native plugin with split schema 8; no symbol is added to the
+  plugin's interface, and no number of the other commands changes.
 
 ## 0.6.1 — 2026-11-18
 

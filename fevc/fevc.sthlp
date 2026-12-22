@@ -1630,4 +1630,5 @@ Version 0.7.0. Code is MIT.
 {title:Also see}
 
 {pstd}
+{help fevc_test} (test of many linear restrictions on the firm effects),
 {help estat}, {help lincom}, {help fvvarlist}, {help weights}

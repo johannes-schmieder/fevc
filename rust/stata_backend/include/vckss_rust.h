@@ -16,6 +16,16 @@ int32_t vckss_rust_engine_centering_v1(uint64_t generation, uint32_t mode);
 /* Development split-sample inference (two-period differenced designs). */
 #define VCKSS_SPLIT_OUTPUT_LEN 96u
 #define VCKSS_MATCH_OUTPUT_LEN 72u
+/* Mode of vckss_rust_split_inference_v3 for the test of many linear
+ * restrictions on a general panel, one row per record, with its own reading of
+ * the arguments: firm1 the workers, firm2 the firms, dy the outcomes, r_firm
+ * the groups of workers or classes of firms, r_weight the r_rows controls one
+ * after the other, r_count = rows; bulk 0 groups, 1 classes; rule 1 the pair
+ * rules of KSS; flags bit 0 leaves the outcome uncentred. The first
+ * VCKSS_TEST_OUTPUT_LEN outputs are filled. From split schema 8. */
+#define VCKSS_SPLIT_MODE_RESTRICTION_TEST 5u
+#define VCKSS_TEST_OUTPUT_LEN 43u
+#define VCKSS_SPLIT_SCHEMA 8u
 int32_t vckss_rust_match_bounds_v1(
     uint64_t rows, const uint32_t *firm1, const uint32_t *firm2, const double *y1,
     const double *y2, uint64_t n_firms, uint32_t threads, double alpha, double fit_weight,

@@ -4928,6 +4928,110 @@ cleanup:
     return status;
 }
 
+/* Outputs of the restriction test, in the order of restriction_test in split_api.rs. */
+static const char *const vckss_test_names[VCKSS_TEST_OUTPUT_LEN] = {
+    "theta", "rank", "gain", "correction", "variance", "replaced", "estimate", "first_split",
+    "first_single", "first_contrast", "first_stayers", "bound", "separable", "dependence",
+    "pair_correction", "z", "p", "variance_error", "error_draws", "error_sampling",
+    "error_entries", "error_first", "theta_error", "largest_gain", "largest_share",
+    "trace_error", "exact", "units", "contrasts", "one_prediction", "records", "matches",
+    "workers", "stayers", "firms", "firms_shared", "firms_single", "groups", "pairs", "solves",
+    "seconds_plan", "seconds_geometry", "seconds_evaluate"
+};
+
+/* Test of many linear restrictions: touse worker firm code y keep [controls]. */
+static int vckss_restriction_test(int argc, char *argv[])
+{
+    uint32_t classes, draws, probes, threads, rule, flags, width, j;
+    uint64_t seed, rows = 0, k;
+    double value, out[VCKSS_SPLIT_OUTPUT_LEN];
+    ST_int observation;
+    uint32_t *id[3] = {NULL, NULL, NULL};
+    double *y = NULL, *controls = NULL;
+    uint8_t *keep = NULL;
+    int status = 0;
+    char name[64];
+
+    if (argc != 9 || vckss_parse_u32(argv[1], &classes) != 0 || classes > 1 ||
+        vckss_parse_u32(argv[2], &draws) != 0 || vckss_parse_u32(argv[3], &probes) != 0 ||
+        vckss_parse_u64(argv[4], &seed) != 0 || vckss_parse_u32(argv[5], &threads) != 0 ||
+        vckss_parse_u32(argv[6], &rule) != 0 || rule > 1 ||
+        vckss_parse_u32(argv[7], &flags) != 0 || flags > 1 ||
+        vckss_parse_u32(argv[8], &width) != 0)
+        return vckss_usage("invalid restriction-test request");
+    if (width > 32000 || SF_nvars() != (ST_int)(6 + width))
+        return vckss_usage("restrictiontestv1 expects touse worker firm code y keep and the controls");
+    for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
+        if (!SF_ifobs(observation)) continue;
+        if (SF_vdata(1, observation, &value) != 0) return vckss_usage("could not read touse");
+        if (value != 0.0) ++rows;
+    }
+    if (rows == 0) return vckss_usage("no observations");
+    if (width > 0 && rows > SIZE_MAX / sizeof(double) / width)
+        return vckss_usage("too many controls for the restriction test");
+    for (j = 0; j < 3; ++j) id[j] = (uint32_t *)vckss_calloc((size_t)rows, sizeof(uint32_t));
+    y = (double *)vckss_calloc((size_t)rows, sizeof(double));
+    keep = (uint8_t *)vckss_calloc((size_t)rows, sizeof(uint8_t));
+    if (width > 0) controls = (double *)vckss_calloc((size_t)rows * width, sizeof(double));
+    if (id[0] == NULL || id[1] == NULL || id[2] == NULL || y == NULL || keep == NULL ||
+        (width > 0 && controls == NULL)) {
+        status = vckss_usage("could not allocate restriction-test buffers");
+        goto cleanup;
+    }
+    k = 0;
+    for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
+        if (!SF_ifobs(observation)) continue;
+        if (SF_vdata(1, observation, &value) != 0) { status = vckss_usage("could not read touse"); goto cleanup; }
+        if (value == 0.0) continue;
+        for (j = 0; j < 3; ++j) {
+            if (SF_vdata((ST_int)(2 + j), observation, &value) != 0 || SF_is_missing(value) ||
+                value < 1.0 || value > 4294967295.0 || value != (double)(uint32_t)value) {
+                status = vckss_usage("invalid identifier in restriction-test data");
+                goto cleanup;
+            }
+            id[j][k] = (uint32_t)value;
+        }
+        if (SF_vdata(5, observation, &y[k]) != 0 || SF_is_missing(y[k])) {
+            status = vckss_usage("invalid outcome in restriction-test data");
+            goto cleanup;
+        }
+        for (j = 0; j < width; ++j) {
+            if (SF_vdata((ST_int)(7 + j), observation, &value) != 0 || SF_is_missing(value)) {
+                status = vckss_usage("invalid control in restriction-test data");
+                goto cleanup;
+            }
+            controls[(size_t)rows * j + k] = value;
+        }
+        ++k;
+    }
+    status = vckss_rust_split_inference_v3(VCKSS_SPLIT_MODE_RESTRICTION_TEST, rows, id[0], id[1], y,
+                                           NULL, 0, rows, NULL, id[2], controls, width, classes,
+                                           draws, seed, threads, 0.05, rule, probes, 0, flags, out,
+                                           VCKSS_SPLIT_OUTPUT_LEN, keep);
+    if (status != 0) {
+        status = vckss_rust_failure_with_message(status, vckss_rust_last_error());
+        goto cleanup;
+    }
+    k = 0;
+    for (observation = SF_in1(); observation <= SF_in2(); ++observation) {
+        if (!SF_ifobs(observation)) continue;
+        if (SF_vdata(1, observation, &value) != 0) { status = vckss_usage("could not reread touse"); goto cleanup; }
+        if (value == 0.0) continue;
+        if (SF_vstore(6, observation, (ST_double)keep[k]) != 0) { status = vckss_usage("could not store keep"); goto cleanup; }
+        ++k;
+    }
+    for (k = 0; k < VCKSS_TEST_OUTPUT_LEN; ++k) {
+        (void)snprintf(name, sizeof(name), "__fevc_test_%s", vckss_test_names[k]);
+        if (SF_scal_save(name, out[k] == out[k] ? out[k] : SV_missval) != 0) {
+            status = vckss_usage("could not save a restriction-test scalar");
+            goto cleanup;
+        }
+    }
+cleanup:
+    free(id[0]); free(id[1]); free(id[2]); free(y); free(controls); free(keep);
+    return status;
+}
+
 /* Match-independent bounds, two-period levels design: touse f1 f2 y1 y2 keep. */
 static int vckss_match_bounds(int argc, char *argv[])
 {
@@ -5108,6 +5212,9 @@ ST_retcode vckss_stata_call_impl(int argc, char *argv[])
     }
     if (strcmp(argv[0], "splitinferencev3") == 0) {
         return vckss_split_inference(argc, argv, 3);
+    }
+    if (strcmp(argv[0], "restrictiontestv1") == 0) {
+        return vckss_restriction_test(argc, argv);
     }
     if (strcmp(argv[0], "matchboundv1") == 0) {
         return vckss_match_bounds(argc, argv);

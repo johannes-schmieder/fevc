@@ -901,6 +901,54 @@ int32_t vckss_rust_engine_split_combinations_request_v1(uint64_t generation,
     return 0;
 }
 
+/* Four observations of touse worker firm code y keep z1 z2, the third not used. */
+static double test_data[4][8] = {
+    {1, 7, 3, 1, 0.5, 9, 10, -1}, {1, 7, 4, 1, 1.5, 9, 20, -2},
+    {0, 1, 1, 1, 2.5, 9, 30, -3}, {1, 4294967295.0, 4, 2, 3.5, 9, 40, -4}};
+static ST_retcode mock_data(ST_int variable, ST_int observation, ST_double *value)
+{
+    *value = test_data[observation - 1][variable - 1];
+    return 0;
+}
+static ST_retcode mock_store(ST_int variable, ST_int observation, ST_double value)
+{
+    test_data[observation - 1][variable - 1] = value;
+    return 0;
+}
+static ST_boolean mock_selected(ST_int observation)
+{
+    (void)observation;
+    return 1;
+}
+
+static int test_calls, test_status;
+int32_t vckss_rust_split_inference_v3(
+    uint32_t mode, uint64_t rows, const uint32_t *firm1, const uint32_t *firm2,
+    const double *dy, const uint8_t *group, uint64_t n_firms, uint64_t r_count,
+    const uint64_t *r_row, const uint32_t *r_firm, const double *r_weight, uint64_t r_rows,
+    uint32_t bulk, uint32_t draws, uint64_t seed, uint32_t threads, double alpha,
+    uint32_t rule, uint32_t projections, uint32_t entry_probes, uint32_t flags,
+    double *out, uint64_t out_len, uint8_t *keep)
+{
+    uint64_t k;
+    (void)group; (void)n_firms; (void)r_row; (void)alpha; (void)entry_probes;
+    ++test_calls;
+    if (test_status != 0) return test_status;
+    assert(mode == VCKSS_SPLIT_MODE_RESTRICTION_TEST && rows == 3 && r_count == 3 && r_rows == 2);
+    assert(firm1[0] == 7u && firm1[2] == UINT32_MAX && firm2[1] == 4u && r_firm[2] == 2u);
+    assert(dy[0] == 0.5 && dy[2] == 3.5);
+    assert(r_weight[0] == 10.0 && r_weight[2] == 40.0 && r_weight[3] == -1.0 && r_weight[5] == -4.0);
+    assert(bulk == 1 && draws == 64 && projections == 200 && seed == 5 && threads == 3);
+    assert(rule == 1 && flags == 0 && out_len == VCKSS_SPLIT_OUTPUT_LEN);
+    for (k = 0; k < out_len; ++k) out[k] = NAN;
+    for (k = 0; k < rows; ++k) keep[k] = k != 1;
+    return 0;
+}
+static ST_int mock_variables = 8;
+static ST_int mock_variable_count(void) { return mock_variables; }
+static ST_int mock_first(void) { return 1; }
+static ST_int mock_last(void) { return 4; }
+
 static int mock_cleanup_release(uint64_t generation)
 {
     ++release_calls;
@@ -1336,6 +1384,40 @@ int main(void)
         assert(vckss_split_combinations(3, request) == 198);
         request[1] = "0";
         assert(vckss_split_combinations(4, request) == 198 && split_request_calls == 2);
+    }
+    /* The restriction test: every used observation crosses, controls column by
+     * column, and the sample and all named results come back. */
+    reset_transport();
+    {
+        char *request[] = {"restrictiontestv1", "1", "64", "200", "5", "3", "1", "0", "2"};
+        plugin.vdata = plugin.safevdata = mock_data;
+        plugin.store = plugin.safestore = mock_store;
+        plugin.selobs = mock_selected;
+        plugin.nobs1 = mock_first;
+        plugin.nobs2 = mock_last;
+        plugin.nvars = mock_variable_count;
+        assert(vckss_restriction_test(9, request) == 0 && test_calls == 1);
+        assert(scalar_calls == (int)VCKSS_TEST_OUTPUT_LEN);
+        assert(test_data[0][5] == 1 && test_data[1][5] == 0 && test_data[2][5] == 9 && test_data[3][5] == 1);
+        assert(strcmp(vckss_test_names[VCKSS_TEST_OUTPUT_LEN - 1], "seconds_evaluate") == 0);
+        for (size_t k = 0; k < VCKSS_TEST_OUTPUT_LEN; ++k)
+            assert(vckss_test_names[k] != NULL && strlen(vckss_test_names[k]) <= 20);
+        test_status = 30;
+        selftest_error = "GRAPH_EMPTY [restriction_sample]: group 2 has no movers";
+        assert(vckss_restriction_test(9, request) == 2000 && vckss_last_native_code == 30);
+        assert(strcmp(vckss_last_native_status, "GRAPH_EMPTY") == 0);
+        test_status = 0;
+        test_data[3][1] = 1.5;
+        assert(vckss_restriction_test(9, request) == 198);
+        test_data[3][1] = 4294967296.0;
+        assert(vckss_restriction_test(9, request) == 198);
+        test_data[3][1] = 2.0;
+        mock_variables = 7;
+        assert(vckss_restriction_test(9, request) == 198);
+        mock_variables = 8;
+        assert(vckss_restriction_test(8, request) == 198);
+        request[6] = "2";
+        assert(vckss_restriction_test(9, request) == 198 && test_calls == 2);
     }
     /* And a result that holds an impossible number is refused. */
     {

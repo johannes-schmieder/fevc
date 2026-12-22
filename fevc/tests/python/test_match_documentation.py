@@ -142,6 +142,8 @@ def test_catalog_preserves_match_install_inventory():
         "f fevc__rust_core_ready.ado",
         "f fevc__rust_abort.ado",
         "f fevc__post_failure.ado",
+        "f fevc_test.ado",
+        "f fevc_test.sthlp",
     }
     assert additive_helpers <= set(manifest.splitlines())
     # Compare the historical inventory under the current helper filename convention.
