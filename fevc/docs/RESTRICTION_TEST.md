@@ -104,6 +104,46 @@ Not offered:
 - controls partialled out first;
 - weights, and general restrictions.
 
+## Development runs (December 22, 2026)
+
+Rejection rates in per cent at a nominal 5, with the native calculation. These are development runs without a frozen
+manifest; nothing was tuned after them. The eight panels are those of the check of the second outside review: two
+groups or classes of firms, two to six years, firm sizes from a Pareto distribution. Each has 5,000 draws for each of
+seven laws of the matches' errors: normal, t with 5 degrees of freedom, lognormal(0.5) and (1), 2 per cent of the
+matches with seven times the standard deviation, and one-sided shocks to 2 and 0.5 per cent of the matches that hold
+80 per cent of the variance. The simulation error of a rate is at most 0.3 points. Every draw gave a test. The
+entries are the lowest and the highest rate over the seven laws; power is for normal errors, at a mean of θ of 1, 2 and
+4 of its standard deviations under the hypothesis.
+
+| Panel | Units | r | `made` | `kss` | First term in place of the estimate, `made` | Power, `made` | Power, `kss` |
+|---|---|---|---|---|---|---|---|
+| groups, 6 years | 493 | 11 | 1.5 to 2.6 | 1.1 to 1.7 | 14 to 18 | 10, 29, 69 | 9, 26, 66 |
+| groups, 6 years, equal variances | 639 | 31 | 3.3 to 3.9 | 2.1 to 3.1 | 9 to 24 | 17, 38, 81 | 12, 31, 76 |
+| groups, 6 years, one small | 1,028 | 31 | 3.1 to 5.0 | 2.6 to 3.3 | 19 to 31 | 17, 35, 73 | 14, 30, 68 |
+| groups, 6 years | 1,035 | 74 | 2.6 to 3.1 | 1.4 to 2.6 | 2 to 21 | 14, 36, 82 | 10, 30, 79 |
+| groups, 3 years | 998 | 41 | 2.1 to 3.3 | 1.4 to 2.3 | 2 to 12 | 14, 40, 83 | 10, 34, 79 |
+| groups, 2 years | 1,033 | 41 | 1.9 to 2.6 | 0.8 to 1.3 | 1 to 9 | 12, 33, 77 | 8, 26, 72 |
+| classes, 6 years | 503 | 14 | 2.4 to 3.0 | 1.9 to 2.3 | 15 to 22 | 13, 30, 69 | 11, 27, 66 |
+| classes, 6 years | 755 | 59 | 3.2 to 4.5 | 2.4 to 3.0 | 13 to 28 | 18, 41, 82 | 12, 33, 78 |
+
+- Over the 56 cells the rates are 1.5 to 5.0 with `pairrule(made)`, 3.0 on average, and 0.8 to 3.3 with
+  `pairrule(kss)`, 2.0 on average. The dense reference gave 1.1 to 4.4 and 0.6 to 2.6 on these panels, with other
+  draws, predictions of its own and an estimate that is not positive counted as no rejection. The mean of θ is within
+  0.04 standard deviations of zero in every cell.
+- With random projections in place of exact entries the rates are 2.2 to 4.2 and 1.3 to 3.1 (2,000 draws for each law on
+  the panels with 639 and 1,035 units, 25 draws for each set of projections).
+- With year dummies and their products with the group as controls, both with effects on the outcome, on a panel of 2,254
+  matches with r = 59: 2.6 for normal errors, 3.1 for lognormal(1) and 4.0 for one-sided shocks to 0.5 per cent of the
+  matches (3,000 draws each), with the mean of θ at −0.03, 0.00 and 0.01 standard deviations (simulation error 0.02).
+- On a panel of 102,911 matches of 42,604 workers at 5,936 firms, r = 5,277 and 200 projections: 1.3, 1.0 and 0 for
+  normal, lognormal(1) and one-sided errors to 0.5 per cent of the matches (300 draws each, one set of projections). The test
+  is more conservative there than on the small panels: the variance estimate is 1.7, 4.3 and 6.9 times the variance of
+  the statistic over the draws. The estimate is too large by design for units with one prediction (3 per cent here) and for
+  pairs without a product; their parts were not separated. On the panel with 1,035 units, where 2 per cent have one
+  prediction, the ratios are 1.6, 4.0 and 6.6, and those of the dense reference 1.6, 5.0 and 7.4. One test takes 2.3 seconds on 24
+  threads, 3.9 on 8 and 25 on one, and 0.7 GB; with ten controls 3.0 seconds and 2.7 GB. With ten times the workers and
+  firms (r = 52,680) it takes 29 seconds and 5.5 GB. The machine was shared, and the times without another heavy job.
+
 ## Numerical work
 
 The two-way fits run on the edges of the mobility network: a contrast is an edge between two firms with weight
