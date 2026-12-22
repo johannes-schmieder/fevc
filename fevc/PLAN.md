@@ -118,9 +118,21 @@ Status (December 21, after the second outside review; development measurements, 
   plugin exports the same symbols. Open: the name of the command is a working name; the result depends on
   the order of the identifiers through ties between equally short predictions; KSS's published statistic
   is not reproduced; no run on Linux, Windows or Intel.
-- **Next, in this order.** The labelled sensitivity rows (in work; imputed
-  standard error, imputed point estimate); `inference(split)` under `algorithm(exact)` and `auto`, and the
-  q = 1 interval for the sum where its lead share is large. Then a
+- **Done since, eighth part** (e33a4375). `sensitivity` adds a labelled block of diagnostics for the
+  matches whose error variance the data do not identify, under the assumption that they are like the
+  movers' matches that have two predictions: imputed standard errors for the four components, and for
+  the worker variance and the sum two imputed estimates, one that transports the variance of a match
+  mean by length (a range where no stayer has donors of its length, as on two periods) and one that
+  transports the variance of a single record. They are not bounds and enter no interval or `e(V)`.
+  Development runs (800 draws per cell): with serial correlation or a match shock the reported worker
+  variance is 5 to 9 per cent too high and the by-record estimate within 1 per cent; where stayers'
+  errors have twice the movers' variance the reported estimate is right and the by-record one 10 to 15
+  per cent too high; the by-length estimate is 1 to 3 per cent too low on six years. The imputed
+  variance of the sum averages 1.1 to 1.9 times the truth where the default bound has 3.9 to 12.9 times,
+  and is withheld in 6 to 30 per cent of draws on small six-year panels (a donor average that is not
+  positive). No estimate changes without the option; about 0.1 to 0.3 per cent more work with it.
+- **Next, in this order.** `inference(split)` under `algorithm(exact)` and `auto`, and the
+  q = 1 interval for the sum where its lead share is large (in work). Then a
   third outside review and a newly registered campaign
   that includes skewed and light-tailed errors and designs with many controls, before any decision on the
   default.
@@ -142,8 +154,8 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 4abaeb0d.** 1,363 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (714 tests) and the plugin crate's (130), with `cargo fmt` and `clippy` clean, and the C shim's own
+- **Checks at e33a4375.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (719 tests) and the plugin crate's (131), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path and of `fevc_test` pass on a development plugin built
   from the commit. Not run: the full Stata suite, an MSVC build.
 
