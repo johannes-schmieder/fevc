@@ -530,8 +530,8 @@ $V^{\rm f}$. The gap matters more for the estimate, whose first term holds the p
 are those of \fevc{}'s estimate, while the pair term takes out those of $K_0$. In a design of the outside reviewer (100 movers between
 two firms, a control that rises by $1.125$ for one half of them and falls by $0.875$ for the other, errors in one record of
 each of two movers) it takes out more than the first term holds: $\E\hat V/V^{\rm f}$ is 0.33 to 0.46 for the firm variance, and
-0.63 to 0.71 with several controls and up to 1,640 movers. It does not fade with more movers for each control. With \fevc{}'s own kernel
-in the pair term the ratios are 1.00 to 1.11 and 0.85 to 1.14. The native version uses that kernel on panels small enough for exact
+0.51 and 0.70 in two designs with three and six controls and 768 and 492 movers. It does not fade with more movers for each control. With \fevc{}'s own kernel
+in the pair term the ratios are 1.00 to 1.11, and 1.04 and 1.20. The native version uses that kernel on panels small enough for exact
 leave-out ratios, where it needs no solve: with $W$ the controls net of the two-way effects in an orthonormal basis and $e_u$ the
 unit vector of the sum over unit $u$, the entry between two units exceeds the two-way one by
 $\tfrac12(a_u+a_v)P_{uv}+w_u'z_v+w_v'z_u$, with $w_u=W'e_u$, a vector $z_u$ over the controls and $a_u$ the difference of the two corrections on the unit. The two
@@ -594,6 +594,11 @@ these deviations, their sum of squares in a basis in which the residualized cont
 The native version flags a unit when the larger leverage on its two residuals plus that on its
 deviations exceeds 0.05; a flagged unit takes the square $F_i^2$ of the next paragraph in
 place of its first term, and its pairs and the corrections of its own first term leave the pair term.
+A unit below the limit keeps the share $(1-a'z)(1-b'z)$ of its own error variance in the product, with $z$ its controls net of the
+two-way effects in an orthonormal basis and $a$ and $b$ the same for its two residuals. The limit bounds $a'a$ and $b'b$, so the unit loses at most
+$2\sqrt{0.05\,z'z}$, which is 0.14 where it holds a tenth of a direction of the controls; on ten simulated panels the largest loss is 0.07. Its part within the match keeps at least
+$(1-d)^2\ge0.90$, with $d$ the leverage on the deviations. The errors of other units enter both residuals through $\hat\delta$ as well, and in the
+designs of the last paragraphs they add more than this.
 For the joint fit $C^{\rm f}_{ii}$ holds only what the centring over the $N$ records leaves,
 $(\iota h'+h\iota')/2N$ on the records of $i$ with $h=M^{\rm f}\Delta'\iota$ and $\iota$ a vector of ones, up to the noise of the projections, and
 $F_i$ costs one solve per target. For the fixed offset the native version takes

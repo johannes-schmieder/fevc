@@ -1510,14 +1510,29 @@ pass, and is 1.17 now. In designs with several destinations, a control for each 
 
 | Movers, controls | First term | Pair term: two-way, joint | Estimate: two-way, joint | Coverage of the normal interval |
 |---|---|---|---|---|
-| 492, 6 (82 movers each) | 2.08 | 1.40, 0.94 | 0.71, 1.14 | 88.7, 99.3 |
-| 768, 3 (256 each) | 1.66 | 1.29, 0.85 | 0.63, 0.85 | 91.0, 99.5 |
+| 492, 6 (82 movers each) | 2.21 | 1.51, 1.01 | 0.70, 1.20 | 88.7, 99.3 |
+| 768, 3 (256 each) | 2.05 | 1.54, 1.02 | 0.51, 1.04 | 91.0, 99.5 |
 
-(development runs, 200 to 300 draws, in units of the true variance). The gap does not fade with more movers per control. With 16 movers per control every unit is flagged and
+(development runs, in units of the true variance; the means are exact, computed over the two normal errors of every control, the coverage is from 200 to 300 draws). The gap does not fade with more movers per control. With 16 movers per control every unit is flagged and
 the estimate is 7.6 times the variance. It needs concentrated noise: with variances that differ by a factor of two along the control the ratio
 stayed at 1.4 or more. On simulated panels of ordinary shape the two-way kernel takes out less than the joint one, so the
 standard errors err on the large side: by up to 0.08 of the variance for the worker variance and the sum on two periods with age squared, and by
 less than 0.001 for the firm variance.
+
+*No shortfall is left in these designs.* The table first had 0.85 for the joint kernel in the second design, from 200 draws. That was simulation noise: the errors of such
+a design sit in six matches, so a mean of 200 draws has a standard error of 0.09. The exact mean is 1.04, and 20,000 draws give 1.05 (standard error 0.014); in the first design it is
+1.20, and 10,000 draws give 1.18 (0.014). For the covariance the exact means are 1.73 and 1.42. For the worker variance and the sum the estimate is many thousands of times the
+variance there, because the noise sits in one of a worker's two matches: the variance is then tiny, while the squares of `twomatch(bound)` are not.
+With the coefficients of the controls held at their true values the means for the firm variance are 1.00 in both designs. So fitting the controls raises the estimate, by 0.04 at a
+leverage of 0.016 and by 0.20 at 0.049: the errors of the noisy matches enter both residuals of all other matches through the coefficients.
+
+*What a match just below the limit of the leverage can lose.* Both residuals of a match also hold a share of its own error, through the coefficients. With z its controls net of the worker and firm
+effects, in a basis in which these are orthonormal, and a and b the same for its two residuals, the product keeps the share (1 − a'z)(1 − b'z) of the match's own error variance. The flag
+bounds a'a and b'b by 0.05, so at most 2√(0.05 s) is lost, s = z'z the share of a direction of the controls that the worker's two matches hold: 14 per cent at s = 0.1. On ten simulated panels (two periods and six years;
+a trend, year dummies, age squared, about 20 and about 50 occupation-by-year dummies) the smallest share kept by a match that is not flagged is 0.927 with 50 dummies, 0.94 with
+20 and 0.97 with the others, and 0.967 in the first design above. With an error in one match alone, the case in which nothing else makes up for the loss, the lowest mean of the
+estimate over the truth was 0.97 (firm variance, the eight matches that keep least on each of four panels). Forming the products at coefficients without the match would remove the loss. It is not
+done: the loss is small, and the coefficients without the match are formed only for contrasts with one prediction.
 
 The entries of the joint kernel take no solve where the ratios are exact: they differ from the two-way ones by products of
 two vectors over the controls for every unit (`split_panel_joint_pairs.rs`). The entry between the two matches of a two-match worker, whose pair has no
@@ -1551,7 +1566,11 @@ For the same reason a match of a worker with three or more matches takes its sin
 without the match, which the pass has. The one before came from the two-way fit net of the controls at the full-sample coefficients; it was too
 small by the leverage of the controls on the match, at most 5 per cent for a unit that is not flagged.
 
-The part of a match's change that comes from a control that varies within it is still formed at the full-sample coefficients.
+The part of a match's change that comes from a control that varies within it is still formed at the full-sample coefficients. The flag bounds what is lost there. It adds the trace d of the
+controls' hat matrix on the deviations of the match's records from their mean to the leverage of the residuals, and the within part keeps at least (1 − d)² of its variance, so a match that is not flagged
+keeps at least 0.90. The worst case is an error that follows the control's own deviations. On a panel of 720 records with one such match and no other error (exact means, dense form)
+the estimate of the firm variance is 1.02 and 1.00 times the truth at d = 0.02 and 0.03, and 1.08 at 0.045, where the match is flagged; with the flag switched off it is
+0.94 at 0.045, 0.84 at 0.10 and 0.59 at 0.25. For the sum it is 1.04 or more. On the simulated panels above the smallest share kept within an unflagged match is 0.95. The code stays as it is.
 
 *Development runs* (dense form with exact entries, 60 draws on each fixed panel, default options). Change of the mean standard error in per cent, for the worker variance, the firm
 variance, the covariance and the sum:
@@ -1579,7 +1598,9 @@ changes, and no solve is added.
 estimate at its prediction, 4 g² d² and 4 h² d² with g and h the loads of the two means and d the residual of their difference. Where g and h have
 the same sign the larger one is enough, and the smaller is now left out: 4 max(g², h²) d². No condition on the errors is added; the note has the statement and
 the proof (the proposition on the larger square). Both squares stay where the loads have opposite signs, where a control varies within either match, for units that take a
-bound for the leverage of the controls, and in the matrices of the q = 1 interval. The stayers' squares under `stayernoise(bound)` are as before; the
+bound for the leverage of the controls, and in the matrices of the q = 1 interval. A control that varies within a match keeps both squares under `nuisance(fixedoffset)` too: the loads there are
+those of the two-way estimate of y − Zδ with δ estimated, so they differ between the records of a match and leave a part within it (1 to 5 per cent of the change
+on a simulated six-year panel, about as under `nuisance(joint)`), and only known coefficients would make it zero. The stayers' squares under `stayernoise(bound)` are as before; the
 two records of a stayer with independent records follow the rule. The larger square in every case would not do: in the reviewer's example
 with loads of opposite sign it supplies 0.84 of what is needed, and on a panel of four movers (AB, ABC, ABC, BC) the mean estimate for the sum is 0.95 of the variance, against 1.41
 with the rule.
