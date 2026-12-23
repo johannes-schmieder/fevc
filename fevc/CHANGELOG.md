@@ -247,6 +247,14 @@ plugins `inference(split)` returns point estimates and says why.
   variance estimate stays well above the true variance. Both squares are kept where a
   control varies within either match and in the q = 1 interval.
   `twomatch(symmetric)` does not change.
+- With controls, the square of a two-match worker's wage change now rests on the
+  coefficients of the fit without the worker. A control could take up the
+  worker's own error, and in an example of an outside review the variance
+  estimate of the sum was then 0.0003 of the true variance. Matches of workers
+  with three or more matches take their single residual from the joint fit
+  without the match. On simulated panels of realistic shape the mean standard errors
+  move by 0.002 per cent or less, and by up to 0.2 where such matches have one
+  prediction. Without controls nothing changes.
 - `inference(split)` reports the standard errors that exist where another
   component has none. The covariance of the worker and firm effects has no
   sampling error where all workers are at the same firms, and the firm

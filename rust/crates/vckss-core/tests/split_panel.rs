@@ -261,6 +261,7 @@ fn exact_entries_reproduce_the_dense_reference() {
                                 flagged,
                                 bound: slices(bound),
                                 own_square: None,
+                                left_out: None,
                             }),
                             blocks: None,
                             leading: None,
@@ -335,6 +336,7 @@ fn stayers_as_blocks_reproduce_the_dense_reference() {
                     flagged,
                     bound: slices(bound),
                     own_square: None,
+                    left_out: None,
                 }),
                 blocks: None,
                 leading: None,
@@ -495,6 +497,7 @@ fn sensitivity_diagnostics_reproduce_the_dense_reference() {
                             flagged,
                             bound: slices(bound),
                             own_square: None,
+                            left_out: None,
                         }),
                         blocks: blocks.then(|| StayerBlocks {
                             deviation: &deviation,
@@ -732,6 +735,7 @@ fn single_matches_reproduce_the_dense_reference() {
                     flagged,
                     bound: slices(bound),
                     own_square: None,
+                    left_out: None,
                 }),
                 blocks: blocks.then(|| StayerBlocks {
                     deviation: &deviation,
@@ -872,6 +876,7 @@ fn combinations_reproduce_the_dense_reference() {
                         flagged,
                         bound: slices(&bound),
                         own_square: None,
+                        left_out: None,
                     }),
                     blocks: blocks.then(|| StayerBlocks {
                         deviation: &deviation,
@@ -1070,6 +1075,7 @@ fn matches_within_which_a_control_varies_keep_both_squares() {
                     flagged: &none,
                     bound: [&zero; 4],
                     own_square: None,
+                    left_out: None,
                 }),
                 blocks: None,
                 leading: None,
@@ -1670,6 +1676,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
                         flagged: &inputs.flagged,
                         bound: slices(&inputs.bound),
                         own_square: None,
+                        left_out: None,
                     }),
                     blocks: blocks.then_some(StayerBlocks {
                         deviation: &deviation,
@@ -2018,6 +2025,7 @@ fn a_flagged_unit_has_no_pair_products() {
                         flagged: &all,
                         bound: slices(&draw.load),
                         own_square: None,
+                        left_out: None,
                     }),
                     blocks: None,
                     leading: None,

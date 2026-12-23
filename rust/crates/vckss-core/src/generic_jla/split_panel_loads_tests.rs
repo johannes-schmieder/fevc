@@ -155,9 +155,28 @@ fn engine_with(
 fn engine_blocks(
     hybrid: &PreparedExactStayerHybrid,
     outcome: &[f64],
-    (centering, nuisance): (Centering, NuisanceMode),
+    estimate: (Centering, NuisanceMode),
     exact_limit: usize,
     (least, blocks): (usize, bool),
+) -> GenericJlaResult {
+    engine_rules(
+        hybrid,
+        outcome,
+        estimate,
+        exact_limit,
+        (least, blocks, false),
+        None,
+    )
+}
+
+/// And with the matches of a two-match worker by themselves, and beside an exact `point` estimate.
+fn engine_rules(
+    hybrid: &PreparedExactStayerHybrid,
+    outcome: &[f64],
+    (centering, nuisance): (Centering, NuisanceMode),
+    exact_limit: usize,
+    (least, blocks, squares): (usize, bool, bool),
+    point: Option<[f64; PRIMITIVE_TARGETS]>,
 ) -> GenericJlaResult {
     let problem = with_outcome(hybrid, outcome);
     let execution = GenericJlaExecutionOptions {
@@ -188,6 +207,8 @@ fn engine_blocks(
     component.exact_limit = exact_limit;
     component.combinations.sensitivity = least;
     component.stayer_blocks = blocks;
+    component.two_match_squares = squares;
+    component.reported_point = point;
     run_generic_jla_with_resolved_execution_interrupt(
         &problem,
         execution,
@@ -729,6 +750,86 @@ fn the_concentration_of_a_score_is_that_of_its_independent_units() {
     let (together, apart) = (of(&hybrid, true), of(&hybrid, false));
     close(together, [Some(0.3), Some(0.01667), Some(0.09189), None]);
     close(apart, [Some(0.015), Some(0.01667), Some(0.0136), None]);
+}
+
+/// The outside review's example in which a control takes up a mover's own error: two movers between A and B
+/// and 82 between B and C, shocks in one record of the first mover and, a tenth of the size, of the last, and a
+/// control whose coefficient moves with the first shock by as much as the mover's wage change does. The
+/// mover's contrast has one prediction and takes its own square; net of the control at the coefficient of the
+/// full sample it does not move at all, and the mean of the variance estimate of the sum was 0.0003 of the
+/// variance over the four equally likely outcomes. The dense reference gives 1.001 (`test_panel_split.py`).
+#[test]
+fn a_control_does_not_take_a_movers_own_error_out_of_its_square() {
+    use crate::exact_estimator::{run_exact_stayer_hybrid, ExactEstimatorOptions};
+    const MOVERS: usize = 82;
+    let change = |worker: usize| match worker {
+        0 => 101.6,
+        1 => 100.0,
+        w if w < MOVERS => 1.0 - 2.0 * (w % 2) as f64,
+        _ => 0.0,
+    };
+    let rows = 2 * (MOVERS + 2);
+    let input = InputColumns {
+        worker: (0..rows).map(|r| r as u64 / 2 + 1).collect(),
+        firm: (0..rows)
+            .map(|r| r as u64 % 2 + 1 + u64::from(r >= 4))
+            .collect(),
+        deletion: (0..rows).map(|r| r as u64 + 1).collect(),
+        outcome: (0..rows).map(|r| r as f64).collect(),
+        frequency: vec![1; rows],
+        target_weight: vec![1.0; rows],
+        controls: vec![(0..rows)
+            .map(|r| (0.5 - (r % 2) as f64) * change(r / 2))
+            .collect()],
+    };
+    let problem = CanonicalInput::from_validated(input.validate().unwrap())
+        .unwrap()
+        .compress(&vec![true; rows])
+        .unwrap();
+    // The place of every input row among the stored ones.
+    let place = |r: usize| problem.outcome.iter().position(|&y| y == r as f64).unwrap();
+    let shocked = [0, 1, rows - 2].map(place);
+    let none = StayerAugmentationInput {
+        worker: Vec::new(),
+        firm: Vec::new(),
+        outcome: Vec::new(),
+        frequency: Vec::new(),
+        target_weight: Vec::new(),
+        controls: vec![Vec::new()],
+    };
+    let hybrid = prepare_exact_stayer_hybrid(&problem, none).unwrap();
+    let (mut estimate, mut point) = (0.0, Vec::new());
+    for (a, b) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let mut y = vec![0.0; rows];
+        y[shocked[0]] = 1.0 + 0.001 * a;
+        y[shocked[1]] = 1.0;
+        y[shocked[2]] = 0.0001 * b;
+        let options = ExactEstimatorOptions {
+            memory_budget: MemoryBudget::Unspecified,
+            ..ExactEstimatorOptions::default()
+        };
+        let exact = run_exact_stayer_hybrid(&with_outcome(&hybrid, &y), &hybrid.plan, options);
+        let x = exact.unwrap().estimator.corrected;
+        point.push(x.total);
+        // The control does not vary within a match, so the run stands beside an exact estimate, which has
+        // certified the deletions.
+        let result = engine_rules(
+            &hybrid,
+            &y,
+            (Centering::Mean, NuisanceMode::Joint),
+            usize::MAX,
+            (0, true, true),
+            Some([x.worker, x.firm, x.covariance]),
+        );
+        let report = result.component_inference.unwrap().split_panel.unwrap();
+        assert!(report.exact && report.counts[2] == 2);
+        assert_eq!((report.replaced[3], report.flagged_solves), (0, 0));
+        estimate += report.covariance[15] / 4.0;
+    }
+    let mean = point.iter().sum::<f64>() / 4.0;
+    let variance = point.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / 4.0;
+    let ratio = estimate / variance;
+    assert!((ratio - 1.001).abs() < 2e-3, "{ratio}");
 }
 
 /// Every reported number of the split pass, by name.

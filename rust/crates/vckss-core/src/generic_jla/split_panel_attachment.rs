@@ -1574,6 +1574,7 @@ pub(super) fn run(
                 flagged,
                 bound: slices(&x.bound),
                 own_square: own_square.as_deref(),
+                left_out: left_out.joint.as_ref().map(|_| left_out.sum.as_slice()),
             }),
         blocks: deviation.map(|deviation| StayerBlocks {
             deviation,
@@ -3045,7 +3046,7 @@ fn finish_leading(
     // the leave-out variance of the joint fit changes in the square.
     joint: Option<&JointScore>,
     flagged: Option<&[bool]>,
-    own_square: Option<&[bool]>,
+    own_square: Option<&[Option<f64>]>,
     // The components without a variance estimate, which have no q = 1 interval either, and the
     // largest squared weight of an independent unit in each leading score.
     (without, largest): ([bool; TARGETS], [f64; TARGETS]),
@@ -3076,6 +3077,7 @@ fn finish_leading(
                     flagged,
                     bound: slices(&loads.bound),
                     own_square,
+                    left_out: left_out.joint.as_ref().map(|_| left_out.sum.as_slice()),
                 },
             ),
             leading: Some(Leading {
@@ -3683,7 +3685,7 @@ mod tests {
         for draw in 0..row()[0] as usize {
             let (outcome, residual) = (row(), row());
             control.within = (0..q).flat_map(|_| row()).collect();
-            let (expected, choice) = (row(), row());
+            let (expected, choice, value) = (row(), row(), row());
             let of = |control: &ControlAdjustment, residual: &[f64]| {
                 let inputs = (residual, maker_inverse.as_slice());
                 coefficients_without_workers(&panel, control, &factor, &deviations, inputs).unwrap()
@@ -3697,20 +3699,22 @@ mod tests {
             let found = panel
                 .own_squares(&outcome, &columns, &maker_inverse, &moved)
                 .unwrap();
-            for (&e, &want) in single.iter().zip(&choice) {
-                assert_eq!(found[e], want > 0.5, "draw {draw} contrast {e}");
-                (own, not) = if found[e] {
-                    (own + 1, not)
+            for ((&e, &want), value) in single.iter().zip(&choice).zip(&value) {
+                assert_eq!(found[e].is_some(), want > 0.5, "draw {draw} contrast {e}");
+                if let Some(found) = found[e] {
+                    let gap = (found - value).abs();
+                    assert!(gap < 1e-9, "draw {draw} contrast {e}: {found} {value}");
+                    own += 1;
                 } else {
-                    (own, not + 1)
-                };
+                    not += 1;
+                }
             }
             // No coefficients without the worker: the leave-out residual.
             let none = vec![None; count];
             let found = panel
                 .own_squares(&outcome, &columns, &maker_inverse, &none)
                 .unwrap();
-            assert!(found.iter().all(|x| !x));
+            assert!(found.iter().all(Option::is_none));
         }
         assert!(own > 0 && not > 0, "{own} {not}");
         assert!(lines.next().is_none());

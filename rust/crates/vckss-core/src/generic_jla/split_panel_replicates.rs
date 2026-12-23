@@ -293,6 +293,7 @@ fn replicate(
             .map(|(x, full)| ControlOutcome {
                 within: slices(&x.within),
                 bound: slices(&x.bound),
+                left_out: full.left_out.and(sum.as_deref()),
                 ..full
             }),
         ..input

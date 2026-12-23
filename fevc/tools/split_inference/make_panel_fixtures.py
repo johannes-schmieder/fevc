@@ -488,7 +488,8 @@ def single_contrast():
     prediction the deviations of its records' controls from their match means; and per draw the unit
     outcomes net of the fitted controls, their two-way residuals, per control the products of the
     deviations of the control and of the outcome, and per contrast the coefficients of the full sample
-    less those without the worker and the choice, one for the contrast itself."""
+    less those without the worker, the choice, one for the contrast itself, and the contrast at the
+    coefficients without the worker, in means."""
     w, f, year, rng = PD.synthetic_panel_years(3, 90, 22)
     Z = np.column_stack([year == t for t in range(1, 6)] + [rng.standard_normal(len(w))]).astype(float)
     units = PS.collapse(w, f)
@@ -532,7 +533,10 @@ def single_contrast():
         choice = PS.contrast_choice(units, plan, U, maker, E.T @ Z, moved, defined)[0, single]
         taken += int(choice.sum())
         lines += [row(U), row(U - P @ U)] + [row((dev(Z[:, k]) * dev(net)) @ member) for k in range(Z.shape[1])]
-        lines += [row(moved[0, single]), row(choice.astype(float))]
+        # The contrast of the two means, without the scale k_a sqrt(f_a) of the reference's contrast.
+        scale = plan.ka[single] * root[plan.cell_a[single]]
+        value = PS.contrast_without_worker(plan, U, E.T @ Z, moved)[0, single] / scale
+        lines += [row(moved[0, single]), row(choice.astype(float)), row(value)]
     assert 0 < taken < draws * len(single)
     (OUT / "single_contrast.txt").write_text("\n".join(lines) + "\n")
 

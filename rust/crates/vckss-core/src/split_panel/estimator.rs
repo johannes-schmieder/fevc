@@ -689,11 +689,16 @@ pub struct ControlOutcome<'a> {
     /// leave-out residual whose square replaces the part of such a unit; it has no pair products.
     pub flagged: &'a [bool],
     pub bound: [&'a [f64]; TARGETS],
-    /// By two-match worker: whether a contrast with one prediction takes its own square
-    /// (`SplitPanel::own_squares`), chosen without the worker's outcomes. `None` compares the
-    /// averages of the outcomes as they are, which hold every outcome through the fitted
-    /// controls.
-    pub own_square: Option<&'a [bool]>,
+    /// By two-match worker: the value of a contrast with one prediction that takes its own square, none
+    /// where it takes the leave-out residual (`SplitPanel::own_squares`); choice and value rest on
+    /// coefficients of the controls without the worker's outcomes. `None` compares the averages of the
+    /// outcomes as they are, which hold every outcome through the fitted controls, and squares the
+    /// contrast of these.
+    pub own_square: Option<&'a [Option<f64>]>,
+    /// Residuals of the units from the joint fit without them, scaled as `PanelOutcome::left_out`, for
+    /// the units of workers with three or more matches. `None` takes those of the two-way fit, net of
+    /// the controls at the coefficients of the full sample.
+    pub left_out: Option<&'a [f64]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1695,10 +1700,15 @@ impl SplitPanel {
     /// residual is e's error plus a fixed number and the contrast its error plus its mean:
     /// either square has expectation at least e's error variance, whichever is taken. With fitted
     /// controls the outcomes hold e's own through the coefficients, and `own_squares` has made
-    /// the choice.
+    /// the choice and formed the contrast at coefficients that do not; a unit that is a match
+    /// has its residual from the joint fit without it.
     fn alone(&self, input: &PanelOutcome<'_>, value: &[f64], residual: &[Vec<f64>; 2]) -> Vec<f64> {
         let (network, sup) = (&self.network, self.supports());
         let chosen = input.controls.and_then(|x| x.own_square);
+        let single = input
+            .controls
+            .and_then(|x| x.left_out)
+            .unwrap_or(input.left_out);
         // Split product, square, scale and count of a contrast with two predictions.
         let pooled = |e: usize| {
             let scale = self.contrast_scale(e);
@@ -1718,12 +1728,15 @@ impl SplitPanel {
             .map(|e| {
                 let units = network.edge_units[e];
                 let first = units[0] as usize;
+                if !network.is_contrast(e) {
+                    return single[first] / self.mass[first].sqrt();
+                }
                 let left_out = input.left_out[first] / self.mass[first].sqrt();
-                if !(network.is_contrast(e) && sup.one(e)) {
+                if !sup.one(e) {
                     return left_out;
                 }
                 let own = match chosen {
-                    Some(chosen) => chosen[e],
+                    Some(chosen) => return chosen[e].unwrap_or(left_out),
                     None => {
                         let mut sums = total;
                         for m in contrast_users(&users[start[e]..start[e + 1]], network.contrasts) {
@@ -1777,9 +1790,11 @@ impl SplitPanel {
             .collect()
     }
 
-    /// By two-match worker, whether a contrast with one prediction takes its own square, with
+    /// By two-match worker, the contrast with one prediction where it takes its own square, with
     /// the choice of `alone` made on outcomes net of the controls at the coefficients of the fit
-    /// without the worker. The choice then depends on the other workers' outcomes only.
+    /// without the worker. The choice then depends on the other workers' outcomes only. The contrast
+    /// is net of the controls at the same coefficients: at those of the full sample a control can take up
+    /// the worker's own error, and nothing in the square would show it.
     ///
     /// `outcome` is net of the controls at the coefficients of the full sample, `control` holds the
     /// unit sums of every control scaled as the outcome, and `moved[k]` the full-sample
@@ -1796,7 +1811,7 @@ impl SplitPanel {
         control: &[&[f64]],
         maker_inverse: &[f64],
         moved: &[Option<Vec<f64>>],
-    ) -> Result<Vec<bool>> {
+    ) -> Result<Vec<Option<f64>>> {
         let (single, q) = (self.single_contrasts(), control.len());
         if moved.len() != single.len()
             || moved.iter().flatten().any(|x| x.len() != q)
@@ -1809,7 +1824,7 @@ impl SplitPanel {
                 "the lengths for the choice of a square disagree",
             ));
         }
-        let mut out = vec![false; self.network.contrasts];
+        let mut out = vec![None; self.network.contrasts];
         if single.is_empty() {
             return Ok(out);
         }
@@ -1871,11 +1886,11 @@ impl SplitPanel {
                 inverse += scale;
             }
             let (start, users) = self.users.get_or_init(|| self.users());
-            let chosen: Vec<bool> = single
+            let chosen: Vec<Option<f64>> = single
                 .par_iter()
                 .zip(moved)
                 .map(|(&e, moved)| {
-                    let Some(moved) = moved else { return false };
+                    let moved = moved.as_ref()?;
                     let at: Vec<f64> = core::iter::once(1.0).chain(moved.iter().copied()).collect();
                     let of = |x: &[f64]| x.iter().zip(&at).map(|(x, d)| x * d).sum::<f64>();
                     let [error, square] = form.each_ref().map(|form| {
@@ -1893,7 +1908,8 @@ impl SplitPanel {
                         sums[2] -= scale;
                         sums[3] -= 1.0;
                     }
-                    self.own_square_is_smaller(e, sums, maker_inverse)
+                    let taken = self.own_square_is_smaller(e, sums, maker_inverse);
+                    taken.then(|| of(&row(e)[0]))
                 })
                 .collect();
             for (&e, chosen) in single.iter().zip(chosen) {
@@ -2273,6 +2289,9 @@ impl SplitPanel {
             || input.controls.is_some_and(|c| {
                 c.flagged.len() != n
                     || c.varies.len() != n
+                    || c.left_out.is_some_and(|x| x.len() != n)
+                    || c.own_square
+                        .is_some_and(|x| x.len() != self.network.contrasts)
                     || c.within.iter().chain(&c.bound).any(|x| x.len() != n)
             })
         {

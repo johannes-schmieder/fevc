@@ -65,7 +65,7 @@ __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_desi
            "joint_ratios", "joint_blocks", "joint_loads", "record_terms",
            "replacement_changes", "efron_stein_bound", "varying_units", "stayer_groups",
            "stayer_deviations", "stayer_deviations_controls", "block_kernel",
-           "coefficients_without_worker", "contrast_choice", "StayerSplits",
+           "coefficients_without_worker", "contrast_choice", "contrast_without_worker", "StayerSplits",
            "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
            "reported_variance", "joint_direction", "score_products", "score_remainder_kernel",
            "leading_matrix", "true_variance", "second_order_terms", "COMPONENTS"]
@@ -461,6 +461,16 @@ def contrast_choice(units: Units, plan: Plan, Y, maker, Zunit=None, moved=None, 
         d2 = np.sum(z**2 - split, axis=1) / kappa2[pool].sum()
         out[:, c] = (s2 > 0) & (kappa2[c] * d2 < s2 * (1.0 / (maker[a[c]] + maker[b[c]]) - 1.0))
     return out
+
+
+def contrast_without_worker(plan: Plan, Y, Zunit, moved):
+    """The scaled contrast k_a y_a + k_b y_b of every cell net of the controls at the coefficients of the fit
+    without its worker: (R, cells). Arguments as in contrast_choice. With q = k_a y_a + k_b y_b at the
+    full-sample coefficients and z the same contrast of the controls it is q + z'moved."""
+    K = np.zeros_like(plan.PI1)
+    rows = np.arange(len(plan.cell_a))
+    K[rows, plan.cell_a], K[rows, plan.cell_b] = plan.ka, plan.kb
+    return np.atleast_2d(Y) @ K.T + np.einsum("rck,ck->rc", moved, K @ Zunit)
 
 
 def block_kernel(units: Units, C):
@@ -1126,7 +1136,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
              cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None,
              branch: str = "max", reroute: Reroute = None, lead=None, changes: Changes = None,
              left_out=None, flagged=None, bound=None, blocks=None, block_kernel=None,
-             twomatch: str = "symmetric", choice=None, varies=None):
+             twomatch: str = "symmetric", choice=None, varies=None, own_value=None, joint_left=None):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -1182,6 +1192,13 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     two predictions use neither of its units, so the choice depends on the other units only.
     choice: (R, cells) booleans from contrast_choice in place of that comparison: with fitted
     controls the outcomes here hold every unit's own through the coefficients.
+    own_value: (R, cells) the scaled contrasts whose squares the cells of choice take, from
+    contrast_without_worker: net of the controls at the coefficients of the fit without the worker. At
+    the full-sample coefficients (own_value None) a control can take up the cell's own error, and
+    the square need not have a mean of at least its variance.
+    joint_left: (R, n) the leave-out residuals of the joint fit, (Y @ rec.R.T) @ rec.E for record
+    outcomes Y, in place of left_out's for the units of movers with three or more matches. Those of left_out
+    come from the two-way fit net of the controls at the full-sample coefficients.
     changes: the pair term of the firm variance in wage changes (class Changes, built for the same
     C). It holds the dependence terms of the cells, whose own corrections are then left out.
     flagged, bound: (n,) booleans and (R, n) numbers F for units on whose products the fitted
@@ -1372,7 +1389,9 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                 if choice is not None:
                     own = ~plan.cell_two & choice[r]
                 out["own_square"][r] = own
-                alone_cell = np.where(own, z, alone_cell)
+                alone_cell = np.where(own, z if own_value is None else own_value[r], alone_cell)
+            if joint_left is not None:
+                alone = np.where(np.isin(plan.cls, ("M3y", "M3n")), joint_left[r], alone)
         F2 = 4.0 * bound[r] ** 2 if fl.any() else None
         termE = 4.0 * cy**2 * split
         if wi is not None:

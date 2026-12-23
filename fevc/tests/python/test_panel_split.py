@@ -1310,6 +1310,41 @@ def test_the_coefficients_without_a_worker_are_those_of_the_fit_to_the_others():
     assert 0 < sum(taken) < len(taken)
 
 
+def test_a_control_does_not_take_a_movers_own_error_out_of_its_square():
+    # The outside review's example: two AB movers and 82 BC movers, one control, and shocks in the first mover's A
+    # record and, a tenth of the size, in the last one's B record. The fitted coefficient moves with the first
+    # shock by just as much as takes it out of the mover's contrast net of the control, whose square was the
+    # mover's part of the variance. The four outcomes are equally likely; the entries are the mean estimate over
+    # the exact variance, for the sum and with both squares of the two matches as well (varies).
+    n, q, h = 82, 0.8, 0.001
+    total = (n - 2) / q + q
+    z = [total + q, total - q] + [1.0, -1.0] * (n // 2 - 1) + [0.0, 0.0]
+    w, f = np.repeat(np.arange(n + 2), 2), np.array([0, 1] * 2 + [1, 2] * n)
+    Z = np.kron(z, [0.5, -0.5])[:, None]
+    Y = np.zeros((4, len(w)))
+    Y[:, 0], Y[:, 1], Y[:, -2] = 1.0 + h * np.array([1, 1, -1, -1]), 1.0, 0.1 * h * np.array([1, -1, 1, -1])
+    units = PS.collapse(w, f)
+    X, targets, kernels, P = PS.design(w, f, units)
+    plan, maker = _clean_one_path(PS.build_plan(units, X, P)), 1.0 - np.diag(P)
+    rec = PS.record_design(w, f, units, Z, targets)
+    variance = np.var(np.sum((Y @ rec.kernels["sum"]) * Y, axis=1))
+    loads = PS.joint_loads(Y, rec, "sum", PS.joint_blocks(rec, units)["sum"])
+    Yu, a, within = PS.record_terms(Y, loads, rec, center="sample")
+    moved, defined = PS.coefficients_without_worker(units, plan, Y, rec, maker)
+    choice = PS.contrast_choice(units, plan, Yu, maker, rec.E.T @ Z, moved, defined)
+    own = PS.contrast_without_worker(plan, Yu, rec.E.T @ Z, moved)
+    # The contrast of the raw wages less that of the control at the coefficient of the literal refit.
+    XJ, rest = np.hstack([rec.X0, Z]), w != 0
+    beta = np.linalg.lstsq(XJ[rest], Y[:, rest].T, rcond=None)[0][-1]
+    assert choice[:, 0].all()
+    assert np.allclose(own[:, 0], np.sqrt(0.5) * (Y[:, 0] - Y[:, 1] - z[0] * beta), atol=1e-12)
+    ratio = [PS.estimate(Yu, kernels["sum"], plan, np.zeros(units.n), units.mass, shift=a - Yu @ kernels["sum"], within=within,
+                         varies=np.full(units.n, both), left_out=((Yu - Yu @ P.T) / maker, maker), choice=choice,
+                         own_value=value, twomatch="bound")["estimate"].mean() / variance
+             for value, both in ((None, True), (own, True), (own, False))]
+    assert np.allclose(ratio, [0.000288, 2.0, 1.001], rtol=2e-3), ratio
+
+
 @pytest.mark.parametrize("movers, p, before, after", [
     (3, 0.1, 0.22435, 1.11986), (3, 0.01, 0.02174, 1.0068), (100, 0.1, 0.22343, 1.12334), (100, 0.01, 0.0202, 1.0101)])
 def test_a_choice_that_leaks_through_the_controls_keeps_the_bound_no_more(movers, p, before, after):

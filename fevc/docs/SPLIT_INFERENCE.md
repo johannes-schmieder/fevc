@@ -1490,6 +1490,31 @@ direct standard error does not give at least as well.
 Stata's message for results without a covariance matrix (return code 321). `combinations()` never read the matrix: its
 variances come from the loads and the kernel of the combination itself.
 
+**Finding 4: a control that takes up a worker's own error.** A two-match worker whose wage change has one prediction can take the square of the change
+itself. After the second review the choice of this square rested on the coefficients of the controls from the fit without the worker; the
+change that was squared was still net of the controls at the coefficients of the full sample. These move with the worker's own
+error, and in the reviewer's design (84 movers, one control, no unit flagged, a control share of 0.006) by exactly as much as
+the change does: nothing of the error was left in the square, and the mean variance estimate of the sum was 0.0003 of the truth. The change is now taken
+at the coefficients without the worker, which the choice had formed already. The ratio is 2.0 with both squares of a worker's two matches and
+1.001 with the rule of finding 11, for which such a design, with one noisy match, is the limiting case. No solve is added.
+
+For the same reason a match of a worker with three or more matches takes its single residual, where it has one prediction and in the bound on every unit, from the joint fit
+without the match, which the pass has. The one before came from the two-way fit net of the controls at the full-sample coefficients; it was too
+small by the leverage of the controls on the match, at most 5 per cent for a unit that is not flagged.
+
+The part of a match's change that comes from a control that varies within it is still formed at the full-sample coefficients.
+
+*Development runs* (dense form with exact entries, 60 draws on each fixed panel, default options). Change of the mean standard error in per cent, for the worker variance, the firm
+variance, the covariance and the sum:
+
+| Panel, controls | From the contrast | With the joint residuals |
+|---|---|---|
+| sparse two periods, 1,704 records, 30 of 281 contrasts with one prediction, year dummies and age squared | 0.001, 0.001, 0.002, 0.000 | the same |
+| the same, year dummies | 0.001, 0.001, 0.002, 0.000 | the same |
+| sparse six years, 1,412 records, 9 of 90 contrasts, year dummies and age squared | 0.002, 0.002, 0.001, 0.001 | 0.03, 0.18, 0.12, 0.00 |
+
+The largest change in one draw is 0.1 per cent on the first two panels and 2.1 on the third. Panels on which every match has two predictions change in the bound alone.
+
 **Finding 10: the weight of one unit in the leading direction.** The q = 1 interval assumes that no independent unit dominates the score a'y of the
 leading direction, and `max_weight_sq` in `e(inference_intervals)` is to show it: above 0.1 a line warns. It was the largest squared
 weight of a unit sum, one record for a stayer. That leaves out the weights within a mover's match, where a control varies, and
@@ -1527,7 +1552,8 @@ both squares and with the rule, and the change of the mean standard error in per
 | six years, normal | `bound` | 9.86, 9.73 | -0.6 | 13.15, 12.94 | -0.8 |
 | six years, normal | `independent` | 1.92, 1.79 | -3.5 | 1.71, 1.50 | -6.4 |
 
-The firm variance and the covariance do not have this rule and do not change.
+The firm variance and the covariance do not have this rule and do not change. Beside controls the gain is smaller: with year dummies every match of two or more
+years has a control that varies within it, and only workers whose two matches have one record each can lose a square.
 
 **The interval of the sum, decided.** *The sum keeps the normal interval, with controls as without.* The variance of the leading score, on
 which the q = 1 interval of the sum rested, had moved with a control's origin. So a criterion for keeping that interval was written

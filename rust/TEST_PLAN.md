@@ -248,7 +248,11 @@ of the estimate; `matches_within_which_a_control_varies_keep_both_squares` has a
 case whose variance needs both. The unit test
 `the_larger_square_is_enough_only_for_loads_of_one_sign` has the outside
 review's example against the larger square in every case, and
-`test_panel_split.py` the same on a panel of four movers.
+`test_panel_split.py` the same on a panel of four movers. The value of a
+contrast at the coefficients without its worker is compared with the dense
+refit in `split_panel_attachment.rs`, and
+`a_control_does_not_take_a_movers_own_error_out_of_its_square` (native and dense)
+has a control that takes up the whole error of a mover.
 
 Observation deletion. `tests/split_observation_units.rs`:
 `routes_agree_on_a_two_period_panel` and `routes_agree_on_a_longer_panel`
