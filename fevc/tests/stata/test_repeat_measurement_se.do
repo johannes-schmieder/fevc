@@ -1090,6 +1090,33 @@ foreach options in "deletion(observation)" "stayers(movers)" ///
     }
     else assert e(inference_auto)==1 & "`e(inference_auto_reason)'"!=""
 }
+* A constant added to a control changes no estimate and no standard error, on
+* either backend. Without centring it did, through the level of the outcomes
+* net of the controls; with nuisance(fixedoffset) and no centring the estimate
+* itself is a function of that level, which is not tested.
+generate double x1_moved = x1+10
+foreach route in "backend(mata) algorithm(exact)" "backend(mata) algorithm(jla)" ///
+    "backend(rust)" {
+    if "`route'"=="backend(rust)" & !`native' continue
+    foreach design in "centering(none)" "centering(none) deletion(observation)" ///
+        "centering(mean)" {
+        if "`route'"=="backend(mata) algorithm(jla)" & "`design'"!="centering(none)" continue
+        foreach control in x1 x1_moved {
+            quietly fevc log_wage `control', worker(worker_id) firm(firm_id) ///
+                `route' `design' nodisplay
+            assert "`e(inference_model)'"=="repeat_measurement"
+            matrix origin_`control' = e(component_inference)
+            matrix origin_`control' = origin_`control'[1..4,1..2]
+        }
+        forvalues i = 1/4 {
+            forvalues j = 1/2 {
+                assert abs(origin_x1_moved[`i',`j']-origin_x1[`i',`j'])< ///
+                    1e-8*origin_x1[`i',2]
+            }
+        }
+    }
+}
+drop x1_moved
 * Frequency weights stand for repeated observations: the compressed data give
 * the numbers of the expanded data (exact kernels; the q = 1 limits to the
 * accuracy of their simulated critical value), under both deletion modes.

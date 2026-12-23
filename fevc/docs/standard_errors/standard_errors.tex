@@ -345,6 +345,16 @@ with $y^\ast_i=y_i-z_i'\hat\gamma$. The first sum in \eqref{eq:signal-hat} is
 replaced by $\tfrac14\sum_a\hat\psi_{ta}\hat\psi_{sa}$. Without controls
 $\hat\psi_{ta}=2g_{ta}e_a/\sqrt{M_{aa}}$ and nothing changes.
 
+\paragraph{Origin of a control.} Adding a constant $c$ to a control changes no
+fit, but it moves every $y^\ast_i$ by $-c'\hat\gamma$ and every row of $Z^c$ by
+$\sqrt{F_a}\,c'$. Under \texttt{centering(mean)}
+both drop out, because $y^\ast$ is centred and $\sum_a\sqrt{F_a}\,g_{ta}=0$. Under
+\texttt{centering(none)} neither does: the level of $y^\ast$ is noise in every leave-out
+product, and $C_t$ does not annihilate a constant. With \texttt{nuisance(joint)} the
+point estimate does not depend on $c$, so the controls are taken less their means over the
+observations there. With \texttt{nuisance(fixedoffset)} the uncentred estimate is
+itself a function of the level of $y^\ast$, and the controls stay as they are.
+
 \paragraph{Intuition.} A unit affects a component in two ways: through its
 own two-way effects, and through its small pull on the control coefficients,
 which shifts every unit's adjusted outcome. Equation~\eqref{eq:score} adds
@@ -827,7 +837,8 @@ moments are shared, the leave-out adjustments are recomputed without controls
 at no solve cost, and one further target pass uses the worker--firm solver on
 the offset outcome: two solves per probe, 400 by default. The point estimate
 is unchanged, and the standard errors equal those of a fixed-offset run to
-solver tolerance.
+solver tolerance; under \texttt{centering(none)} they equal those of such a run
+with the controls less their means.
 
 \paragraph{Engine selection.} The compressed engine serves requests with
 match deletion, no controls and no stayers. It carries no attachment, so such

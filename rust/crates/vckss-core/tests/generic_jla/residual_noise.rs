@@ -777,15 +777,25 @@ fn observation_units_with_joint_controls_use_the_joint_kernel() {
 // With controls kept in the operator, the point estimate is the joint one and
 // the standard error is the fixed-offset one. The engine forms the
 // fixed-offset unit geometry beside the joint run: shared leverage moments,
-// leave-out adjustments without controls, and one more target pass.
+// leave-out adjustments without controls, and one more target pass. Without
+// centring the fixed-offset run depends on the level of the controls, and the
+// joint one takes them less their means.
 #[test]
 fn joint_nuisance_with_controls_reports_the_fixed_offset_standard_errors() {
     let hybrid = super::pooled_component::fixture(false);
+    let mut centred = hybrid.clone();
+    let problem = &mut centred.problem;
+    for control in &mut problem.controls {
+        let records = control.iter().zip(&problem.frequency);
+        let sum: f64 = records.map(|(x, &mass)| x * mass as f64).sum();
+        let mean = sum / problem.physical_total as f64;
+        control.iter_mut().for_each(|x| *x -= mean);
+    }
     for centering in [Centering::Mean, Centering::None] {
         let route = ModelSolverRoute::Diagonal;
         let point_only = run_nuisance(&hybrid, route, centering, NuisanceMode::Joint, false);
         let joint = run_nuisance(&hybrid, route, centering, NuisanceMode::Joint, true);
-        let fixed = run_nuisance(&hybrid, route, centering, NuisanceMode::FixedOffset, true);
+        let fixed = run_nuisance(&centred, route, centering, NuisanceMode::FixedOffset, true);
         // The attachment leaves the joint point estimate untouched, and the
         // two nuisance modes are different estimators here.
         assert_eq!(point_only.corrected, joint.corrected);

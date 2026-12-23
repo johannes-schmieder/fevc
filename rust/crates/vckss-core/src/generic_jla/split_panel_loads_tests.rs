@@ -1090,6 +1090,100 @@ fn a_controls_origin_changes_nothing() {
     }
 }
 
+/// The same for repeat-measurement standard errors, the default method, with match and observation
+/// units: estimates and their variances whatever the centring, and without it the `q = 1` pieces as
+/// well. With it these keep a trace of the origin: the search of the leading direction stops with a small
+/// part along the constant vector, which the controls' own means multiply.
+#[test]
+fn a_controls_origin_changes_no_repeat_measurement_standard_error() {
+    let run = |shift: f64, unit: ComponentInferenceUnit, centering: Centering| {
+        let mut hybrid = panel_with(false, true);
+        hybrid.problem.controls[0]
+            .iter_mut()
+            .for_each(|x| *x += shift);
+        // Near zero in the mean: at a higher level so small a panel has no positive unit variances.
+        let y: Vec<f64> = hybrid.problem.outcome.iter().map(|y| y - 2.0).collect();
+        let problem = with_outcome(&hybrid, &y);
+        let by_match = unit == ComponentInferenceUnit::Match;
+        let execution = GenericJlaExecutionOptions {
+            estimator: GenericJlaOptions {
+                centering,
+                deletion: if by_match {
+                    DeletionMode::Match
+                } else {
+                    DeletionMode::Observation
+                },
+                nuisance: NuisanceMode::Joint,
+                probes: 40,
+                seed: 8_675_309,
+                memory_budget: MemoryBudget::Unspecified,
+                ..GenericJlaOptions::default()
+            },
+            leverage_batch: BatchRequest::Auto,
+            target_batch: BatchRequest::Auto,
+            ..GenericJlaExecutionOptions::default()
+        };
+        let mut cmg = FullCmgPlanOptions::production(2, 1.0e-12, None);
+        cmg.memory_budget = MemoryBudget::Unspecified;
+        let options = ComponentInferenceOptions {
+            seed: 7,
+            probes: 32,
+            spectrum_iterations: 40,
+            reference_distribution: ComponentReferenceDistribution::Q1,
+            ..ComponentInferenceOptions::default()
+        };
+        let component = crate::component_inference::prepare_repeat_measurement_with_interrupt(
+            &problem,
+            unit,
+            options,
+            Default::default(),
+            &mut NeverInterrupt,
+        )
+        .unwrap();
+        let result = run_generic_jla_with_resolved_execution_interrupt(
+            &problem,
+            execution,
+            None,
+            Some(&component),
+            by_match.then_some(&hybrid.plan),
+            2,
+            cmg,
+            &mut NeverInterrupt,
+        )
+        .unwrap();
+        let point = &result.corrected;
+        let mut out = vec![point.worker, point.firm, point.covariance, point.total];
+        let inference = result.component_inference.unwrap();
+        out.extend((0..REPORTED_TARGETS).map(|t| inference.covariance[t * (REPORTED_TARGETS + 1)]));
+        if centering == Centering::None {
+            let repeat = inference.residual_noise.unwrap().repeat.unwrap();
+            for q1 in &repeat.leading.unwrap().q1 {
+                out.extend([
+                    q1.leading_variance,
+                    q1.remainder_variance,
+                    q1.confidence_lower,
+                    q1.confidence_upper,
+                ]);
+            }
+        }
+        out
+    };
+    for unit in [
+        ComponentInferenceUnit::Match,
+        ComponentInferenceUnit::Observation,
+    ] {
+        for centering in [Centering::None, Centering::Mean] {
+            let (found, moved) = (run(0.0, unit, centering), run(300.0, unit, centering));
+            for (k, (a, b)) in found.iter().zip(&moved).enumerate() {
+                assert!(
+                    (a - b).abs() < 1e-8 * a.abs() || (a.is_nan() && b.is_nan()),
+                    "{unit:?} {centering:?} number {k}: {a:e} against {b:e}"
+                );
+            }
+        }
+    }
+}
+
 /// A flagged unit enters with the squared change of the estimate when its outcomes are replaced by
 /// their prediction from the fit without it, 2 d'(Cy)_g - d'C_gg d. The first term is tested above.
 /// The second is what the centring leaves of C_gg: the engine's second differences along d with

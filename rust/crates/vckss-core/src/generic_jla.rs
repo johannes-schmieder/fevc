@@ -2171,17 +2171,20 @@ fn run_generic_jla_with_execution_interrupt(
         .is_some()
         .then(|| working_fit.coefficients.clone());
     let offset_pass = offset_pass_requested(component_inference, options, controls);
-    // The split pass takes the controls less their means over the records. The fits do not change
-    // when a constant is added to a control, but outcomes net of the controls at their own origin
-    // have a level that depends on it, and that level is noise in every leave-out product. Only the
-    // uncentred fixed-offset estimate is itself a function of this level, and keeps it.
-    let split_controls = component_inference.is_some_and(|prepared| prepared.split_sample)
-        && (offset_pass || options.centering != crate::types::Centering::None);
+    // Standard errors beside jointly fitted controls take the controls less their means over the
+    // records. The fits do not change when a constant is added to a control, but outcomes net of the
+    // controls at their own origin have a level that depends on it, and that level is noise in every
+    // leave-out product. Only the uncentred fixed-offset estimate is itself a function of this level,
+    // and keeps it. Where the outcome is centred the level drops out by itself: the split pass still
+    // needs the means for the variance of its leading score, and the other methods do without.
+    let centred = options.centering != crate::types::Centering::None;
+    let split_sample = component_inference.is_some_and(|prepared| prepared.split_sample);
+    let take_means = if centred { split_sample } else { offset_pass };
     let control_means: Vec<f64> = canonical
         .columns
         .iter()
         .map(|column| {
-            if !split_controls {
+            if !take_means {
                 return Ok(0.0);
             }
             let (frequency, total) = (&problem.frequency, problem.physical_total);

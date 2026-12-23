@@ -1452,6 +1452,17 @@ One dependence remains and is not a defect of the standard errors. With `centeri
 itself the uncentred estimate of y − Zδ, which changes with the level of Zδ, for every kind of standard error and
 without any. The pass keeps Z at its own origin there, because its loads must be those of that estimate.
 
+*The default method.* The repeat-measurement standard errors had the second defect as well. Under `centering(none)` with jointly fitted
+controls the origin entered twice: through the level of u, which is noise in the products u_g × (leave-out residual) behind the unit
+variances and in the influences Ku, since the kernel K does not annihilate a constant; and through the
+slopes Z'h of the first-order term of the fitted controls, since the influences h do not add up to zero. On a panel of 120,000 records
+(a year and age squared; development run) the standard error of the worker variance was 0.00084 with the year from one and 0.0493 with
+the calendar year. Both backends now take Z − Z̄ there, and only there. With centring u has no level and h adds up to zero, so nothing
+depends on the origin but one thing too small to matter: the leading direction, which its search leaves with a residual of up to 2e-3,
+is orthogonal to the constant only up to that residual, and the origin multiplies what is left. On the same panel the calendar year moves the
+ends of the q = 1 interval of the worker variance by 1e-7 of their value, its lead share by 7e-5 of its value, and no
+standard error. This is left as it is, since a repair would move the last digits of every call with controls.
+
 *Checks.* With exact ratios every reported number agrees to 1e-8 between a control and the same control moved by about a thousand of its
 standard deviations, under the five other pairs of `centering()` and `nuisance()`; with projections to 1e-7. The new numbers at any
 origin are the old ones with centred controls. `fevc_test` did not depend on the origin and does not.

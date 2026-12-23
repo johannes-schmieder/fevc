@@ -167,7 +167,8 @@ pub(super) fn remainder_target_rhs(
 /// a stored row by its frequency; a physical stayer copy has weight one.
 /// Without a plan every stored row of unit frequency is a unit, and its
 /// within-unit products vanish. `means` holds what the unit sums of the controls
-/// take from every record: zeros, or in the split pass the means over the records.
+/// take from every record: zeros, or the means over the records in the split pass and
+/// beside jointly fitted controls without centring.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn control_adjustment(
     problem: &CompressedProblem,

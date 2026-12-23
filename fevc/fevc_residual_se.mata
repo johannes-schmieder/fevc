@@ -29,6 +29,22 @@ real matrix vckss_rse__center(real matrix value, real colvector root)
     return(value-root*(quadcross(root,value):/quadcross(root,root)))
 }
 
+// The controls of the standard errors, less their means over the physical
+// observations where the outcome is not centred and the controls are fitted
+// jointly. A constant added to a control changes no fit, but it changes the
+// level of the outcomes net of the controls, and that level is noise in every
+// leave-out product. A centred outcome has no such level, and the uncentred
+// fixed-offset estimate is itself a function of it: both keep the controls
+// as they are. The request comes from the calling program.
+real matrix vckss_rse__control_origin(
+    real matrix controls,
+    real colvector frequency)
+{
+    if (st_global("VCKSS_CENTERING") != "none" |
+        st_local("nuisance") != "joint") return(controls)
+    return(controls:-mean(controls,frequency))
+}
+
 // Image of the columns of `value' under the leave-out kernel C_t, which is
 // B_t - (diag(r_t) M + M diag(r_t))/2 with r_t the target diagonal over the
 // residual-maker diagonal.
@@ -932,7 +948,8 @@ void vckss_residual_se__stata(
             st_local(message_local,canonical_controls.message)
             return
         }
-        controls = canonical_controls.controls
+        controls = vckss_rse__control_origin(
+            canonical_controls.controls,frequency)
         control_count = cols(controls)
     }
     // The offset holds the fitted control index fixed; the worker-firm
@@ -1488,7 +1505,8 @@ void vckss_residual_se_jla__stata(
             st_local(message_local,canonical_controls.message)
             return
         }
-        controls = canonical_controls.controls
+        controls = vckss_rse__control_origin(
+            canonical_controls.controls,frequency)
         control_count = cols(controls)
     }
     base = vckss__fe_prepare(worker,firm,frequency,rank_tolerance)

@@ -155,7 +155,9 @@ compares every number the pass reports, under each pair of centring and nuisance
 rule but the uncentred fixed-offset estimate, which itself depends on the
 level: to 1e-8 with exact geometry and 1e-7 with projections.
 `test_split_inference.do` does the same through the command with a
-calendar year.
+calendar year. `a_controls_origin_changes_no_repeat_measurement_standard_error`
+is the counterpart for the default method, with match and observation units, and
+`test_repeat_measurement_se.do` compares both backends through the command.
 
 Weight of one unit in a leading score.
 `the_concentration_of_a_score_is_that_of_its_independent_units`

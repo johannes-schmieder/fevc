@@ -5,10 +5,22 @@
 On the branch `claude/fevc-split-inference`. No version, plugin or release
 is attached to these changes. The default, `inference(auto)`, is unchanged
 from 0.6.1: repeat-measurement standard errors with the same numbers and the
-same display. Split-sample standard errors are a new option,
+same display, but for the standard errors of `centering(none)` with controls
+(the first entry). Split-sample standard errors are a new option,
 `inference(split)`; the distributed plugins predate them, so with those
 plugins `inference(split)` returns point estimates and says why.
 
+- Under `centering(none)` with controls and `nuisance(joint)` the default
+  standard errors no longer depend on where a control has its zero. On a
+  simulated panel of 120,000 records, with a year and age squared as controls, the
+  standard error of the worker variance was 0.00084 with the year counted from
+  one and 0.0493 with the calendar year, and that of the firm variance 0.0008 and
+  0.0022; now both origins give 0.00084 and 0.0008. On small panels a control
+  far from zero could also leave no standard errors at all. Point estimates do not
+  change. The standard errors, and the intervals and `e(V)` made from them, change
+  for this combination of options only, on both backends: where the controls have
+  a mean near zero by little (0.03 per cent on that panel with the year from
+  one). All other calls keep their numbers.
 - New option `inference(split)`: split-sample standard errors (Kline,
   Saggio and Sølvsten 2020; no model of the error variances) on panels of
   any length, with or without controls, with one interval per component by
