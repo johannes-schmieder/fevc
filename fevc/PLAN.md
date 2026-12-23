@@ -276,6 +276,7 @@ Status (December 21, after the second outside review; development measurements, 
   change bits of every estimate and is not part of this work. (3) `engine(compressed)` still ends with
   return code 498 on the panel whose movers' wages do not change, and with projected ratios a
   covariance that is zero by design is reported with a standard error that is noise of the projections.
+  (1) and (3) are closed in the thirteenth part below.
 - **Done since, twelfth part** (b387df69, 7249a21c, fc8503ae, df5d4915, c13bc9d8, e03643fe). Six more
   points of the third outside review. A worker with two matches whose loads have the same sign keeps
   one square, unless a control varies within a match (mean standard errors of the worker variance and
@@ -303,20 +304,48 @@ Status (December 21, after the second outside review; development measurements, 
   The control-origin check gives the same numbers as before. Split call on the 20,000-worker panel,
   medians of 15 interleaved runs: 3.77 s before and after without controls, 5.94 to 6.02 s (1.4 per
   cent) with six controls; peak memory unchanged within its noise.
-- **Found, open, after the twelfth part.** (1) On panels with projected ratios the pair term beside
+- **Done since, thirteenth part** (35be95e7, e7725ee5, 3e842c7e, c68393b2, b98d6b24). The rest of the
+  third review's points on `fevc` itself. Under `centering(none)` with jointly fitted controls the
+  default method takes the controls less their means, on both backends: on the 20,000-worker panel
+  its standard error of the worker variance is 0.00084 with either origin of the year (0.0493 with
+  the calendar year before). Point estimates do not change, and every other call of the default
+  method keeps its bits. A covariance that the network makes zero is withheld with projected ratios
+  as with exact ones, recognized by the eigenvalue zero of the search for the leading direction.
+  `engine(compressed)` does not fail on the panel whose movers' wages do not change: the request
+  that was refused there is refused on every panel. The design that seemed to leave the firm
+  variance at 0.85 of the truth beside three controls has an exact mean of 1.04 (1.05 in 20,000
+  draws; 1.10 with a standard error of 0.03 in 6,000 draws of a second seed): the 0.85 was noise of
+  200 draws. A match just below the limit of the controls' leverage loses at most 14 per cent of its
+  own error variance where it holds a tenth of a control direction (7 at most on ten simulated
+  panels), and the part of its wage change within the match keeps at least 0.90 of its variance.
+  Under `nuisance(fixedoffset)` that part is not zero (1 to 5 per cent of the change), so both
+  squares of a two-match worker stay there. The stored labels name the stayers and their units, the
+  legend of the numerical error says what the column holds, and the help, the guide and the note
+  carry the review's corrections; the sum keeps the normal interval, with the table measured again.
+- **Checked on the thirteenth part** (development). Against e03643fe on the same 46 calls, the default
+  method and `inference(none)` return the same bits but timings, and `inference(split)` the same
+  numbers with the corrected labels. The control-origin check: the default method under
+  `centering(none)` agrees between the origins to 4e-12 on the 20,000-worker panel and 6e-9 on the
+  1,500-worker one (0.93 to 1.0 before); every other comparison is as before. Split call on the
+  20,000-worker panel, medians of 33 interleaved runs in two sets: 3.78 s before and 3.71 to 3.80 s
+  after without controls, 5.95 to 6.07 s before and 5.80 to 6.05 s after with six controls; peak
+  memory 700 to 775 MB before and 705 to 805 MB after (medians of the two sets), within its noise.
+- **Open after the thirteenth part.** (1) On panels with projected ratios the pair term beside
   jointly fitted controls keeps the two-way kernel; the joint one would take three solves for every
   control. On simulated panels of ordinary shape the two-way kernel errs on the large side (by up to
   0.08 of the variance); the failure needs noise concentrated in a few matches along which a control
-  moves one way. Not built. (2) In one of the verification's designs (768 movers, three controls) the
-  mean variance estimate of the firm variance is 0.85 of the truth also with the joint kernel (200
-  to 300 draws); the cause is not established. (3) The part of a two-match worker's wage change that
-  comes from a control varying within a match is still formed at the full-sample coefficients.
-  (4) Under `nuisance(fixedoffset)` with controls that vary within matches the tighter two-match
-  rule is not applied although its conditions hold there.
-- **Next, in this order.** The default method under `centering(none)`, the two leftovers of the first
-  batch, the open points (2) and (3) above, the stored labels and the help texts; the fixes in
-  `fevc_test`; averaging over prediction sets. Then a fourth review of the changes and a newly
-  registered campaign, before any decision on the default.
+  moves one way. Not built. (2) Controls far from zero: `AMBIGUOUS_CONTROL_BASIS` on small panels,
+  as before, and the Mata backend refuses a control shifted by 300 at a gate of the point estimate
+  (`CONTROL_SCHUR_RESIDUAL_FAILED`). (3) Under the default centring the search for the leading
+  direction leaves a trace of a control's origin in the default method: 1e-7 of the ends of a q = 1
+  interval, no standard error. Not repaired, because the repair would move last digits of every
+  call with controls. (4) `e(inference_population)` of the default method says "movers" with
+  stayers in the estimate. (5) The designs with noise in two matches for each control were not run
+  through the native code: the projected route refuses them (one record for each match) and the
+  exact one is slow there; the dense reference stands for them.
+- **Next, in this order.** The fixes in `fevc_test`, with the label of point (4); averaging over
+  prediction sets. Then a fourth review of the changes and a newly registered campaign, before any
+  decision on the default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
   prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
   cent and the gap of 17 per cent sits in the pair term, that is in the prediction sets and the rule for
@@ -335,12 +364,13 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at e03643fe.** 1,381 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (737 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
+- **Checks at b98d6b24.** 1,381 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (738 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path, of `fevc_test` and of the exact route pass on a
-  development plugin built from the commit, and eight further Stata tests (display, default
-  inference, help examples, replay, split memory, memory policy, stayer options, failures). Not run:
-  the rest of the Stata suite, an MSVC build, a Linux build.
+  development plugin built from the commit, and thirteen further Stata tests (display, default
+  inference, help examples, replay, split memory, memory policy, stayer options, failures; the
+  repeat-measurement standard errors, component centring on the exact and the native route, centring
+  options, centring at the mean). Not run: the rest of the Stata suite, an MSVC build, a Linux build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
 [docs/DECISIONS.md](docs/DECISIONS.md)):
