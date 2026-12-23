@@ -207,6 +207,15 @@ impl Fixture {
         }
     }
 
+    /// The predictions that the reference made for pairs. Where several are as short, the searches can
+    /// find others.
+    fn reference_predictions(&self) -> std::collections::HashMap<(u32, u32), Vec<(u32, f64)>> {
+        let made = self.made.iter().flat_map(|x| &x.2);
+        let own = made.filter(|x| !x.2.is_empty());
+        own.map(|(p, q, x)| ((*p as u32, *q as u32), x.clone()))
+            .collect()
+    }
+
     fn all(&self) -> Vec<usize> {
         (0..self.record_unit().len()).collect()
     }
@@ -315,12 +324,9 @@ fn compare_terms(f: &Fixture, name: &str) {
             ..f.options()
         };
         let mut test = f.test(&f.all(), options, true);
-        // Where several predictions made for a pair are as short, the searches can find others than
-        // the reference.
-        let made = f.made.iter().flat_map(|x| &x.2);
-        let own = made.filter(|x| !x.2.is_empty());
-        let own = own.map(|(p, q, x)| ((*p as u32, *q as u32), x.clone()));
-        test.plan.made = Some(own.collect());
+        test.plan.made = Some(f.reference_predictions());
+        // The fixtures hold the estimate before it is divided by the design ratio.
+        test.design = None;
         for draw in &f.draws {
             let found = test.evaluate(&f.outcome(draw)).unwrap();
             let scale = found.first.bound;
@@ -1212,6 +1218,74 @@ fn rounding_is_not_a_test() {
                 assert!(error <= 10.0, "{what}: {error}");
             }
         }
+    }
+}
+
+#[test]
+fn the_design_ratio_is_that_of_the_reference() {
+    // Every direction of the controls rests on four movers, a quarter on each. With the predictions of
+    // the reference the exact ratio is 45 / 68 (`RP.design_ratio`).
+    let f = Fixture::read("few_movers_per_control");
+    compare_terms(&f, "few_movers_per_control");
+    for exact in [[2_000, 10_000], [0, 0]] {
+        let options = TestOptions {
+            exact,
+            ..f.options()
+        };
+        let mut test = f.test(&f.all(), options, true);
+        close(test.control_share, 0.25, 1.0, "share");
+        let first = test.design.unwrap();
+        assert!(first.draws <= 1_024 && first.error < 0.03, "{first:?}");
+        test.plan.made = Some(f.reference_predictions());
+        let joint = test.joint.as_ref().unwrap();
+        let more = test.design_ratio(joint, 0.0, 12_800).unwrap();
+        println!("design ratio {first:?}, with more draws {more:?}");
+        // With projections the ratio is that of the estimate with their entries.
+        let error = if exact[0] > 0 { 4.0 * more.error } else { 0.03 };
+        assert!((more.ratio - 45.0 / 68.0).abs() < error, "{more:?}");
+        assert!(more.error < 0.008);
+        // It divides the variance and all its errors, and does not move with the seed of the test.
+        let y = f.outcome(&f.draws[0]);
+        let found = test.evaluate(&y).unwrap();
+        close(
+            found.variance,
+            found.unadjusted / first.ratio,
+            1.0,
+            "variance",
+        );
+        assert_eq!(found.z, Some(found.theta / found.variance.sqrt()));
+        test.design = None;
+        let plain = test.evaluate(&y).unwrap();
+        assert_eq!(plain.variance, found.unadjusted);
+        let scaled = plain.variance_error / first.ratio;
+        close(found.variance_error, scaled, 1.0, "error");
+        // A ratio within its own noise leaves no test, one above one changes nothing.
+        for (ratio, withheld, variance) in [
+            (0.05, Some(NoTest::Controls), plain.variance),
+            (-0.4, Some(NoTest::Controls), plain.variance),
+            (1.3, None, plain.variance),
+        ] {
+            test.design = Some(DesignRatio { ratio, ..first });
+            let found = test.evaluate(&y).unwrap();
+            assert_eq!((found.withheld, found.variance), (withheld, variance));
+            assert_eq!(found.z.is_none(), withheld.is_some());
+        }
+    }
+    let other = TestOptions {
+        seed: 77,
+        ..f.options()
+    };
+    let (one, two) = (
+        f.test(&f.all(), f.options(), true),
+        f.test(&f.all(), other, true),
+    );
+    assert_eq!(one.design, two.design);
+    // Controls that no worker holds much of have no ratio.
+    for name in CONTROLS {
+        let f = Fixture::read(name);
+        let test = f.test(&f.all(), f.options(), true);
+        assert!(test.control_share > 0.0 && test.control_share < 0.1);
+        assert!(test.design.is_none(), "{name}");
     }
 }
 

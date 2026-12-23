@@ -169,6 +169,10 @@ random and repeat it, and report all of the results.
 {synopt:{cmd:r(se)}}standard error of the statistic{p_end}
 {synopt:{cmd:r(z)}, {cmd:r(p)}}z and its upper-tail p-value{p_end}
 {synopt:{cmd:r(variance)}}variance of the statistic{p_end}
+{synopt:{cmd:r(control_share)}}with controls: largest share of one direction of the controls in one worker{p_end}
+{synopt:{cmd:r(design_ratio)}}with a share above 0.1: mean variance estimate with fitted over that with known coefficients, from simulations; missing otherwise{p_end}
+{synopt:{cmd:r(design_error)}, {cmd:r(design_draws)}}its numerical standard error, and the number of outcomes simulated{p_end}
+{synopt:{cmd:r(se_unadjusted)}}with controls: standard error before the variance is divided by a design ratio below one{p_end}
 {synopt:{cmd:r(replaced)}}0: the estimate; 1: its first term; 2: a bound{p_end}
 {synopt:{cmd:r(gain)}, {cmd:r(correction)}}theta = gain / r - correction{p_end}
 {synopt:{cmd:r(theta_error)}}numerical standard error of the statistic{p_end}

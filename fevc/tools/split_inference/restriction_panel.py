@@ -55,7 +55,8 @@ from .reference import ctilde, hollow_kernel, pinv_sym
 
 __all__ = ["Design", "select_production", "equal_groups", "equal_within", "rank_by_counting", "partition_matrix",
            "sparse_restriction", "schur_projection", "Restriction", "restriction", "statistic",
-           "Pass", "network_of", "kss_variance", "expected_variance", "p_value", "projected_ratios"]
+           "Pass", "network_of", "kss_variance", "control_share", "design_ratio", "expected_variance", "p_value",
+           "projected_ratios"]
 
 NOISE = 1e-12             # least-squares weights below this are rounding, not support
 # Eigenvalues of restrictions scaled to unit standard errors, and of the shares of the controls' variation
@@ -771,6 +772,34 @@ def kss_variance(Y, res: Restriction, network: Pass, pair_products: bool = True,
     out["replaced"] = np.where(out["estimate"] > 0, 0, np.where(first > 0, 1, 2))
     out["variance"] = np.choose(out["replaced"], [out["estimate"], first, out["bound"]])
     return out
+
+
+def control_share(res: Restriction) -> float:
+    """The largest share of one direction of the controls, of what the unrestricted effects leave of them,
+    in the records of one worker: the largest eigenvalue of a worker's block of the projection that the
+    controls add to the two-way fit."""
+    u = res.design.units
+    X = res.controls.unit @ res.design.matrix()
+    added, owner = res.PU - X @ pinv_sym(X.T @ X) @ X.T, u.worker[u.rec_unit]
+    return max(float(np.linalg.eigvalsh(added[np.ix_(owner == w, owner == w)])[-1]) for w in np.unique(owner))
+
+
+def design_ratio(res: Restriction, network: Pass, pair_products: bool = True) -> float:
+    """Mean of the variance estimate with fitted over that with known coefficients of the controls, for
+    independent standard normal outcomes and no sample mean taken out: exact, for few records.
+
+    The estimate (own_contrast False) is a form of degree four in the outcomes. The mean of such a form f
+    of n standard normal variables is (4 - n) sum f(e_i) + sum_{i<j} [f(e_i + e_j) + f(e_i - e_j)] / 2:
+    the rule is right for the monomials x_i^4, x_i^2 x_j^2 and those with an odd power.
+    """
+    n = len(res.PU)
+    known = dataclasses.replace(res, controls=dataclasses.replace(
+        res.controls, coefficient=np.zeros_like(res.controls.coefficient)))
+    one, (i, j) = np.eye(n), np.triu_indices(n, 1)
+    points = [(one, 4.0 - n)] + [(one[i] + sign * one[j], 0.5) for sign in (1.0, -1.0)]
+    mean = [sum(weight * kss_variance(x, r, network, pair_products, own_contrast=False)["estimate"].sum()
+                for x, weight in points) for r in (res, known)]
+    return float(mean[0] / mean[1])
 
 
 def expected_variance(res: Restriction, network: Pass, mu, v, third=None, fourth=None,

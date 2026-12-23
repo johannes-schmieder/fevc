@@ -30,8 +30,9 @@ def test_results_have_the_same_names_and_order_in_all_layers():
         renamed = {"p": "normal", "stayers": "", "draws": "error", "sampling": "error", "entries": "error",
                    "first": "error", "contrasts": "units", "prediction": "units", "shared": "firms",
                    "single": "", "plan": "seconds", "geometry": "seconds", "evaluate": "start",
-                   "ratios": "exact", "withheld": "reason"}
-        assert renamed.get(word, word) in " ".join(fields), (name, value)
+                   "ratios": "exact"}
+        word = word if name.startswith("design_") else renamed.get(word, word)
+        assert word in " ".join(fields), (name, value)
     assert max(len("__fevc_test_" + name) for name in names) <= 32
 
 

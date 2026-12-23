@@ -3,7 +3,7 @@
 One text file per panel (numbers separated by blanks), with exact projections. Units are the movers'
 matches; the panels with controls also have the stayers' records, which carry weight there:
 `year_dummies` with dummies for the years after the first, `years_by_group` with these and their
-products with the group.
+products with the group. `few_movers_per_control` has movers only and controls that rest on four of them.
 
  1. n edges contrasts workers levels restricted_levels rank records kind (0 groups, 1 classes)
     controls (0 without)
@@ -48,6 +48,8 @@ BY_GROUP = "years_by_group"
 PANELS = {"groups_two_years": ("groups", 2, 1, 95, 6, 0), "groups_six_years": ("groups", 6, 2, 70, 6, 0),
           "classes": ("classes", 6, 3, 75, 12, 4), "thin": ("groups", 6, 4, 75, 11, 0),
           CONTROLS: ("groups", 6, 5, 60, 6, 0), BY_GROUP: ("groups", 3, 6, 80, 6, 0)}
+# Four movers from a hub to each of ten firms and a control for every firm, which rests on them alone.
+CONCENTRATED = "few_movers_per_control"
 FIRST = ("split", "single", "contrast", "stayer")
 TERMS = tuple("first_" + k for k in FIRST) + (
     "separable", "dependence", "correction", "pair", "estimate", "variance", "bound", "replaced")
@@ -104,6 +106,17 @@ def with_years(name=CONTROLS):
     return d, rng, Z[d.order], RP.restriction(d, controls=Z)
 
 
+def concentrated(signs=(1, 1, -1, -1), firms=10):
+    """Movers with one record at a hub and one at their firm, where a control of the firm has these
+    signs. The variance estimate with fitted coefficients is too small on average for some orders."""
+    worker = np.repeat(np.arange(4 * firms), 2)
+    firm = np.stack([np.zeros(4 * firms, int), 1 + np.arange(4 * firms) // 4], axis=1).ravel()
+    Z = np.zeros((len(worker), firms))
+    Z[2 * np.arange(4 * firms) + 1, np.arange(4 * firms) // 4] = np.tile(np.array(signs, float), firms)
+    d = RP.equal_within(worker, firm, 0 * firm)
+    return d, np.random.RandomState(7), Z[d.order], RP.restriction(d, controls=Z)
+
+
 def null_mean(d, rng):
     """Scaled unit means of a wage model that satisfies the hypothesis."""
     worker, level = 0.3 * rng.standard_normal(d.workers), 0.15 * rng.standard_normal(d.restricted_levels)
@@ -149,7 +162,9 @@ def pairs(*matrices):
 
 def fixture(name):
     Z = None
-    if name in (CONTROLS, BY_GROUP):
+    if name == CONCENTRATED:
+        d, rng, Z, res = concentrated()
+    elif name in (CONTROLS, BY_GROUP):
         d, rng, Z, res = with_years(name)
         Z = dummies(Z) if name == CONTROLS else Z
     else:
@@ -157,7 +172,7 @@ def fixture(name):
         res = RP.restriction(d)
     u, net = d.units, RP.network_of(res)
     lines = [f"{u.n} {len(net.edges)} {net.contrasts} {d.workers} {d.levels} {d.restricted_levels} "
-             f"{res.rank} {int(u.mass.sum())} {int(PANELS[name][0] == 'classes')} "
+             f"{res.rank} {int(u.mass.sum())} {int(name == CONCENTRATED or PANELS[name][0] == 'classes')} "
              f"{0 if Z is None else Z.shape[1]}"]
     for i, j in enumerate(u.firm):
         lines.append(f"{u.worker[i]} {j} {d.restricted[j]} {int(u.mass[i])} {d.level_firm[j]} {d.level_group[j]}")
@@ -193,7 +208,7 @@ def fixture(name):
 
 def main(out=OUT):
     out.mkdir(parents=True, exist_ok=True)
-    for name in PANELS:
+    for name in (*PANELS, CONCENTRATED):
         lines, d, res, net = fixture(name)
         (out / f"{name}.txt").write_text("\n".join(lines) + "\n")
         print(name, "units", d.units.n, "rank", res.rank, "contrasts", net.contrasts, "one prediction",

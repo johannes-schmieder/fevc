@@ -78,6 +78,10 @@ assert r(r)==7 & r(N)==474 & r(N_workers)==150 & r(N_stayers)==30
 _near r(theta) -.0377936085928949
 _near r(gain) .186417573171308
 assert "`r(controls)'"=="x i.t"
+* Few workers have a fifth observation, and one of them holds more than a tenth
+* of its dummy. The fitted coefficients do not lower the variance: it stays.
+assert inrange(r(control_share),.1,.2) & r(design_ratio)>1 & r(design_error)<=.02
+assert r(se)==r(se_unadjusted) & r(design_draws)>=16
 quietly count if smp
 assert r(N)==474
 drop smp
@@ -88,6 +92,10 @@ _near r(theta) .148579928305605
 _near r(largest_gain) .0557683264279 1e-8
 fevc_test y, `id' equalwithin(c) controls(x i.t)
 _near r(theta) .153242809986868
+* No worker has much of a direction of this control: no simulation.
+fevc_test y, `id' equalwithin(c) controls(x)
+assert r(control_share)>0 & r(control_share)<.1
+assert missing(r(design_ratio)) & r(design_draws)==0 & r(se)==r(se_unadjusted)
 
 * The result does not depend on the order of the data, the threads, the type
 * of the identifiers or, on a panel of this size, the seed.
@@ -205,6 +213,32 @@ assert missing(r(z)) & "`r(withheld)'"=="no estimate of the variance is positive
 quietly replace flat = f+.001*y
 fevc_test flat, worker(w) firm(f) equalgroups(g)
 assert r(z)<. & r(p)<. & "`r(withheld)'"=="" & r(se)>1e6*r(rounding)
+
+* Four movers from a hub to each of ten firms and a control for every firm,
+* which rests on them alone: one worker has a quarter of a direction, and the
+* estimate with fitted coefficients is far too small. It is divided by the
+* design ratio, which does not move with the seed.
+clear
+set obs 40
+generate byte w = _n
+expand 2
+bysort w: generate byte t = _n
+generate byte k = 1+floor((w-1)/4)
+generate byte f = cond(t==1,1,1+k)
+generate byte one = 1
+generate double y = .2*w+.3*sin(17*_n)
+forvalues j = 1/10 {
+    generate double z`j' = (k==`j' & t==2)*cond(mod(w-1,4)<2,1,-1)
+}
+fevc_test y, worker(w) firm(f) equalwithin(one) controls(z1-z10)
+assert r(r)==10 & abs(r(control_share)-.25)<1e-9
+assert r(design_ratio)<.8 & r(design_ratio)>.3 & r(design_error)<.05
+assert inrange(r(design_draws),16,1024) & "`r(withheld)'"==""
+_near r(se) r(se_unadjusted)/sqrt(r(design_ratio)) 1e-12
+_near r(z) r(theta)/r(se) 1e-12
+scalar ratio = r(design_ratio)
+fevc_test y, worker(w) firm(f) equalwithin(one) controls(z1-z10) seed(5)
+assert r(design_ratio)==ratio
 
 * A ring of 2,100 firms with one mover between neighbours: the only prediction
 * of a move is the rest of the ring, which is more than the plan allows.

@@ -361,7 +361,7 @@ def test_committed_fixtures(panel):
     compare(MF.fixture(panel["name"])[0], path)
 
 
-@pytest.mark.parametrize("name", [MF.CONTROLS, MF.BY_GROUP])
+@pytest.mark.parametrize("name", [MF.CONTROLS, MF.BY_GROUP, MF.CONCENTRATED])
 def test_committed_controls_fixture(name):
     path = MF.OUT / f"{name}.txt"
     if not path.exists():
@@ -598,6 +598,22 @@ def test_a_control_that_rests_on_one_stayer_is_refused():
     # The same control with some variation elsewhere.
     one[d.order[:4]] = [1.0, -1.0, 0.5, 2.0]
     assert RP.restriction(d, controls=one).rank == RP.restriction(d).rank
+
+
+def test_fitted_coefficients_can_make_the_variance_too_small():
+    """The mean of the estimate over its mean with known coefficients, which is the variance or more. The
+    native calculation finds 45/68 for the fixture by simulation."""
+    for signs, expected in (((1, 1, -1, -1), 45 / 68), ((1, -1, 1, -1), 16 / 17)):
+        _, _, _, res = MF.concentrated(signs, firms=3)
+        net = RP.network_of(res)
+        assert net.two.all() and np.isclose(RP.control_share(res), 0.25)
+        assert np.isclose(RP.design_ratio(res, net), expected)
+    # The rule for the mean of the form, against draws; ordinary controls take next to nothing.
+    Y = np.random.RandomState(4).standard_normal((40000, len(res.PU)))
+    exact = 2 * np.sum(res.K**2) * 17 / 12 * expected
+    assert abs(RP.kss_variance(Y, res, net, own_contrast=False)["estimate"].mean() / exact - 1) < 0.05
+    for name in (MF.CONTROLS, MF.BY_GROUP):
+        assert RP.control_share(MF.with_years(name)[3]) < 0.1
 
 
 def test_partialling_out_first_is_not_centred():

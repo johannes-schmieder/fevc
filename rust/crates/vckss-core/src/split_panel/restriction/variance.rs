@@ -423,6 +423,11 @@ pub(super) struct Products {
     own_square: Vec<bool>,
 }
 
+impl Products {
+    /// Bytes for every edge.
+    pub const BYTES: usize = 4 * size_of::<f64>() + 1;
+}
+
 /// The first term in its parts, and the bound with one square per edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FirstTerm {
@@ -563,65 +568,82 @@ impl Plan {
         }
     }
 
-    /// The sum over pairs without its separable part sum_{e != l} C_el^2 a_e a_l.
+    /// The sum over pairs without its separable part sum_{e != l} C_el^2 a_e a_l, for several outcomes:
+    /// the entries of the kernel and the predictions made for pairs belong to the network and serve all.
     pub(super) fn pair_terms(
         &self,
         kernel: &Kernel<'_>,
-        x: &Products,
+        outcomes: &[Products],
         reroute: bool,
-    ) -> Result<PairTerms> {
-        // 4 sum_m (sum_e C_me P1_me a_e) (sum_l C_ml P2_ml a_l).
-        let [dependence] = sums(self.edges(), |m| {
-            if self.one(m) {
-                return [0.0];
-            }
-            let side = [0, 1].map(|s| {
-                let mut sum = [0.0; 2];
-                for k in self.paths.offsets[s][m]..self.paths.offsets[s][m + 1] {
-                    let l = self.paths.edges[s][k] as usize;
-                    let c = kernel.entry(self.support_slot(s, k), m, l);
-                    let scale = self.weights[s][k] * x.first[l];
-                    sum = [sum[0] + c[0] * scale, sum[1] + c[1] * scale];
-                }
-                sum
-            });
-            [4.0 * cross(side[0], side[1])]
-        });
+    ) -> Result<Vec<PairTerms>> {
         const BLOCK: usize = 1_024;
+        let mut out = vec![PairTerms::default(); outcomes.len()];
+        // 4 sum_m (sum_e C_me P1_me a_e) (sum_l C_ml P2_ml a_l).
+        let blocks: Vec<Vec<f64>> = (0..self.edges().div_ceil(BLOCK))
+            .into_par_iter()
+            .map(|block| {
+                let mut total = vec![0.0; outcomes.len()];
+                for m in block * BLOCK..((block + 1) * BLOCK).min(self.edges()) {
+                    if self.one(m) {
+                        continue;
+                    }
+                    let side = [0, 1].map(|s| {
+                        let mut sums = vec![[0.0; 2]; outcomes.len()];
+                        for k in self.paths.offsets[s][m]..self.paths.offsets[s][m + 1] {
+                            let l = self.paths.edges[s][k] as usize;
+                            let c = kernel.entry(self.support_slot(s, k), m, l);
+                            for (sum, x) in sums.iter_mut().zip(outcomes) {
+                                let scale = self.weights[s][k] * x.first[l];
+                                *sum = [sum[0] + c[0] * scale, sum[1] + c[1] * scale];
+                            }
+                        }
+                        sums
+                    });
+                    for (total, (a, b)) in total.iter_mut().zip(side[0].iter().zip(&side[1])) {
+                        *total += 4.0 * cross(*a, *b);
+                    }
+                }
+                total
+            })
+            .collect();
+        for block in blocks {
+            for (out, x) in out.iter_mut().zip(block) {
+                out.dependence += x;
+            }
+        }
         // Every pair is searched for once, so the total does not depend on the threads.
         let steps = Steps::new(self.options.steps, self.edges(), self.planned);
         let spare: Mutex<Vec<Scratch>> = Mutex::default();
-        let blocks: Vec<[f64; 3]> = (0..self.frame.len().div_ceil(BLOCK))
+        let blocks: Vec<Vec<[f64; 3]>> = (0..self.frame.len().div_ceil(BLOCK))
             .into_par_iter()
             .map(|block| {
                 let found = spare.lock().ok().and_then(|mut x| x.pop());
                 let mut scratch = found
                     .unwrap_or_else(|| Scratch::new(self.graph.n_firms(), self.graph.n_edges()));
-                let mut sum = [0.0; 3];
+                let mut sums = vec![[0.0; 3]; outcomes.len()];
                 for k in block * BLOCK..((block + 1) * BLOCK).min(self.frame.len()) {
                     let search = reroute.then_some((&mut scratch, &steps));
-                    let [value, noise] = self.correction(kernel, x, k, search)?;
                     let missed = f64::from(self.frame[k].missed);
-                    sum[0] += value;
-                    sum[1] += missed * value * value;
-                    sum[2] += noise * noise;
+                    self.correction(kernel, outcomes, k, search, |j, [value, noise]| {
+                        sums[j][0] += value;
+                        sums[j][1] += missed * value * value;
+                        sums[j][2] += noise * noise;
+                    })?;
                 }
                 if let Ok(mut spare) = spare.lock() {
                     spare.push(scratch);
                 }
-                Ok(sum)
+                Ok(sums)
             })
             .collect::<Result<_>>()?;
-        let mut total = [0.0; 3];
         for block in blocks {
-            total = core::array::from_fn(|k| total[k] + block[k]);
+            for (out, x) in out.iter_mut().zip(block) {
+                out.correction += x[0];
+                out.sampling += x[1];
+                out.entries += x[2];
+            }
         }
-        Ok(PairTerms {
-            dependence,
-            correction: total[0],
-            sampling: total[1],
-            entries: total[2],
-        })
+        Ok(out)
     }
 
     /// C~_el for pair `index` of the frame, and the same with the mean of the halves in every factor,
@@ -664,46 +686,53 @@ impl Plan {
     }
 
     /// What the pair rules add for one pair, both orders, and its standard deviation from the
-    /// projected entry.
+    /// projected entry: given to `add` with the number of the outcome.
     fn correction(
         &self,
         kernel: &Kernel<'_>,
-        x: &Products,
+        outcomes: &[Products],
         index: usize,
         // For products made for the pair; none without them.
         search: Option<(&mut Scratch, &Steps)>,
-    ) -> Result<[f64; 2]> {
+        mut add: impl FnMut(usize, [f64; 2]),
+    ) -> Result<()> {
         let pair = self.frame[index];
         let (e, l) = (pair.i as usize, pair.l as usize);
         let slot = self.frame_slot[index] as usize;
         let [coefficient, sign] = self.coefficient(kernel, index);
-        let default = x.first[e] * x.first[l];
+        let noise = kernel.noise(slot, e, l);
         let sup = self.supports();
         let (forward, backward) = (sup.case(e, l), sup.case(l, e));
-        let mut made = None;
+        // Of a unit and the other one: the residuals whose product is made for the pair, and the residual
+        // of the other.
+        let mut made = Vec::new();
         if let Some((scratch, steps)) = search.filter(|_| forward >= 4 && backward >= 4) {
-            let (mut sum, mut count) = (0.0, 0.0);
             for (p, q) in [(e, l), (l, e)] {
-                let Some(other) = self.avoiding(x, q, p) else {
+                let Some(other) = self.avoiding(q, p) else {
                     continue;
                 };
-                if let Some(square) = self.split_avoiding(x, (scratch, steps), p, q)? {
-                    sum += square * x.value[q] * other;
-                    count += 1.0;
+                if let Some(square) = self.split_avoiding((scratch, steps), p, q)? {
+                    made.push((p, q, square, other));
                 }
             }
-            made = (count > 0.0).then(|| sum / count);
         }
-        let excess = match made {
-            Some(product) => 2.0 * (product - default),
-            None => {
+        for (j, x) in outcomes.iter().enumerate() {
+            let default = x.first[e] * x.first[l];
+            let excess = if made.is_empty() {
                 let bound = usize::from(sign < 0.0);
                 self.product(x, forward, e, l)[bound] + self.product(x, backward, l, e)[bound]
                     - 2.0 * default
-            }
-        };
-        let excess = f64::from(pair.weight) * excess;
-        Ok([coefficient * excess, kernel.noise(slot, e, l) * excess])
+            } else {
+                let mut sum = 0.0;
+                for &(p, q, ref square, other) in &made {
+                    sum += self.square(x, p, square) * x.value[q] * x.residual[other][q];
+                }
+                2.0 * (sum / made.len() as f64 - default)
+            };
+            let excess = f64::from(pair.weight) * excess;
+            add(j, [coefficient * excess, noise * excess]);
+        }
+        Ok(())
     }
 
     /// KSS's products for the ordered pair (e, l), for a nonnegative and for a negative coefficient.
@@ -723,32 +752,42 @@ impl Plan {
         }
     }
 
-    /// A residual of edge `e` whose prediction avoids edge `l`.
-    fn avoiding(&self, x: &Products, e: usize, l: usize) -> Option<f64> {
+    /// The prediction of edge `e` that avoids edge `l`.
+    fn avoiding(&self, e: usize, l: usize) -> Option<usize> {
         let sup = self.supports();
         if !sup.has(0, e, l) {
-            Some(x.residual[0][e])
+            Some(0)
         } else if sup.one(e) {
             None
         } else {
-            Some(x.residual[1][e])
+            Some(1)
         }
     }
 
-    /// The product of two residuals of edge `e` from disjoint predictions that avoid edge `l`.
+    /// The product of the two residuals of edge `e`.
+    fn square(&self, x: &Products, e: usize, square: &Square) -> f64 {
+        let (kept, weights) = match square {
+            None => return x.residual[0][e] * x.residual[1][e],
+            Some(square) => square,
+        };
+        let scaled = |&(k, w): &(u32, f64)| w / self.root[k as usize] * x.value[k as usize];
+        let prediction = self.root[e] * weights.iter().map(scaled).sum::<f64>();
+        x.residual[*kept][e] * (x.value[e] - prediction)
+    }
+
+    /// Two disjoint predictions of edge `e` that avoid edge `l`.
     fn split_avoiding(
         &self,
-        x: &Products,
         (scratch, steps): (&mut Scratch, &Steps),
         e: usize,
         l: usize,
-    ) -> Result<Option<f64>> {
+    ) -> Result<Option<Square>> {
         let sup = self.supports();
         if sup.one(e) {
             return Ok(None);
         }
         let kept = match (sup.has(0, e, l), sup.has(1, e, l)) {
-            (false, false) => return Ok(Some(x.residual[0][e] * x.residual[1][e])),
+            (false, false) => return Ok(Some(None)),
             (true, _) => 1,
             (_, true) => 0,
         };
@@ -762,13 +801,13 @@ impl Plan {
             Some(made) => made.get(&pair).cloned(),
             None => weights,
         };
-        Ok(weights.map(|weights| {
-            let scaled = |&(k, w): &(u32, f64)| w / self.root[k as usize] * x.value[k as usize];
-            let prediction = self.root[e] * weights.iter().map(scaled).sum::<f64>();
-            x.residual[kept][e] * (x.value[e] - prediction)
-        }))
+        Ok(weights.map(|weights| Some((kept, weights))))
     }
 }
+
+/// Predictions for the product of two residuals of an edge: its own two, or the number of the one that
+/// is kept and the weights of one that is made.
+type Square = Option<(usize, Vec<(u32, f64)>)>;
 
 fn mean(a: [f64; 2]) -> f64 {
     0.5 * (a[0] + a[1])

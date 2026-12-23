@@ -507,6 +507,48 @@ impl Joint {
         edges.chain(stayers).fold(0.0, f64::max)
     }
 
+    /// The largest share of one direction of the controls, of what the unrestricted effects leave of
+    /// them, that is held by the records of one worker: the largest eigenvalue of A_w'A_w.
+    pub(super) fn largest_share(&self, sample: &Sample) -> f64 {
+        let width = self.widths[0];
+        let mut starts: Vec<usize> = (0..self.movers)
+            .filter(|&u| u == 0 || sample.worker[u] != sample.worker[u - 1])
+            .map(|u| self.units[u])
+            .collect();
+        starts.extend_from_slice(&sample.stayer);
+        // The trace is no smaller, so the workers after the first one with a smaller trace do not count.
+        let mut workers: Vec<(f64, usize)> = starts
+            .par_windows(2)
+            .enumerate()
+            .map(|(k, w)| {
+                let rows = &self.basis[0][w[0] * width..w[1] * width];
+                (dot(rows, rows), k)
+            })
+            .collect();
+        workers.sort_unstable_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+        let mut most = 0.0_f64;
+        for (trace, k) in workers {
+            if trace <= most {
+                break;
+            }
+            let rows: Vec<&[f64]> = (starts[k]..starts[k + 1]).map(|r| self.row(0, r)).collect();
+            let size = rows.len().min(width);
+            let product: Vec<f64> = (0..size * size)
+                .map(|k| {
+                    let (i, j) = (k / size, k % size);
+                    if size == width {
+                        rows.iter().map(|a| a[i] * a[j]).sum()
+                    } else {
+                        dot(rows[i], rows[j])
+                    }
+                })
+                .collect();
+            let (values, _) = jacobi_eigen(&product, size);
+            most = values.into_iter().fold(most, f64::max);
+        }
+        most
+    }
+
     /// Fits of the outcome in both models: the residuals of the joint unrestricted fit, Q y, and the
     /// outcome net of the fitted controls.
     pub(super) fn fits(&self, model: &Model, sample: &Sample, y: &[f64]) -> Result<[Vec<f64>; 3]> {
@@ -535,11 +577,10 @@ impl Joint {
         &self,
         model: &Model,
         sample: &Sample,
-        (ratio, inverse): (&[f64], &[f64]),
+        blocks: &[Block],
         y: &[f64],
         [residual, gain, net]: &[Vec<f64>; 3],
     ) -> Result<(f64, Outcome)> {
-        let blocks = self.blocks(model, ratio, inverse)?;
         let rank = self.rank as f64;
         let left = self.by_unit(|g, x| self.inverse(&blocks[g], x.start, &residual[x.clone()]));
         // D e and D'y.

@@ -15,6 +15,7 @@
 //! `fevc/tools/split_inference/restriction_panel.py`; `fevc/docs/RESTRICTION_TEST.md` says what the
 //! test assumes.
 
+mod design;
 mod joint;
 mod model;
 mod sample;
@@ -25,6 +26,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
+pub use self::design::DesignRatio;
 use self::joint::Joint;
 use self::model::{sign, Model, Projections, Ratios};
 use self::sample::Sample;
@@ -119,6 +121,9 @@ pub enum NoTest {
     NoVariance = 1,
     /// The standard error is not large against the numerical error of the statistic.
     Rounding = 2,
+    /// The design ratio is not above its own noise: what the fitted coefficients of the controls take from
+    /// the variance estimate is all of it or cannot be told.
+    Controls = 3,
 }
 
 /// What the test reports.
@@ -129,8 +134,14 @@ pub struct TestResult {
     /// |Q y|^2 and the leave-out correction.
     pub gain: f64,
     pub correction: f64,
-    /// The variance of the statistic: the estimate, or what replaced it.
+    /// The variance of the statistic: the estimate, or what replaced it, over the design ratio where that
+    /// is below one, and without this.
     pub variance: f64,
+    pub unadjusted: f64,
+    /// The largest share of one direction of the controls in one worker, and the design ratio where it is
+    /// large.
+    pub control_share: f64,
+    pub design: Option<DesignRatio>,
     /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the bound.
     pub replaced: u8,
     /// First term less pair term.
@@ -188,6 +199,8 @@ pub struct RestrictionTest {
     /// Ratios of the edges in the kernel, what the controls add, and the entry of an edge with itself.
     kernel: (Vec<f64>, Option<LowRank>, Vec<f64>),
     entries: Vec<[[f32; 2]; 2]>,
+    control_share: f64,
+    design: Option<DesignRatio>,
     pool: Option<Arc<rayon::ThreadPool>>,
     solves: u64,
     /// Seconds for the sample and the plan, and for the geometry.
@@ -291,7 +304,7 @@ impl RestrictionTest {
             }
             None => (ratios.ratio.clone(), None, vec![0.0; model.edges()]),
         };
-        Ok(Self {
+        let mut out = Self {
             options,
             sample,
             model,
@@ -301,10 +314,25 @@ impl RestrictionTest {
             exact_ratios,
             kernel,
             entries,
+            control_share: 0.0,
+            design: None,
             pool: None,
             solves,
-            seconds: [planned, start.elapsed().as_secs_f64() - planned],
-        })
+            seconds: [planned, 0.0],
+        };
+        if let Some(joint) = &out.joint {
+            let share = joint.largest_share(&out.sample);
+            let most = design::most(out.sample.order.len());
+            let design = if share > design::SHARE_LIMIT {
+                Some(out.design_ratio(joint, design::ENOUGH, most)?)
+            } else {
+                None
+            };
+            out.solves += design.map_or(0, |x| x.solves());
+            (out.control_share, out.design) = (share, design);
+        }
+        out.seconds[1] = start.elapsed().as_secs_f64() - planned;
+        Ok(out)
     }
 
     /// Records of the sample.
@@ -379,23 +407,31 @@ impl RestrictionTest {
             correction: pair_correction,
             sampling,
             entries,
-        } = plan.pair_terms(&kernel, &products, !self.options.kss_pairs)?;
+        } = plan.pair_terms(
+            &kernel,
+            core::slice::from_ref(&products),
+            !self.options.kss_pairs,
+        )?[0];
 
         let estimate = first.total() - 2.0 * (separable + dependence + pair_correction);
-        let (variance, replaced) = if estimate > 0.0 {
+        let (unadjusted, replaced) = if estimate > 0.0 {
             (estimate, 0)
         } else if first.total() > 0.0 {
             (first.total(), 1)
         } else {
             (first.bound, 2)
         };
+        // Where a control rests on few movers: what the fitted coefficients take from the estimate.
+        let divisor = self.design.map_or(Some(1.0), |x| x.divisor());
+        let scale = divisor.map_or(1.0, |x| 1.0 / x);
+        let variance = scale * unadjusted;
         // What replaced the estimate holds no pair term.
-        let pairs = if replaced == 0 { 2.0 } else { 0.0 };
+        let pairs = if replaced == 0 { 2.0 * scale } else { 0.0 };
         let parts = [
             pairs * separable_error,
             pairs * sampling.sqrt(),
             pairs * entries.sqrt(),
-            jackknife(1),
+            scale * jackknife(1),
         ];
         let theta = gain / rank - correction;
         let largest_gain = match (&self.joint, &self.kernel.1) {
@@ -414,6 +450,8 @@ impl RestrictionTest {
             Some(NoTest::NoVariance)
         } else if variance.sqrt() < ROUNDING_LIMIT * rounding {
             Some(NoTest::Rounding)
+        } else if divisor.is_none() {
+            Some(NoTest::Controls)
         } else {
             None
         };
@@ -429,6 +467,9 @@ impl RestrictionTest {
             gain,
             correction,
             variance,
+            unadjusted,
+            control_share: self.control_share,
+            design: self.design,
             replaced,
             estimate,
             first,
@@ -469,10 +510,11 @@ impl RestrictionTest {
         y: &[f64],
         fits: &[Vec<f64>; 3],
     ) -> Result<(f64, Outcome)> {
-        if let Some(joint) = &self.joint {
-            return joint.outcome(&self.model, &self.sample, geometry, y, fits);
-        }
         let (ratio, inverse) = geometry;
+        if let Some(joint) = &self.joint {
+            let blocks = joint.blocks(&self.model, ratio, inverse)?;
+            return joint.outcome(&self.model, &self.sample, &blocks, y, fits);
+        }
         let [residual, gain, value] = fits;
         let shifted: Vec<f64> = ratio.iter().zip(value).map(|(d, z)| d * z).collect();
         let fitted = self.model.unrestricted(core::slice::from_ref(&shifted))?;
@@ -631,44 +673,58 @@ impl RestrictionTest {
             .map(|e| if place[e] > 0 { 0.0 } else { a[e] })
             .collect();
         let rng = CounterRng::new(self.options.seed ^ 0x5245_5354_5249_4354);
-        let draws: Vec<([f64; 1], Vec<f64>)> = (0..self.options.draws)
+        let draws: Vec<(f64, Vec<f64>)> = (0..self.options.draws)
             .into_par_iter()
-            .map(|k| {
-                let [plus, minus] = [1.0, -1.0].map(|side| -> Vec<f64> {
-                    (0..edges)
-                        .map(|e| {
-                            let s = sign(rng, ProbeDomain::ComponentInference, k, e);
-                            s * (side * rest[e]).max(0.0).sqrt()
-                        })
-                        .collect()
-                });
-                let [plus, minus] = [self.apply(kernel, &plus)?, self.apply(kernel, &minus)?];
-                let value = sums(edges, |e| {
-                    [rest[e] * (plus[e] * plus[e] - minus[e] * minus[e])]
-                });
-                let square = plus.iter().zip(&minus).map(|(x, y)| x * x + y * y);
-                Ok((value, square.collect()))
-            })
+            .map(|k| self.signed(kernel, &rest, rng, k))
             .collect::<Result<_>>()?;
         let n = draws.len() as f64;
-        let mean = draws.iter().map(|x| x.0[0]).sum::<f64>() / n;
-        let spread: f64 = draws.iter().map(|x| (x.0[0] - mean).powi(2)).sum();
+        let mean = draws.iter().map(|x| x.0).sum::<f64>() / n;
+        let spread: f64 = draws.iter().map(|x| (x.0 - mean).powi(2)).sum();
         for (_, square) in &draws {
             for (e, x) in square.iter().enumerate().filter(|x| place[x.0] == 0) {
                 row[e] += x / n;
             }
         }
-        // The entry of an edge with itself: known with controls, and the error of the projected ratio.
-        let maker = |e: usize| 1.0 / self.ratios.inverse[e];
-        let [own] = sums(edges, |e| {
-            let error = self.ratios.variance[e] * maker(e) * maker(e);
-            [(self.kernel.2[e].powi(2) + error) * rest[e] * rest[e]]
-        });
         Ok((
-            total + mean - own,
+            total + mean - self.itself(&rest),
             (spread / (n * (n - 1.0))).sqrt(),
             largest(&row),
         ))
+    }
+
+    /// Draw `k` of sum_{e, l} C_el^2 a_e a_l, with six solves, and by edge that of sum_l C_el^2 |a_l|.
+    fn signed(
+        &self,
+        kernel: &Kernel<'_>,
+        a: &[f64],
+        rng: CounterRng,
+        k: usize,
+    ) -> Result<(f64, Vec<f64>)> {
+        let [plus, minus] = [1.0, -1.0].map(|side| -> Vec<f64> {
+            (0..a.len())
+                .map(|e| {
+                    let s = sign(rng, ProbeDomain::ComponentInference, k, e);
+                    s * (side * a[e]).max(0.0).sqrt()
+                })
+                .collect()
+        });
+        let [plus, minus] = [self.apply(kernel, &plus)?, self.apply(kernel, &minus)?];
+        let [value] = sums(a.len(), |e| {
+            [a[e] * (plus[e] * plus[e] - minus[e] * minus[e])]
+        });
+        let square = plus.iter().zip(&minus).map(|(x, y)| x * x + y * y);
+        Ok((value, square.collect()))
+    }
+
+    /// The part of an edge with itself in these draws, whose entry is known with controls, and the error of
+    /// the projected ratio.
+    fn itself(&self, a: &[f64]) -> f64 {
+        let maker = |e: usize| 1.0 / self.ratios.inverse[e];
+        let [own] = sums(a.len(), |e| {
+            let error = self.ratios.variance[e] * maker(e) * maker(e);
+            [(self.kernel.2[e].powi(2) + error) * a[e] * a[e]]
+        });
+        own
     }
 
     /// C v: three solves.

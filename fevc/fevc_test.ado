@@ -88,7 +88,8 @@ program define fevc_test, rclass sortpreserve
         error_first theta_error largest_gain largest_share trace_error exact units   ///
         contrasts one_prediction records matches workers stayers firms firms_shared  ///
         firms_single groups pairs solves seconds_plan seconds_geometry seconds_evaluate ///
-        exact_ratios withheld rounding
+        exact_ratios withheld rounding control_share design_ratio design_error       ///
+        design_draws unadjusted
     foreach name of local names {
         tempname `name'
         scalar ``name'' = scalar(__fevc_test_`name')
@@ -103,8 +104,10 @@ program define fevc_test, rclass sortpreserve
     local reason
     if `withheld' local reason "no estimate of the variance is positive"
     if `withheld'==2 local reason "the standard error is within the rounding error of the statistic"
-    tempname se
+    if `withheld'==3 local reason "the variance cannot be corrected for the fitted controls"
+    tempname se se_unadjusted
     scalar `se' = sqrt(cond(`variance'>0,`variance',.))
+    scalar `se_unadjusted' = sqrt(cond(`unadjusted'>0,`unadjusted',.))
     // The plugin's normal tail has seven digits.
     scalar `p' = normal(-`z')
 
@@ -142,6 +145,17 @@ program define fevc_test, rclass sortpreserve
     if `withheld' di as text "Note: `reason';" _n "      no test is reported."
     if `withheld'==2 di as text "      The outcome is nearly a sum of worker and firm effects"      ///
         cond(`width'," and controls","") "."
+    if `width' di as text "Largest share of one control direction in one worker: "       ///
+        as result %4.3f `control_share'
+    if `design_draws' {
+        di as text "Note: this share is above 0.1. In simulations the variance estimate with"
+        di as text "      fitted controls is " as result %4.2f `design_ratio' as text          ///
+            " times that with known ones (std. err. " as result %4.2f `design_error' as text ")."
+        if `design_ratio'<1 & `withheld'!=3 di as text                                    ///
+            "      It is divided by this; the standard error without it is "               ///
+            as result trim(string(`se_unadjusted',"%9.0g")) as text "."
+        else if `withheld'!=3 di as text "      It is not adjusted."
+    }
     if `replaced'==1 di as text "Note: the variance estimate is not positive;"         ///
         _n "      its first term, which is larger, replaces it."
     if `replaced'==2 di as text "Note: the variance estimate and its first term are"   ///
@@ -174,6 +188,13 @@ program define fevc_test, rclass sortpreserve
     return scalar z = `z'
     return scalar p = `p'
     return scalar variance = `variance'
+    if `width' {
+        return scalar control_share = `control_share'
+        return scalar se_unadjusted = `se_unadjusted'
+        return scalar design_ratio = `design_ratio'
+        return scalar design_error = `design_error'
+        return scalar design_draws = `design_draws'
+    }
     return scalar gain = `gain'
     return scalar correction = `correction'
     return scalar replaced = `replaced'

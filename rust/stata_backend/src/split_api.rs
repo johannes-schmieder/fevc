@@ -211,6 +211,11 @@ fn restriction_test(
         count(x.exact_ratios),
         x.withheld.map_or(0.0, |reason| f64::from(reason as u8)),
         x.rounding,
+        x.control_share,
+        x.design.map_or(f64::NAN, |design| design.ratio),
+        x.design.map_or(f64::NAN, |design| design.error),
+        x.design.map_or(0.0, |design| count(design.draws)),
+        x.unadjusted,
     ];
     out[..values.len()].copy_from_slice(&values);
     Ok(test.keep().to_vec())
