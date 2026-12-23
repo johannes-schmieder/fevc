@@ -343,7 +343,8 @@ curvature, critical value and status, the interval reported and why (the
 share against the threshold, a variance estimate that is not positive, a
 `q = 1` interval that does not exist, or the request), the lead share,
 `lambda1` and `lambda2` (columns 5 and 6 of `e(inference_leading)`), KSS's
-Lindeberg statistic `max w_i1^2` (`max_weight_sq`), the effective rank, and
+Lindeberg statistic `max w_i1^2` (`max_weight_sq`; with split-sample standard
+errors over a mover's match or a whole stayer), the effective rank, and
 the convergence and solves of the search; then the method (the
 repeat-measurement sets, the fitted model for movers, the independence
 assumption, the `q = 1` interval) and the warnings that apply: a low

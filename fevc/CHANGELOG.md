@@ -234,6 +234,13 @@ plugins `inference(split)` returns point estimates and says why.
   The pass now takes the controls less their means. With
   `centering(none) nuisance(fixedoffset)` the estimate itself depends on the level
   of the controls, for every kind of standard error, and the help file says so.
+- The figure behind the warning that a q = 1 direction rests on few units
+  (`max_weight_sq` in `e(inference_intervals)` and `e(inference_leading)`) is taken over
+  independent units with split-sample standard errors: over all observations of a
+  mover's match, and of a stayer unless `stayernoise(independent)` is set. It looked at
+  one observation of a stayer at a time and left out what a control adds within a
+  match, and could be 20 times too small. The warning names matches and
+  stayers. No estimate or interval changes.
 - `inference(split)` reports the standard errors that exist where another
   component has none. The covariance of the worker and firm effects has no
   sampling error where all workers are at the same firms, and the firm

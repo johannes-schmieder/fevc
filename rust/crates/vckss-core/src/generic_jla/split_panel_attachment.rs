@@ -2324,6 +2324,16 @@ pub(super) fn run(
                     (of_movers, all)
                 }
             };
+            let weights = mode_loads
+                .as_ref()
+                .map_or(state.modes(), |x| slices(&x.unit));
+            let largest = split_panel_score::largest_unit_weight(
+                problem,
+                &panel,
+                (match_units(units)?, movers, deviation.is_some()),
+                control.map(|control| (columns, control)),
+                (state.modes(), weights),
+            )?;
             let (found, score) = finish_leading(
                 (of_movers, all),
                 prepared,
@@ -2347,7 +2357,7 @@ pub(super) fn run(
                 joint_score.as_ref(),
                 controls.as_ref().map(|x| x.1.as_slice()),
                 own_square.as_deref(),
-                without,
+                (without, largest),
                 (remainder, core::array::from_fn(|t| mean[t] + beside[t])),
                 draws as u32,
             )?;
@@ -3030,8 +3040,9 @@ fn finish_leading(
     joint: Option<&JointScore>,
     flagged: Option<&[bool]>,
     own_square: Option<&[bool]>,
-    // The components without a variance estimate, which have no q = 1 interval either.
-    without: [bool; TARGETS],
+    // The components without a variance estimate, which have no q = 1 interval either, and the
+    // largest squared weight of an independent unit in each leading score.
+    (without, largest): ([bool; TARGETS], [f64; TARGETS]),
     (separable, full): ([f64; TARGETS], [f64; TARGETS]),
     draws: u32,
 ) -> Result<(crate::residual_noise::RepeatLeading, [f64; TARGETS])> {
@@ -3183,8 +3194,7 @@ fn finish_leading(
             } else {
                 f64::NAN
             },
-            // Of the units in the score, net of the controls' fit.
-            maximum_mode_weight_squared: weight[t].iter().fold(0.0, |a, w| a.max(w * w)),
+            maximum_mode_weight_squared: largest[t],
             leading_residual: found.residual,
             second_residual: f64::NAN,
             probes: draws,

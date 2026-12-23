@@ -1005,7 +1005,10 @@ each component, the estimate, the high-rank standard error, both intervals
 and the one reported, the share of the estimated sampling variance carried
 by the leading direction, the curvature of the estimate along it, and the
 largest squared weight of one deletion unit in the direction (KSS's
-Lindeberg statistic). {cmd:e(inference_leading)} holds the pieces of the
+Lindeberg statistic). With split-sample standard errors that is the sum of
+the squared weights over the observations of one independent unit: a mover's match,
+and a whole stayer, or one of its observations under
+{cmd:stayernoise(independent)}. {cmd:e(inference_leading)} holds the pieces of the
 decomposition, {cmd:e(inference_effective_rank)} the effective ranks; in it,
 {cmd:var_b1_fitted} is the method's own estimate of the variance of the
 leading score, {cmd:var_b1_leaveout} the leave-out estimate and

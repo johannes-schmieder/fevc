@@ -109,22 +109,72 @@ fn arrays(length: usize) -> [Vec<f64>; TARGETS] {
     core::array::from_fn(|_| vec![0.0; length])
 }
 
-impl Inputs<'_> {
-    /// The fit S^-1 Z'w of every direction.
-    fn fitted(&self) -> Result<[Vec<f64>; TARGETS]> {
-        let mut out = arrays(0);
-        for (out, mode) in out.iter_mut().zip(self.mode) {
-            let score = self
-                .control
-                .collapsed
-                .chunks(mode.len())
-                .map(|column| component_prediction_inner(column, mode))
-                .collect::<Result<Vec<_>>>()?;
-            *out = times(&self.control.precision, &score);
-        }
-        Ok(out)
+/// The fit S^-1 Z'w of every direction.
+fn fitted(control: &ControlAdjustment, mode: [&[f64]; TARGETS]) -> Result<[Vec<f64>; TARGETS]> {
+    let mut out = arrays(0);
+    for (out, mode) in out.iter_mut().zip(mode) {
+        let score = control
+            .collapsed
+            .chunks(mode.len())
+            .map(|column| component_prediction_inner(column, mode))
+            .collect::<Result<Vec<_>>>()?;
+        *out = times(&control.precision, &score);
     }
+    Ok(out)
+}
 
+/// By target, the largest squared norm that the weights a = R'w of the leading score have on the records of
+/// one independent unit: a mover's match, a stayer's record, or with `blocks` all records of a
+/// stayer. Over all records the squares sum to one. `weight` holds the weights along the unit sums.
+/// Where a control varies within a mover's match the rest of a_g is the deviations of its records' controls
+/// from their mean times the fit of `mode` to the controls.
+pub(super) fn largest_unit_weight(
+    problem: &CompressedProblem,
+    panel: &SplitPanel,
+    (plan, movers, blocks): (&MatchPlan, usize, bool),
+    control: Option<(&[Vec<f64>], &ControlAdjustment)>,
+    (mode, weight): ([&[f64]; TARGETS], [&[f64]; TARGETS]),
+) -> Result<[f64; TARGETS]> {
+    let fits = control
+        .map(|(columns, control)| Ok((columns, fitted(control, mode)?)))
+        .transpose()?;
+    let within = |t: usize, unit: usize| -> f64 {
+        let (Some((columns, fitted)), rows) = (&fits, &plan.rows[unit]) else {
+            return 0.0;
+        };
+        let first = rows[0];
+        let value = |r: usize| -> f64 {
+            let terms = columns.iter().zip(&fitted[t]);
+            terms.map(|(z, fit)| (z[r] - z[first]) * fit).sum()
+        };
+        let (mut mass, mut sum, mut square) = (0.0, 0.0, 0.0);
+        for &r in rows {
+            let (frequency, x) = (problem.frequency[r] as f64, value(r));
+            mass += frequency;
+            sum += frequency * x;
+            square += frequency * x * x;
+        }
+        (square - sum * sum / mass).max(0.0)
+    };
+    let of = |t: usize| -> f64 {
+        let own = |unit: usize| weight[t][unit] * weight[t][unit];
+        let largest = |x: f64, y: f64| x.max(y);
+        let matches = (0..movers).into_par_iter().map(|u| own(u) + within(t, u));
+        let matches = matches.reduce(|| 0.0, largest);
+        let others = if blocks {
+            let whole = |k: usize| panel.stayer(k).iter().map(|&u| own(u as usize)).sum();
+            let stayers = (0..panel.stayer_count()).into_par_iter().map(whole);
+            stayers.reduce(|| 0.0, largest)
+        } else {
+            let records = (movers..weight[t].len()).into_par_iter().map(own);
+            records.reduce(|| 0.0, largest)
+        };
+        matches.max(others)
+    };
+    Ok(panel.install(|| core::array::from_fn(of)))
+}
+
+impl Inputs<'_> {
     /// One unit's values of a control-major matrix over the units.
     fn row(&self, matrix: &[f64], unit: usize) -> Vec<f64> {
         let units = self.outcome.len();
@@ -248,7 +298,7 @@ impl Inputs<'_> {
         interrupt.checkpoint("split_panel_score")?;
         let units = self.outcome.len();
         let q = self.control.controls;
-        let fitted = self.fitted()?;
+        let fitted = fitted(self.control, self.mode)?;
         let found: Vec<Option<Part>> = self.panel.install(|| {
             (0..units.div_ceil(STRETCH))
                 .into_par_iter()

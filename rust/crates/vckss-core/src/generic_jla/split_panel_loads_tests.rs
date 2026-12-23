@@ -144,9 +144,20 @@ fn engine_result(
 fn engine_with(
     hybrid: &PreparedExactStayerHybrid,
     outcome: &[f64],
-    (centering, nuisance): (Centering, NuisanceMode),
+    estimate: (Centering, NuisanceMode),
     exact_limit: usize,
     least: usize,
+) -> GenericJlaResult {
+    engine_blocks(hybrid, outcome, estimate, exact_limit, (least, false))
+}
+
+/// The same with every stayer as one block, or its records as units.
+fn engine_blocks(
+    hybrid: &PreparedExactStayerHybrid,
+    outcome: &[f64],
+    (centering, nuisance): (Centering, NuisanceMode),
+    exact_limit: usize,
+    (least, blocks): (usize, bool),
 ) -> GenericJlaResult {
     let problem = with_outcome(hybrid, outcome);
     let execution = GenericJlaExecutionOptions {
@@ -176,6 +187,7 @@ fn engine_with(
         prepare_split_sample_with_interrupt(&problem, options, &mut NeverInterrupt).unwrap();
     component.exact_limit = exact_limit;
     component.combinations.sensitivity = least;
+    component.stayer_blocks = blocks;
     run_generic_jla_with_resolved_execution_interrupt(
         &problem,
         execution,
@@ -521,8 +533,9 @@ fn the_variance_of_a_score_is_that_of_the_fits_without_each_unit() {
         let hybrid = panel(constant);
         let problem = &hybrid.problem;
         let y = &problem.outcome;
-        let q1 = engine_result(&hybrid, y, centering, usize::MAX);
-        let q1 = q1.component_inference.unwrap().split_leading.unwrap().q1;
+        let leading = engine_result(&hybrid, y, centering, usize::MAX);
+        let leading = leading.component_inference.unwrap().split_leading.unwrap();
+        let (q1, spectrum) = (leading.q1, leading.spectrum);
         let taken = TAKEN.take();
         let weight = |r: usize| problem.frequency[r] as f64;
         let (workers, firms) = (problem.workers(), problem.firms());
@@ -593,6 +606,14 @@ fn the_variance_of_a_score_is_that_of_the_fits_without_each_unit() {
             // The direction is orthogonal to a constant as far as it is found.
             let score = dot(&own, y) - mean * plain.iter().sum::<f64>();
             assert!((score - q1[t].leading_score).abs() < 1e-8);
+            // The largest share of a unit in the squared weights, which sum to one: here a stayer's record is
+            // a unit.
+            let square = |r: usize| own[r] * own[r] / weight(r);
+            let total: f64 = (0..y.len()).map(square).sum();
+            let of_unit = |rows: &Vec<usize>| rows.iter().map(|&r| square(r)).sum::<f64>();
+            let largest = taken.rows.iter().map(of_unit).fold(0.0, f64::max);
+            assert!((total - 1.0).abs() < 1e-8, "{total}");
+            assert!((spectrum[t].maximum_mode_weight_squared - largest).abs() < 1e-10);
             let mut want = [0.0; 2];
             for (unit, rows) in taken.rows.iter().enumerate() {
                 let without = fit(rows).1;
@@ -616,6 +637,98 @@ fn the_variance_of_a_score_is_that_of_the_fits_without_each_unit() {
             assert_eq!(q1[t].leading_variance_correction, taken.score[0][t]);
         }
     }
+}
+
+/// The largest squared weight of an independent unit in the leading score of every component: over the
+/// records of a mover's match, of which the unit sum misses the part within the match, and over a
+/// stayer's records together where they may depend on each other. Two designs of an outside review.
+#[test]
+fn the_concentration_of_a_score_is_that_of_its_independent_units() {
+    let estimate = (Centering::Mean, NuisanceMode::Joint);
+    let of = |hybrid: &PreparedExactStayerHybrid, blocks: bool| -> [f64; 4] {
+        let y = hybrid.problem.outcome.clone();
+        let result = engine_blocks(hybrid, &y, estimate, usize::MAX, (0, blocks));
+        let leading = result.component_inference.unwrap().split_leading.unwrap();
+        leading.spectrum.map(|x| x.maximum_mode_weight_squared)
+    };
+    let close = |found: [f64; 4], want: [Option<f64>; 4]| {
+        for (found, want) in found.iter().zip(want) {
+            let gap = want.map_or(0.0, |x| (found - x).abs());
+            assert!(gap < 1e-4, "{found} against {want:?}");
+        }
+    };
+    let mut rng = Uniform(3);
+    // Twenty workers with two matches of two records at three firms, and a control that varies within
+    // the first eleven matches and between the first worker and the others. The unit sums alone gave
+    // 0.0796 for the worker variance, 0.0442 for the covariance and 0.0792 for the sum.
+    let mut input = InputColumns {
+        worker: Vec::new(),
+        firm: Vec::new(),
+        deletion: Vec::new(),
+        outcome: Vec::new(),
+        frequency: vec![1; 80],
+        target_weight: vec![1.0; 80],
+        controls: vec![Vec::new()],
+    };
+    for row in 0..80_usize {
+        let (worker, half) = (row / 4, row % 4 / 2);
+        let between: f64 = if worker == 0 {
+            (19.0 / 80.0_f64).sqrt()
+        } else {
+            -1.0 / 1_520.0_f64.sqrt()
+        };
+        let sign = if row % 2 == 0 { 1.0 } else { -1.0 };
+        let varies = f64::from(u8::from(2 * worker + half < 11));
+        input.worker.push(worker as u64 + 1);
+        input.firm.push(((worker + half) % 3) as u64 + 1);
+        input.deletion.push((2 * worker + half) as u64 + 1);
+        input.outcome.push(rng.next());
+        input.controls[0].push(5.0_f64.sqrt() * between + sign * varies / 22.0_f64.sqrt());
+    }
+    let problem = |input: InputColumns, stayers: StayerAugmentationInput| {
+        let rows = input.worker.len();
+        let problem = CanonicalInput::from_validated(input.validate().unwrap())
+            .unwrap()
+            .compress(&vec![true; rows])
+            .unwrap();
+        prepare_exact_stayer_hybrid(&problem, stayers).unwrap()
+    };
+    let none = StayerAugmentationInput {
+        worker: Vec::new(),
+        firm: Vec::new(),
+        outcome: Vec::new(),
+        frequency: Vec::new(),
+        target_weight: Vec::new(),
+        controls: vec![Vec::new()],
+    };
+    let hybrid = problem(input, none);
+    let want = [0.15483, 0.05263, 0.05178, 0.15492];
+    close(of(&hybrid, true), want.map(Some));
+    // Thirty movers between two firms and two stayers with twenty records each. Each stayer has 0.30 of
+    // the squared weights for the worker variance, and one of its records 0.015. The sum has no
+    // direction of its own without controls.
+    let mut input = InputColumns {
+        worker: (0..60).map(|r| r / 2 + 1).collect(),
+        firm: (0..60).map(|r| r % 2 + 1).collect(),
+        deletion: (1..61).collect(),
+        outcome: Vec::new(),
+        frequency: vec![1; 60],
+        target_weight: vec![1.0; 60],
+        controls: Vec::new(),
+    };
+    input.outcome.extend((0..60).map(|_| rng.next()));
+    let stayers = StayerAugmentationInput {
+        worker: (0..40).map(|r| r / 20 + 1).collect(),
+        firm: (0..40).map(|r| r / 20 + 1).collect(),
+        outcome: (0..40).map(|_| rng.next()).collect(),
+        frequency: vec![1; 40],
+        target_weight: vec![1.0; 40],
+        controls: Vec::new(),
+    };
+    let hybrid = problem(input, stayers);
+    let (together, apart) = (of(&hybrid, true), of(&hybrid, false));
+    close(together, [Some(0.3), Some(0.01667), Some(0.09189), None]);
+    close(apart, [Some(0.015), Some(0.01667), Some(0.0136), None]);
 }
 
 /// Every reported number of the split pass, by name.

@@ -1475,6 +1475,17 @@ standard error of 0.9). The last columns are the draws in which the worker varia
 On the first panel the intervals were 25, 46 and 52 per cent longer than now for the first three components. The origin cost length and
 moved the kind of interval, not coverage.
 
+**Finding 10: the weight of one unit in the leading direction.** The q = 1 interval assumes that no independent unit dominates the score a'y of the
+leading direction, and `max_weight_sq` in `e(inference_intervals)` is to show it: above 0.1 a line warns. It was the largest squared
+weight of a unit sum, one record for a stayer. That leaves out the weights within a mover's match, where a control varies, and
+takes the records of a stayer one by one also where they may depend on each other. It is now the largest ‖a_g‖² over the independent units as the
+variance takes them: a mover's match with all its records, and a whole stayer under `stayernoise(bound)` or one of its records under
+`independent`. Over all units these add up to one. In the reviewer's design with a control that varies within matches the sum has
+0.155 (0.079 before) and the worker variance the same; with two stayers of 20 records beside 30 movers the worker variance has 0.30 (0.015 before)
+and the covariance 0.092 (0.014). On simulated panels of realistic shape the sum's figure grows by a factor of 1.0 to 2.6 (0.005 to 0.009 and
+0.020 to 0.052, for example) and stays below 0.1; those of the others move by at most 0.0003. No estimate, standard error or interval
+changes, and no solve is added.
+
 **The interval of the sum, decided.** *The sum keeps the normal interval, with controls as without.* The variance of the leading score, on
 which the q = 1 interval of the sum rested, had moved with a control's origin. So a criterion for keeping that interval was written
 before the repair and before any further run: 32 cells (eight kinds of panel with controls, two seeds, two pairs of options), 600 draws

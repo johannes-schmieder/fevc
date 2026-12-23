@@ -679,7 +679,8 @@ program define _fevc_display_interval_notes
         di as txt "Warning: q = 1 needed but unavailable for a component; normal may under-cover."
     }
     if `weighty' {
-        di as txt "Warning: a q = 1 direction rests on few deletion units; see estat inference."
+        local units = cond("`e(inference_variance_fit)'"=="split_sample","matches or stayers","deletion units")
+        di as txt "Warning: a q = 1 direction rests on few `units'; see estat inference."
     }
     if `unconfirmed' {
         di as txt "Warning: a leading direction is not confirmed; no q = 1 interval there."
@@ -898,7 +899,13 @@ program define _fevc_display_inference_details
         di as txt "{p 0 6 2}Note: every component with an effective rank below 10 has "  ///
             "the q = 1 interval.{p_end}"
     }
-    if `weighty' {
+    if `weighty' & `split' {
+        di as txt "{p 0 9 2}Warning: a leading direction rests on few matches or stayers " ///
+            "(one mover's match, or one " cond("`e(stayernoise)'"=="bound","stayer","record of a stayer") ///
+            ", has more than 0.1 of its squared weights); the q = 1 interval assumes that none "  ///
+            "dominates it.{p_end}"
+    }
+    else if `weighty' {
         di as txt "{p 0 9 2}Warning: a leading direction rests on few deletion units "   ///
             "(a squared weight above 0.1); the q = 1 interval assumes that no unit "     ///
             "dominates it.{p_end}"

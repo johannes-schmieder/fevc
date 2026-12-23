@@ -1588,6 +1588,46 @@ if `native' {
         estat inference
         restore
     }
+    * The largest squared weight of an independent unit in the leading direction
+    * (max_weight_sq): thirty movers between two firms and two stayers with twenty
+    * observations, each with 0.30 of the squared weights for the worker variance.
+    * It was that of one observation, 0.015, also where a stayer is one block. With
+    * more than 0.1 in a match and the q = 1 interval a line names the matches.
+    preserve
+    clear
+    set seed 3
+    quietly set obs 100
+    generate long worker_id = cond(_n<=60,ceil(_n/2),100+ceil((_n-60)/20))
+    generate byte firm_id = cond(worker_id<=100,1+mod(_n,2),worker_id-100)
+    generate double log_wage = rnormal()
+    foreach treatment in bound independent {
+        quietly fevc log_wage, worker(worker_id) firm(firm_id) inference(split) stayernoise(`treatment') nodisplay
+        matrix `table' = e(inference_intervals)
+        assert abs(`table'[1,14]-cond("`treatment'"=="bound",.3,.015))<1e-3
+        assert abs(`table'[2,14]-1/60)<1e-3 & el(e(inference_leading),1,9)==`table'[1,14]
+    }
+    * Two groups of three firms that three workers join.
+    clear
+    quietly set obs 166
+    generate long worker_id = ceil(_n/2)
+    generate byte firm_id = 1+mod(worker_id+mod(_n,2),3)+3*(worker_id>40)
+    quietly replace firm_id = worker_id-80+3*mod(_n,2) if worker_id>80
+    generate double log_wage = rnormal()+3*(firm_id>3)
+    set linesize 120
+    quietly log using `"`notes'"', text replace name(_split_notes)
+    fevc log_wage, worker(worker_id) firm(firm_id) inference(split)
+    estat inference
+    quietly log close _split_notes
+    set linesize `caller_linesize'
+    matrix `table' = e(inference_intervals)
+    local weighty 0
+    forvalues t = 1/4 {
+        if `table'[`t',7]==1 & `table'[`t',14]>.1 local weighty 1
+    }
+    assert `weighty'==1
+    _split_note_shown `"`notes'"' "Warning: a q = 1 direction rests on few matches or stayers; see estat inference."
+    _split_note_shown `"`notes'"' "few matches or stayers (one mover's match, or one stayer, has more than 0.1 of"
+    restore
 }
 
 macro drop SPLIT_SAME_STATUS SPLIT_SAME_MODEL

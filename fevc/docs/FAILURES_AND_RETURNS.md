@@ -584,7 +584,10 @@ also posts
 error, normal bounds, `q = 1` bounds, regime (0 normal, 1 `q = 1`, missing
 when neither exists), the reported bounds, the share of the estimated
 variance carried by the leading direction, curvature, critical value,
-eigenvalue share, largest squared weight, convergence of the search, and the
+eigenvalue share, largest squared weight of a deletion unit (with
+split-sample standard errors the sum of the squared weights over the records of an
+independent unit: a mover's match, and a whole stayer or, under
+`stayernoise(independent)`, one of its records), convergence of the search, and the
 status of the decomposition) and `e(inference_leading)` (one row per target
 with the 28 values of the leading direction and its decomposition;
 `var_b1_fitted` is the method's own estimate of the variance of the leading

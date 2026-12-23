@@ -154,6 +154,13 @@ level: to 1e-8 with exact geometry and 1e-7 with projections.
 `test_split_inference.do` does the same through the command with a
 calendar year.
 
+Weight of one unit in a leading score.
+`the_concentration_of_a_score_is_that_of_its_independent_units`
+(`generic_jla/split_panel_loads_tests.rs`) has the two designs of the outside review
+with stayers as blocks and as single records, and
+`the_variance_of_a_score_is_that_of_the_fits_without_each_unit` compares the figure with
+dense weights record by record, whose squares sum to one.
+
 Components without a variance. In `tests/standard_error_inputs.rs`,
 `a_balanced_network_keeps_the_standard_errors_that_exist` runs 20 balanced
 networks of two and three firms with exact geometry and with projections, and
