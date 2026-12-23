@@ -515,7 +515,9 @@ program define _fevc_split_se_post, eclass
     ereturn local inference_execution_scope                       ///
         "successful computation does not establish the normal approximation"
     ereturn local inference_covariance                            ///
-        "each variance estimated on its own; off-diagonal elements approximate, set so that the matrix gives the reported variance of the sum"
+        "none; each variance is estimated on its own, and combinations() gives the standard error of a combination of components"
+    ereturn local inference_joint_status_codes                    ///
+        "4 no covariance matrix: split-sample standard errors have a variance for each component and for each row of combinations()"
     ereturn local inference_capability                            ///
         "split-sample standard errors; generic JLA; `deletion' deletion; no weights, targetweight(), deletionid() or project()"
     // Beside an exact point estimate they come from a run of the generic

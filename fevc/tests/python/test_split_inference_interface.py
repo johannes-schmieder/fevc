@@ -138,7 +138,7 @@ def test_combinations_travel_as_weights_and_come_back_with_variances():
 
 def test_sensitivity_diagnostics_stay_apart_from_the_results():
     """sensitivity: the request is a bit beside combinations(), the results have matrices of their own, and
-    neither the table, the intervals nor e(V) read them. Every text says what they are not."""
+    neither the table nor the intervals read them. Every text says what they are not."""
     v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
     abi = read("rust/stata_backend/tests/abi_header_compat_test.c")
     for name, size in (("SensitivityRowV1", 32), ("LengthV1", 40), ("SensitivityV1", 1952)):
@@ -166,7 +166,7 @@ def test_sensitivity_diagnostics_stay_apart_from_the_results():
     table = display[display.index("program define _fevc_display_intervals") :]
     assert "sensitivity" not in table[: table.index("\nend\n")]
     assert display.count("_fevc_display_sensitivity") == 3 and display.count("e(sensitivity)") == 2
-    heading = "Sensitivity diagnostics (not bounds, and not used for any interval or e(V))"
+    heading = "Sensitivity diagnostics (not bounds, and not used for any interval)"
     assert heading in display and "off in either direction" in display
     for path in ("fevc/fevc.sthlp", "fevc/docs/SPLIT_INFERENCE.md", "fevc/docs/INFERENCE.md"):
         assert "not bounds" in _words(path)
@@ -726,34 +726,34 @@ def test_refusals_of_split_are_documented():
         assert item in unsupported
 
 
-def test_help_says_what_e_V_is_under_split():
-    # The reported variances on the diagonal; the other entries make the matrix add up.
+def test_split_posts_no_covariance_matrix_and_says_what_to_use():
+    # No covariance of two components is estimated: the native report has the four variances alone.
     estimator = read("rust/crates/vckss-core/src/split_panel/estimator.rs")
-    assert "let joint = joint_covariance(&variance, &influence);" in estimator
-    attachment = read("rust/crates/vckss-core/src/generic_jla/split_panel_attachment.rs")
-    assert "if !report.joint {" in attachment
-    # The fetch helper checks the adding-up identity for every method.
+    assert "joint_covariance" not in estimator and "pub joint: bool" not in estimator
+    shim = read("rust/stata_backend/cshim/stata_entry.c")
+    assert "(i % 5u != 0u && split.covariance[i] != 0.0)" in shim
+    # Status 4 whatever the intervals, with the reason, and so nothing for ereturn post.
     fetch = read("fevc/fevc__rust_component_fetch.ado")
-    assert "if `variance_fit'!=5 &" not in fetch
+    assert "if `variance_fit'==5 matrix `receipt'[1,24] = 4" in fetch
+    assert "local component_joint_posted = (`component_inference_receipt'[1,24]==0)" in read("fevc/fevc.ado")
+    post = read("fevc/fevc__residual_se_post.ado")
+    assert '"4 no covariance matrix: split-sample standard errors' in post
+    # The default method keeps its matrix and the check that it adds up.
     assert "if abs(`covariance'[`row',4]-`mapped')>1e-12*`scale' local ok = 0" in fetch
     assert "if abs(`covariance'[4,4]-`mapped44')>1e-12*`scale' local ok = 0" in fetch
-    for text in (_words("fevc/fevc.sthlp"), _words("fevc/docs/FAILURES_AND_RETURNS.md")):
-        assert "positive semidefinite and satisfies" in text
-        assert "first-order approximations" in text
     help_words = _words("fevc/fevc.sthlp")
     assert "{marker split_V}" in help_words and "{help fevc##split_V:" in help_words
     for sentence in (
-        "The diagonal of {cmd:e(V)} holds the four reported variances.",
-        "until the matrix reproduces the reported variance of the sum",
-        "For any other contrast across components {cmd:lincom}, {cmd:nlcom} and {cmd:test} inherit the approximation",
-        "use it in place of {cmd:e(V)}",
-        "no covariance matrix has the four reported variances",
+        "{cmd:inference(split)} posts no {cmd:e(V)}",
+        "{cmd:nlcom} stop with return code 321 after it",
+        "Use {help fevc##combinations:combinations()}: it gives the standard error of a contrast across components",
+        "{cmd:e(inference_joint_status)} is 4",
     ):
         assert sentence in help_words
     display = read("fevc/fevc__display.ado")
-    assert display.count("e(V) is not posted: no covariance matrix has the four reported variances.") == 2
-    returns_words = _words("fevc/docs/FAILURES_AND_RETURNS.md")
-    assert "`e(V)` is not posted and `e(inference_joint_status)` is 2" in returns_words
+    assert "e(V) is not posted; combinations() gives standard errors of combinations." in display
+    assert "no covariance matrix has the four reported variances" not in display
+    assert "`e(inference_joint_status)` is 4" in _words("fevc/docs/FAILURES_AND_RETURNS.md")
 
 
 def test_help_counts_six_solves_per_draw_under_split():

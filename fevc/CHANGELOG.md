@@ -78,11 +78,7 @@ plugins `inference(split)` returns point estimates and says why.
   `combinations(1 -1 0 \ 0 1 -2)`. The estimate of a combination is one
   quadratic form in the outcomes, and its variance is estimated for that form
   as the variance of the sum is, with the same rules, replacements and
-  numerical error. A standard error through `e(V)` is an approximation
-  that can be far off for a contrast across components: in the design of an
-  outside review, where it is too small, the interval of worker variance less
-  four times the covariance covers 82 per cent through `e(V)` and 96 with
-  the direct standard error (1,000 draws, `twomatch(symmetric)`). The combinations are listed
+  numerical error. The combinations are listed
   under the table with normal intervals, with a line for those that load on
   a component with a q = 1 interval, in `estat inference` and in
   `e(combinations)`. No other number changes and no linear solve is added; on
@@ -109,8 +105,8 @@ plugins `inference(split)` returns point estimates and says why.
   estimates come in two versions, one with the variance of a match mean from
   movers' matches of the same length and one with the variance of a single
   observation. Both rest on the assumption that the matches are alike. They are
-  not bounds, can be off in either direction, and enter no interval and not
-  `e(V)`. A number that cannot be formed is withheld with the reason. The
+  not bounds, can be off in either direction, and enter no interval. A number
+  that cannot be formed is withheld with the reason. The
   results are in `e(sensitivity)`, `e(sensitivity_donors)` and
   `e(sensitivity_totals)`. No other number changes and no linear solve is
   added. Any other `inference()` refuses the option with return code 198. The plugin
@@ -129,11 +125,13 @@ plugins `inference(split)` returns point estimates and says why.
   split-sample standard errors, as any other value does; before, it could not be told from the
   default, which leaves them exact up to 2,000 coefficients. The plugin interface moves to
   `component_split_api` 14.
-- The help file, the documentation and `estat inference` no longer send the
-  user to `test` and `lincom` for contrasts across components after
-  `inference(split)`. They say what `e(V)` is there: the four reported variances, and
-  between them approximations that add up to the variance of the sum, with no guarantee for
-  any other contrast. The matrix itself is unchanged.
+- `inference(split)` posts no `e(V)`: the method has a variance for each component and
+  for each combination, and no estimate of the covariance of two components. An earlier
+  version on this branch filled a matrix up with approximations, which could
+  have the wrong sign. `combinations()` gives the standard errors of
+  contrasts, of the correlation and of the shares; `test`, `lincom` and `nlcom` stop
+  with return code 321. `e(inference_joint_status)` is 4 and the display says it in one
+  line. The default method keeps its `e(V)`.
 - With controls, the choice between two squares for a two-match worker whose
   match difference has a single prediction no longer sees the worker's own
   outcomes through the fitted coefficients. On simulated panels of realistic
@@ -283,10 +281,7 @@ plugins `inference(split)` returns point estimates and says why.
 - `stayernoise()` can change the kind of interval, though seldom, and the
   help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement
-  ones, and each of the four variances is bounded on its own. The
-  off-diagonal elements of `e(V)` are first-order approximations, set so
-  that the matrix satisfies the adding-up identity of the components with
-  the reported variances (`help fevc##split_V`). The command takes 10 to 17
+  ones, and each of the four variances is bounded on its own. The command takes 10 to 17
   per cent longer with them on large data and can need up to about one and a half times the memory on
   networks where every record is a mover's: in the benchmark of December
   20, 2026 the limit of 1.5 times was missed on two of ten synthetic
@@ -325,7 +320,7 @@ plugins `inference(split)` returns point estimates and says why.
   matrix with the method's covariance and remainder variance; otherwise
   the larger of the method's own estimate and the leave-out one.
   Repeat-measurement standard errors keep the larger of the two. Normal
-  intervals, `e(b)` and `e(V)` do not depend on the rule. In
+  intervals and `e(b)` do not depend on the rule. In
   `e(inference_leading)`, `var_b1_fitted` is the method's own estimate,
   `var_b1_leaveout` the leave-out one and `var_b1` the value used.
 - `inference(split)` takes less time, and with the `cmg` preconditioner and

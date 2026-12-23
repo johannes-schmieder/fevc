@@ -181,7 +181,7 @@ confidence interval for each, normal where the estimate
 is close to normal and otherwise the `q = 1` interval of Kline, Saggio and
 Sølvsten (2020, Section 7.1), chosen component by component from the share
 of the estimated sampling variance carried by the leading direction
-(threshold ten per cent), and their covariance as `e(V)` when every
+(threshold ten per cent), and, by the default method, their covariance as `e(V)` when every
 component is normal. The standard errors have two methods.
 
 - Repeat-measurement standard errors, the default (`inference(auto)`, as
@@ -200,9 +200,7 @@ component is normal. The standard errors have two methods.
   one-line reason and never another kind of standard error. They use no
   model of the error variances. Units that the network does not let the
   method split enter through a bound, so they are usually larger; each
-  component is bounded on its own, and the covariances in `e(V)` are
-  approximations that satisfy the adding-up identity of the components and
-  guarantee nothing for other contrasts (`help fevc##split_V`);
+  component is bounded on its own, and there is no `e(V)` (`help fevc##split_V`):
   `combinations()` gives a contrast, the correlation and the shares
   standard errors of their own. The command
   takes 10 to 17 per cent longer with them on large data and can need up to
@@ -218,8 +216,8 @@ The display shows one table with the same columns in every mode:
 estimate, standard error, interval, which interval it is, and the leading
 direction's share of the estimated sampling variance (also under
 `inference(highrank)`, which finds the directions for that purpose); it
-shows no p-values, which `test` and `lincom` give from `e(V)` (after
-`inference(split)` only approximately across components).
+shows no p-values, which `test` and `lincom` give from `e(V)` (not after
+`inference(split)`, which posts none).
 `estat inference` shows both intervals of every component, why it received
 the one reported, the leading direction and the method. See
 `help fevc##se` and the [inference guide](docs/INFERENCE.md),

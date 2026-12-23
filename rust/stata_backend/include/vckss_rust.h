@@ -1116,7 +1116,9 @@ typedef struct VckssSplitPanelTargetV1 {
 
 /* Report of split-sample standard errors for worker variance, firm
  * variance, covariance and variance of the sum. covariance is row-major
- * with the reported variances on its diagonal. counts: mover units,
+ * with the reported variances on its diagonal and zeros elsewhere: no
+ * covariance of two components is estimated, and the joint status of the
+ * component receipt is never zero. counts: mover units,
  * two-match workers, edges with one prediction, stayers, solves for exact
  * rows of the kernel. seconds: plan, leverage, target, solves, evaluate.
  * stayer_blocks: 1 with every stayer as one block, 0 with independent

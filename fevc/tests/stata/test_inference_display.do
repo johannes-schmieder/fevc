@@ -329,8 +329,10 @@ foreach route of local routes {
         _disp_has 1 "Component inference (q = 1 interval when the lead share exceeds 10%)"
         _disp_has 1 "Split-sample standard errors (KSS 2020) without a variance model."
         _disp_has 0 "Repeat-measurement standard errors:"
+        _disp_has 1 "e(V) is not posted; combinations() gives standard errors of combinations."
         _disp_log estat inference
         _disp_width
+        _disp_has 1 "e(V) is not posted: each variance is estimated on its own"
         _disp_has 1 "Method: split-sample;"
         _disp_has 1 "Request: inference(split): q = 1 interval when the lead share exceeds 10%"
         * One line where the numerical error of a standard error is above 5
@@ -396,8 +398,10 @@ foreach route of local routes {
         assert "`e(inference_split_reason)'"==""
         _disp_has 1 "Split-sample standard errors (KSS 2020) without a variance model."
         _disp_has 0 "Repeat-measurement standard errors:"
+        _disp_has 1 "e(V) is not posted; combinations() gives standard errors of combinations."
         _disp_log estat inference
         _disp_width
+        _disp_has 1 "e(V) is not posted: each variance is estimated on its own"
         _disp_has 1 "Method: split-sample;"
         _disp_has 1 "Request: inference(auto): q = 1 interval when the lead share exceeds 10%"
         _disp_has 0 "Repeat-measurement standard errors:"

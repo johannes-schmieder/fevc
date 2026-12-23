@@ -565,8 +565,10 @@ program define fevc__rust_component_fetch, rclass
         }
         matrix `inputs' = __fevc_split_panel[1..4,10..12]
         fevc__residual_se_post regime_decide `computed' `posted' `level' `inputs'
-        if "$VCKSS_SE_ANY_Q1"=="1" matrix `receipt'[1,24] = 3
     }
+    // They have no covariance of two components, whatever the intervals: joint
+    // status 4, and no matrix is posted.
+    if `variance_fit'==5 matrix `receipt'[1,24] = 4
     // The combinations with standard errors and normal intervals, kept under
     // a fixed name for the posting helper.
     if `variance_fit'==5 & `combined_rows'>0 {

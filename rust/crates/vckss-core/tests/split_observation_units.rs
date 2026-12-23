@@ -508,12 +508,9 @@ fn assert_routes_agree(label: &str, p: &Panel, control: bool, request: Request) 
         oc.split_panel.as_ref().unwrap(),
     );
     assert_reports_agree(label, mr, or);
-    // The matrix of the four components adds up: sum = worker + firm + 2 covariance.
-    assert!(mr.joint, "{label}");
-    let scale = mr.covariance.iter().fold(0.0, |a: f64, x| a.max(x.abs()));
-    for row in mr.covariance.chunks(4) {
-        let gap = row[0] + row[1] + 2.0 * row[2] - row[3];
-        assert!(gap.abs() <= 1e-12 * scale, "{label}: {gap:e} of {scale:e}");
+    // The four variances, and no covariance between two components.
+    for (k, x) in mr.covariance.iter().enumerate() {
+        assert_eq!(*x > 0.0, k % 5 == 0, "{label}: entry {k} {x:e}");
     }
     assert_eq!(
         mr.counts[0], p.mover_records as u64,

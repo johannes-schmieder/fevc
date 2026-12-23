@@ -468,7 +468,7 @@ program define _fevc_display_sensitivity
     tempname rows totals
     matrix `rows' = e(sensitivity)
     matrix `totals' = e(sensitivity_totals)
-    di as txt _newline "Sensitivity diagnostics (not bounds, and not used for any interval or e(V))"
+    di as txt _newline "Sensitivity diagnostics (not bounds, and not used for any interval)"
     di as txt "{p 0 0 2}Assumed: matches that cannot be predicted from two disjoint sets of " ///
         "others, among them every stayer's, have error variances like the movers' matches "   ///
         "that can. Where that is wrong the numbers can be off in either direction.{p_end}"
@@ -696,14 +696,14 @@ program define _fevc_display_interval_notes
     if "`e(centering)'"=="corrected" | "$VCKSS_CENTERING"=="corrected" {
         di as txt "Standard errors treat the centering(corrected) increment as fixed."
     }
-    if e(inference_joint_posted)==1 {
+    if "`e(inference_variance_fit)'"=="split_sample" {
+        di as txt "e(V) is not posted; combinations() gives standard errors of combinations."
+    }
+    else if e(inference_joint_posted)==1 {
         di as txt "e(V) is posted: every component has a normal interval."
     }
     else if `q1' di as txt "e(V) is not posted: a component has a q = 1 interval."
     else if `missing_se' di as txt "e(V) is not posted: a variance estimate is not positive."
-    else if "`e(inference_variance_fit)'"=="split_sample" {
-        di as txt "e(V) is not posted: no covariance matrix has the four reported variances."
-    }
     else di as txt "e(V) is not posted: the estimated covariance is not admissible."
 end
 
@@ -930,18 +930,14 @@ program define _fevc_display_inference_details
     if `none' {
         di as txt "Note: a component has neither interval: its variance estimates are not positive."
     }
-    if e(inference_joint_posted)==1 & "`e(inference_variance_fit)'"=="split_sample" {
-        di as txt "{p 0 2 2}e(V) is posted for the four components. Its diagonal holds the " ///
-            "reported variances; the covariances are approximations that add up to the "     ///
-            "variance of the sum. For a contrast across components, the correlation or "     ///
-            "the shares use combinations(), not test or lincom.{p_end}"
+    if `split' {
+        di as txt "{p 0 2 2}e(V) is not posted: each variance is estimated on its own, and there is " ///
+            "no estimate of the covariance of two components. For the standard error of a contrast "  ///
+            "across components, of the correlation or of the shares use combinations().{p_end}"
     }
     else if e(inference_joint_posted)==1 {
         di as txt "e(V) is posted for the four components; " as result "test" ///
             as txt " and " as result "lincom" as txt " use it."
-    }
-    else if "`e(inference_variance_fit)'"=="split_sample" & e(inference_joint_status)==2 {
-        di as txt "e(V) is not posted: no covariance matrix has the four reported variances."
     }
     else di as txt "e(V) is not posted: some component lacks a normal interval."
     di as txt "{p 0 2 2}Stored: e(inference_intervals), e(inference_leading), "       ///
@@ -1077,8 +1073,7 @@ program define _fevc_display_split_notes
         _fevc_display_interval_notes
         exit
     }
-    if e(inference_joint_posted)==1 di as txt "e(V) is posted for the four components."
-    else di as txt "e(V) is not posted: a variance estimate is not positive."
+    di as txt "e(V) is not posted; combinations() gives standard errors of combinations."
 end
 
 // estat inference after split-sample standard errors: the parts of every
@@ -1153,7 +1148,7 @@ program define _fevc_display_split_details
         }
         di as txt "{hline 78}"
         di as txt "{p 0 2 2}Each standard error is estimated for the combination itself, as that "  ///
-            "of the sum is; e(V) gives another number, with no guarantee. The intervals are "       ///
+            "of the sum is. The intervals are "       ///
             "normal. Num.: numerical error of the standard error, in per cent of it.{p_end}"
         local names : rownames `combined'
         if strpos("`names'","correlation") | strpos("`names'","share_") {
@@ -1190,8 +1185,7 @@ program define _fevc_display_split_details
         "interval when it exists.{p_end}"
     capture confirm matrix e(inference_intervals)
     if _rc {
-        if e(inference_joint_posted)==1 di as txt "e(V) is posted for the four components."
-        else di as txt "e(V) is not posted: a variance estimate is not positive."
+        di as txt "e(V) is not posted; combinations() gives standard errors of combinations."
     }
     di as txt "Full report: e(split_panel) and e(split_panel_design)."
 end

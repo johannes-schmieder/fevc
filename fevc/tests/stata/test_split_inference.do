@@ -162,9 +162,13 @@ program define _split_regime_check
         assert reldif(`table'[`t',1],`ci'[`t',1])<1e-12
     }
     assert e(inference_q1_components)==`q1'
-    assert e(inference_joint_posted)==(`q1'==0)
-    capture confirm matrix e(V)
-    assert (_rc==0)==(`q1'==0)
+    * No covariance of two components is estimated, whatever the intervals.
+    assert e(inference_joint_posted)==0 & e(inference_joint_available)==0 & e(inference_joint_status)==4
+    assert strpos("`e(inference_joint_status_codes)'","4 no covariance matrix")==1
+    foreach name in V V_primitive {
+        capture confirm matrix e(`name')
+        assert _rc
+    }
     assert "`e(status)'"==cond(`q1'>0,"FEVC_SPLIT_SAMPLE_Q1","FEVC_SPLIT_SAMPLE_SE")
     assert e(inference_leading_steps)>=4
 end
@@ -179,7 +183,7 @@ program define _split_check
     assert strpos("`e(inference_qualification)'","docs/SPLIT_INFERENCE.md")>0
     assert strpos("`e(inference_qualification)'","have not been released")>0
     assert strpos(lower("`e(inference_support_status)'`e(inference_qualification)'"),"development")==0
-    tempname b ci V panel design
+    tempname b ci panel design
     matrix `b' = e(b)
     display "split versus none: " mreldif(`b',`point')
     assert mreldif(`b',`point')<1e-10
@@ -210,14 +214,6 @@ program define _split_check
         assert `ci'[`t',3]<`ci'[`t',1] & `ci'[`t',1]<`ci'[`t',4]
     }
     _split_regime_check
-    capture confirm matrix e(V)
-    if !_rc {
-        matrix `V' = e(V)
-        assert rowsof(`V')==4 & colsof(`V')==4
-        forvalues t = 1/4 {
-            assert reldif(`ci'[`t',2]^2,`V'[`t',`t'])<1e-12
-        }
-    }
     assert e(inference_draws)==8 & e(inference_simulations)==32
     assert e(inference_offset_pass_solves)>=0
     * Mover units and stayers of the pair frame.
@@ -438,8 +434,7 @@ if `native' {
     * The combinations are formed at the reported estimate, and so are the
     * intervals: the recentred leading square and the remainder of the pass add
     * up to its own estimate, which is the reported one but for the estimator
-    * of the controls under nuisance(joint). On the first panel every component
-    * has the normal interval, and e(V) is posted with e(b).
+    * of the controls under nuisance(joint).
     preserve
     clear
     set seed 20261222
@@ -448,14 +443,15 @@ if `native' {
     bysort worker_id: generate byte year = _n
     generate int firm_id = ceil(8*runiform())
     generate double log_wage = .05*mod(firm_id,7)+.1*mod(worker_id,7)+.4*rnormal()
-    tempname V projected_V
-    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) algorithm(jla)
-    matrix `projected_V' = e(V)
-    quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) algorithm(exact)
-    matrix `V' = e(V)
-    assert e(inference_joint_posted)==1 & mreldif(`V',`projected_V')==0
-    quietly lincom worker_variance-firm_variance
-    assert reldif(r(estimate),_b[worker_variance]-_b[firm_variance])<1e-14 & r(se)>0 & !missing(r(se))
+    tempname exact projected
+    foreach algorithm in jla exact {
+        quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) ///
+            algorithm(`algorithm') combinations(1 -1 0)
+        matrix `exact' = e(component_inference)
+        matrix `exact' = `exact'[1..4,2]\el(e(combinations),1,5)
+        if "`algorithm'"=="jla" matrix `projected' = `exact'
+    }
+    assert mreldif(`exact',`projected')==0 & `exact'[5,1]>0
     clear
     set seed 20261222
     set obs 110
@@ -519,7 +515,7 @@ if `native' {
                         assert reldif(`combined'[2,4],`b0'[1,3]/sqrt(`b0'[1,1]*`b0'[1,2]))<1e-14
                         matrix `r' = e(sensitivity)
                         assert `r'[5,1]==`b0'[1,1] & `r'[6,1]==`b0'[1,4]
-                        assert (e(inference_q1_components)==0)==(e(inference_joint_posted)==1)
+                        assert e(inference_joint_posted)==0
                         fevc__display
                         estat inference
                     }
@@ -694,9 +690,9 @@ if `native' {
     quietly log close _split_footer
     _split_note_shown `"`footer'"' "Two-match workers: no condition on the errors' distribution (twomatch(bound))." whole
     restore
-    * A dense network, on which every component has a normal interval: e(V)
-    * holds the reported variances and adds up (total = worker + firm +
-    * 2 covariance), so lincom gives the reported standard error of the sum.
+    * A dense network, on which every component has a normal interval. There is no
+    * e(V) here either: test, lincom and nlcom stop with Stata's own message, and
+    * combinations() gives the standard errors.
     preserve
     clear
     set seed 4407
@@ -711,20 +707,15 @@ if `native' {
     generate double wage = alpha+psi+.05*year+.1*rnormal()
     foreach controls in "" "i.year" {
         quietly fevc wage `controls', worker(worker_id) firm(firm_id) inference(split) nodisplay
-        assert "`e(status)'"=="FEVC_SPLIT_SAMPLE_SE" & e(inference_joint_posted)==1
-        tempname V ci null vectors values
-        matrix `V' = e(V)
-        matrix `ci' = e(component_inference)
-        matrix `null' = `V'*(1\1\2\-1)
-        forvalues t = 1/4 {
-            assert reldif(`ci'[`t',2]^2,`V'[`t',`t'])<1e-12
-            assert abs(`null'[`t',1])<=1e-12*trace(`V')
+        assert "`e(status)'"=="FEVC_SPLIT_SAMPLE_SE" & e(inference_q1_components)==0
+        tempname ci
+        _split_regime_check
+        assert "`e(properties)'"=="b"
+        foreach command in "lincom worker_variance-firm_variance" "test worker_variance" ///
+            "nlcom _b[worker_variance]/_b[firm_variance]" {
+            capture noisily `command'
+            assert _rc==321
         }
-        matrix symeigen `vectors' `values' = `V'
-        assert abs(`values'[1,4])<=1e-12*`values'[1,1]
-        assert `values'[1,3]>1e-6*`values'[1,1]
-        quietly lincom worker_variance+firm_variance+2*worker_firm_covariance
-        assert reldif(r(se),`ci'[4,2])<1e-8
         * combinations(): every other result stays as it is. The rows that
         * are components have their standard errors to the last bit, and
         * every estimate is the combination of those in e(b).
@@ -732,12 +723,10 @@ if `native' {
         assert _rc
         foreach treatment in "" "stayernoise(independent) twomatch(symmetric)" "exact_limit(2)" {
             quietly fevc wage `controls', worker(worker_id) firm(firm_id) inference(split) nodisplay `treatment'
-            tempname C b panel lincom
+            tempname C b panel
             matrix `ci' = e(component_inference)
             matrix `b' = e(b)
             matrix `panel' = e(split_panel)
-            quietly lincom worker_variance-firm_variance
-            scalar `lincom' = r(se)
             _split_same_save
             quietly fevc wage `controls', worker(worker_id) firm(firm_id) inference(split) nodisplay ///
                 `treatment' combinations(1 1 2 \ 1 0 0 \ 0 -0.5 0 \ 1 -1 0)
@@ -760,8 +749,7 @@ if `native' {
                 if "`treatment'"=="exact_limit(2)" assert `C'[`row',9]>0
                 else assert `C'[`row',9]==0
             }
-            * lincom through e(V) gives another number.
-            assert `C'[4,5]>0 & abs(`C'[4,5]/scalar(`lincom')-1)>.005
+            assert `C'[4,5]>0 & !missing(`C'[4,5])
         }
     }
     * Their rows in the display, in a replay and in estat inference; a
@@ -782,10 +770,9 @@ if `native' {
     _split_note_shown `"`rows'"' ".25W - 1.75F + .125C  "
     _split_note_shown `"`rows'"' "Each standard error is estimated for the combination itself"
     _split_note_absent `"`rows'"' "a guide only"
-    * With e(V) posted, estat inference says what it is, and does not send the
-    * user to test and lincom.
-    assert e(inference_joint_posted)==1
-    _split_note_shown `"`rows'"' "the covariances are approximations that add up to the"
+    * Both displays say that there is no e(V) and name combinations().
+    _split_note_shown `"`rows'"' "e(V) is not posted; combinations() gives standard errors of combinations." whole
+    _split_note_shown `"`rows'"' "e(V) is not posted: each variance is estimated on its own, and there is"
     _split_note_absent `"`rows'"' "test and lincom use it."
     * The correlation and the shares after a combination, in any order in the
     * option: their values at e(b), and the standard errors of the combinations
@@ -922,7 +909,7 @@ if `native' {
     quietly log using `"`block'"', text replace name(_split_block)
     fevc
     quietly log close _split_block
-    foreach line in "Sensitivity diagnostics (not bounds, and not used for any interval or e(V))" ///
+    foreach line in "Sensitivity diagnostics (not bounds, and not used for any interval)" ///
         "Standard errors with such variances"                                  ///
         "Estimates, stayers' match means as noisy as movers' of equal length"   ///
         "Estimates, stayers' single records as noisy as movers'" {
@@ -934,7 +921,7 @@ if `native' {
     quietly log using `"`block'"', text replace name(_split_block)
     estat inference
     quietly log close _split_block
-    _split_note_shown `"`block'"' "Sensitivity diagnostics (not bounds, and not used for any interval or e(V))" whole
+    _split_note_shown `"`block'"' "Sensitivity diagnostics (not bounds, and not used for any interval)" whole
     * Without stayers there is no point estimate to correct, and with few
     * movers no average: the display says why.
     quietly log using `"`block'"', text replace name(_split_block)

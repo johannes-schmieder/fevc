@@ -251,7 +251,7 @@ By default the command also reports a
 standard error where the estimate is close to normal, and posts their
 covariance as {cmd:e(V)} when all four are. The standard errors are
 repeat-measurement ones; {cmd:inference(split)} asks for split-sample ones
-instead. They rest on assumptions that the point estimates do not need;
+instead, which come without {cmd:e(V)}. They rest on assumptions that the point estimates do not need;
 read {help fevc##se:what the two methods are} and
 {help fevc##assumptions:what they assume} before reporting them.
 {cmd:inference(none)} gives point estimates only.
@@ -268,8 +268,8 @@ component's estimated sampling variance carried by its leading direction
 variance of the sum, to which the rule does not apply). The heading states
 the rule or the request, and a few lines below the table say whether
 {cmd:e(V)} is posted. The display shows no p-values; when {cmd:e(V)} is
-posted, {cmd:test} and {cmd:lincom} give them (after {cmd:inference(split)}
-only approximately across components; see {help fevc##split_V:below}). {cmd:estat inference} shows
+posted, {cmd:test} and {cmd:lincom} give them ({cmd:inference(split)}
+posts none; see {help fevc##split_V:below}). {cmd:estat inference} shows
 both intervals of every component, why it received the one reported, the
 leading direction and the method.
 
@@ -465,8 +465,8 @@ each other ({help fevc##stayernoise:stayernoise()}). Units that the network
 does not let the method split enter through a bound, so these standard
 errors are usually larger than the repeat-measurement ones, most so on
 sparse networks and for the worker variance and the covariance. Each of
-the four variances is bounded on its own, and {cmd:e(V)} is the matrix
-described {help fevc##split_V:below}. On large data the command takes 10
+the four variances is bounded on its own, and no {cmd:e(V)} is posted
+({help fevc##split_V:below}). On large data the command takes 10
 to 17 per cent longer with them than with repeat-measurement standard
 errors, and it can need up to about one and a half times the memory on
 networks where every record is a mover's.
@@ -570,7 +570,8 @@ leading
 direction carries more than 10% of the estimated sampling variance or when
 the variance estimate is not positive, and the normal interval otherwise;
 the variance of the sum always keeps the normal interval. {cmd:e(V)} is
-posted only when every component has a normal interval; the display shows
+posted only when every component has a normal interval, and never by
+{cmd:inference(split)}; the display shows
 which interval each component received and its lead share,
 {cmd:estat inference} says why, and {cmd:e(inference_intervals)} holds both
 intervals of every component. The lead share is computed with the standard
@@ -601,10 +602,9 @@ overrides and how to read their results.
 {it:Split-sample standard errors in detail.} The variance of each
 component is estimated without a model of the error variances, as in
 Kline, Saggio and S{c o/}lvsten (2020). The table,
-{cmd:e(inference_intervals)}, {cmd:e(inference_leading)}, the interval rule
-and the rule for when {cmd:e(V)} is posted are those of the
-repeat-measurement method; what {cmd:e(V)} then holds is
-described {help fevc##split_V:below}. A variance estimate that is not positive
+{cmd:e(inference_intervals)}, {cmd:e(inference_leading)} and the interval rule
+are those of the repeat-measurement method. There is no {cmd:e(V)}; see
+{help fevc##split_V:below}. A variance estimate that is not positive
 is replaced by its first term or, if that is not positive either, by a
 larger bound, and the line under the table names the component. Under
 {cmd:stayernoise(bound)} this rule looks at the movers' part of the estimate
@@ -783,8 +783,7 @@ component, and its variance is estimated for that form itself, by the method
 of the variance of the sum: the same treatment of stayers and of workers
 with two matches, the same replacement of an estimate that is not positive, and
 a numerical error of its own. Its standard error therefore has the same standing as the four
-reported ones, which a standard error computed from {cmd:e(V)} has not
-({help fevc##split_V:below}). A combination always gets a normal interval. A line
+reported ones. A combination always gets a normal interval. A line
 under the table names those that load on a component with a q = 1 interval: the
 estimate may then be far from normal, and the interval is a guide only. The combinations are listed under
 the table, in {cmd:estat inference} and in {cmd:e(combinations)}. The option
@@ -821,7 +820,7 @@ identify: a mover's match that cannot be predicted from two disjoint sets of oth
 matches, and every stayer's match. The numbers put variances from the movers' matches that
 can be predicted twice in their place, as if the two kinds were alike. That is an
 assumption that the data cannot check. The numbers are not bounds, they can be off
-in either direction, and they enter no interval and not {cmd:e(V)}. The option
+in either direction, and they enter no interval. The option
 changes no other result and adds no linear solve. For example, on the data of
 Example 2 with the last 50 workers kept in their first firm:
 
@@ -877,29 +876,20 @@ with another {cmd:inference()}: the command stops with return code 198.
 
 {marker split_V}{...}
 {pstd}
-{it:The covariance matrix with split-sample standard errors.} The method
+{it:No covariance matrix with split-sample standard errors.} The method
 estimates the variance of each of the four components on its own, the
 variance of the sum included, and each estimate is a bound of its own, for
 that component alone: the units that cannot be split enter each of them
-differently. It gives no estimate of the covariance of two components. The
-diagonal of {cmd:e(V)} holds the four reported variances. The off-diagonal
-elements are first-order approximations: they start from the correlations of
-the units' influences on the components, which are moved towards the largest
-or the smallest possible ones until the matrix reproduces the reported
-variance of the sum.
-{cmd:e(V)} is therefore positive semidefinite and satisfies the adding-up
-identity of the four components (total = worker + firm + 2 covariance), and
-{cmd:lincom worker_variance + firm_variance + 2*worker_firm_covariance}
-gives the standard error reported for {cmd:total_variance}. For any other
-contrast across components {cmd:lincom}, {cmd:nlcom} and {cmd:test} inherit the approximation:
-the standard error is not a split-sample estimate, and the bound that holds for each
-reported variance does not carry over to it. It can be too small or much too
-large: in one simulated design an interval from {cmd:e(V)} with a nominal
-level of 95 percent covered 82 percent. {help fevc##combinations:combinations()}
-gives a contrast, the correlation and the shares standard errors of
-their own; use it in place of {cmd:e(V)}. In rare cases no covariance
-matrix has the four reported variances; {cmd:e(V)} is then not posted, and
-the display says so.
+differently. It gives no estimate of the covariance of two components, so
+{cmd:inference(split)} posts no {cmd:e(V)}, and {cmd:test}, {cmd:lincom} and
+{cmd:nlcom} stop with return code 321 after it.
+Use {help fevc##combinations:combinations()}: it gives the standard error of a
+contrast across components, of the correlation and of the shares, each
+estimated for that quantity itself. For a test of one component, divide its
+estimate by its standard error in {cmd:e(component_inference)}, or see whether its interval
+holds the value; a component with the q = 1 interval has the interval alone.
+{cmd:e(inference_joint_status)} is 4, and
+{cmd:e(inference_joint_status_codes)} gives the reason.
 
 {pstd}
 {it:Cost.} On the native backend the repeat-measurement standard errors
@@ -1565,8 +1555,8 @@ this calculation fails, the MCSE is withheld and
 {bf:Sample and other results.} {cmd:e(sample)} identifies retained rows.
 Sample counts include {cmd:e(N)}, {cmd:e(worker_levels)}, and
 {cmd:e(firm_levels)}. The covariance of the components is posted in
-{cmd:e(V)} only when every component has a normal interval, and
-{cmd:e(inference_joint_posted)} is then 1. With standard errors, in every
+{cmd:e(V)} only when every component has a normal interval, and never after
+{cmd:inference(split)}; {cmd:e(inference_joint_posted)} is 1 when it is. With standard errors, in every
 mode, {cmd:e(inference_intervals)} holds the interval reported for each
 component and its lead share, {cmd:e(inference_q1_components)} counts the
 q = 1 ones (always 0 after {cmd:inference(highrank)}), and
@@ -1632,9 +1622,9 @@ and {cmd:e(inference_pair_term)} are not posted, nor are
 {cmd:e(inference_max_influence_share)} and
 {cmd:e(inference_low_rank_warning)};
 {cmd:e(component_inference_receipt)} has 38 columns.
-{cmd:e(V)}, when it is posted, is the matrix described
-{help fevc##split_V:above}, and {cmd:e(V_primitive)} is its block for the
-worker variance, the firm variance and the covariance.
+{cmd:e(V)} and {cmd:e(V_primitive)} are not posted
+({help fevc##split_V:above}): {cmd:e(inference_joint_posted)} is 0 and
+{cmd:e(inference_joint_status)} is 4.
 {cmd:e(inference_split_replaced)} counts the components whose variance
 estimate was not positive and was replaced. {cmd:e(split_panel)} has one
 row per component and the columns {cmd:variance} (the estimate before any

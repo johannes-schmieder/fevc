@@ -1053,3 +1053,25 @@ review left with him, and what follows from each.
    gaps to KSS's code; a newly registered campaign; then the default, the
    plugins and the memo. Merging, tagging, releasing and the Windows
    collector's export list remain separate owner decisions.
+
+Point 3 was replaced on December 22, 2026 (next entry).
+
+## 2026-12-22: no `e(V)` under split-sample standard errors
+
+After the third outside review the owner decided that `inference(split)` posts
+no `e(V)`, and that `combinations()` gives the standard errors of combinations
+of the components. This replaces the choice of December 21 to repair the
+matrix and keep it (point 3 of the entry above). The grounds:
+
+1. Under the default options the matrix was posted in 0 to 36 per cent of
+   the draws.
+2. The signs of its off-diagonal entries often disagreed with the truth.
+3. On calibrated panels it gave no test that `combinations()` does not give
+   at least as well.
+
+The four variances, the intervals and `e(combinations)` do not change by a bit.
+`e(inference_joint_status)` is 4 with the reason in
+`e(inference_joint_status_codes)`, and the output names `combinations()`. `test`,
+`lincom` and `nlcom` stop with Stata's own message. The default method keeps its
+`e(V)`, which is an estimate of the covariance of the components, bit for bit
+([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), finding 7 of the third outside review).

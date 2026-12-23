@@ -9,8 +9,10 @@ standard errors described below, as in release 0.6.1. The new option
 carries them; see
 [Which standard errors the command reports](#which-standard-errors-the-command-reports).
 With either method every component is reported with a normal interval or
-the `q = 1` interval of KSS, chosen from the data, and `e(V)` is posted when
-every component is normal. `inference(split)` and `inference(model)` ask
+the `q = 1` interval of KSS, chosen from the data. With repeat-measurement
+standard errors `e(V)` is posted when
+every component is normal; split-sample ones have no covariance matrix, and
+`combinations()` gives the standard errors of combinations of the components. `inference(split)` and `inference(model)` ask
 for one method by name. `inference(highrank)` asks for normal intervals
 only and `inference(q1)` for the `q = 1` interval wherever it exists, both
 with repeat-measurement standard errors; both
@@ -79,7 +81,7 @@ repeat-measurement method of the released versions 0.6.0 and 0.6.1.
   matches without two disjoint predictions, among them every stayer's, have
   error variances like the movers' matches with two: standard errors, and
   estimates of the worker variance and of the sum. They are not bounds, can be
-  off in either direction, and enter no interval and not `e(V)` (findings 11 and 22 there).
+  off in either direction, and enter no interval (findings 11 and 22 there).
   For any other request it
   returns point estimates with a reason that names the option, for example
   `split-sample standard errors do not support weights`; it never reports
@@ -309,7 +311,8 @@ finding 20 of the second outside review). With `inference(q1)` every target rece
 with a positive variance estimate receives the normal interval, whatever
 its share, and `e(V)` is posted whenever the joint covariance is
 admissible. A `q = 1` component has no standard error,
-and `e(V)` is posted only when every component has a normal interval.
+and `e(V)` is posted only when every component has a normal interval, and never
+with split-sample standard errors.
 Neither KSS nor the technical note has a result for a data-dependent choice
 between the two intervals, and the case of two or more dominant directions
 is not covered. The share is a ratio of two estimates and can exceed one;
@@ -334,8 +337,8 @@ with repeat-measurement ones, then with the reason), what the lead share and the
 posted and why not, and, after `inference(highrank)`, how many components
 the lead-share rule would report with the `q = 1` interval. The display shows
 no p-values; `test` and `lincom` give them from `e(V)` when it is posted.
-After `inference(split)` the covariances in `e(V)` are approximations, and
-a contrast across components should take its standard error from `combinations()`.
+After `inference(split)` there is no `e(V)`: a contrast across components, the
+correlation and the shares take their standard errors from `combinations()`.
 
 `estat inference` shows the rest, component by component: the
 normal-form standard error and interval, the `q = 1` interval with its
@@ -623,7 +626,7 @@ cost and memory accounting) is written up in the
 leave-out residual method that shared it; that method's squared-residual
 variances are not used.
 
-*The reported covariance.* The pass estimates the covariance of the worker
+*The reported covariance* (repeat-measurement standard errors). The pass estimates the covariance of the worker
 variance, the firm variance and the covariance and maps it through
 `total = worker + firm + 2 × covariance`, so `e(V)`, when it is posted, is
 a coherent four-by-four matrix with the coefficient names of `e(b)`, and

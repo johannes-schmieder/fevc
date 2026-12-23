@@ -19,7 +19,7 @@ the units without repeat measurements and run on every route; the default
 is the same as in release 0.6.1, and `inference(model)` names it. The new
 option `inference(split)` reports instead the split-sample standard errors
 of Kline, Saggio, and Sølvsten (2020), which need no model of the error
-variances and are usually larger, where the request carries them (the
+variances, are usually larger and come without `e(V)`, where the request carries them (the
 native plugin, no weights, and under observation deletion one observation
 in every mover match), and otherwise point estimates with a one-line
 reason. `inference(highrank)` asks for normal intervals and `inference(q1)`

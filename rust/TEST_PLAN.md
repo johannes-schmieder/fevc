@@ -131,8 +131,8 @@ Checks on weakly connected networks.
 `the_error_of_a_remainder_is_measured_against_what_cancels_in_it`
 (`generic_jla/split_panel_attachment.rs`) pins the scale of the identity check
 of the leading remainder; `test_split_inference.do` runs a ring of 400 firms
-through the adding-up check of the command, and a refused result through the
-rerun and its message.
+with both kinds of standard errors, the default ones through the adding-up check of the
+command, and a refused result through the rerun and its message.
 
 Leading score with jointly fitted controls. In
 `generic_jla/split_panel_loads_tests.rs`,
@@ -207,7 +207,13 @@ standard errors with the projected one bit for bit, and
 `test_split_inference.do` repeats this with controls under both nuisance rules, movers alone, both values of
 `stayernoise()` and `twomatch()`, `combinations()` and `sensitivity`, checks that the pieces of the q = 1 interval
 add up to the reported estimate, and has a panel beyond 10,000 deletion units, one between 500 and 2,000
-coefficients, observation deletion and a posted `e(V)`.
+coefficients, and observation deletion.
+
+No covariance matrix. `tests/split_observation_units.rs` requires zeros off the diagonal of the
+report, the C shim refuses anything else, and `test_split_inference.do` checks after every
+split-sample fit that there is no `e(V)`, that the joint status is 4 with its reason, and on a panel where
+every component has a normal interval that `lincom` and `test` stop with return code 321
+while `combinations()` gives the variances of the components to the last bit.
 
 Limit on the planning work. In `tests/split_panel.rs`,
 `a_plan_beyond_its_steps_is_refused_and_no_path_is_cut` plans rings of firms

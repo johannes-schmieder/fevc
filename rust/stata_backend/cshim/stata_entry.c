@@ -4452,7 +4452,6 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
              * diagnostics. The shared pass sends its draws and offset-pass
              * solves; the q1 reference adds the leading directions, whose
              * solves join the solver columns. */
-            double scale = 1.0;
             if (q1_present || receipt5.gram_probes != 0u || receipt5.ordering != 0u ||
                 !isnan(receipt5.positivity_floor) ||
                 receipt5.floored_predictions != 0u || receipt5.nonpositive_predictions != 0u) {
@@ -4566,13 +4565,11 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
             if (vckss_check_combinations(&combined, generation) != 0) {
                 free(storage); return vckss_usage("invalid split-sample combination");
             }
-            for (i = 0; i < 4u; ++i) scale = fmax(scale, fabs(split.covariance[5u * i]));
+            /* The four variances: no covariance of two components is estimated,
+             * and no joint matrix is exported. */
             for (i = 0; i < 16u; ++i) {
-                const size_t row = i / 4u;
-                const size_t column = i % 4u;
-                if (!isfinite(split.covariance[i]) ||
-                    fabs(split.covariance[i] - split.covariance[4u * column + row]) > 1e-12 * scale ||
-                    (receipt5.joint_status == 0u && split.covariance[i] != covariance[i])) {
+                if (receipt5.joint_status == 0u || !isfinite(split.covariance[i]) ||
+                    (i % 5u != 0u && split.covariance[i] != 0.0)) {
                     free(storage); return vckss_usage("invalid split-sample covariance");
                 }
             }

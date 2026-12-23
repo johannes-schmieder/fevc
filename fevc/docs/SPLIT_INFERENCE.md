@@ -615,7 +615,7 @@ request, the answer, the reviewer's programs and the checks are in the worktree'
 | 6 | With controls the last-resort bound of a two-match worker could be negative, reported as "no variation left" | needs controls and a path taken in 1 of 1,600 draws without them | fixed, 70a2b870 |
 | 7 | The search for the leading direction can stop at an eigenvalue that is not the leading one; a search that stopped at its cap was accepted | no miss in 180 searches on 60 panels; no search of campaign 6 stopped at the cap | cap: fixed for split, ca99d861; the eigenvalue itself: checked for split by a second search (finding 20 of the second outside review, below); the default has no check |
 | 8 | The entries taken from the point estimate's projections are not exactly unbiased, and the reported numerical error leaves part of the noise out | variance estimate 0.9 to 3.9 per cent above the exact one in two periods and 3.6 to 8.0 per cent on a six-year panel of 2,684 units at 200 projections; there the standard error varies by seed far more than the reported numerical error says | the reported error: fixed (finding 12 of the second outside review, below); the bias: none up to 2,000 coefficients, where the ratios and entries are exact, and open above |
-| 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; `e(V)`: fixed 6a118def, its off-diagonal entries are calibrated to the reported variance of the sum (see below) |
+| 9 | `e(V)` under split-sample standard errors is a rescaled matrix of outer products that has a null contrast other than the adding-up identity; its residuals were recovered by dividing by the outcome | the null contrast is always there | residuals: fixed, b9617cc2; `e(V)`: its off-diagonal entries were calibrated to the reported variance of the sum (6a118def, see below); it is no longer posted (finding 7 of the third review) |
 | 10 | A failed solve in a call of several columns cost the whole call's exact rows; support positions were packed into 32 bits unchecked; a stayer takes the ratio of its first record; first paths have no cap on their length | edge cases; a ring of 800 firms takes 35 seconds to plan | first two: fixed, 36d03ef7; the ratio: fixed with `stayernoise()`, every record keeps its own; the paths: a limit on the planning work, beyond which the command returns point estimates (see "A limit on the planning work" above) |
 
 No finding lowers a standard error on the realistic panels; 2 and 8 raise the variance estimate by a few per
@@ -738,7 +738,8 @@ Both columns divide by the same simulated variance, whose error gives either a s
 panels have 2,000 workers and 60 firms, the two-period panel 4,000 and 80; the controls are year dummies, in
 the last panel also a square in age with a coefficient of -0.30.
 
-**Finding 9, the fix.** The diagonal of `e(V)` keeps the four reported variances. A split-sample estimate of the
+**Finding 9, the fix, since withdrawn.** `inference(split)` no longer posts `e(V)` (finding 7 of the third review, below). This
+paragraph describes the matrix that it posted from December 21 to 22. The diagonal of `e(V)` kept the four reported variances. A split-sample estimate of the
 covariance of two components does not exist: for a worker with two matches only the sum of the two error
 variances is identified, and the variances are bounds that differ by component, so a covariance formed from
 the variances of a sum and its parts would be a difference of bounds. The entries off the diagonal are therefore
@@ -753,10 +754,9 @@ and the adding-up identity exactly. That is all it guarantees. Unless R itself i
 sum is at an end of its range, no other contrast has a variance of exactly zero, but the variance that the matrix gives
 a contrast can be well below the true one: for W - 4C on the design of the second outside review it is 0.45 of it with
 `twomatch(symmetric)` and 0.79 with `bound`. A contrast has a standard error of its own with `combinations()` (finding 5 of
-the second review, below). Outside the range no covariance matrix has the four variances, and `e(V)` is not posted (joint status
-2). In 2,400 draws of the simulated panels above, before and after, this never happened; the reported variance
-of the sum was between 7 and 32 per cent of the largest possible one. The rule for when `e(V)` is posted is otherwise unchanged:
-not when a component has the q = 1 interval. `test`, `lincom` and `nlcom` across components inherit the approximation.
+the second review, below). Outside the range no covariance matrix has the four variances. In 2,400 draws of the simulated panels
+above, before and after, this never happened; the reported variance
+of the sum was between 7 and 32 per cent of the largest possible one.
 
 ### Second outside review (December 21, 2026)
 
@@ -777,7 +777,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 2 | The proposed stayer bound with controls: the centre came from the fit to all records, and the change from the two-way kernel | the design only, never in a commit | avoided in 5dab32b6: a centre free of all the stayer's outcomes and the kernel of the reported estimate |
 | 3 | A variance under the null for the restriction test is biased down through a third-moment term (34 per cent rejection at a nominal 5) | 4.1 to 6.1 per cent rejection on 56 cells; fails with rare one-sided shocks | not offered: `fevc_test` has KSS's variance only ([RESTRICTION_TEST.md](RESTRICTION_TEST.md)) |
 | 4 | Controls partialled out on the same outcomes miscentre the restriction statistic | a shift of 0.01 to 0.05 standard deviations with common year dummies, 0.12 with year-by-group dummies on two periods | fixed in `fevc_test`: the controls are in both fits and the correction leaves out whole matches, which centres the statistic exactly; partialling out first is not offered |
-| 5 | Tests across components with `e(V)` can reject far too often (22 per cent for one contrast) | matrix variance 0.99 to 4.4 times the true one for the correlation, the shares and differences of components; coverage 90 to 100 per cent | `e(V)` stays an approximation, and the texts and the display say so; a combination, the correlation and the shares have standard errors of their own with `combinations()` (see below) |
+| 5 | Tests across components with `e(V)` can reject far too often (22 per cent for one contrast) | matrix variance 0.99 to 4.4 times the true one for the correlation, the shares and differences of components; coverage 90 to 100 per cent | `e(V)` is no longer posted (finding 7 of the third review); a combination, the correlation and the shares have standard errors of their own with `combinations()` (see below) |
 | 6 | The leave-out variance of the leading score with controls uses the two-way deletion geometry, and the remainder is recentred with a third number | 0.1 to 6.6 per cent low, most with about 50 dummies on two periods; the centre off by at most 0.036 standard errors | fixed for the joint estimate: the variance from the joint fit without each unit, which also recentres the square (see below); as before under `nuisance(fixedoffset)` |
 | 7 | One joint ratio per match in the loads with controls | at most -1.2 per cent of the standard error, usually too large | fixed: the exact correction by record on matches within which a control varies (see below) |
 | 8 | The pair term has the two-way kernel beside the joint loads | the present standard error is up to 3.3 per cent too large; never too small on 60 designs and seeds | documented: it stays the two-way kernel (see below) |
@@ -897,8 +897,8 @@ approximation behind them can fail. The correlation is refused where the estimat
 that of S is not.
 
 *Simulations* (development runs, native pass; no registered protocol). Mean variance estimate over the true variance, with
-the coverage of the 95 per cent interval in per cent, for the direct standard error and then for the one that `lincom` or `nlcom` computes from
-`e(V)` on the same draws. The true variance is the exact one of the quadratic form for normal errors, for the correlation and the
+the coverage of the 95 per cent interval in per cent, for the direct standard error and then for the one that `lincom` or `nlcom` computed from
+`e(V)`, which was posted then, on the same draws. The true variance is the exact one of the quadratic form for normal errors, for the correlation and the
 shares that of the linear approximation at the true values. `stayernoise(bound)`, `twomatch(bound)`, normal errors, 1,000 draws (400 on the two
 large panels). The review's design is the one above; the others have firm sizes with a heavy tail and error variances that differ by match.
 
@@ -1197,7 +1197,7 @@ what they add. The point estimates of the worker variance and of the sum take th
 its records, and are too high when the errors within the match are positively correlated; no unbiased estimate exists for workers with one match
 under unrestricted dependence. The option shows how much rests on this, under the assumption that these matches are like the
 movers' matches with two predictions (the donors). The numbers are diagnostics and not bounds. They can be off in either direction,
-and no interval and not `e(V)` reads them. The dense reference is `fevc/tools/split_inference/stayer_sensitivity.py`.
+and no interval reads them. The dense reference is `fevc/tools/split_inference/stayer_sensitivity.py`.
 
 *Donors.* A donor's product of two residuals is unbiased for n v, n its records and v the error variance of its mean (for a contrast, for the
 weighted average of its two matches). v(n) is the average of v over the donors of n records, a contrast counting where its two matches
@@ -1474,6 +1474,20 @@ standard error of 0.9). The last columns are the draws in which the worker varia
 
 On the first panel the intervals were 25, 46 and 52 per cent longer than now for the first three components. The origin cost length and
 moved the kind of interval, not coverage.
+
+**Finding 7: no `e(V)`.** `inference(split)` posts no covariance matrix, and `combinations()` gives the standard errors of combinations of the components
+(owner's decision, December 22, 2026, [DECISIONS.md](DECISIONS.md)). The method has a variance for every component and for every
+combination, and no estimate of the covariance of two components. The matrix posted before was filled up with approximations. The reviewer showed that such an
+entry can have the wrong sign: for F − 10C in a design of his a nominal 5 per cent test through the matrix rejected 27.6 per cent of
+true hypotheses, and one with the direct standard error 5. On panels calibrated to the application (300 draws on small panels, 80 on panels of about
+2,600 records) the matrix was seldom there, in 0 to 36 per cent of the draws with the default options, because it needs a normal interval for every
+component. The mean of at least one of its off-diagonal entries often had the opposite sign to the true covariance, hidden by a diagonal that is too large. And it gave no test that the
+direct standard error does not give at least as well.
+
+`e(b)`, the standard errors, `e(inference_intervals)`, `e(split_panel)` and `e(combinations)` are the same bits as before.
+`e(inference_joint_status)` is 4 and `e(inference_joint_status_codes)` says why there is no matrix. `test`, `lincom` and `nlcom` stop with
+Stata's message for results without a covariance matrix (return code 321). `combinations()` never read the matrix: its
+variances come from the loads and the kernel of the combination itself.
 
 **Finding 10: the weight of one unit in the leading direction.** The q = 1 interval assumes that no independent unit dominates the score a'y of the
 leading direction, and `max_weight_sq` in `e(inference_intervals)` is to show it: above 0.1 a line warns. It was the largest squared

@@ -199,6 +199,8 @@ pub enum ComponentJointStatus {
     #[default]
     Computed = 0,
     NonpositiveDiagonal = 1,
+    /// Or never formed, as with split-sample standard errors, which estimate no covariance of two
+    /// components.
     Indefinite = 2,
 }
 

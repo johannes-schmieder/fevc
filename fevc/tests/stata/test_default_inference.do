@@ -173,10 +173,12 @@ program define _interval_check
         if `table'[`j',7]==0 assert `table'[`j',8]<`b'[1,`j'] & `b'[1,`j']<`table'[`j',9]
     }
     assert "`e(inference_leading_request)'"=="auto" & e(inference_share_threshold)==.1
-    * The joint covariance is posted exactly when every interval is normal.
+    * The joint covariance is posted exactly when every interval is normal, and
+    * never with split-sample standard errors.
+    local posted = e(inference_q1_components)==0 & "`e(inference_model)'"!="split_sample"
     capture confirm matrix e(V)
-    assert (_rc==0)==(e(inference_q1_components)==0)
-    assert e(inference_joint_posted)==(e(inference_q1_components)==0)
+    assert (_rc==0)==`posted'
+    assert e(inference_joint_posted)==`posted'
 end
 * Split-sample standard errors: nothing to explain.
 program define _auto_split_check

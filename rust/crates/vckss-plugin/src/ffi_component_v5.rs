@@ -651,7 +651,9 @@ pub struct VckssSplitPanelTargetV1 {
 /// Report of split-sample standard errors (KSS 2020) for the four reported
 /// targets (worker variance, firm variance, covariance, variance of the
 /// sum). `covariance` is row-major; its diagonal holds the reported
-/// variances. `counts` are mover units, two-match workers, edges with one
+/// variances. Its other entries are zero, since no covariance of two components
+/// is estimated, and the joint status of the receipt is never zero.
+/// `counts` are mover units, two-match workers, edges with one
 /// prediction, stayers, and the solves for exact rows of the kernel; `seconds`
 /// the wall time of plan, leverage, target, solves and evaluation.
 /// `stayer_blocks` is 1 when every stayer is one block, whose records may

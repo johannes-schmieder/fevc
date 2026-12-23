@@ -2410,12 +2410,10 @@ pub(super) fn run(
         maker_inverse,
     )?;
     result.variance_source = prepared.variance_source;
-    // Every reported component keeps its own estimate; the entries off the diagonal are
-    // approximations that make the matrix add up.
+    // Every component has a variance of its own, and no covariance of two is estimated: there is no matrix
+    // to post.
     result.covariance = report.covariance;
-    if !report.joint {
-        result.joint_status = ComponentJointStatus::Indefinite;
-    }
+    result.joint_status = ComponentJointStatus::Indefinite;
     for (target, status) in result.q0_status.iter_mut().enumerate() {
         *status = if report.covariance[target * REPORTED_TARGETS + target] > 0.0 {
             ComponentQ0Status::Computed

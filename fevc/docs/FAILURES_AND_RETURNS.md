@@ -14,7 +14,8 @@ The column order of every result matrix is:
 The component rows and selected MCSE are available separately as `e(plugin)`, `e(correction)`,
 and `e(mcse)`. Point-only and projection-only calls post no `e(V)`.
 The standard errors of the components post `e(V)` only when the joint
-covariance is admissible and every component has a normal interval; see
+covariance is admissible and every component has a normal interval, and
+split-sample standard errors never do; see
 [Successful status](#successful-status).
 
 ## Outcome-centering metadata
@@ -132,8 +133,8 @@ and, when the joint covariance is admissible and every component has a
 normal interval, `e(V_primitive)` for worker variance, firm variance, and
 worker--firm covariance and `e(V)`, which adds the total target through the
 exact linear identity `total=worker+firm+2*covariance` (with
-repeat-measurement standard errors; the split-sample matrix is described
-below). Their own returns,
+repeat-measurement standard errors; with split-sample ones there is no
+matrix, see below). Their own returns,
 `e(inference_intervals)`, `e(inference_leading)`, `e(inference_repeat)` and
 the scalars that go with them, are listed under
 [Successful status](#successful-status). The native route also posts the
@@ -160,19 +161,14 @@ under the test switch `split_first` when it reports them). Under
 `e(inference_mover_units)` is then the movers' observations (column
 `mover_units` of `e(split_panel_design)`) and `e(inference_stayer_units)`
 the other units, the stayers' observations, while the column `stayers`
-counts stayers; the four match diagnostics are not posted. Its `e(V)` is posted by the
-same rule but built differently. The variance of each of the four targets,
-the total included, is estimated on its own and each is a bound of its own.
-These four estimates are the diagonal of `e(V)`. The off-diagonal elements are
-first-order approximations: the correlations of the units' influences on the
-targets, moved until the matrix reproduces the reported variance of the
-total. `e(V)` is positive semidefinite and satisfies
-`total=worker+firm+2*covariance`, and guarantees nothing for another
-contrast across targets, whose variance through `e(V)` can be too small or much
-too large; `e(combinations)`, described below, holds the direct ones. Where no covariance matrix has the four reported
-variances, `e(V)` is not posted and `e(inference_joint_status)` is 2.
-`e(V_primitive)` is the block of `e(V)` for
-worker variance, firm variance and covariance. The report of the method is
+counts stayers; the four match diagnostics are not posted. It never posts
+`e(V)` or `e(V_primitive)`. The variance of each of the four targets,
+the total included, is estimated on its own, each is a bound of its own, and
+no covariance of two targets is estimated. `e(inference_joint_status)` is 4,
+`e(inference_joint_status_codes)` says why, and `e(inference_joint_available)` and
+`e(inference_joint_posted)` are 0. `test`, `lincom` and `nlcom` then stop with
+return code 321; `e(combinations)`, described below, holds the standard errors of
+combinations of the targets. The report of the method is
 in `e(split_panel)`, one row per target with the columns `variance` (the
 estimate before any replacement, the first term less the pair sum),
 `first_split`, `first_single` and `first_contrast` (the three parts of the
@@ -343,7 +339,8 @@ are inapplicable, not zero-valued evidence. `e(inference_variance_fit)` names
 the actual fitter. `e(q0_status)` codes are 0 computed, 1 nonpositive variance,
 4 no positive linear influence, and 6 uncertified spectrum.
 `e(inference_joint_status)` codes are 0 admissible, 1 nonpositive diagonal,
-and 2 materially indefinite; `e(inference_joint_available)` is its zero-code
+2 materially indefinite, 3 a component with the `q = 1` interval, and 4
+split-sample standard errors, which have no covariance matrix; `e(inference_joint_available)` is its zero-code
 indicator and `e(inference_joint_posted)` records whether `e(V)` was posted.
 `e(inference_computed_targets)` counts available intervals under the requested
 reference. Joint rejection withholds both covariance matrices but leaves
@@ -707,7 +704,7 @@ described above, with the split-sample standard errors in the column
 `highrank_se`. `e(inference_split_replaced)` counts the targets whose
 variance estimate was not positive and was replaced, by the first term or
 by the bound; such a target receives the `q = 1` interval when it exists.
-`e(split_panel)`, `e(split_panel_design)` and the construction of `e(V)`
+`e(split_panel)`, `e(split_panel_design)` and why there is no `e(V)`
 are described under [Inference matrices](#inference-matrices).
 `e(inference_draws)` holds the draws and `e(inference_simulations)` four
 times as many; the pass uses six solves per draw.
