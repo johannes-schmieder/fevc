@@ -246,8 +246,14 @@ Status (December 21, after the second outside review; development measurements, 
   says so. The sum has the normal interval again with controls: by the criterion written beforehand
   (32 cells, 600 draws each) the normal interval covers at least 94.3 per cent and misses at most 3.5
   on one side, so the q = 1 rule only lengthened intervals; the panels that had motivated the rule,
-  with a part along age squared added to the true effects, were not among the criterion's and are
-  being remeasured on the present code. Components without a variance are withheld one by one, and
+  with a part along age squared added to the true effects, were not among the criterion's; remeasured
+  on 8805e9fb (2,000 draws a cell, development): with the default options the normal interval of the
+  sum covers at least 97.5 per cent in every such cell, skewed errors included; with
+  `stayernoise(independent) twomatch(symmetric)` at a score mean of 3 it covers 94.8 and 95.5 per cent
+  with 5.0 and 4.5 per cent of intervals wholly below the target, and 93.4 and 92.0 with skewed
+  errors, which that option does not allow for (the q = 1 interval: 96.7 to 97.7). The decision
+  stands; a design of this kind gets a cell in the registered round. Components without a variance
+  are withheld one by one, and
   the others keep their standard errors. `max_weight_sq` is taken over independent units (a mover's
   match, a whole stayer under `bound`). `inference(split)` posts no `e(V)`; joint status 4, and
   `combinations()` gives the standard errors of combinations.
@@ -270,12 +276,47 @@ Status (December 21, after the second outside review; development measurements, 
   change bits of every estimate and is not part of this work. (3) `engine(compressed)` still ends with
   return code 498 on the panel whose movers' wages do not change, and with projected ratios a
   covariance that is zero by design is reported with a standard error that is noise of the projections.
-- **Next, in this order.** The remaining fixes in `fevc` under `inference(split)` (the tighter
-  two-match rule, the two-match square beside controls, the pair term beside joint loads under exact
-  geometry, the stayers in the numerical error, the planning limit for rerouted fits, a certificate
-  for the leading direction on small panels); the default method under `centering(none)`, the stored
-  labels and the help texts; the fixes in `fevc_test`; averaging over prediction sets. Then a fourth
-  review of the changes and a newly registered campaign, before any decision on the default.
+- **Done since, twelfth part** (b387df69, 7249a21c, fc8503ae, df5d4915, c13bc9d8, e03643fe). Six more
+  points of the third outside review. A worker with two matches whose loads have the same sign keeps
+  one square, unless a control varies within a match (mean standard errors of the worker variance and
+  the sum 0.2 to 1.1 per cent lower under the defaults without controls, the mean variance estimate
+  still at least 1.5 times the truth on six panels; with year dummies a control varies within every
+  match of two or more years and nothing changes). The square of a worker's wage change uses
+  coefficients that do not hold its own error, and a match of a worker with three or more matches
+  takes its single residual from the joint fit without it. On panels with exact ratios the pair term
+  has the kernel of the joint estimate (0.47 to 1.17 of the truth in the review's design); larger
+  panels keep the two-way kernel, and the help says when that can be too small. The numerical error
+  holds the ratios of the stayers with the most unusual outcomes, up to 4,096 records (0.015 to 0.92
+  of the actual spread in the review's panel). Predictions made for a pair of matches have at most
+  24 matches, or as many as the match's own larger set, and the planning limit counts them. On
+  panels with exact ratios two Cholesky factorizations certify the leading direction in place of the
+  second search; above that it rests on two searches that agree. df5d4915 alone fails the lint
+  check; c13bc9d8 repairs it.
+- **Checked on the twelfth part** (development). Against 8805e9fb on the same 46 calls, the default
+  method and `inference(none)` return the same bits but timings. `inference(split)` with its defaults
+  and without controls: the standard errors of the worker variance and the sum fall by at most 2.0
+  per cent, the point estimates are the same bits. With year dummies and age squared: on the panel
+  with exact ratios the standard errors move by at most 1e-4 (3e-4 with independent stayers and
+  `twomatch(symmetric)`); on the 20,000-worker panel only the bound on every unit (3e-5), the
+  numerical error and the memory forecast (0.2 per cent) move. Under `nuisance(fixedoffset)` and
+  under `stayernoise(independent) twomatch(symmetric)` without controls nothing but timings moves.
+  The control-origin check gives the same numbers as before. Split call on the 20,000-worker panel,
+  medians of 15 interleaved runs: 3.77 s before and after without controls, 5.94 to 6.02 s (1.4 per
+  cent) with six controls; peak memory unchanged within its noise.
+- **Found, open, after the twelfth part.** (1) On panels with projected ratios the pair term beside
+  jointly fitted controls keeps the two-way kernel; the joint one would take three solves for every
+  control. On simulated panels of ordinary shape the two-way kernel errs on the large side (by up to
+  0.08 of the variance); the failure needs noise concentrated in a few matches along which a control
+  moves one way. Not built. (2) In one of the verification's designs (768 movers, three controls) the
+  mean variance estimate of the firm variance is 0.85 of the truth also with the joint kernel (200
+  to 300 draws); the cause is not established. (3) The part of a two-match worker's wage change that
+  comes from a control varying within a match is still formed at the full-sample coefficients.
+  (4) Under `nuisance(fixedoffset)` with controls that vary within matches the tighter two-match
+  rule is not applied although its conditions hold there.
+- **Next, in this order.** The default method under `centering(none)`, the two leftovers of the first
+  batch, the open points (2) and (3) above, the stored labels and the help texts; the fixes in
+  `fevc_test`; averaging over prediction sets. Then a fourth review of the changes and a newly
+  registered campaign, before any decision on the default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
   prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
   cent and the gap of 17 per cent sits in the pair term, that is in the prediction sets and the rule for
@@ -294,11 +335,12 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 8805e9fb.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (727 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
+- **Checks at e03643fe.** 1,381 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (737 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path, of `fevc_test` and of the exact route pass on a
-  development plugin built from the commit. Not run by me: the rest of the Stata suite (its author ran
-  eight further tests of it), an MSVC build, a Linux build.
+  development plugin built from the commit, and eight further Stata tests (display, default
+  inference, help examples, replay, split memory, memory policy, stayer options, failures). Not run:
+  the rest of the Stata suite, an MSVC build, a Linux build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
 [docs/DECISIONS.md](docs/DECISIONS.md)):
