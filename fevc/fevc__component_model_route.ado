@@ -143,8 +143,8 @@ program define fevc__component_model_route, rclass
     }
     // twomatch(): how split-sample standard errors treat a worker with
     // exactly two matches. bound, the default, needs no condition on the
-    // errors; symmetric needs zero third moments and tails at least as heavy
-    // as the normal distribution's.
+    // errors; symmetric needs zero third moments and a fourth moment of at
+    // least three times the squared variance.
     local twomatch_supplied = (strtrim(`"`twomatch'"')!="")
     local twomatch = cond(`twomatch_supplied',lower(strtrim(`"`twomatch'"')),"bound")
     if !inlist(`"`twomatch'"',"bound","symmetric") {

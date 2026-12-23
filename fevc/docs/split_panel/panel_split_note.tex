@@ -39,8 +39,8 @@ the difference of the two match means, as in KSS's first-difference design. The 
 finite-sample bound on the expectation of the resulting variance estimate: it is at least the
 true variance for the firm variance and the covariance whatever the distribution of the
 independent errors, and for
-the worker variance and the sum when the errors have zero third moments and tails at least as
-heavy as the normal. A second rule for such movers, the default of the native version, needs neither
+the worker variance and the sum when the errors have zero third moments and a kurtosis of at least
+three, as normal errors have. A second rule for such movers, the default of the native version, needs neither
 condition and gives larger standard errors. Coverage is studied by simulation. On six-year panels the normal intervals
 cover in 94 to 100 per cent of samples, also with skewed and light-tailed errors; the
 standard errors are 1.00 to 1.43 times the true standard deviation on a dense network, 1.12 to 1.91
@@ -62,8 +62,10 @@ With them the model is KSS's: independent heteroskedastic observations in a line
 \item \textbf{Who can be split.} A stayer with three or more records always has two independent
 predictions of each record. A match of a mover with three or more matches has them when two
 disjoint paths exist in the mobility network (Section~\ref{sec:pred}).
-\item \textbf{Two-match movers.} Two-prediction products identify only a weighted sum of the two
-match variances. That sum is exactly what the firm variance needs. For the other components the
+\item \textbf{Two-match movers.} Two predictions of one of these two matches always share the other match. Products of two
+residuals with independent prediction errors therefore exist only for a weighted sum of the two
+match variances (the product of a match's wage and its leave-out residual is unbiased for one of them, with a noise that
+grows with the wage level; it is used for pairs only). That sum is exactly what the firm variance needs. For the other components the
 rest is bounded by a maximum over the two matches (Section~\ref{sec:two}).
 \item \textbf{A proved bound.} Proposition~\ref{prop:main} bounds the expectation of the variance
 estimate from below. It gives $\E\hat V\ge V$ for the firm variance and the covariance under any
@@ -1055,7 +1057,10 @@ in \eqref{eq:N} and the matrix used when the estimate is not positive definite. 
 size of the standard errors are simulation results; no review could check the simulations or the
 code. The paragraphs on wage changes and on units with one prediction were added after that review.
 \item \textbf{Centre.} A centre that does not depend on the outcomes is sufficient for the bound.
-A sample mean leaves a remainder; in the simulations it changes nothing visible.
+A sample mean leaves the blocks $(\iota h'+h\iota')/2N$ of Section~\ref{sec:controls} in the kernel, a remainder of order $1/N$ that the
+bound does not cover. In a constructed design of an outside review the estimate is 0.047 of the variance. On simulated panels of 120 to
+2{,}700 records the bias that it leaves in the point estimate is at most 0.0004 standard deviations and the shortfall of the variance estimate at most 0.06 per cent.
+No centring at all is no remedy: on six years it multiplies the sampling variance by 1.3 to 130, more the higher the wage level.
 \item \textbf{Controls.} Proposition~\ref{prop:shift} assumes known control coefficients, a
 fixed centre and fixed load shifts. With fitted controls no bound holds in general. The estimate
 falls by an amount that the leverage of the controls on the predictions governs (at most

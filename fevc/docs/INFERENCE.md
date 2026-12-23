@@ -70,8 +70,8 @@ repeat-measurement method of the released versions 0.6.0 and 0.6.1.
   allows any dependence among the observations of a stayer;
   `stayernoise(independent)` takes each as a unit of its own.
   `twomatch(bound)`, its default, needs no condition on the distribution of
-  the errors; `twomatch(symmetric)` needs zero third moments and tails at
-  least as heavy as the normal distribution's for workers with two matches.
+  the errors; `twomatch(symmetric)` needs zero third moments and a fourth
+  moment of at least three times the squared variance, as normal errors have, for workers with two matches.
   `combinations()` adds a standard error for each of up to four linear
   combinations of the worker variance, the firm variance and the covariance,
   estimated for the combination itself as that of the sum is, and by the

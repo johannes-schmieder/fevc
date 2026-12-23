@@ -78,7 +78,8 @@ pub struct PanelOptions {
     /// estimate, or the two with the larger square alone (`kept_squares`), which needs no
     /// condition on the errors' third and fourth moments. False: the two
     /// share the product of two residuals of their contrast, whose bound needs errors with zero
-    /// third moments and tails at least as heavy as the normal distribution's.
+    /// third moments and a fourth moment of at least three times the squared variance, as normal
+    /// errors have.
     pub two_match_squares: bool,
     /// Worker threads; zero uses the caller's pool.
     pub threads: usize,
@@ -473,9 +474,10 @@ pub struct PanelSolves {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PanelReport {
     /// The reported variances of the components, on the diagonal of a row-major matrix. The other entries
-    /// are zero: no covariance of two components is estimated. A worker with two matches identifies only
-    /// the sum of the two error variances, and the variances are bounds of their own for each
-    /// component. A combination of components has a variance of its own (`Combined`).
+    /// are zero: no covariance of two components is estimated. The two matches of a two-match worker have a
+    /// product of two residuals with independent prediction errors for the sum of their error variances
+    /// alone, and the variances are bounds of their own for each component. A combination of components
+    /// has a variance of its own (`Combined`).
     pub covariance: [f64; TARGETS * TARGETS],
     pub terms: [TargetVariance; TARGETS],
     /// sum_{u,v} C_uv^2 a_u a_v over all pairs of units, the diagonal included, with a the first

@@ -238,8 +238,8 @@ It is larger for outcomes whose standard error comes out small. With `stayernois
 same for the firm variance, 5 to 16 per cent for the covariance, and 1 to 7 for the worker variance and the sum. On earlier panels, each
 with one draw of the outcomes and 16 to 40 numberings, it was for the firm variance 13 to 40 per cent on three panels of 121 to 449
 coefficients, 1.6 on a two-period panel of 1,039 with 600 movers, 14 on the third panel above, 4.0 with 7,925 movers and 1,000 firms
-on two periods and 5.8 on the fourth panel above (1,000 projections on the last three). It falls with the number of
-movers. The kind of interval can change too: on the two small panels two numberings disagree on it in 14 to 18 per cent of the draws
+on two periods and 5.8 on the fourth panel above (1,000 projections on the last three). In these runs it was smaller on the
+panels with more movers; no rate is established. The kind of interval can change too: on the two small panels two numberings disagree on it in 14 to 18 per cent of the draws
 for the firm variance and in 8 to 12 for the covariance.
 
 **An exact point estimate.** `algorithm(exact)` carries split-sample standard errors, and so does `algorithm(auto)`. The
@@ -584,7 +584,8 @@ December 16).
 | Covariance | 1.50 | 0.997 | 1.01 | 0.960 |
 | Sum | 1.36 | 0.990 | 1.17 | 0.970 |
 
-The excess has two sources. A two-match worker shows only the sum of its two error variances, and
+The excess has two sources. For a two-match worker only the sum of its two error variances has a product of two residuals with
+independent prediction errors (the product of a match's wage and its leave-out residual is unbiased for one of them, but its noise grows with the wage level), and
 the bound on the rest costs most where the two matches differ in length (worker variance,
 covariance). Some pairs of matches allow no unbiased product.
 
@@ -752,8 +753,8 @@ the last panel also a square in age with a coefficient of -0.30.
 
 **Finding 9, the fix, since withdrawn.** `inference(split)` no longer posts `e(V)` (finding 7 of the third review, below). This
 paragraph describes the matrix that it posted from December 21 to 22. The diagonal of `e(V)` kept the four reported variances. A split-sample estimate of the
-covariance of two components does not exist: for a worker with two matches only the sum of the two error
-variances is identified, and the variances are bounds that differ by component, so a covariance formed from
+covariance of two components does not exist here: for a worker with two matches the method uses an estimate of the sum of the two error
+variances, and the variances are bounds that differ by component, so a covariance formed from
 the variances of a sum and its parts would be a difference of bounds. The entries off the diagonal are therefore
 first-order approximations. With s the standard errors of the worker variance, the firm variance and the
 covariance, w = (s_1, s_2, 2 s_3) and R the correlations of the units' influences on the three, R implies the
@@ -889,7 +890,7 @@ four firms, 64 stayers with two records, normal errors, 1,000 draws) with `twoma
 0.45 of its true variance and an interval that covers 81.6 per cent; the direct standard error gives 1.03 and
 95.9. With `twomatch(bound)` the matrix gives 0.79 and 92.7 per cent, the direct one 1.09 and 96.5. The direct one can also be much too
 large: for W - F on this design the estimate is some 400 times the true variance, and the matrix 300 times. There the loads of W and F cancel on the matches with the
-large errors, but only the sum of the two error variances of a worker with two matches is identified, and the bound sets it against the other match.
+large errors, but of a worker with two matches the variance estimate has only the sum of the two error variances, and the bound sets it against the other match.
 
 *Cost* on the simulated six-year panel of 1.06 million records, 16 threads, 200 projections, stayers as blocks, two interleaved runs on a machine with other load:
 
@@ -1679,7 +1680,42 @@ last row: Bernoulli(1/8), skewed against the worker's effect.
 | two periods, 800 records, age squared, skewed errors | 97.2, 95.7; 96.7, 95.8 | 100; 100 | 0.0, 2.8; 0.0, 3.3 | 3.3, 1.0; 3.5, 0.7 | 1.28; 1.31 |
 
 The panels where the normal interval did worst before (above, under the second review) had a part along age squared added to the true effects. They were not
-among the criterion's.
+among the criterion's, and were run again after the repair (development runs, 2,000 draws in each cell, two seeds, exact ratios; the target is the exact mean of the estimator).
+Coverage of the normal interval, the draws in which it lies wholly below the target, the coverage of the q = 1 interval, all in per cent, and the median length of the
+second over that of the first; the two seeds in turn. The mean is that of the leading score in its standard deviations.
+
+| `stayernoise()`, `twomatch()` | Errors | Mean | Normal: covers | Below | q = 1: covers | Length |
+|---|---|---|---|---|---|---|
+| bound, bound (the defaults) | normal | 3 | 98.4; 99.6 | 1.6; 0.4 | 99.4; 99.8 | 1.06; 1.04 |
+| | normal | 6 | 97.6; 98.2 | 2.3; 1.8 | 98.6; 98.7 | 1.00; 0.99 |
+| | normal | 12 | 98.4; 98.6 | 1.3; 1.2 | 98.5; 98.4 | 0.99; 0.97 |
+| | skewed | 3 | 98.5; 99.4 | 1.5; 0.5 | 99.2; 99.8 | 1.05; 1.04 |
+| | skewed | 6 | 97.6; 98.3 | 2.3; 1.5 | 98.5; 98.7 | 1.00; 0.98 |
+| independent, bound | normal | 3 | 97.3; 97.9 | 2.7; 2.2 | 98.1; 98.2 | 0.86; 0.86 |
+| | normal | 6 | 98.5; 98.7 | 1.5; 1.3 | 97.1; 97.5 | 0.79; 0.79 |
+| | normal | 12 | 99.3; 99.2 | 0.6; 0.8 | 96.3; 96.9 | 0.78; 0.78 |
+| independent, symmetric | normal | 3 | 94.8; 95.5 | 5.0; 4.5 | 97.7; 97.7 | 1.01; 1.01 |
+| | normal | 6 | 95.8; 96.7 | 3.8; 2.9 | 97.1; 97.2 | 1.00; 1.00 |
+| | normal | 12 | 96.4; 96.7 | 2.6; 2.4 | 96.7; 97.0 | 1.01; 1.01 |
+| | skewed | 3 | 93.4; 92.0 | 6.5; 7.8 | 96.9; 96.7 | 1.04; 1.04 |
+| | skewed | 6 | 95.3; 95.0 | 4.1; 4.0 | 97.3; 97.2 | 1.03; 1.03 |
+
+With the default options the normal interval covers at least 97.5 per cent in every cell, with skewed errors too; at means of 0.6 and 1.5 it covers 99.9 or more. The weak cells are
+those of a mean of 3 with `independent` and `symmetric`, most of all with skewed errors, for which `twomatch(symmetric)` does not allow; the variance estimate is 1.28 times the truth there,
+so the misses come from the skewness of the estimate. The q = 1 interval repairs these cells, and with `independent` and `bound` at means of 6 and 12 it covers 1.3 to 3.0 points less than
+the normal one. The decision stands. A user of `independent` with `symmetric` who sees the warning finds the q = 1 interval of the sum in `e(inference_intervals)`, and the help file says so.
+
+**Finding 6: the sample mean as the centre.** The bound on the mean of the variance estimate needs a kernel with zero blocks on the units, and centring at the sample mean leaves blocks of order 1/N in it:
+C_gg = (1h' + h1')/2N, with h the leave-out corrections of the unit's records. The part of the estimate that this adds has a mean, Σ h_r σ_r²/N, and a variance that the
+estimate leaves out. In the reviewer's constructed design the variance estimate is 0.047 of the truth. On simulated panels of 120 to 2,700 records the bias is at most
+0.0004 of the estimate's standard deviation (0.007 on 197 records with errors common to a match) and the shortfall at most 0.06 per cent of the variance, with skewness 2 (development runs). `centering(none)` has zero blocks and is no
+remedy: on six years it multiplies the sampling variance by 1.3 to 130, more the higher the wage level. Nothing was changed but the texts.
+
+**Finding 15: the sensitivity estimates and the bias from dependence, beside controls.** The identities behind the estimates by record and by length hold for known coefficients. With fitted ones the products and squares are those of wages net of
+Zδ, so the estimates have slightly other means: on simulated panels they move by at most 0.1 per cent of the worker variance with a trend, year dummies or age squared, and by 0.1 to 0.4 with 20 to 50
+occupation-by-year dummies. And dependence among a stayer's records need not bias the reported worker variance upwards: with a control that varies within a job the bias can have either sign, from 0.07 to −0.92 in
+the reviewer's example of three records as the control's part between workers grows. On the same panels, with a serial correlation of 0.6 within the stayers' jobs, it was upwards with every control tried and about as large as without:
+4.8 to 5.1 per cent of the worker variance on six years and 9.3 on two, and at most 0.01 per cent for the firm variance and the covariance (exact means, development runs).
 
 **Finding 17: components without a variance.** Where every worker is at the same firms, as with 100 workers who all move between two firms,
 the covariance of the worker and firm effects is estimated without error: its kernel is zero. With exact ratios nothing but rounding was
@@ -1730,8 +1766,10 @@ the prediction sets and from the rule for pairs without an unbiased product, not
 | two short paths per mover, exact entries | | 0.000535 (0.924) |
 | `inference(split)` | 0.001135 (0.826) | 0.000499 (0.862) |
 
-KSS's predictions average 10 and 23 movers on the younger sample (14 and 61 on the older); two short paths
-average 2.6 and 3.3 (1.9 and 2.5). On the older sample the first terms agree within 0.4 per cent and the gap sits
+KSS's predictions average 10 and 23 movers on the younger sample (14 and 61 on the older). The two short paths of the third row
+average 2.6 and 3.3 (1.9 and 2.5), which is not what the command uses: it starts from two short paths and widens each set by further paths and by parallel moves
+at every step, up to 40 matches. On two simulated two-period panels (822 movers and 70 firms, 761 movers and 188 firms; development runs) its sets average 12 and 8 donors, with 10th and 90th percentiles of 8 and 16, and 4 and 13:
+close to KSS's. On the older sample the first terms agree within 0.4 per cent and the gap sits
 in the pair term; on the younger sample 93 per cent of it sits in the first term, that is in which movers
 predict which. Both choices of predictions give an unbiased first term, so a difference on one set of wages
 does not say which estimate is nearer the truth.

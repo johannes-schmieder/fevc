@@ -404,7 +404,9 @@ each stored row and are {bf:not multiplied by frequency weights}.
 leave-out calculation. {cmd:nuisance(fixedoffset)} estimates the controls
 once, subtracts their fitted contribution, and then treats it as known.
 This is a conditional convention for the point estimates, not joint
-leave-out estimation. Controls must be identified; ordinary collinear
+leave-out estimation. Split-sample standard errors can be too small under it
+where a control rests on few matches ({help fevc##assumptions:condition 4}).
+Controls must be identified; ordinary collinear
 controls are not silently dropped. See the
 {browse "https://github.com/johannes-schmieder/fevc/blob/main/fevc/docs/ESTIMATOR_CONTRACT.md":estimator reference}.
 
@@ -453,15 +455,18 @@ names the method and the request, and {cmd:e(inference_model)} is
 {it:The two methods.} Split-sample standard errors are those of Kline,
 Saggio and S{c o/}lvsten (2020): the variance of each component is
 estimated without a model of the error variances. The expectation of each
-variance estimate is at least the sampling variance of its component under
-the conditions of the
-{browse "https://github.com/johannes-schmieder/fevc/blob/main/fevc/docs/split_panel/panel_split_note.pdf":method note}:
-independent errors of any distribution with finite fourth moments. Under
+variance estimate is at least the sampling variance of its component
+({browse "https://github.com/johannes-schmieder/fevc/blob/main/fevc/docs/split_panel/panel_split_note.pdf":method note})
+for the estimate with exact leave-out ratios and wages centered at a fixed
+number, with known coefficients of the controls and independent errors of any
+distribution with finite fourth moments. The command centers at the sample
+mean, estimates the coefficients and, on larger panels, projects the leave-out
+ratios. These steps are approximations: small where no worker or firm carries a
+large part of the estimate, and without a proof. Under
 {help fevc##twomatch:twomatch(symmetric)} the worker variance and the sum
-also need errors with zero third moments and tails at least as heavy as the
-normal distribution's. That is a statement about the expectation
-of the variance estimate, not a coverage guarantee, and it is proved for
-known coefficients of the controls. By default it needs
+also need errors with zero third moments and a fourth moment of at least three
+times the squared variance, as normal errors have. All this is about the expectation
+of the variance estimate and is not a coverage guarantee. By default it needs
 independent matches only: a worker's observations at one firm may depend on
 each other ({help fevc##stayernoise:stayernoise()}). Units that the network
 does not let the method split enter through a bound, so these standard
@@ -628,8 +633,11 @@ because their noise would dominate, and 24 for the numerical error.
 {it:Numerical error.} A split-sample standard error changes somewhat with
 {cmd:seed()} and {cmd:inferenceseed()}. Its variance estimate rests on the
 random projections of the point estimate, on pseudo-noise draws and on a
-sample of pairs of units; the reported numerical error covers these.
-For the correlation and the shares it takes the weights of the components as
+sample of pairs of units; the reported numerical error estimates the main
+parts of this. It leaves out some interactions, such as a variance estimate
+that another seed would have replaced, and can be too small where the outcomes
+of a few workers are extreme. Repeating the command with another seed is the
+direct check. For the correlation and the shares it takes the weights of the components as
 given, although they are computed at projected point estimates and move with
 the seed too. It is itself an estimate, from the spread over eight groups of the
 projections and over the pairs of draws, and can be off by half on a small
@@ -657,8 +665,9 @@ years and 5 percent with 3,300 over six. These are medians over the simulated ou
 outcomes it was 60 to 90 percent on the small panels and 24 percent on the third. The
 reported interval can change between normal and q = 1. Under the default options the
 standard errors of the worker variance and of the sum moved by at most 3 percent, but by
-10 to 13 percent on a small panel in which no worker had exactly two matches. The
-dependence falls with the number of movers. To see it on your data, renumber the
+10 to 13 percent on a small panel in which no worker had exactly two matches. In
+these simulations the dependence was smaller on the larger panels; no rate is
+established. To see it on your data, renumber the
 workers and firms at random and estimate again. The order of the
 observations in the data has no effect.
 
@@ -667,7 +676,9 @@ observations in the data has no effect.
 and controls) and at most 10,000 deletion units the leave-out ratios behind
 split-sample standard errors are exact, not from random projections. The
 standard errors then do not change with {cmd:seed()}, {cmd:inferenceseed()}
-or {cmd:probes()}, and their numerical error is zero. They still depend on the
+or {cmd:probes()}, and their numerical error is zero, unless more than two
+million pairs of units of one kind need a correction, of which a sample is then
+drawn; the numerical error then holds the noise of the sample. They still depend on the
 {help fevc##split_numbering:numbering of workers and firms}. Under
 {cmd:algorithm(jla)}, the default, the point estimate keeps its projections
 and its numerical MCSE, and a q = 1 interval keeps a
@@ -680,8 +691,11 @@ With {cmd:algorithm(exact)}, and with {cmd:algorithm(auto)} on a panel within
 {cmd:inference(none)}, and the intervals are centred at it. Nothing then
 depends on a seed except the simulated critical value of a q = 1 interval,
 the start of the search behind that interval, and the sample of pairs of
-matches on a panel with more than two million of a kind. The standard errors
-come from a second calculation; on a panel with more than 10,000 deletion
+matches on a panel with more than two million of a kind. The split-sample
+standard errors come from the same calculation as under {cmd:algorithm(jla)},
+which runs beside the exact one, and those of the components are the same
+numbers for the same call and seed (the correlation and the shares take their
+weights from the exact estimates); on a panel with more than 10,000 deletion
 units its leave-out ratios are projected, while the point estimate stays
 exact, and {cmd:estat inference} shows their numerical error. For example, on
 the data of Example 2:
@@ -726,18 +740,27 @@ another {cmd:inference()}: the command stops with return code 198.
 {pstd}
 Neither value repairs the point estimates. {cmd:fevc} removes the bias of
 the worker variance and the sum for stayers with products of different
-observations of one worker, which needs independent errors within a job. If
-they are positively correlated, the estimates of the worker variance and the
-sum are too large, and no standard error accounts for that.
-{cmd:stayers(movers)} leaves the stayers out.
+observations of one worker, which needs independent errors within a job.
+Without controls, if they are positively correlated, the estimates of the
+worker variance and the sum are too large, and no standard error accounts for
+that. With controls that vary within a job the error can have either sign and
+can reach the firm variance and the covariance. In simulated panels with
+year dummies, age squared or occupation dummies it was upward and about as
+large as without controls, 5 to 9 percent of the worker variance with a
+serial correlation of 0.6, and at most 0.01 percent for the firm variance and the
+covariance. {cmd:stayers(movers)} leaves the stayers out.
 
 {marker twomatch}{...}
 {pstd}
 {it:Workers with two matches.} {opt twomatch(bound|symmetric)} says how
 split-sample standard errors treat a worker with exactly two matches in the
-worker variance and the sum. The data give an unbiased estimate of the sum
-of the error variances of the two match means, but of neither one, because
-the worker's effect appears in these two matches only. The default,
+worker variance and the sum. Two predictions of one of these two matches
+always share the other match, so its error variance has no product of two
+residuals with independent prediction errors, as other matches have. The two
+matches together have one: the data give a product of that kind for the sum of
+the two error variances. (The product of a match's wage and its leave-out
+residual is unbiased for one variance, but its noise grows with the wage level
+of the worker; it is used for pairs of matches only.) The default,
 {cmd:twomatch(bound)}, takes each match by itself: it adds the square of the
 change of the estimate when the match's outcomes are replaced by their
 prediction from the fit without that match. The mean of this square is at
@@ -746,8 +769,8 @@ the errors. Where the estimate gives the two matches weights of the same sign
 the larger of the two squares is enough, and the smaller one is left out;
 both are kept where a control varies within either match. {cmd:twomatch(symmetric)} uses the unbiased estimate of the sum
 and gives smaller standard errors. It has two conditions: the errors have
-zero third moments, as symmetric errors have, and their tails are at least
-as heavy as the normal distribution's. If they fail, the standard errors of
+zero third moments, as symmetric errors have, and a fourth moment of at least
+three times the squared variance, as normal errors have. If they fail, the standard errors of
 the worker variance and the sum can be too small, most of all on two-period
 panels when errors are skewed against the worker's wage level or take few
 values. Under {cmd:stayernoise(independent)} the option applies to stayers
@@ -812,11 +835,15 @@ a line says why.
 {pstd}
 The standard errors of combinations err on the large side, as those
 of the components do; in simulated panels those of the correlation and of the
-shares were typically 1.3 to 2.5 times the true ones. The delta method takes the
-denominator as well measured. Where the firm variance is poorly
-identified, with an estimate that is not many times its standard error, the
-correlation can lie outside -1 and 1, its standard error can be of any size, and
-neither should be used. The interval is not cut off at -1 and 1 or, for a share, at 0 and 1.
+shares were typically 1.3 to 2.5 times the true ones. The weights of the
+correlation and the shares are estimated, so the bound on the expectation that holds for a
+fixed combination does not hold for them. The delta method takes the
+denominator as well measured. The correlation is unreliable where the worker
+variance or the firm variance is not many times its standard error, and the
+shares where their sum is not, which happens with a strongly negative
+covariance even if both variances are well measured. The correlation can then lie
+outside -1 and 1, the standard errors can be of any size, and neither should be
+used. The interval is not cut off at -1 and 1 or, for a share, at 0 and 1.
 
 {marker sensitivity}{...}
 {pstd}
@@ -873,7 +900,11 @@ than 30 movers' matches with two predictions, where an average variance is not p
 without stayers. A diagnostic variance that is not positive is replaced by its first
 term, with a line; if that is not positive either, there is none. No
 numerical error is reported for the diagnostics. With controls the numbers are formed net of
-them, with the part of the controls in the correction for the stayers. The firm
+them, with the part of the controls in the correction for the stayers. The fitted
+coefficients hold some of the errors, so the estimates do not have exactly the means that they
+would have with known ones: in simulated panels they moved by at most
+0.1 percent of the worker variance with year dummies or age squared and by 0.1 to 0.4
+percent with 20 to 50 occupation dummies. The firm
 variance and the covariance have no diagnostic estimate: without controls their correction for
 stayers is zero, and with controls it is usually small. The
 numbers are in {cmd:e(sensitivity)}, {cmd:e(sensitivity_donors)} and
@@ -938,8 +969,11 @@ estimates of the worker variance and the sum still need those. Under
 {cmd:twomatch(bound)}, their default, they need nothing of the distribution of
 the errors but finite fourth moments; under {cmd:twomatch(symmetric)} the
 worker variance and the sum need errors of the workers with two matches that
-have zero third moments and tails at least as heavy as the normal
-distribution's.{p_end}
+have zero third moments and a fourth moment of at least three times the squared
+variance, as normal errors have. The sample mean at which the outcomes are
+centered holds every error; what this leaves is of the order of one over the
+number of observations and is not in the variance estimate. In simulated
+panels it was at most 0.06 percent of the variance.{p_end}
 {phang2}2. With repeat-measurement standard errors, for units without
 repeat measurements (a mover's collapsed
 match; under observation deletion a mover's match of one observation) the
@@ -961,10 +995,12 @@ as large as the worker and firm effects, or when a control moves with an
 effect that differs strongly between parts of the network; there
 {cmd:nuisance(fixedoffset)} is the request whose standard error is the one
 computed (the inference guide gives the formulas and the simulations).
-Split-sample standard errors do not leave that term out: under
-{cmd:nuisance(joint)} they are those of the jointly fitted estimate, to
-first order, and under {cmd:nuisance(fixedoffset)} those of the
-fixed-offset one. They need every unit to have little weight in the fit of
+Split-sample standard errors do not leave that term out: the weights that they
+give the errors are those of the jointly fitted estimate under
+{cmd:nuisance(joint)}, and those of the fixed-offset one under
+{cmd:nuisance(fixedoffset)}. But the residuals behind them take the estimated
+coefficients as known, and each holds a part of its own unit's error through
+them. So they need every unit to have little weight in the fit of
 the controls. A unit that has more enters with the squared change of the
 estimate when its outcomes are replaced by their leave-out prediction. Under
 {cmd:nuisance(fixedoffset)} that square leaves out how the unit moves the
@@ -1046,10 +1082,14 @@ has one where the worker and firm effects take up most of a control, as they
 do of age squared on two periods. When it carries more than 10 percent of the
 estimated sampling variance, a line under the table says that the sum depends
 on a weakly identified coefficient of a control: its normal interval may be
-too short or skewed. The sum keeps that interval, which covered the truth
-as often as it should in simulated panels of this kind. {cmd:estat inference}
-shows the q = 1 interval beside it, and the share is in the last row of
-{cmd:e(inference_intervals)}. A run without that control shows how much rests
+too short or skewed. The sum keeps that interval, which with the default options covered
+the truth in at least 97.5 percent of the samples in simulated panels of this kind. With
+{cmd:stayernoise(independent)} and {cmd:twomatch(symmetric)} it fell to 94.8 percent in the least
+favorable design with normal errors and to 92.0 with skewed ones, for which
+{cmd:twomatch(symmetric)} does not allow; the q = 1 interval, which
+{cmd:estat inference} shows beside it, covered 96.6 or more there and is the
+alternative in such a case. It is in {cmd:e(inference_intervals)}, with the share in
+the last row. A run without that control shows how much rests
 on it.
 
 {pstd}

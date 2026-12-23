@@ -490,7 +490,7 @@ if `native' {
                 if "`controls'"=="" & "`nuisance'"=="fixedoffset" continue
                 local request worker(worker_id) firm(firm_id) nodisplay stayers(`stayers') nuisance(`nuisance')
                 quietly fevc log_wage `controls', `request' algorithm(exact) inference(none)
-                tempname b0 r0 k0 b r projected errors table lead combined pieces
+                tempname b0 r0 k0 b r projected parts errors table lead combined pieces
                 matrix `b0' = e(b)
                 matrix `r0' = e(results)
                 matrix `k0' = e(decomposition)
@@ -505,6 +505,7 @@ if `native' {
                         assert "`e(inference)'"=="split"
                         matrix `projected' = e(component_inference)
                         matrix `projected' = `projected'[1..4,2]
+                        matrix `parts' = e(split_panel)
                     }
                     foreach algorithm in exact auto {
                         quietly fevc log_wage `controls', `request' algorithm(`algorithm') `asked'
@@ -521,7 +522,12 @@ if `native' {
                         matrix `r' = `errors'[1..4,1]'
                         assert mreldif(`r',`b0')<1e-14
                         matrix `errors' = `errors'[1..4,2]
-                        if `projections' assert mreldif(`errors',`projected')==0
+                        * The same numbers as algorithm(jla), not close ones:
+                        * the pass is the same.
+                        if `projections' {
+                            matrix `r' = e(split_panel)
+                            assert mreldif(`errors',`projected')==0 & mreldif(`r',`parts')==0
+                        }
                         matrix `table' = e(inference_intervals)
                         matrix `lead' = e(inference_leading)
                         _split_regime_check

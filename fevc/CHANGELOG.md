@@ -66,8 +66,8 @@ plugins `inference(split)` returns point estimates and says why.
   `inference()` refuses it with return code 198.
 - New option `twomatch(bound|symmetric)` for `inference(split)`. An outside
   review showed that the rule for a worker with exactly two matches needs
-  errors with zero third moments and tails at least as heavy as the normal
-  distribution's. In simulated two-period panels with errors skewed against
+  errors with zero third moments and a fourth moment of at least three times the
+  squared variance, as normal errors have. In simulated two-period panels with errors skewed against
   the worker's wage level or with light tails the variance estimate of the sum
   fell to 0.85, 0.86 and, in an extreme case, 0.54 of the true variance. The
   new default, `bound`, takes each of the two matches by itself in the worker

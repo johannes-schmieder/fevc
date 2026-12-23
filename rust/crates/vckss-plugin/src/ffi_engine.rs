@@ -268,7 +268,7 @@ pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS: u32 = 6;
 /// Request codes: codes 5 and 6 with each match of a two-match worker, and each of two independent
 /// records of a stayer, entering with its own square where the kernel joins the two. Codes 5 and 6
 /// take the product of two residuals of their contrast, which needs errors with zero third moments
-/// and tails at least as heavy as the normal distribution's.
+/// and a fourth moment of at least three times the squared variance.
 pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_SQUARES: u32 = 7;
 pub const VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE_BLOCKS_SQUARES: u32 = 8;
 pub const VCKSS_COMPONENT_REFERENCE_Q0: u32 = 0;
