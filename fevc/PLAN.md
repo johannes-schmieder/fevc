@@ -165,13 +165,24 @@ Status (December 21, after the second outside review; development measurements, 
   cent; on panels of 2,400 and 3,300 movers it moves little (12.8 to 11.8 and 8.4 to 7.0 per cent). The
   worker variance and the sum do not gain under the defaults: their stayers' and two-match squares do
   not depend on the labels. Not built yet; the third review is asked whether it is the right device.
-- **Speed: the plan's gate is missed.** On the simulated panel of 1.06 million records at 16 threads
-  `inference(split)` adds 2.25 times the point estimate's time (1.75 with year dummies), the default 0.83
-  (0.85); in instructions 1.09 (1.44) against 0.23 (0.69). The gate of December 16 is 1.0, the target 0.5,
-  and campaign 5 measured 0.51 on the paper's inputs. The largest items are the rows solved exactly for
-  about 35 units (3.5 s), the second and the first search of the leading directions (2.5 to 3.0 and 2.2
-  to 2.6 s), the pseudo-noise fits (1.3 s) and the replicate groups (0.8 to 1.1 s): many narrow solver
-  calls that use the threads badly. In work, with every number held to the bit.
+- **Speed: the plan's gate is met with year dummies and missed by 9 per cent without** (2b3e5616,
+  605b4196). On the simulated panel of 1.06 million records at 16 threads (medians of three interleaved
+  runs, shared machine) `inference(split)` now adds 1.09 times the point estimate's time (5.4 seconds in
+  place of 11.6; before 2.25) and 0.83 with year dummies (8.0 in place of 17.3; before 1.75); the
+  default adds 0.81 and 0.60 (before 0.85 and 0.85). The gate of December 16 is 1.0, the target 0.5,
+  and campaign 5 measured 0.51 on the paper's inputs. What changed: a step of the search for the leading
+  directions shares its solver call with a step of the second search, the exact rows, the replicates of
+  the first term and the pseudo-noise; with controls the pass with fixed-offset units takes the solves
+  the point estimate made. What is left without controls: about 30 search steps that must follow one
+  another, half of the added time. No reported number changed: the author's harnesses (1,664 cases at
+  1, 8 and 16 threads) and my own comparison of 46 Stata calls on two simulated panels (default and
+  split-sample options, none, five year dummies, and age squared; 667,082 stored values) differ only in
+  seconds, bytes, memory forecasts and the solver's counts of calls; right-hand sides and iterations are
+  the same. Changed behaviour: under split the execution receipt may show more solves than the pass
+  used (the second search can run past its end), and when a solve for an exact row fails the receipts'
+  counts can differ from before (the estimates are tested to depend only on which units keep their
+  rows; old against new was not run on a failing panel). Also fixed: `algorithm(auto) engine(generic)`
+  stopped with return code 498 on panels small enough for the exact calculation, in 0.6.1 too.
 - **Third outside review of 6ee69558** (December 22; verified, see the next two items). Its verdict:
   keep `inference(split)` an option, do not switch the default, and withhold the claim that
   `fevc_test` allows any dependence within a match. It confirms as repaired or correct: the
@@ -250,10 +261,11 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 6ee69558.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (722 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
-  three checks; the Stata tests of the split path and of `fevc_test` pass on a development plugin built
-  from the commit. Not run: the full Stata suite, an MSVC build.
+- **Checks at 605b4196.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (725 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
+  three checks; the Stata tests of the split path, of `fevc_test` and of the exact route pass on a
+  development plugin built from the commit. Not run by me: the rest of the Stata suite (its author ran
+  it), an MSVC build, a Linux build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
 [docs/DECISIONS.md](docs/DECISIONS.md)):
