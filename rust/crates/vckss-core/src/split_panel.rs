@@ -19,8 +19,8 @@ pub use estimator::sensitivity::{
 };
 pub use estimator::{
     combine, Combined, ControlOutcome, Leading, LeadingCovariance, PanelBytes, PanelOptions,
-    PanelOutcome, PanelReport, Seconds, SplitPanel, StayerBlocks, TargetVariance, Weights, FIRM,
-    REPORTED, TARGETS,
+    PanelOutcome, PanelReport, Seconds, SplitPanel, StayerBlocks, StayerRecord, TargetVariance,
+    Weights, FIRM, REPORTED, TARGETS,
 };
 pub use network::{Network, PanelUnits, NONE};
 pub use pairs::FrameSize;

@@ -34,7 +34,7 @@ use crate::residual_noise::{
 use crate::split_panel::estimator::PanelSolves;
 use crate::split_panel::{
     combine, ControlOutcome, ImputedVariance, Leading, PanelOptions, PanelOutcome, PanelUnits,
-    SensitivityStatus, StayerBlocks, Weights, FIRM, REPORTED, TARGETS,
+    SensitivityStatus, StayerBlocks, StayerRecord, Weights, FIRM, REPORTED, TARGETS,
 };
 
 /// Units whose prediction residuals the fitted controls can shrink by more than this share of
@@ -199,7 +199,7 @@ pub(super) fn plan(
         .map(|&cell| problem.cell_firm[cell as usize])
         .collect();
     let mass: Vec<f64> = plan.physical_count.iter().map(|&x| x as f64).collect();
-    let outcome: Vec<f64> = plan.rows[..movers]
+    let of_units: Vec<f64> = plan.rows[..movers]
         .iter()
         .zip(&mass)
         .map(|(rows, mass)| {
@@ -210,12 +210,12 @@ pub(super) fn plan(
             sum / mass.sqrt()
         })
         .collect();
-    let panel = SplitPanel::plan(
+    let mut panel = SplitPanel::plan(
         PanelUnits {
             worker: &worker,
             firm: &firm,
             mass: &mass,
-            outcome: &outcome,
+            outcome: &of_units,
             movers,
             workers: problem.workers(),
             firms: problem.firms(),
@@ -228,7 +228,101 @@ pub(super) fn plan(
         },
     )?;
     interrupt.checkpoint("split_panel_plan")?;
+    if !split_panel_exact::applies(problem, prepared) {
+        panel.keep_records(noisy_stayers(problem, plan, &panel, outcome))?;
+    }
     Ok(panel)
+}
+
+/// The most records of stayers whose diagonal entries are kept by group of projections. They take 160 bytes
+/// each to the end of the pass, and some 400 more in the replicates: less than 3 MB in all, on panels of
+/// any size. Those of all records of 4 million stayers with four records each would take 9 GB.
+const KEPT_RECORDS: usize = 4_096;
+
+/// The records of the stayers in whose loads the noise of the projected ratios can matter most, as many
+/// stayers as have `KEPT_RECORDS` records.
+///
+/// A stayer's record has a ratio of about 1 / (N (T - 1)) with T records, whose relative noise is the same
+/// for all, and the change of its load is this noise times the ratio and its outcome. So the stayers are
+/// taken by the sum of the squares of their outcomes, net of the mean over all records, over T - 1.
+/// The choice does not look at the projections.
+fn noisy_stayers(
+    problem: &CompressedProblem,
+    plan: &MatchPlan,
+    panel: &SplitPanel,
+    outcome: &[f64],
+) -> Vec<StayerRecord> {
+    let weight = |r: usize| problem.frequency[r] as f64;
+    let total: f64 = (0..outcome.len()).map(weight).sum();
+    let mean = (0..outcome.len())
+        .map(|r| weight(r) * outcome[r])
+        .sum::<f64>()
+        / total;
+    let size = |k: usize| {
+        let units = panel.stayer(k);
+        let square = |u: &u32| (outcome[plan.rows[*u as usize][0]] - mean).powi(2);
+        units.iter().map(square).sum::<f64>() / (units.len() as f64 - 1.0)
+    };
+    let mut order: Vec<(f64, usize)> = panel.install(|| {
+        let stayers = (0..panel.stayer_count()).into_par_iter();
+        stayers.map(|k| (size(k), k)).collect()
+    });
+    let larger = |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+    // Every stayer has two records or more.
+    const MOST: usize = KEPT_RECORDS / 2;
+    if order.len() > MOST {
+        order.select_nth_unstable_by(MOST, larger);
+        order.truncate(MOST);
+    }
+    order.sort_unstable_by(larger);
+    let mut units: Vec<u32> = Vec::new();
+    for (_, k) in order {
+        let own = panel.stayer(k);
+        if units.len() + own.len() > KEPT_RECORDS {
+            break;
+        }
+        units.extend_from_slice(own);
+    }
+    units.sort_unstable();
+    units
+        .into_iter()
+        .map(|unit| {
+            let u = unit as usize;
+            let row = plan.rows[u][0];
+            // The copies of a stored row are successive units.
+            let copy = plan.rows[..u]
+                .iter()
+                .rev()
+                .take_while(|rows| rows[0] == row)
+                .count();
+            StayerRecord {
+                unit,
+                cell: plan.cell[u],
+                row: row as u32,
+                copy: copy as u32,
+            }
+        })
+        .collect()
+}
+
+/// Scaled prediction of a mover unit from the coefficients of one solve, and of the kept stayers' records at
+/// the places after the movers'.
+fn place_value<'a>(
+    problem: &'a CompressedProblem,
+    plan: &'a MatchPlan,
+    panel: &SplitPanel,
+    coefficients: impl Fn(usize) -> &'a ModelCoefficients + Sync + 'a,
+) -> impl Fn(usize, usize) -> f64 + Sync + 'a {
+    let (movers, kept) = (panel.movers(), panel.kept_records());
+    move |column, place| {
+        let (cell, root) = match place.checked_sub(movers) {
+            None => (plan.cell[place], (plan.physical_count[place] as f64).sqrt()),
+            Some(k) => (kept[k].cell, 1.0),
+        };
+        let (cell, x) = (cell as usize, coefficients(column));
+        let worker = x.worker[problem.cell_worker[cell] as usize];
+        root * (worker + x.firm[problem.cell_firm[cell] as usize])
+    }
 }
 
 /// Scaled prediction of a mover unit from the coefficients of one solve.
@@ -254,13 +348,21 @@ pub(super) fn record_leverage(
     (first, probes): (usize, usize),
     // Of a projection of the batch on a mover's unit: the sum of its signs over the unit's records.
     atom: impl Fn(usize, usize) -> f64 + Sync,
+    // Its sign on a stayer's record.
+    sign: impl Fn(usize, &StayerRecord) -> f64 + Sync,
 ) -> Result<()> {
     let batch = (first, solution.len(), probes);
-    let value = unit_value(problem, plan, |column| &solution[column].coefficients);
+    let value = place_value(problem, plan, panel, |column| {
+        &solution[column].coefficients
+    });
     panel.record_leverage(batch, &value)?;
-    panel.record_groups(batch, |column, unit| {
-        let prediction = value(column, unit);
-        let own = atom(column, unit) / (plan.physical_count[unit] as f64).sqrt();
+    let (movers, kept) = (panel.movers(), panel.kept_records());
+    panel.record_groups(batch, |column, place| {
+        let prediction = value(column, place);
+        let own = match place.checked_sub(movers) {
+            None => atom(column, place) / (plan.physical_count[place] as f64).sqrt(),
+            Some(k) => sign(column, &kept[k]),
+        };
         [prediction, own - prediction]
     });
     Ok(())
@@ -273,13 +375,12 @@ pub(super) fn record_target(
     solution: &[ModelSolve],
     (first, probes): (usize, usize),
 ) -> Result<()> {
-    panel.record_target(
-        (first, solution.len() / 2, probes),
-        unit_value(problem, plan, |column| &solution[2 * column].coefficients),
-        unit_value(problem, plan, |column| {
-            &solution[2 * column + 1].coefficients
-        }),
-    )
+    let [worker, firm] = [0, 1].map(|side| {
+        place_value(problem, plan, panel, move |column| {
+            &solution[2 * column + side].coefficients
+        })
+    });
+    panel.record_target((first, solution.len() / 2, probes), worker, firm)
 }
 
 /// Leave-out residuals of the fit with controls, by unit: their sum over the root of the mass,

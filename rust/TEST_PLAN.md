@@ -262,6 +262,11 @@ puts the dense reference's joint kernel into the pair term and the corrections, 
 `the_pair_term_beside_joint_loads_takes_out_no_more_than_they_hold` runs the outside
 review's design.
 
+Numerical error. `the_numerical_error_is_the_spread_over_the_seeds`
+(`tests/split_panel_attachment.rs`) compares the report with the spread over 60
+seeds, and `the_numerical_error_holds_the_ratios_of_an_unusual_stayer` over 20
+on a panel where one stayer's own ratios make most of it.
+
 Observation deletion. `tests/split_observation_units.rs`:
 `routes_agree_on_a_two_period_panel` and `routes_agree_on_a_longer_panel`
 run the observation route and the match route on panels whose units are

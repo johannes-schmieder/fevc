@@ -2685,6 +2685,54 @@ fn the_numerical_error_is_the_spread_over_the_seeds() {
     }
 }
 
+/// One stayer with outcomes far from its level: the noise of its own projected ratios then makes most
+/// of what the seed moves the worker variance's standard error and the sum's by, and the replicates have it. Over
+/// 20 seeds, with the stayers as blocks and with independent records, with a control and without.
+/// Before the stayers' records were in the groups the report was a few hundredths of the spread.
+#[test]
+fn the_numerical_error_holds_the_ratios_of_an_unusual_stayer() {
+    const RUNS: usize = 20;
+    for (control, blocks) in [(false, true), (true, true), (false, false)] {
+        let mut p = panel(20_261_217);
+        let outcomes = &mut p.stayers[0].outcomes;
+        (outcomes[0], outcomes[1]) = (outcomes[0] + 6.0, outcomes[1] - 6.0);
+        let hybrid = prepare_with(&p, control);
+        let set = |component: &mut PreparedComponentInference| {
+            (component.stayer_blocks, component.two_match_squares) = (blocks, true);
+        };
+        let reports: Vec<PanelReport> = (0..RUNS as u64)
+            .map(|k| {
+                engine_set(
+                    &hybrid.problem,
+                    Some(&hybrid.plan),
+                    (1_000_003 * (k + 1), 5_000 + k),
+                    (8, 200),
+                    (NuisanceMode::Joint, Centering::Mean),
+                    &set,
+                )
+                .unwrap()
+                .component_inference
+                .unwrap()
+                .split_panel
+                .unwrap()
+            })
+            .collect();
+        for t in [0, 3] {
+            let mean =
+                |x: &dyn Fn(&PanelReport) -> f64| reports.iter().map(x).sum::<f64>() / RUNS as f64;
+            let center = mean(&|x| x.covariance[5 * t]);
+            let square = mean(&|x| (x.covariance[5 * t] - center).powi(2));
+            let spread = (square * RUNS as f64 / (RUNS as f64 - 1.0)).sqrt();
+            let reported = mean(&|x| x.numerical_error[t]) / spread;
+            eprintln!(
+                "control {control} blocks {blocks} target {t}: spread {:.3}, reported {reported:.2}",
+                spread / center
+            );
+            assert!((0.8..1.8).contains(&reported), "target {t}: {reported}");
+        }
+    }
+}
+
 /// The outside review's two movers between two firms and one stayer: the four movers' units have exact
 /// rows, so nothing of the pair sum is random and its error is zero, while the standard error of
 /// the firm variance moves by 9 per cent with the seed of the projections.

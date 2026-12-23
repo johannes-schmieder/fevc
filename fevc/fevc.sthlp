@@ -626,8 +626,10 @@ because their noise would dominate, and 24 for the numerical error.
 {it:Numerical error.} A split-sample standard error changes somewhat with
 {cmd:seed()} and {cmd:inferenceseed()}. Its variance estimate rests on the
 random projections of the point estimate, on pseudo-noise draws and on a
-sample of pairs of units; the reported numerical error covers all of them.
-It is itself an estimate, from the spread over eight groups of the
+sample of pairs of units; the reported numerical error covers these.
+For the correlation and the shares it takes the weights of the components as
+given, although they are computed at projected point estimates and move with
+the seed too. It is itself an estimate, from the spread over eight groups of the
 projections and over the pairs of draws, and can be off by half on a small
 panel. The command names the components whose standard error has a numerical
 error above 5 percent, which changes the coverage of a 95 percent interval

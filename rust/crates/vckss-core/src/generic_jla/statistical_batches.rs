@@ -15,8 +15,13 @@ pub(super) struct ObservationAddress {
 impl ObservationAddress {
     /// The sign of a leverage projection on the first observation of the row.
     pub(super) fn first_sign(&self, rng: CounterRng, probe: u64) -> i8 {
+        self.sign(rng, probe, 0)
+    }
+
+    /// The same on the `copy`-th of the observations of the row, from zero.
+    pub(super) fn sign(&self, rng: CounterRng, probe: u64, copy: u64) -> i8 {
         let domain = ProbeDomain::Leverage;
-        rademacher_copy(rng, domain, probe, self.entity, self.copy_offset)
+        rademacher_copy(rng, domain, probe, self.entity, self.copy_offset + copy)
     }
 }
 

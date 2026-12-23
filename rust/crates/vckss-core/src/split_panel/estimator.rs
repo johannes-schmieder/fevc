@@ -343,8 +343,19 @@ pub struct SplitPanel {
     seconds: Seconds,
     /// The incomplete last block of the leverage and of the target probes recorded so far.
     carry: [Carry; 2],
-    /// The diagonal entries of the movers' units by group of projections.
+    /// The diagonal entries of the movers' units, and then of the units `kept`, by group of projections.
     groups: Groups,
+    kept: Arc<[StayerRecord]>,
+}
+
+/// A stayer's record whose diagonal entries are kept by group of projections.
+#[derive(Clone, Copy, Debug)]
+pub struct StayerRecord {
+    pub unit: u32,
+    /// Its worker-firm cell and stored row, and which of the row's copies it is.
+    pub cell: u32,
+    pub row: u32,
+    pub copy: u32,
 }
 
 /// Predictions from path searches for pairs of edges that use each other, kept from one
@@ -1063,6 +1074,7 @@ impl SplitPanel {
             seconds: Seconds::default(),
             carry: Default::default(),
             groups: Groups::new(units.movers)?,
+            kept: Arc::from([]),
         })
     }
 
@@ -1386,7 +1398,20 @@ impl SplitPanel {
         Ok(())
     }
 
-    /// Adds a batch of target probes with their worker-side and firm-side predictions.
+    /// Keeps the diagonal entries of these stayers' records by group too, before the first projection. The
+    /// places of `replicates` are the movers' units and then these.
+    pub fn keep_records(&mut self, kept: Vec<StayerRecord>) -> Result<()> {
+        self.groups = Groups::new(self.movers + kept.len())?;
+        self.kept = kept.into();
+        Ok(())
+    }
+
+    pub fn kept_records(&self) -> Arc<[StayerRecord]> {
+        Arc::clone(&self.kept)
+    }
+
+    /// Adds a batch of target probes with their worker-side and firm-side predictions, at the movers' units
+    /// and at the places of `kept_records` after them.
     pub fn record_target(
         &mut self,
         (first, width, probes): (usize, usize, usize),
@@ -1420,8 +1445,9 @@ impl SplitPanel {
         Ok(())
     }
 
-    /// Adds a batch of leverage projections to the groups of `replicates`: `value(column, unit)` is the
-    /// scaled prediction of a mover unit and the rest of the projection's own scaled sum over the unit.
+    /// Adds a batch of leverage projections to the groups of `replicates`: `value(column, place)` is the
+    /// scaled prediction of a mover unit, or of one of `kept_records`, and the rest of the projection's own
+    /// scaled sum over the unit.
     pub fn record_groups(
         &mut self,
         batch: (usize, usize, usize),
@@ -1441,7 +1467,7 @@ impl SplitPanel {
         }
     }
 
-    /// The geometry of the movers' units without group `g` of the projections.
+    /// The geometry of the movers' units and of `kept_records` without group `g` of the projections.
     pub fn without(&self, g: usize) -> Without {
         within(&self.pool, || self.groups.without(g))
     }
@@ -2010,6 +2036,11 @@ impl SplitPanel {
             first_residual,
             firm,
         }
+    }
+
+    /// Number of the movers' units, which come first.
+    pub(crate) fn movers(&self) -> usize {
+        self.movers
     }
 
     pub(crate) fn stayer_count(&self) -> usize {

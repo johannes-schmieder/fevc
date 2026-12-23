@@ -5887,6 +5887,8 @@ fn match_leverage_moments(
                 &solved.solution,
                 (first, options.probes as usize),
                 |column, group| atoms[column * groups + group] as f64,
+                // Matches of movers alone: there are no stayers.
+                |_, _| f64::NAN,
             )?;
         }
         statistical_batches::match_moments(
@@ -6296,6 +6298,11 @@ fn observation_and_match_leverage_moments(
                         let row = &addresses[plan.rows[unit][0]];
                         f64::from(row.first_sign(rng, (first_probe + column) as u64))
                     }
+                },
+                |column, record| {
+                    let row = &addresses[record.row as usize];
+                    let probe = (first_probe + column) as u64;
+                    f64::from(row.sign(rng, probe, u64::from(record.copy)))
                 },
             )?;
         }

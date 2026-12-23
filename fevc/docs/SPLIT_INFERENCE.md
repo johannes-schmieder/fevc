@@ -166,17 +166,19 @@ the synthetic networks and not yet measured on these networks. `rust/crates/vcks
 injects solver failures into the exact-row solves of a 96-worker panel and checks which units keep their rows.
 
 **The reported numerical error.** `numerical_error` in `e(split_panel)` is the numerical standard error of the
-reported variance estimate from every random input of the pass; that of the standard error is half as large in
+reported variance estimate from the random inputs of the pass, but for those named below; that of the standard error is half as large in
 relative terms. It has two parts. `pair_error` is the error of the pair sum: the spread over the pairs of
 pseudo-noise draws, the sampled pairs of units and the projected entries of these pairs. The other part is that of
 the first term, whose loads and leave-out residuals rest on the point estimate's projected leave-out ratios. The
-pass keeps the sums behind the diagonal entries of every mover unit for eight groups of consecutive projections,
+pass keeps the sums behind the diagonal entries of every mover unit, and of the 4,096 records of stayers in which the noise of
+the ratio can matter most, for eight groups of consecutive projections,
 evaluates the first term again without each group, and takes the jackknife spread. The loads are linear in the
 ratios, so a replicate takes three solves (24 in all, `replicate_solves`), with or without controls. The two parts are
 added as if they were independent. A variance that was replaced holds no pair sum, and its error is the second part
 alone. Held at their values in the replicates are the choice of the units with exact rows, the flags of the
 controls, the effect of the ratios on the pair sum and on the corrections of a two-match worker's branches, the
-stayers' own ratios, and, for matches within which a control varies, the change of the correction across the
+ratios of the other stayers, the weights with which `combinations()` forms the correlation and the shares, which
+come from the projected point estimates, and, for matches within which a control varies, the change of the correction across the
 match sum. The noise of the joint fit's target diagonals is taken to be that of the two-way ones, which come from
 the same projections. The error of the q = 1 interval's further inputs is not reported. The estimates themselves are
 the same bits as before. The command names the components where the numerical error exceeds 5 per cent of the
@@ -1582,6 +1584,21 @@ both squares and with the rule, and the change of the mean standard error in per
 
 The firm variance and the covariance do not have this rule and do not change. Beside controls the gain is smaller: with year dummies every match of two or more
 years has a control that varies within it, and only workers whose two matches have one record each can lose a square.
+
+**Finding 14: the noise of the stayers' ratios.** The numerical error left the stayers' own projected leave-out ratios out. For most panels that is
+nothing, because a stayer's ratio enters its own load alone. In the reviewer's panel of 1,024 movers and 1,024 stayers, one of whom has outcomes at +2 and -2
+around its level, the seed moves the standard errors of the worker variance and the sum by 7.7 and 7.1 per cent, and the reported error was 1.5
+per cent of that. It is 92 per cent now (80 seeds; for the same panel without the unusual stayer 1.02 to 1.07 for the four components, as before).
+
+A record's ratio is B/M. The noise of B comes from the target projections and that of 1/M from the leverage projections, and both are needed: the first alone
+gives 63 per cent. For all stayers they would take 160 bytes for a record to the end of the pass and some 400 more at the end,
+9 GB with 4 million stayers of four records each. So the pass keeps those of the stayers with the largest sum of squared outcomes (net of the controls and
+the mean) over the number of records less one, up to 4,096 records: less than 3 MB on panels of any size. On panels with more records than that, the noise of
+the others is not in the reported error; it is a sum of many small independent parts.
+
+Two rows of `combinations()`, the correlation and the shares, have weights that are derivatives at the projected point estimates. The numerical
+error holds these weights fixed. On small panels with exact ratios it is therefore zero for these rows while their standard errors move with the seed,
+by 0.1 to 1.2 per cent on simulated panels; on larger ones the weights add nothing visible (reported over actual 0.88 to 1.08).
 
 **The interval of the sum, decided.** *The sum keeps the normal interval, with controls as without.* The variance of the leading score, on
 which the q = 1 interval of the sum rested, had moved with a control's origin. So a criterion for keeping that interval was written

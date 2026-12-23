@@ -1077,7 +1077,8 @@ one squared residual per unit; its simulations, with the $q=1$ intervals, are in
 split-sample estimate of the covariance of two components exists. \fevc{} therefore posts no covariance
 matrix with these standard errors. A linear combination of the components is itself a quadratic form in
 the outcomes, and its variance is estimated for that form, as that of the sum is
-(\texttt{combinations()}).
+(\texttt{combinations()}). The correlation and the shares take as weights their derivatives at the point estimates; the
+reported numerical error of the native version holds these weights fixed.
 \item \textbf{Size.} The simulations of this note use panels of about 2{,}400 units and 30 to 83
 firms, and no real data.
 \end{itemize}

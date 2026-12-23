@@ -14,7 +14,10 @@ use super::split_panel_attachment::{
 use super::split_panel_combinations::Batch;
 use super::*;
 use crate::residual_noise::{center_units, ControlAdjustment};
-use crate::split_panel::{ControlOutcome, PanelOutcome, PanelReport, Without, REPORTED, TARGETS};
+use crate::split_panel::{
+    ControlOutcome, PanelOutcome, PanelReport, StayerRecord, Without, REPORTED, TARGETS,
+};
+use std::sync::Arc;
 
 /// The least leave-out factor's denominator of a joint fit without a group, as a share of the
 /// full one: the change of the two-way leverage is an approximation there, which must not
@@ -68,8 +71,14 @@ pub(super) struct Geometry<'a> {
 
 /// The changes without each of the groups, whose fits take three solves for each.
 pub(super) fn changes(panel: &SplitPanel, geometry: &Geometry<'_>) -> Vec<Changed> {
+    // One bit for every unit: of the stayers' records, which can be many, few are kept.
+    let mut marked = vec![0_u64; geometry.input.outcome.len().div_ceil(64)];
+    for record in panel.kept_records().iter() {
+        marked[record.unit as usize / 64] |= 1 << (record.unit % 64);
+    }
+    let marked: Arc<[u64]> = marked.into();
     (0..panel.replicates())
-        .map(|g| Changed::new(panel, geometry, g))
+        .map(|g| Changed::new(panel, geometry, g, &marked))
         .collect()
 }
 
@@ -134,58 +143,85 @@ pub(super) fn first_term_error(
     Ok((error(0), combined, (groups * PRIMITIVE_TARGETS) as u32))
 }
 
-/// The movers' units without one group of projections.
+/// The movers' units and the kept stayers' records without one group of projections.
 pub(super) struct Changed {
     without: Without,
     /// Of the joint fit: the leave-out factor less the group over the full one. The projections of the
     /// joint target diagonals are those of the two-way ones, whose noise stands for theirs.
     joint_factor: Option<Vec<f64>>,
+    movers: usize,
+    kept: Arc<[StayerRecord]>,
+    /// The bits of the kept records among those of all units.
+    marked: Arc<[u64]>,
 }
 
 impl Changed {
-    fn new(panel: &SplitPanel, geometry: &Geometry<'_>, g: usize) -> Self {
-        let without = panel.without(g);
-        let joint_factor = geometry.fit.map(|fit| {
-            let share = |u: usize| 1.0 - without.leverage[u] * fit.maker_inverse[u];
-            (0..without.maker.len())
-                .map(|u| 1.0 / share(u).max(LEAST_SHARE))
+    fn new(panel: &SplitPanel, geometry: &Geometry<'_>, g: usize, marked: &Arc<[u64]>) -> Self {
+        let mut out = Self {
+            without: panel.without(g),
+            joint_factor: None,
+            movers: panel.movers(),
+            kept: panel.kept_records(),
+            marked: Arc::clone(marked),
+        };
+        out.joint_factor = geometry.fit.map(|fit| {
+            out.places()
+                .map(|(place, u)| {
+                    let share = 1.0 - out.without.leverage[place] * fit.maker_inverse[u];
+                    1.0 / share.max(LEAST_SHARE)
+                })
                 .collect()
         });
-        Self {
-            without,
-            joint_factor,
-        }
+        out
     }
 
-    /// The two-way ratio of mover unit `u`.
-    fn ratio(&self, geometry: &Geometry<'_>, t: usize, u: usize) -> f64 {
-        let maker = geometry.input.maker_inverse[u] * self.without.maker[u];
-        (geometry.target_diagonal[t][u] + self.without.target[t][u]) * maker
+    /// The places in `without` with their units.
+    fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let kept = self.kept.iter().map(|x| x.unit as usize);
+        (0..self.movers).chain(kept).enumerate()
+    }
+
+    /// The place of a unit, none for a stayer's record that is not kept.
+    fn place(&self, u: usize) -> Option<usize> {
+        if u < self.movers {
+            return Some(u);
+        }
+        if self.marked[u / 64] >> (u % 64) & 1 == 0 {
+            return None;
+        }
+        let found = self.kept.binary_search_by_key(&(u as u32), |x| x.unit);
+        found.ok().map(|k| self.movers + k)
+    }
+
+    /// The two-way ratio of unit `u` at its place.
+    fn ratio(&self, geometry: &Geometry<'_>, t: usize, (place, u): (usize, usize)) -> f64 {
+        let maker = geometry.input.maker_inverse[u] * self.without.maker[place];
+        (geometry.target_diagonal[t][u] + self.without.target[t][place]) * maker
     }
 
     /// The change of the ratio behind the loads, and the outcome of the correction.
-    fn step(&self, geometry: &Geometry<'_>, t: usize, u: usize) -> (f64, f64) {
+    fn step(&self, geometry: &Geometry<'_>, t: usize, (place, u): (usize, usize)) -> (f64, f64) {
         match (geometry.fit, &self.joint_factor) {
             (Some(fit), Some(factor)) => {
                 let (b, m) = (fit.diagonal[t][u], fit.maker_inverse[u]);
                 (
-                    ((b + self.without.target[t][u]) * factor[u] - b) * m,
+                    ((b + self.without.target[t][place]) * factor[place] - b) * m,
                     fit.outcome[u],
                 )
             }
             _ => (
-                self.ratio(geometry, t, u) - geometry.input.ratio[t][u],
+                self.ratio(geometry, t, (place, u)) - geometry.input.ratio[t][u],
                 geometry.input.outcome[u],
             ),
         }
     }
 
-    /// The change times the outcome of the correction, zero for the stayers' records.
+    /// The change times the outcome of the correction, zero for the stayers' records that are not kept.
     pub(super) fn of_outcome(&self, geometry: &Geometry<'_>, t: usize, u: usize) -> f64 {
-        if u >= self.without.maker.len() {
+        let Some(place) = self.place(u) else {
             return 0.0;
-        }
-        let (step, outcome) = self.step(geometry, t, u);
+        };
+        let (step, outcome) = self.step(geometry, t, (place, u));
         step * outcome
     }
 }
@@ -202,12 +238,11 @@ fn replicate(
 ) -> Result<Vec<[f64; TARGETS]>> {
     let (input, geometry) = (inputs.input, &inputs.geometry());
     let (without, joint_factor) = (&changed.without, &changed.joint_factor);
-    let movers = without.maker.len();
-    // The maker inverse less the group: a factor on the full one, one for the stayers' records.
+    // The maker inverse less the group: a factor on the full one, one for the other stayers' records.
     let scaled = |x: &[f64]| -> Vec<f64> {
         let mut out = x.to_vec();
-        for (x, factor) in out.iter_mut().zip(&without.maker) {
-            *x *= factor;
+        for (place, u) in changed.places() {
+            out[u] *= without.maker[place];
         }
         out
     };
@@ -215,8 +250,8 @@ fn replicate(
     let left_out = scaled(input.left_out);
     let ratio: [Vec<f64>; PRIMITIVE_TARGETS] = core::array::from_fn(|t| {
         let mut out = input.ratio[t].to_vec();
-        for u in 0..movers {
-            out[u] = changed.ratio(geometry, t, u);
+        for at in changed.places() {
+            out[at.1] = changed.ratio(geometry, t, at);
         }
         out
     });
@@ -230,8 +265,8 @@ fn replicate(
         |t, (of_residual, load), interrupt| {
             let rows = input.outcome.len();
             let mut change = vec![0.0; rows];
-            for (u, change) in change[..movers].iter_mut().enumerate() {
-                *change = changed.step(geometry, t, u).0 * inputs.residual[u];
+            for at in changed.places() {
+                change[at.1] = changed.step(geometry, t, at).0 * inputs.residual[at.1];
             }
             if let Some(mass) = inputs.center {
                 center_units(&mut change, mass, interrupt)?;
@@ -258,8 +293,10 @@ fn replicate(
     // The leave-out residuals of the units beside controls, over the root of the mass.
     let sum = inputs.control.as_ref().map(|x| {
         let mut sum = x.left_out.sum.clone();
-        for (u, sum) in sum[..movers].iter_mut().enumerate() {
-            *sum *= joint_factor.as_ref().map_or(without.maker[u], |f| f[u]);
+        for (place, u) in changed.places() {
+            sum[u] *= joint_factor
+                .as_ref()
+                .map_or(without.maker[place], |f| f[place]);
         }
         sum
     });

@@ -5,9 +5,10 @@
 //! The leave-out ratios and residuals behind the first term come from the point estimate's
 //! projections. For the noise that they bring into a variance estimate the leverage and the target
 //! projections are cut into the same number of groups of consecutive ones, and the sums behind
-//! the diagonal entries of every unit are kept by group. The estimate is then evaluated again
-//! without each group, a jackknife over the groups. The stayers' records are left out of this: a
-//! record's leverage is known, and the noise of its ratio enters its own load alone.
+//! the diagonal entries of every mover's unit are kept by group, and those of the stayers' records in
+//! which the noise of the ratio can matter: it enters a record's own load alone, in proportion to the
+//! record's outcome, and is lost in the sum unless that is large. The estimate is then evaluated again
+//! without each group, a jackknife over the groups.
 
 use rayon::prelude::*;
 
@@ -34,7 +35,7 @@ pub(super) struct Groups {
     target: Vec<[f32; 3]>,
 }
 
-/// What leaving out one group changes, by mover unit.
+/// What leaving out one group changes, by mover unit and then by kept stayer's record.
 #[derive(Debug)]
 pub struct Without {
     /// The leverage P_uu less the one from all projections.

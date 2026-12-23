@@ -263,6 +263,13 @@ plugins `inference(split)` returns point estimates and says why.
   now. On simulated panels of ordinary shape the standard errors fall slightly. Larger
   panels keep the products of an estimate with known coefficients; the help file
   says when that can be too small.
+- The numerical error of split-sample standard errors now holds the noise of the
+  stayers' own leave-out ratios, for the stayers with the most unusual outcomes. On a
+  simulated panel of an outside review with one such stayer it was 1.5 per
+  cent of what the seed moves the estimates by and is 92 per cent now. No estimate or standard
+  error changes, no solve is added, and the memory it takes is below 3 MB. The help
+  file says that the error does not hold the seed's effect on the weights of the
+  correlation and the shares.
 - `inference(split)` reports the standard errors that exist where another
   component has none. The covariance of the worker and firm effects has no
   sampling error where all workers are at the same firms, and the firm
