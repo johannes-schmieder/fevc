@@ -1031,7 +1031,10 @@ stopped at the cap without converging has no q = 1 interval: its
 {cmd:e(inference_intervals)} is 6, an uncertified mode, and it keeps the
 normal interval. A second search from another start checks that no direction
 has a larger eigenvalue; where it finds one, or does not settle, the status is
-8 and the component keeps the normal interval as well.
+8 and the component keeps the normal interval as well. On small panels (see
+{opt exact_limit()}) an exact check takes its place. On larger ones the
+direction rests on two independent searches that agree, which is no proof that
+none has a larger eigenvalue.
 
 {pstd}
 With split-sample standard errors and controls the leading directions are

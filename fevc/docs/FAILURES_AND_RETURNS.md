@@ -595,7 +595,8 @@ otherwise the larger of the two). The status is 0 (computed), 1 (a variance is
 not positive), 2 (a singular covariance), 3 (no interval), 7 (no direction)
 and, with split-sample standard errors, 6 in `e(inference_intervals)` (the
 search stopped at its cap) and 8 in both (a second search from another start
-found a direction with a larger eigenvalue, or did not settle): the component
+found a direction with a larger eigenvalue, or did not settle; on small panels
+with exact leave-out ratios, an exact check could not rule out a larger one): the component
 then keeps the normal interval. `steps` counts the solves of both searches.
 With split-sample standard errors and controls the directions are those of the
 estimate with the controls' fit, and the share of the variance of the sum in

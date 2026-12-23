@@ -16,6 +16,7 @@ use super::residual_noise_attachment::{
     prepare_leading, remainder_target_rhs, LeadingState, Operative,
 };
 use super::split_panel_blocks::{varies_within, BlockParts};
+use super::split_panel_certificate::Certificate;
 use super::split_panel_combinations::{self as combinations, Batch};
 use super::split_panel_joint_pairs::JointPairs;
 use super::split_panel_stayers::{
@@ -1890,6 +1891,18 @@ pub(super) fn run(
         let tolerance = prepared.options.spectrum_tolerance;
         let found = (confirmed, operative.as_ref(), tolerance);
         confirm_directions(&mut state, found, &mut receipts);
+        if exact.is_some() {
+            interrupt.checkpoint("split_panel_certificate")?;
+            // The controls of the matrix that was searched.
+            let (columns, factor) = match (&operative, &factor) {
+                (Some(_), Some(factor)) => (columns, &factor[..]),
+                _ => (&[][..], &[][..]),
+            };
+            panel.install(|| {
+                let certificate = Certificate::new(problem, columns, factor);
+                certify_directions(&mut state, &certificate, tolerance);
+            });
+        }
         Some(state)
     } else {
         None
@@ -3513,6 +3526,19 @@ fn confirm_directions(
         state.confirmation[SUM].confirmed = gap <= tolerance * x.sum.1;
     }
     state.direction_solves += state.confirmation.iter().map(|x| x.steps).sum::<u32>();
+}
+
+/// On a panel with exact geometry a certificate says whether a primitive target has an eigenvalue that is larger
+/// than the one found by more than the tolerance. It takes the place of the finding of the second search, which
+/// can miss such a one and can fail to settle beside a direction that is the leading one.
+fn certify_directions(state: &mut LeadingState, certificate: &Certificate, tolerance: f64) {
+    for t in 0..PRIMITIVE_TARGETS {
+        let value = state.direction[t].eigenvalue.abs();
+        // A target without variation has no direction, and other rules for it.
+        if value > 0.0 {
+            state.confirmation[t].confirmed = certificate.bounds(t, value * (1.0 + tolerance));
+        }
+    }
 }
 
 /// With the controls fitted jointly: the leave-out variance of the leading scores, the shift of the

@@ -29,6 +29,7 @@ mod residual_noise_attachment;
 mod spectrum_batches;
 mod split_panel_attachment;
 mod split_panel_blocks;
+mod split_panel_certificate;
 mod split_panel_combinations;
 mod split_panel_exact;
 mod split_panel_joint_pairs;

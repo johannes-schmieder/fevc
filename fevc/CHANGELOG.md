@@ -276,6 +276,11 @@ plugins `inference(split)` returns point estimates and says why.
   longer detours only takes KSS's rule for pairs without such a prediction. The
   searches for these predictions count toward the limit. On simulated panels of
   up to 215,000 workers none had more than 17 matches, and no number changes.
+- On small panels an exact check replaces the second search for a leading
+  direction with a larger eigenvalue. Two searches can agree on a direction that
+  is not the leading one: this happened once on 1,413 simulated panels with a
+  mirror symmetry. A direction that fails the check has `q1_status` 8 and the
+  component keeps the normal interval, as before. Larger panels keep the two searches.
 - `inference(split)` reports the standard errors that exist where another
   component has none. The covariance of the worker and firm effects has no
   sampling error where all workers are at the same firms, and the firm

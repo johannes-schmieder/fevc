@@ -882,6 +882,12 @@ about a tenth on panels of 2{,}600 records. The $q=1$ interval along it needs no
 The native version reports the share of this direction in the variance and keeps the normal interval, which held its level
 on every simulated panel of the criterion set for the choice.
 
+The direction comes from an iterative search, and a small residual shows only that it is an eigenvector. On small panels the
+native version proves that no eigenvalue is larger in modulus: with $X$ the design of the effects and the fitted controls and $A$ the
+matrix of the component, this holds for $\lambda$ if and only if $\lambda X'X-A$ and $\lambda X'X+A$ are positive semidefinite, and two
+Cholesky factorizations decide it, with $\lambda$ raised by the tolerance of the search. On larger panels the direction rests on two
+independent searches that agree, which is no proof. A component whose direction fails keeps the normal interval.
+
 The matrix so formed is not ordered above
 $\Sigma$ in expectation in general: the excess of the other two entries has an off-diagonal part where a unit
 has one prediction, and which matrix is used depends on the data. The rule rests on KSS's consistency argument

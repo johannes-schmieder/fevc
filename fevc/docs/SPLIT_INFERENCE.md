@@ -151,7 +151,8 @@ network with a symmetry that start can have almost no part in the leading direct
 searches again for the worker variance, the firm variance and the covariance from a fixed start of their own. The
 second search is a Lanczos iteration of two vectors whose largest value never exceeds the largest eigenvalue. If it passes the
 first search's eigenvalue by more than the tolerance (0.2 per cent), or does not settle within 80 steps (twice the first search's cap), the
-component gets no q = 1 interval: `q1_status` is 8 and a line under the table says so. Repeat-measurement standard errors
+component gets no q = 1 interval: `q1_status` is 8 and a line under the table says so. On small panels a certificate
+decides in its place (finding 18 of the third outside review, below). Repeat-measurement standard errors
 have no such check. For the variance of the sum the eigenvalues are known (finding 20 of the second outside review, below).
 
 In the benchmark program (direct solver, 8 threads), on eight weakly joined synthetic networks of 54,000
@@ -1605,7 +1606,18 @@ the others is not in the reported error; it is a sum of many small independent p
 
 Two rows of `combinations()`, the correlation and the shares, have weights that are derivatives at the projected point estimates. The numerical
 error holds these weights fixed. On small panels with exact ratios it is therefore zero for these rows while their standard errors move with the seed,
-by 0.1 to 1.2 per cent on simulated panels; on larger ones the weights add nothing visible (reported over actual 0.88 to 1.08).
+by 0.1 to 1.2 per cent on simulated panels; on larger ones the weights add nothing visible (reported over actual 0.88 to 1.26 on five
+simulated panels, 30 seeds each).
+
+**Finding 18: a certificate of the leading direction.** Two searches that agree do not prove that no eigenvalue is larger. On a panel with exact
+geometry the pass now proves it. The largest eigenvalue in size of a component is below l if and only if l X'X - A and l X'X + A are positive definite, with X the design
+of the effects and the fitted controls and A the matrix of the component, and two Cholesky factorizations decide that. The workers are
+eliminated first, so their order is the number of firms and controls. Here l is the eigenvalue found, raised by the tolerance of the searches (0.2 per cent), and
+the matrices are reduced by a margin for the rounding of the calculation, about 1e-8 in relative terms on the largest such panels
+(`split_panel_certificate.rs` has the derivation). The answer replaces that of the second search, both ways: a direction that fails has `q1_status` 8 and
+the normal interval, and one that the second search only did not settle on keeps its q = 1 interval. In a search of 1,413 small panels with a mirror
+symmetry (1,500 drawn, 87 without a connected network or a leave-out prediction) 16 directions were not the leading ones; the second search found 15 of them and the certificate the last, a covariance with an
+eigenvalue 0.989 of the largest. Above the limit of the exact geometry a direction rests on two independent searches and no more.
 
 **The interval of the sum, decided.** *The sum keeps the normal interval, with controls as without.* The variance of the leading score, on
 which the q = 1 interval of the sum rested, had moved with a control's origin. So a criterion for keeping that interval was written

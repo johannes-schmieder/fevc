@@ -210,6 +210,68 @@ fn a_direction_that_is_not_the_leading_one_is_not_confirmed() {
     assert_eq!(leading.direction_solves, steps);
 }
 
+/// Sixteen movers between six firms, the second eight the mirror image of the first: both searches for the
+/// direction of the covariance stop at an eigenvalue 0.989 of the largest and agree. Only the certificate
+/// of a small panel tells, and the covariance gets no q = 1 interval.
+#[test]
+fn a_direction_that_passes_both_searches_does_not_pass_the_certificate() {
+    let half = [
+        [5, 6],
+        [5, 4],
+        [6, 5],
+        [1, 4],
+        [2, 1],
+        [2, 5],
+        [2, 1],
+        [5, 3],
+    ];
+    let mirror = |j: u64| (j + 2) % 6 + 1;
+    let movers: Vec<[u64; 2]> = half.iter().flat_map(|x| [*x, x.map(mirror)]).collect();
+    let hybrid = panel(&movers, &[], &[]);
+    let found = run(&hybrid, NuisanceMode::Joint);
+    let exact = spectra(&hybrid.problem, &[]);
+    let leading = found.split_leading.as_ref().unwrap();
+    let ratio = eigenvalues(&found)[2].abs() / exact[2][0].abs();
+    assert!((ratio - 0.9888).abs() < 0.0005, "{ratio}");
+    assert_eq!(leading.q1[2].status, ComponentQ1Status::ModeNotLeading);
+    assert!(leading.q1[2].confidence_lower.is_nan());
+}
+
+/// The certificate against exact spectra, with controls and without: for every primitive target it accepts a value
+/// 1e-7 above the leading eigenvalue and refuses one 1e-7 below it, and the second eigenvalue.
+#[test]
+fn the_certificate_accepts_the_leading_eigenvalue_and_no_smaller_one() {
+    use super::split_panel_certificate::Certificate;
+    for case in 0..6_u64 {
+        let movers: Vec<[u64; 2]> = (0..14 + case)
+            .map(|i| {
+                let from = (i * (5 + case)) % 6;
+                [from + 1, (from + 1 + (i * i + case) % 5) % 6 + 1]
+            })
+            .collect();
+        let stayers: Vec<u64> = (0..4).map(|i| i % 6 + 1).collect();
+        let period = |r: usize| (r % 2) as f64;
+        let other = |r: usize| 2010.0 + ((r as f64 + 1.0) * 1.37 + case as f64).sin();
+        for controls in [&[][..], &[&period as &dyn Fn(usize) -> f64, &other][..]] {
+            let hybrid = panel(&movers, &stayers, controls);
+            let (problem, columns) = (&hybrid.problem, &hybrid.problem.controls);
+            let q = columns.len();
+            let identity: Vec<f64> = (0..q * q)
+                .map(|k| f64::from(u8::from(k % (q + 1) == 0)))
+                .collect();
+            let certificate = Certificate::new(problem, columns, &identity);
+            for (t, exact) in spectra(problem, columns)[..3].iter().enumerate() {
+                let [first, second] = exact.map(f64::abs);
+                let accepts = |value: f64| certificate.bounds(t, value);
+                assert!(accepts(first * (1.0 + 1e-7)), "{case} {q} {t}");
+                assert!(!accepts(first * (1.0 - 1e-7)), "{case} {q} {t}");
+                assert!(!accepts(second * 0.999), "{case} {q} {t}");
+                assert!(!accepts(0.0) && !accepts(f64::NAN));
+            }
+        }
+    }
+}
+
 /// With controls the directions are those of the matrix of the joint fit. The second control is a worker
 /// and a firm effect but for a small rest, as age squared on two periods is but for the change of age: the
 /// largest eigenvalue of the sum is then many times 1/N, and the direction of the worker variance is

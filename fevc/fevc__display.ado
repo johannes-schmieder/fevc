@@ -859,9 +859,9 @@ program define _fevc_display_inference_details
             "the options seldom change the kind of interval.{p_end}"
     }
     if `split' {
-        di as txt "{p 0 2 2}A second search from another start confirms every leading direction; "  ///
-            "not leading: it found a larger eigenvalue or did not settle, and the component keeps "  ///
-            "the normal interval. Search solves counts both.{p_end}"
+        di as txt "{p 0 2 2}A second search from another start, or an exact check on small panels, "  ///
+            "confirms every leading direction; not leading: it did not, and the component keeps "  ///
+            "the normal interval. Search solves counts both searches.{p_end}"
         if e(controls_count)>0 & !missing(e(controls_count)) {
             di as txt "{p 0 2 2}With controls the directions are those of the estimate with their "   ///
                 "coefficients fitted. The variance of the sum then has a leading direction where the "  ///
