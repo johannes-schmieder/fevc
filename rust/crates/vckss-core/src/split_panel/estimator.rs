@@ -102,8 +102,9 @@ enum Values {
     /// The entries of B are allocated with the first target probes: the leverage probes are the
     /// point where the memory of the command peaks.
     Projected(Vec<Leverage>, Vec<Target>),
-    /// P and the three primitive entries of B.
-    Exact(Vec<[f64; 4]>),
+    /// P and the three primitive entries of B, and that of the firm variance for the products of wage
+    /// changes, which sees two matches of one worker through their contrast.
+    Exact(Vec<[f64; 5]>),
 }
 
 /// Where the entries of the listed pairs are.
@@ -655,6 +656,9 @@ pub struct StayerBlocks<'a> {
 pub struct Leading<'a> {
     pub value: [f64; TARGETS],
     pub mode: [&'a [f64]; TARGETS],
+    /// The vectors that stand for the modes in the entries between the units of two edges, where
+    /// these are those of the joint fit of the controls; none where they are the modes.
+    pub between: Option<[&'a [f64]; TARGETS]>,
     /// Weights of the units in the score mode'y, net of the fit of the controls; with controls
     /// also the weighted deviations from the unit means and the weighted leave-out residuals.
     pub weight: [&'a [f64]; TARGETS],
@@ -1480,6 +1484,15 @@ impl SplitPanel {
 
     /// Uses exact entries: `value(u, v)` is (P, B worker, B firm, B covariance).
     pub fn set_exact(&mut self, value: impl Fn(usize, usize) -> [f64; 4]) {
+        self.set_exact_kernel(|u, v| {
+            let [p, w, f, c] = value(u, v);
+            [p, w, f, c, f]
+        });
+    }
+
+    /// The same for a kernel of which the firm variance has other entries on the contrasts of the
+    /// two-match workers, the last number. For the two-way kernel the two are one.
+    pub fn set_exact_kernel(&mut self, value: impl Fn(usize, usize) -> [f64; 5]) {
         let listing = self.listing();
         let mut exact = Vec::with_capacity(listing.layout.listed);
         for run in 0..listing.layout.runs.len() {
@@ -1659,11 +1672,15 @@ impl SplitPanel {
     /// P_uv and the entries of B of all targets, in both halves.
     fn raw(&self, slot: usize) -> ([f64; 2], [[f64; 2]; TARGETS]) {
         let (p, b) = self.primitive(slot);
+        let firm = match &self.values {
+            Values::Exact(x) => [x[slot][4]; 2],
+            Values::Projected(..) => b[1],
+        };
         (
             p,
             [
                 b[0],
-                b[1],
+                firm,
                 b[2],
                 [0, 1].map(|h| b[0][h] + b[1][h] + 2.0 * b[2][h]),
             ],
@@ -2746,9 +2763,14 @@ impl Evaluation<'_> {
     fn kernel(&self, Listed { slot, u, v }: Listed) -> Entries {
         let (p, b) = self.raw(slot);
         let (ru, rv) = (&self.ratio[u as usize], &self.ratio[v as usize]);
+        let edge = &self.panel.network.unit_edge;
+        let vectors = self.input.leading.map(|x| match x.between {
+            Some(between) if edge[u as usize] != edge[v as usize] => (x.value, between),
+            _ => (x.value, x.mode),
+        });
         core::array::from_fn(|t| {
-            let direction = self.input.leading.map_or(0.0, |x| {
-                x.value[t] * x.mode[t][u as usize] * x.mode[t][v as usize]
+            let direction = vectors.map_or(0.0, |(value, vector)| {
+                value[t] * vector[t][u as usize] * vector[t][v as usize]
             });
             if u == v {
                 [0, 1].map(|h| b[t][h] - direction - (1.0 - p[h]) * ru[t])

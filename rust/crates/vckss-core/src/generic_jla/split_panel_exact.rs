@@ -78,7 +78,7 @@ impl Matrix {
 }
 
 /// Sum of the products in a fixed order, eight at a time.
-fn inner(a: &[f64], b: &[f64]) -> f64 {
+pub(super) fn inner(a: &[f64], b: &[f64]) -> f64 {
     let mut lanes = [0.0; 8];
     let (x, y) = (a.chunks_exact(8), b.chunks_exact(8));
     let rest: f64 = x
@@ -401,6 +401,22 @@ impl Exact {
             }
             out
         })
+    }
+
+    /// For target `t`, R'H x_r for the row x_r of a cell, and R'H R w for a vector w over the controls in
+    /// the basis of `Controls`. None without controls.
+    pub(super) fn of_controls(
+        &self,
+        problem: &CompressedProblem,
+        t: usize,
+        (cell, w): (u32, &[f64]),
+    ) -> Option<[Vec<f64>; 2]> {
+        let c = self.controls.as_ref().filter(|c| c.count == w.len())?;
+        let (q, size) = (c.count, self.inverse.size);
+        let place = self.place(problem, cell);
+        let cross = |k: usize| -> f64 { place.iter().map(|at| c.cross[t][k * size + at]).sum() };
+        let square = |k: usize| inner(&c.square[t][k * q..(k + 1) * q], w);
+        Some([(0..q).map(cross).collect(), (0..q).map(square).collect()])
     }
 
     /// x less its two-way fit, for a vector over the units.

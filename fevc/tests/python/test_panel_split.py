@@ -1310,6 +1310,34 @@ def test_the_coefficients_without_a_worker_are_those_of_the_fit_to_the_others():
     assert 0 < sum(taken) < len(taken)
 
 
+def test_the_pair_term_beside_joint_loads_takes_out_no_more_than_they_hold():
+    # The outside review's example: 100 movers between two firms, a control (s + 1/8)(1, -1) with s = -1 for the
+    # first half and 1 for the others, and sign errors in one record of each of the last two. The first term
+    # has the loads of the joint estimate; the pair term had the two-way kernel.
+    M = 100
+    w, f = np.repeat(np.arange(M), 2), np.tile([0, 1], M)
+    units = PS.collapse(w, f)
+    X, targets, kernels, P = PS.design(w, f, units)
+    plan, maker, C = PS.build_plan(units, X, P), 1.0 - np.diag(P), kernels["firm"]
+    Z = (np.repeat(np.where(np.arange(M) < M // 2, -0.875, 1.125), 2) * np.tile([1.0, -1.0], M))[:, None]
+    rec = PS.record_design(w, f, units, Z, targets)
+    Y = np.zeros((4, 2 * M))
+    Y[:, [-4, -2]] = [[1, 1], [1, -1], [-1, 1], [-1, -1]]
+    loads = Y @ rec.kernels["firm"]
+    variance = np.var(np.sum(loads * Y, axis=1))
+    Yu, a, within = PS.record_terms(Y, loads, rec, center="sample")
+    joint = PS.joint_pair_kernel(rec, units, plan, "firm", C)
+    assert np.allclose(PS.lift_contrasts(C, plan), C, atol=1e-12)
+    ratio = [PS.estimate(Yu, C, plan, np.zeros(units.n), units.mass, shift=a - Yu @ C, within=within, pair_kernel=kernel,
+                         changes=PS.Changes(kernel, plan, units), left_out=((Yu - Yu @ P.T) / maker, maker),
+                         twomatch="bound")["estimate"].mean() / variance for kernel in (C, joint)]
+    assert np.allclose(ratio, [0.39198, 1.05286], atol=2e-5), ratio
+    other = joint.copy()
+    other[0, 1] += 1.0
+    with pytest.raises(ValueError, match="two units of a cell"):
+        PS.estimate(Yu, C, plan, np.zeros(units.n), units.mass, pair_kernel=other)
+
+
 def test_a_control_does_not_take_a_movers_own_error_out_of_its_square():
     # The outside review's example: two AB movers and 82 BC movers, one control, and shocks in the first mover's A
     # record and, a tenth of the size, in the last one's B record. The fitted coefficient moves with the first

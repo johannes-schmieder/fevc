@@ -357,7 +357,7 @@ each kind to two million.
 
 | Piece | Path |
 |---|---|
-| Exact ratios and entries of a small panel | `rust/crates/vckss-core/src/generic_jla/split_panel_exact.rs` |
+| Exact ratios and entries of a small panel, and the kernel of the joint estimate | `rust/crates/vckss-core/src/generic_jla/split_panel_exact.rs`, `split_panel_joint_pairs.rs` in the same folder |
 | Network, predictions, pairs, entries, estimator | `rust/crates/vckss-core/src/split_panel/` |
 | Attachment to the point estimate | `rust/crates/vckss-core/src/generic_jla/split_panel_attachment.rs` |
 | Stayers as blocks beside controls | `rust/crates/vckss-core/src/generic_jla/split_panel_stayers.rs` |
@@ -382,8 +382,9 @@ every unit, use the residual from the fit without the unit, or the contrast itse
 square is smaller, judged from averages over the contrasts whose predictions do not use it. With controls the loads are those of the point estimate that is
 reported: of the joint estimate under the default `nuisance(joint)` (see finding 3 below, and finding 7 of the
 second outside review for controls that vary within a match), of the
-fixed-offset estimate under `nuisance(fixedoffset)`. The kernel of the pair term is the two-way one in
-both cases (in the panels of the note the variance this describes is 0.996 to 1.000 times the joint
+fixed-offset estimate under `nuisance(fixedoffset)`. The kernel of the pair term is that of the joint estimate
+where the leave-out ratios are exact, and otherwise, and under `nuisance(fixedoffset)`, the two-way one (finding 5 of the
+third outside review; in the panels of the note the variance that the two-way one describes is 0.996 to 1.000 times the joint
 estimate's). A unit on whose products the fitted controls have a leverage above 0.05 (on its residuals or on its records' deviations from their match mean)
 takes one square and has no pair products: in the joint fit the squared change of the estimate when the unit's
 outcomes are replaced by their prediction from the fit without it, under `nuisance(fixedoffset)` the squared load-weighted
@@ -1070,7 +1071,9 @@ six years. The reviewer's example, where the estimate is 0.33 and 0.46 of the va
 contrasts that a control absorbs. The exact kernel would take 3q solves for C_0 Z and about q products for every listed
 pair, and it has an entry between the two matches of a two-match worker where C_0 has none, which would switch workers whose
 contrast has one prediction to another rule and raise the standard error by 3 to 10 per cent for no reason. That is a
-large change for a small gain in width, so it is not made.
+large change for a small gain in width, so it is not made. (Since the third outside review, finding 5, panels with exact leave-out ratios
+have the joint estimate's kernel. The entry between the two matches of a worker stays the two-way one, so no worker
+changes its rule.)
 
 **Finding 9, the fix.** A flagged unit g entered with 4 (d'(Cy)_g)², d its leave-out residuals. The squared change of the
 estimate when the unit's outcomes are replaced by their prediction from the fit without it is (2 d'(Cy)_g - d'C_gg d)², whose
@@ -1475,6 +1478,31 @@ standard error of 0.9). The last columns are the draws in which the worker varia
 
 On the first panel the intervals were 25, 46 and 52 per cent longer than now for the first three components. The origin cost length and
 moved the kind of interval, not coverage.
+
+**Finding 5: the pair term beside the loads of the joint estimate.** *On panels with exact leave-out ratios (at most 2,000 coefficients by default) the
+pair term now has the kernel of the joint estimate. On larger panels it keeps the two-way kernel, and the variance estimate can be too small
+where the noise sits on a few matches along which a control moves one way.* The first term holds the products of the errors
+of any two units twice, and the pair term takes one of the two out. With jointly fitted controls the first term has had the loads of the joint estimate since the
+second review, and with them its pairs; the pair term took out those of the two-way estimate. In the reviewer's design of 100 movers between two
+firms, one control and two noisy records it took out more than was there: the mean variance estimate of the firm variance was 0.47 of the truth in the native
+pass, and is 1.17 now. In designs with several destinations, a control for each and two noisy matches per control the dense form gives:
+
+| Movers, controls | First term | Pair term: two-way, joint | Estimate: two-way, joint | Coverage of the normal interval |
+|---|---|---|---|---|
+| 492, 6 (82 movers each) | 2.08 | 1.40, 0.94 | 0.71, 1.14 | 88.7, 99.3 |
+| 768, 3 (256 each) | 1.66 | 1.29, 0.85 | 0.63, 0.85 | 91.0, 99.5 |
+
+(development runs, 200 to 300 draws, in units of the true variance). The gap does not fade with more movers per control. With 16 movers per control every unit is flagged and
+the estimate is 7.6 times the variance. It needs concentrated noise: with variances that differ by a factor of two along the control the ratio
+stayed at 1.4 or more. On simulated panels of ordinary shape the two-way kernel takes out less than the joint one, so the
+standard errors err on the large side: by up to 0.08 of the variance for the worker variance and the sum on two periods with age squared, and by
+less than 0.001 for the firm variance.
+
+The entries of the joint kernel take no solve where the ratios are exact: they differ from the two-way ones by products of
+two vectors over the controls for every unit (`split_panel_joint_pairs.rs`). The entry between the two matches of a two-match worker, whose pair has no
+product, stays the two-way one, and so do those between two stayers' records. The remainder of the q = 1 interval follows, with the direction of the joint score. With projections the same entries for the
+listed pairs would take three solves per control; they are not made. Under `nuisance(fixedoffset)` the pair term keeps the two-way
+kernel on every panel.
 
 **Finding 7: no `e(V)`.** `inference(split)` posts no covariance matrix, and `combinations()` gives the standard errors of combinations of the components
 (owner's decision, December 22, 2026, [DECISIONS.md](DECISIONS.md)). The method has a variance for every component and for every

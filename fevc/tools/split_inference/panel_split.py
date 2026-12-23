@@ -63,7 +63,8 @@ from .reference import SplitSupport, ctilde, pinv_sym, target_kernel, variance_e
 
 __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_design",
            "joint_ratios", "joint_blocks", "joint_loads", "record_terms",
-           "replacement_changes", "efron_stein_bound", "varying_units", "stayer_groups",
+           "replacement_changes", "efron_stein_bound", "joint_pair_kernel", "lift_contrasts",
+           "varying_units", "stayer_groups",
            "stayer_deviations", "stayer_deviations_controls", "block_kernel",
            "coefficients_without_worker", "contrast_choice", "contrast_without_worker", "StayerSplits",
            "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
@@ -315,6 +316,26 @@ def record_terms(Yrec, loads, rec: Records, center=0.0, delta=None):
     Yu = Yt @ rec.E
     dev = Yt - Yu @ rec.E.T
     return Yu, loads @ rec.E, (loads * dev) @ (rec.E != 0)
+
+
+def joint_pair_kernel(rec: Records, units: Units, plan: Plan, k, C):
+    """The kernel between two units of the reported estimate with controls, E'C_f E with E the scaled unit
+    sums and C_f the record kernel. The entries between the two units of a two-unit worker and between two
+    stayers' records are those of the two-way kernel C: the rules for these rest on them, and the pair of the
+    two matches of a worker has no product. So is the diagonal."""
+    joint = rec.E.T @ rec.kernels[k] @ rec.E
+    keep = np.eye(units.n, dtype=bool) | (~units.mover[:, None] & ~units.mover[None, :])
+    keep[plan.cell_a, plan.cell_b] = keep[plan.cell_b, plan.cell_a] = True
+    return np.where(keep, C, (joint + joint.T) / 2.0)
+
+
+def lift_contrasts(C, plan: Plan):
+    """The kernel L C L' with L the projection of the two units of every cell on their contrast: what the
+    wage changes of Changes see of C, entry by entry. For the two-way kernel of the firm variance it is C."""
+    L = np.eye(len(C))
+    for a, b, ka, kb in zip(plan.cell_a, plan.cell_b, plan.ka, plan.kb):
+        L[np.ix_([a, b], [a, b])] = np.outer([ka, kb], [ka, kb])
+    return L @ C @ L.T
 
 
 def varying_units(units: Units, Z):
@@ -1136,7 +1157,8 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
              cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None,
              branch: str = "max", reroute: Reroute = None, lead=None, changes: Changes = None,
              left_out=None, flagged=None, bound=None, blocks=None, block_kernel=None,
-             twomatch: str = "symmetric", choice=None, varies=None, own_value=None, joint_left=None):
+             twomatch: str = "symmetric", choice=None, varies=None, own_value=None, joint_left=None,
+             pair_kernel=None):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -1199,6 +1221,10 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     joint_left: (R, n) the leave-out residuals of the joint fit, (Y @ rec.R.T) @ rec.E for record
     outcomes Y, in place of left_out's for the units of movers with three or more matches. Those of left_out
     come from the two-way fit net of the controls at the full-sample coefficients.
+    pair_kernel: (n, n) the kernel of the pair term and of the corrections for shared predictions in
+    place of C: with controls joint_pair_kernel, the kernel whose loads the first term has. With C the first
+    term supplies the pairs of one kernel and the pair term takes out those of another, which can be more. For
+    the firm variance changes is built for it too.
     changes: the pair term of the firm variance in wage changes (class Changes, built for the same
     C). It holds the dependence terms of the cells, whose own corrections are then left out.
     flagged, bound: (n,) booleans and (R, n) numbers F for units on whose products the fitted
@@ -1256,7 +1282,10 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         bound = np.where(stayer, 0.0, 0.0 if bound is None else bound) * np.ones((R, 1))
         fl = fl | stayer
     # The kernel of the pair term: no pair of a flagged unit, and no correction of its own term.
-    Cp = np.where(fl[:, None] | fl[None, :], 0.0, C) if fl.any() else C
+    CP = C if pair_kernel is None else pair_kernel
+    if np.abs((CP - C)[plan.cell_a, plan.cell_b]).max(initial=0.0) > 0:
+        raise ValueError("the pair kernel must keep the entries of the two units of a cell")
+    Cp = np.where(fl[:, None] | fl[None, :], 0.0, CP) if fl.any() else CP
     stayers = plan.stayers if rule != "kss" and plan.stayers is not None and len(plan.stayers.owner) else None
     if stayers is not None:
         # The records' splits enter C~ as their mean.
@@ -1271,7 +1300,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     isD = plan.kind == "D"
     a, b, ka, kb = plan.cell_a, plan.cell_b, plan.ka, plan.kb
     nc = len(a)
-    bid, kk, ll, hh, direct = _cell_corrections(C, plan, mass, lam)
+    bid, kk, ll, hh, direct = _cell_corrections(CP, plan, mass, lam)
     pair_changes = None
     if changes is not None:
         bid, kk, ll, hh = bid[:0], kk[:0], ll[:0], hh[:0]

@@ -752,6 +752,170 @@ fn the_concentration_of_a_score_is_that_of_its_independent_units() {
     close(apart, [Some(0.015), Some(0.01667), Some(0.0136), None]);
 }
 
+/// The kernel of the joint estimate between two units, from second differences of the exact estimator along the
+/// unit sums, against the two-way kernel with what `JointPairs` adds: with controls that vary within the matches and with
+/// others, centred and not. The entries of the firm variance on the contrasts of the two-match workers are the
+/// projection of the kernel on them.
+#[test]
+fn the_pairs_have_the_kernel_of_the_joint_estimate() {
+    use crate::exact_estimator::{run_exact_stayer_hybrid, ExactEstimatorOptions};
+    for (constant, centering) in [
+        (false, Centering::Mean),
+        (false, Centering::None),
+        (true, Centering::Mean),
+    ] {
+        let hybrid = panel(constant);
+        let y = hybrid.problem.outcome.clone();
+        engine_result(&hybrid, &y, centering, usize::MAX);
+        let taken = TAKEN.take();
+        let (problem, n) = (&hybrid.problem, taken.rows.len());
+        let stayer = |u: usize| hybrid.plan.stayer_rows[taken.rows[u][0]];
+        let weight = |u: usize, r: usize| {
+            if stayer(u) {
+                1.0
+            } else {
+                problem.frequency[r] as f64
+            }
+        };
+        let mass: Vec<f64> = (0..n)
+            .map(|u| taken.rows[u].iter().map(|&r| weight(u, r)).sum())
+            .collect();
+        let total: f64 = mass.iter().sum();
+        let estimate = |units: &[usize]| -> [f64; 3] {
+            let mut y = vec![0.0; y.len()];
+            for &u in units {
+                for &r in &taken.rows[u] {
+                    y[r] += 1.0 / mass[u].sqrt();
+                }
+            }
+            let options = ExactEstimatorOptions {
+                centering,
+                memory_budget: MemoryBudget::Unspecified,
+                ..ExactEstimatorOptions::default()
+            };
+            let problem = with_outcome(&hybrid, &y);
+            let found = run_exact_stayer_hybrid(&problem, &hybrid.plan, options).unwrap();
+            let x = found.estimator.corrected;
+            [x.worker, x.firm, x.covariance]
+        };
+        let own: Vec<[f64; 3]> = (0..n).map(|u| estimate(&[u])).collect();
+        let entry = |u: usize, v: usize| -> [f64; 3] {
+            let both = estimate(&[u, v]);
+            core::array::from_fn(|t| 0.5 * (both[t] - own[u][t] - own[v][t]))
+        };
+        // The two-way kernel, centred where the correction outcome is.
+        let two_way = |t: usize| -> Vec<f64> {
+            let mut c: Vec<f64> = taken.pairs.iter().map(|x| x.0[t]).collect();
+            if centering == Centering::None {
+                return c;
+            }
+            for by_row in [true, false] {
+                for i in 0..n {
+                    let at = |j: usize| if by_row { i * n + j } else { j * n + i };
+                    let mean = (0..n).map(|j| c[at(j)] * mass[j].sqrt()).sum::<f64>() / total;
+                    (0..n).for_each(|j| c[at(j)] -= mean * mass[j].sqrt());
+                }
+            }
+            c
+        };
+        let two_way = [0, 1, 2].map(two_way);
+        let worker = |u: usize| problem.row_worker[taken.rows[u][0]];
+        let partner: Vec<Option<usize>> = (0..n)
+            .map(|u| {
+                let others: Vec<usize> = (0..n)
+                    .filter(|&v| v != u && worker(u) == worker(v))
+                    .collect();
+                (!stayer(u) && others.len() == 1).then(|| others[0])
+            })
+            .collect();
+        let (mut largest, mut worst, mut size, mut tested) =
+            ([0.0_f64; 4], [0.0_f64; 4], [0.0_f64; 3], [0; 2]);
+        for u in 0..n {
+            for v in u + 1..n {
+                let change = taken.pairs[u * n + v].1;
+                if stayer(u) && stayer(v) || partner[u] == Some(v) {
+                    assert_eq!(change, [0.0; 4]);
+                    continue;
+                }
+                assert_eq!(change, taken.pairs[v * n + u].1);
+                if (u + v) % 3 != 0 {
+                    continue;
+                }
+                let want = entry(u, v);
+                for t in 0..3 {
+                    let found = two_way[t][u * n + v] + change[t];
+                    largest[t] = largest[t].max(want[t].abs());
+                    size[t] = size[t].max(change[t].abs());
+                    worst[t] = worst[t].max((found - want[t]).abs());
+                }
+                tested[0] += 1;
+                // The firm variance on the contrasts, for a few pairs.
+                if partner[u].is_some() && (u + v) % 5 == 0 {
+                    let side = |u: usize| {
+                        let Some(x) = partner[u] else {
+                            return vec![(u, 1.0)];
+                        };
+                        let both = mass[u] + mass[x];
+                        let (k, l) = ((mass[x] / both).sqrt(), -(mass[u] / both).sqrt());
+                        vec![(u, k * k), (x, k * l)]
+                    };
+                    // The centring puts a part of order 1/N off the contrasts into the two-way entries.
+                    let (mut want, mut found) = (0.0, change[3]);
+                    for (a, s) in side(u) {
+                        for (b, r) in side(v) {
+                            want += s * r * entry(a, b)[1];
+                            found += s * r * two_way[1][a * n + b];
+                        }
+                    }
+                    largest[3] = largest[3].max(want.abs());
+                    worst[3] = worst[3].max((found - want).abs());
+                    tested[1] += 1;
+                }
+            }
+        }
+        eprintln!(
+            "constant {constant} {centering:?}: {worst:?} of {largest:?}, {size:?}, {tested:?}"
+        );
+        assert!(tested[0] > 100 && tested[1] > 10, "{tested:?}");
+        for t in 0..4 {
+            assert!(worst[t] < 1e-8 * largest[t], "constant {constant} {t}");
+        }
+        assert!((0..3).all(|t| size[t] > 0.01 * largest[t]));
+    }
+}
+
+/// The outside review's example against the two-way kernel in the pair term: 100 movers between two firms, a
+/// control (s + 1/8)(1, -1) with s = -1 for the first half of them and 1 for the others, and errors in one record of
+/// each of the last two. The first term has the loads of the joint estimate; the pair term with the two-way
+/// kernel took more away than these hold, and the mean of the variance estimate of the firm variance was 0.47 of the
+/// variance. With the kernel of the joint estimate it is 1.17. The dense reference has 0.39 and 1.05 with
+/// prediction sets of its own (`test_panel_split.py`).
+#[test]
+fn the_pair_term_beside_joint_loads_takes_out_no_more_than_they_hold() {
+    const MOVERS: usize = 100;
+    let rows = 2 * MOVERS;
+    let side = |r: usize| 1.0 - 2.0 * (r % 2) as f64;
+    let input = InputColumns {
+        worker: (0..rows).map(|r| r as u64 / 2 + 1).collect(),
+        firm: (0..rows).map(|r| r as u64 % 2 + 1).collect(),
+        deletion: (0..rows).map(|r| r as u64 + 1).collect(),
+        outcome: (0..rows).map(|r| r as f64).collect(),
+        frequency: vec![1; rows],
+        target_weight: vec![1.0; rows],
+        controls: vec![(0..rows)
+            .map(|r| (if r < MOVERS { -0.875 } else { 1.125 }) * side(r))
+            .collect()],
+    };
+    let noisy = [rows - 4, rows - 2];
+    let (estimate, variance) = beside_exact_points(input, |a, b| {
+        let mut y = vec![0.0; rows];
+        (y[noisy[0]], y[noisy[1]]) = (a, b);
+        y
+    });
+    let ratio = estimate[1] / variance[1];
+    assert!((ratio - 1.1748).abs() < 1e-3, "{ratio}");
+}
+
 /// The outside review's example in which a control takes up a mover's own error: two movers between A and B
 /// and 82 between B and C, shocks in one record of the first mover and, a tenth of the size, of the last, and a
 /// control whose coefficient moves with the first shock by as much as the mover's wage change does. The
@@ -760,7 +924,6 @@ fn the_concentration_of_a_score_is_that_of_its_independent_units() {
 /// variance over the four equally likely outcomes. The dense reference gives 1.001 (`test_panel_split.py`).
 #[test]
 fn a_control_does_not_take_a_movers_own_error_out_of_its_square() {
-    use crate::exact_estimator::{run_exact_stayer_hybrid, ExactEstimatorOptions};
     const MOVERS: usize = 82;
     let change = |worker: usize| match worker {
         0 => 101.6,
@@ -782,13 +945,29 @@ fn a_control_does_not_take_a_movers_own_error_out_of_its_square() {
             .map(|r| (0.5 - (r % 2) as f64) * change(r / 2))
             .collect()],
     };
+    let (estimate, variance) = beside_exact_points(input, |a, b| {
+        let mut y = vec![0.0; rows];
+        (y[0], y[1], y[rows - 2]) = (1.0 + 0.001 * a, 1.0, 0.0001 * b);
+        y
+    });
+    let ratio = estimate[3] / variance[3];
+    assert!((ratio - 1.001).abs() < 2e-3, "{ratio}");
+}
+
+/// Over the four outcomes `outcome(a, b)` with a and b one or minus one: the mean variance estimates of the
+/// default rules and the variances of the exact estimates. The panel has movers alone and an outcome that
+/// numbers its rows. Its control does not vary within a match, so the pass stands beside the exact
+/// estimate, which has certified the deletions.
+fn beside_exact_points(
+    input: InputColumns,
+    outcome: impl Fn(f64, f64) -> Vec<f64>,
+) -> ([f64; 4], [f64; 4]) {
+    use crate::exact_estimator::{run_exact_stayer_hybrid, ExactEstimatorOptions};
+    let rows = input.worker.len();
     let problem = CanonicalInput::from_validated(input.validate().unwrap())
         .unwrap()
         .compress(&vec![true; rows])
         .unwrap();
-    // The place of every input row among the stored ones.
-    let place = |r: usize| problem.outcome.iter().position(|&y| y == r as f64).unwrap();
-    let shocked = [0, 1, rows - 2].map(place);
     let none = StayerAugmentationInput {
         worker: Vec::new(),
         firm: Vec::new(),
@@ -798,21 +977,18 @@ fn a_control_does_not_take_a_movers_own_error_out_of_its_square() {
         controls: vec![Vec::new()],
     };
     let hybrid = prepare_exact_stayer_hybrid(&problem, none).unwrap();
-    let (mut estimate, mut point) = (0.0, Vec::new());
+    let (mut estimate, mut point) = ([0.0; 4], Vec::new());
     for (a, b) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
-        let mut y = vec![0.0; rows];
-        y[shocked[0]] = 1.0 + 0.001 * a;
-        y[shocked[1]] = 1.0;
-        y[shocked[2]] = 0.0001 * b;
+        // The stored rows have the numbers of the input's as their outcomes.
+        let given = outcome(a, b);
+        let y: Vec<f64> = problem.outcome.iter().map(|&r| given[r as usize]).collect();
         let options = ExactEstimatorOptions {
             memory_budget: MemoryBudget::Unspecified,
             ..ExactEstimatorOptions::default()
         };
         let exact = run_exact_stayer_hybrid(&with_outcome(&hybrid, &y), &hybrid.plan, options);
         let x = exact.unwrap().estimator.corrected;
-        point.push(x.total);
-        // The control does not vary within a match, so the run stands beside an exact estimate, which has
-        // certified the deletions.
+        point.push([x.worker, x.firm, x.covariance, x.total]);
         let result = engine_rules(
             &hybrid,
             &y,
@@ -822,14 +998,16 @@ fn a_control_does_not_take_a_movers_own_error_out_of_its_square() {
             Some([x.worker, x.firm, x.covariance]),
         );
         let report = result.component_inference.unwrap().split_panel.unwrap();
-        assert!(report.exact && report.counts[2] == 2);
-        assert_eq!((report.replaced[3], report.flagged_solves), (0, 0));
-        estimate += report.covariance[15] / 4.0;
+        assert!(report.exact && report.flagged_solves == 0);
+        for (t, estimate) in estimate.iter_mut().enumerate() {
+            *estimate += report.covariance[5 * t] / 4.0;
+        }
     }
-    let mean = point.iter().sum::<f64>() / 4.0;
-    let variance = point.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / 4.0;
-    let ratio = estimate / variance;
-    assert!((ratio - 1.001).abs() < 2e-3, "{ratio}");
+    let variance = core::array::from_fn(|t| {
+        let mean = point.iter().map(|x| x[t]).sum::<f64>() / 4.0;
+        point.iter().map(|x| (x[t] - mean).powi(2)).sum::<f64>() / 4.0
+    });
+    (estimate, variance)
 }
 
 /// Every reported number of the split pass, by name.

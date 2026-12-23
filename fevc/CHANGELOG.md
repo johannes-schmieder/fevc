@@ -255,6 +255,14 @@ plugins `inference(split)` returns point estimates and says why.
   without the match. On simulated panels of realistic shape the mean standard errors
   move by 0.002 per cent or less, and by up to 0.2 where such matches have one
   prediction. Without controls nothing changes.
+- With controls under `nuisance(joint)`, split-sample standard errors on panels
+  with exact leave-out ratios (up to 2,000 coefficients) take the products of the
+  errors of two matches from the kernel of the joint estimate, as the rest of
+  the variance estimate does. In a design of an outside review with two noisy
+  matches the variance estimate of the firm variance was 0.47 of the true variance and is 1.17
+  now. On simulated panels of ordinary shape the standard errors fall slightly. Larger
+  panels keep the products of an estimate with known coefficients; the help file
+  says when that can be too small.
 - `inference(split)` reports the standard errors that exist where another
   component has none. The covariance of the worker and firm effects has no
   sampling error where all workers are at the same firms, and the firm

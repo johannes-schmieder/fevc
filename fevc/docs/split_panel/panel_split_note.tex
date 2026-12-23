@@ -526,7 +526,16 @@ use two kernels. With $K_0$ the two-way kernel written per record and $D$ the di
 \fevc{}'s kernel and $K_0$ without its diagonal blocks,
 $V_t-V^{\rm f}=-4\operatorname{tr}(K_0\Omega D\Omega)-2\operatorname{tr}(D\Omega D\Omega)$. This
 has no guaranteed sign. In the panels of Table~\ref{tab:controls}, $V_t$ is 0.996 to 1.000 times
-$V^{\rm f}$.
+$V^{\rm f}$. The gap matters more for the estimate, whose first term holds the pairs of \fevc{}'s kernel, because the loads
+are those of \fevc{}'s estimate, while the pair term takes out those of $K_0$. In a design of the outside reviewer (100 movers between
+two firms, a control that rises by $1.125$ for one half of them and falls by $0.875$ for the other, errors in one record of
+each of two movers) it takes out more than the first term holds: $\E\hat V/V^{\rm f}$ is 0.33 to 0.46 for the firm variance, and
+0.63 to 0.71 with several controls and up to 1,640 movers. It does not fade with more movers for each control. With \fevc{}'s own kernel
+in the pair term the ratios are 1.00 to 1.11 and 0.85 to 1.14. The native version uses that kernel on panels small enough for exact
+leave-out ratios, where it needs no solve: with $W$ the controls net of the two-way effects in an orthonormal basis and $e_u$ the
+unit vector of the sum over unit $u$, the entry between two units exceeds the two-way one by
+$\tfrac12(a_u+a_v)P_{uv}+w_u'z_v+w_v'z_u$, with $w_u=W'e_u$, a vector $z_u$ over the controls and $a_u$ the difference of the two corrections on the unit. The two
+matches of a two-unit worker have no product and keep their entry. With projected ratios the pair term keeps $K_0$.
 
 The shift $t$ has three sources.
 \begin{itemize}
@@ -1043,7 +1052,8 @@ falls by an amount that the leverage of the controls on the predictions governs 
 sample size. The native version replaces the part of a unit by the square of its load-weighted leave-out
 residual, and drops its pairs, when that leverage, on the residuals and on the deviations within the
 match, exceeds 0.05.
-The pair term and the corrections use the two-way kernel. The controls here are five year dummies
+The pair term and the corrections use the two-way kernel, in the native version only where the leave-out ratios are projected
+(Section~\ref{sec:controls} has an example in which that is too small). The controls here are five year dummies
 and, in two panels, tenure in the match; many controls are not examined.
 \item \textbf{Skewness and tails} for the worker variance and the sum: $T_w$ and $J_w$ with the rule
 \eqref{eq:rule}. An

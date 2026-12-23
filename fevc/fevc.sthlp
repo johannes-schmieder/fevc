@@ -964,7 +964,14 @@ fixed-offset one. They need every unit to have little weight in the fit of
 the controls. A unit that has more enters with the squared change of the
 estimate when its outcomes are replaced by their leave-out prediction. Under
 {cmd:nuisance(fixedoffset)} that square leaves out how the unit moves the
-fitted coefficients, and it can be too small. When one match or one
+fitted coefficients, and it can be too small. One part of the variance
+estimate, the products of the errors of two matches, follows the jointly
+fitted estimate only where the leave-out ratios are exact (small panels,
+see {opt exact_limit()}). On larger panels it is formed as if the
+coefficients of the controls were known. In simulated panels of ordinary shape the standard
+errors are then slightly too large, but they can be too small when most of
+the noise is in a few matches in which a control moves in one direction, and
+more observations do not cure that. When one match or one
 stayer holds more than 10 percent of the variation behind a coefficient of the
 controls, a line under the table says so.{p_end}
 {phang2}5. The errors are not negligible next to the outcome's explained

@@ -254,6 +254,14 @@ refit in `split_panel_attachment.rs`, and
 `a_control_does_not_take_a_movers_own_error_out_of_its_square` (native and dense)
 has a control that takes up the whole error of a mover.
 
+Pairs beside jointly fitted controls. `the_pairs_have_the_kernel_of_the_joint_estimate`
+(`split_panel_loads_tests.rs`) compares every third entry between two units with second
+differences of the exact estimator, for controls that vary within matches and for others.
+`the_kernel_of_the_joint_estimate_reproduces_the_dense_reference` (`tests/split_panel.rs`)
+puts the dense reference's joint kernel into the pair term and the corrections, and
+`the_pair_term_beside_joint_loads_takes_out_no_more_than_they_hold` runs the outside
+review's design.
+
 Observation deletion. `tests/split_observation_units.rs`:
 `routes_agree_on_a_two_period_panel` and `routes_agree_on_a_longer_panel`
 run the observation route and the match route on panels whose units are

@@ -17,6 +17,7 @@ use super::residual_noise_attachment::{
 };
 use super::split_panel_blocks::{varies_within, BlockParts};
 use super::split_panel_combinations::{self as combinations, Batch};
+use super::split_panel_joint_pairs::JointPairs;
 use super::split_panel_stayers::{
     coefficients as coefficients_of_controls, solve_complement, Inputs, Stayers, RANK_TOLERANCE,
 };
@@ -668,6 +669,9 @@ pub(super) struct Taken {
     /// over the movers'.
     pub(super) mode: Vec<Vec<f64>>,
     pub(super) score: [[f64; TARGETS]; 2],
+    /// For every pair of units of a panel of at most 100, by rows: the two-way kernel of the primitive targets
+    /// without centring, and what the joint estimate adds to it, centred.
+    pub(super) pairs: Vec<([f64; PRIMITIVE_TARGETS], [f64; 4])>,
 }
 
 #[cfg(test)]
@@ -994,6 +998,52 @@ fn joint_ones(fit: &JointFit, mass: &[f64]) -> [Vec<f64>; PRIMITIVE_TARGETS] {
     })
 }
 
+/// The coefficients of the controls in the fit of D_J'1 for a primitive target, (Z'M_0 Z)^-1 (M_0 Z)'D_J'1.
+fn controls_of_ones(
+    control: &ControlAdjustment,
+    fit: &JointFit,
+    mass: &[f64],
+    t: usize,
+) -> Vec<f64> {
+    let (q, units) = (control.controls, mass.len());
+    // (M_0 Z)'D_J'1: the units with a ratio, and the level of those with a matrix.
+    let score: Vec<f64> = (0..q)
+        .map(|k| {
+            let mut sum = StableAccumulator::default();
+            sum.add(fit.blocks.as_ref().map_or(0.0, |x| x.level[t][k]));
+            let column = &control.residualized[k * units..(k + 1) * units];
+            for ((ratio, mass), z) in fit.ratio[t].iter().zip(mass).zip(column) {
+                sum.add(ratio * mass.sqrt() * z);
+            }
+            sum.finish()
+        })
+        .collect();
+    let row = |k: usize| control.precision[k * q..(k + 1) * q].iter();
+    (0..q)
+        .map(|k| row(k).zip(&score).map(|(a, b)| a * b).sum())
+        .collect()
+}
+
+/// M_J D_J'1 along the unit sums, from M_0 on the unit part of D_J'1.
+fn residuals_of_ones(
+    control: &ControlAdjustment,
+    fit: &JointFit,
+    mass: &[f64],
+    residual_of_ones: &[Vec<f64>; PRIMITIVE_TARGETS],
+) -> [Vec<f64>; PRIMITIVE_TARGETS] {
+    let units = mass.len();
+    core::array::from_fn(|t| {
+        let fitted = controls_of_ones(control, fit, mass, t);
+        let mut out = residual_of_ones[t].clone();
+        for (fitted, column) in fitted.iter().zip(control.residualized.chunks(units)) {
+            for (out, z) in out.iter_mut().zip(column) {
+                *out -= fitted * z;
+            }
+        }
+        out
+    })
+}
+
 /// d'C_gg d for the flagged units, with d a unit's leave-out residuals and C the kernel of the joint
 /// estimate; zero for the others.
 ///
@@ -1009,27 +1059,11 @@ fn flagged_blocks(
     mass: &[f64],
     residual_of_ones: &[Vec<f64>; PRIMITIVE_TARGETS],
 ) -> Result<[Vec<f64>; TARGETS]> {
-    let (q, units) = (control.controls, mass.len());
+    let units = mass.len();
     let records: f64 = mass.iter().sum();
     let mut out: [Vec<f64>; PRIMITIVE_TARGETS] = core::array::from_fn(|_| vec![0.0; units]);
     for (t, out) in out.iter_mut().enumerate() {
-        // (M_0 Z)'D_J'1: the units with a ratio, and the level of those with a matrix.
-        let score: Vec<f64> = (0..q)
-            .map(|k| {
-                let mut sum = StableAccumulator::default();
-                sum.add(fit.blocks.as_ref().map_or(0.0, |x| x.level[t][k]));
-                let column = &control.residualized[k * units..(k + 1) * units];
-                for ((ratio, mass), z) in fit.ratio[t].iter().zip(mass).zip(column) {
-                    sum.add(ratio * mass.sqrt() * z);
-                }
-                sum.finish()
-            })
-            .collect();
-        let fitted = (0..q).map(|k| {
-            let row = &control.precision[k * q..(k + 1) * q];
-            row.iter().zip(&score).map(|(a, b)| a * b).sum()
-        });
-        let fitted: Vec<f64> = fitted.collect();
+        let fitted = controls_of_ones(control, fit, mass, t);
         for u in (0..units).filter(|&u| flagged[u]) {
             let mut product = residual_of_ones[t][u] * left_out.sum[u];
             for (k, fitted) in fitted.iter().enumerate() {
@@ -1879,6 +1913,7 @@ pub(super) fn run(
         center: center.as_ref(),
         weights: &REPORTED,
         batch: None,
+        joint: None,
     };
     let all_kernels = kernels.with(&batches);
     // A unit takes one solve for its row of P and one for each of the three rows of B. Beside each
@@ -1935,9 +1970,69 @@ pub(super) fn run(
     }
     // With exact geometry every pair is summed from the kernels. The draws below have nothing left
     // to estimate; they run on zeros, so that the counts of the pass are those of any other run.
+    // Beside jointly fitted controls the pairs have the kernel of the joint estimate, as the loads have.
+    let mut between = None;
     if let Some(exact) = exact {
-        let geometry = (problem, match_units(units)?, exact, &panel);
-        let kernels = (kernels, &batches[..]);
+        let plan = match_units(units)?;
+        let fit = left_out.as_ref().and_then(|x| x.joint.as_ref());
+        let pairs = match (control, &factor, fit) {
+            (Some(control), Some(factor), Some(fit)) => {
+                let ones = centered.then(|| {
+                    let of_units = joint_ones(fit, panel.mass());
+                    let residual = exact.residuals(problem, plan, &of_units);
+                    residuals_of_ones(control, fit, panel.mass(), &residual)
+                });
+                let inputs = split_panel_joint_pairs::Inputs {
+                    exact,
+                    problem,
+                    plan,
+                    panel: &panel,
+                    movers,
+                    control,
+                    factor,
+                    fit,
+                    ratios,
+                };
+                Some(JointPairs::new(&inputs, ones.as_ref())?)
+            }
+            _ => None,
+        };
+        let leverage = |u: usize, v: usize| exact.pair(problem, plan, u, v)[0];
+        let change = pairs
+            .as_ref()
+            .map(|pairs| |u: usize, v: usize| pairs.change((u, v), leverage, centered));
+        #[cfg(test)]
+        if let Some(change) = &change {
+            let of = |at: usize| {
+                let (u, v) = (at / rows, at % rows);
+                let [p, b @ ..] = exact.pair(problem, plan, u, v);
+                let ratio = |t: usize| 0.5 * (ratios[t][u] + ratios[t][v]);
+                let share = if u == v { p - 1.0 } else { p };
+                let two_way = core::array::from_fn(|t| b[t] + share * ratio(t));
+                (two_way, change(u, v))
+            };
+            let found = if rows <= 100 { rows * rows } else { 0 };
+            TAKEN.with_borrow_mut(|x| x.pairs = (0..found).map(of).collect());
+        }
+        if let Some(pairs) = &pairs {
+            let weight = mode_loads.as_ref();
+            between = weight.map(|x| pairs.between(slices(&x.unit)));
+            panel.set_exact_kernel(|u, v| {
+                let [p, w, f, c] = exact.pair(problem, plan, u, v);
+                let [dw, df, dc, on_contrasts] = pairs.change((u, v), leverage, false);
+                [p, w + dw, f + df, c + dc, f + on_contrasts]
+            });
+        }
+        let joint = pairs.as_ref().zip(change.as_ref()).map(|(pairs, change)| {
+            let change: &(dyn Fn(usize, usize) -> [f64; 4] + Sync) = change;
+            Joint {
+                pairs,
+                change,
+                between: between.as_ref(),
+            }
+        });
+        let geometry = (problem, plan, exact, &panel);
+        let kernels = (Kernels { joint, ..kernels }, &batches[..]);
         let sums = exact_sums(geometry, kernels, centered.then_some(mass), interrupt)?;
         beside = sums[0].1;
         solved_part = sums.into_iter().map(|x| x.0).collect();
@@ -2367,6 +2462,7 @@ pub(super) fn run(
                 controls.as_ref().map(|x| x.1.as_slice()),
                 own_square.as_deref(),
                 (without, largest),
+                between.as_ref(),
                 (remainder, core::array::from_fn(|t| mean[t] + beside[t])),
                 draws as u32,
             )?;
@@ -2752,6 +2848,17 @@ struct Kernels<'a> {
     /// none for the four reported ones.
     weights: &'a [Weights; TARGETS],
     batch: Option<usize>,
+    /// What the entries of the joint estimate have besides, with exact entries.
+    joint: Option<Joint<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct Joint<'a> {
+    pairs: &'a JointPairs,
+    /// `JointPairs::change` of two units.
+    change: &'a (dyn Fn(usize, usize) -> [f64; 4] + Sync),
+    /// The vectors of the joint fit in the place of the modes.
+    between: Option<&'a [Vec<f64>; TARGETS]>,
 }
 
 impl<'a> Kernels<'a> {
@@ -2766,6 +2873,7 @@ impl<'a> Kernels<'a> {
             center: self.center,
             weights: &batch.weights,
             batch: Some(k),
+            joint: self.joint,
         });
         core::iter::once(self).chain(combined).collect()
     }
@@ -2811,6 +2919,25 @@ impl<'a> Kernels<'a> {
         out
     }
 
+    /// What the joint estimate adds to the centred entries of `entry`.
+    fn joint(&self, h: usize, v: usize) -> Option<[[f64; TARGETS]; 2]> {
+        let joint = self.joint.filter(|x| x.pairs.applies(h, v))?;
+        let [w, f, c, on_contrasts] = (joint.change)(h, v);
+        let own = match self.batch {
+            None => [w, on_contrasts, c, w + f + 2.0 * c],
+            Some(_) => self.weights.each_ref().map(|x| combine(x, [w, f, c])),
+        };
+        let remainder = match (self.leading, joint.between) {
+            (Some(state), Some(vector)) => core::array::from_fn(|t| {
+                let direction = &state.direction[t];
+                let products = vector[t][h] * vector[t][v] - direction.mode[h] * direction.mode[v];
+                own[t] - direction.eigenvalue * products
+            }),
+            _ => [0.0; TARGETS],
+        };
+        Some([own, remainder])
+    }
+
     /// The row of unit `h`, with `value(v)` P and the entries of B for h and v.
     fn row(
         &self,
@@ -2852,6 +2979,9 @@ impl<'a> Kernels<'a> {
                 for (c, shift) in c.iter_mut().flatten().zip(shift.iter().flatten()) {
                     *c -= shift * center.root[v];
                 }
+            }
+            if let Some(joint) = self.joint(h, v) {
+                c = add(c, joint);
             }
             c
         };
@@ -3050,6 +3180,9 @@ fn finish_leading(
     // The components without a variance estimate, which have no q = 1 interval either, and the
     // largest squared weight of an independent unit in each leading score.
     (without, largest): ([bool; TARGETS], [f64; TARGETS]),
+    // The directions of the joint fit in the entries between two units (`JointPairs::between`), where the
+    // pair sums have the kernel of the joint estimate.
+    between: Option<&[Vec<f64>; TARGETS]>,
     (separable, full): ([f64; TARGETS], [f64; TARGETS]),
     draws: u32,
 ) -> Result<(crate::residual_noise::RepeatLeading, [f64; TARGETS])> {
@@ -3083,6 +3216,7 @@ fn finish_leading(
             leading: Some(Leading {
                 value,
                 mode: modes,
+                between: between.map(slices),
                 weight,
                 within: adjusted.as_ref().map(|x| slices(&x.1.within)),
                 bound: adjusted.as_ref().map(|x| slices(&x.1.bound)),
@@ -3181,12 +3315,13 @@ fn finish_leading(
             prepared.options.confidence_level,
             prepared.options.critical_simulations,
         )?;
-        // The pair sum has the two-way kernel. Beside controls the direction's own square in it, with
-        // the variance of w'y at known coefficients, gives way to that of the score.
+        // A pair sum with the two-way kernel holds beside controls the direction's own square with the
+        // variance of w'y at known coefficients, which gives way to that of the score. With the kernel of the
+        // joint estimate it holds the score's.
         let square = |variance: f64| (found.eigenvalue * variance).powi(2);
         // A pair sum that is not positive is noise and gives no share.
         let trace = match control {
-            Some(_) if full[t] > 0.0 => {
+            Some(_) if full[t] > 0.0 && between.is_none() => {
                 full[t] - square(state.leading_leave_out[t]) + square(share_score[t])
             }
             _ => full[t],

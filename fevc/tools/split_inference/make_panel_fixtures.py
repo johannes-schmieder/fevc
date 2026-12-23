@@ -31,6 +31,12 @@ estimated as one quadratic form with its own kernel: for every one, with twomatc
 units, the three first terms, the pair term, the estimate, the bound on every unit and the sum of the
 stayers' squares (with the flags of the panel with controls).
 
+The panel with controls also has the kernel of the joint estimate between two movers' units (after the
+entries of P and B): for the three primitive targets, and for the firm variance on the contrasts of
+two-match workers. Its draws end with the estimates whose pair term and corrections rest on it: per
+component, with twomatch "symmetric" and "bound", independent records and blocks, the separable pair sum, the
+first term of the two-match workers, the pair term and the estimate.
+
 sensitivity.txt holds the sensitivity diagnostics on the same draws, panel by panel (diagnostics below).
 
 one_prediction.txt is a panel of four two-match workers (firms AB, BC, AC, AC with 1, 1, 3 and 1
@@ -164,6 +170,14 @@ def main():
         for u in range(m):
             for v in range(u, m):
                 lines.append(" ".join(f"{x:.17g}" for x in (P[u, v], *(B[k][u, v] for k in primitive))))
+        if with_controls:
+            # The kernel of the joint estimate between two units, and that of the firm variance on contrasts.
+            joint = PS.record_design(w, f, units, Z, targets, "joint", center=False)
+            pair_kernel = {k: PS.joint_pair_kernel(joint, units, plan, k, kernels[k]) for k in (*primitive, "sum")}
+            lifted = PS.lift_contrasts(pair_kernel["firm"], plan)
+            for u in range(m):
+                for v in range(u, m):
+                    lines.append(" ".join(f"{x:.17g}" for x in (*(pair_kernel[k][u, v] for k in primitive), lifted[u, v])))
         maker = 1.0 - np.diag(P)
         for u in range(n):
             lines.append(" ".join(f"{x:.17g}" for x in (*(ratio[k][u] for k in primitive), 1.0 / maker[u])))
@@ -290,7 +304,22 @@ def main():
                         first = first if blocks is None else first * units.mover
                         combined_rows.append([float(first @ (C * C) @ first)] + [float(est[key][0]) for key in (
                             "first_E", "first_N", "first_D", "pair", "estimate", "conservative", "stayers")])
-            for row in block_rows + single_rows + combined_rows:
+            # The pair term with the kernel of the joint estimate, for each rule for two matches and stayers.
+            joint_rows = []
+            for k in ("worker", "firm", "sorting", "sum") if with_controls else ():
+                C, pairs, (load, within) = kernels[k], pair_kernel[k], terms[k]
+                changes = PS.Changes(pairs, plan, units) if k == "firm" else None
+                first = np.where(flag, 0.0, changes.first_products(y) if changes else a)
+                S = PS.lift_contrasts(pairs, plan) if changes else pairs
+                for twomatch in ("symmetric", "bound"):
+                    for blocks in (None, deviation):
+                        est = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None], within=within[None],
+                                          changes=changes, left_out=(left_out[None], maker), blocks=blocks, twomatch=twomatch,
+                                          varies=varies, pair_kernel=pairs, flagged=flag, bound=(load * left_out + within)[None])
+                        own = first if blocks is None else first * units.mover
+                        joint_rows.append([float(own @ (S * S) @ own)] + [float(est[key][0]) for key in (
+                            "first_D", "pair", "estimate")])
+            for row in block_rows + single_rows + combined_rows + joint_rows:
                 lines.append(" ".join(f"{x:.17g}" for x in row))
             squares, forms = None, None
             if with_controls:

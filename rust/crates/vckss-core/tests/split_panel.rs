@@ -23,6 +23,9 @@ struct Fixture {
     records: f64,
     rows: Vec<[Vec<(u32, f64)>; 2]>,
     entry: Vec<[f64; 4]>,
+    /// With controls, the kernel of the joint estimate for the same pairs: the three primitive targets, and the
+    /// firm variance on the contrasts of the two-match workers.
+    joint: Vec<[f64; 4]>,
     ratio: [Vec<f64>; 4],
     maker_inverse: Vec<f64>,
     /// Eigenvalue, unit weights and ratios of the remainder of every target.
@@ -52,6 +55,10 @@ struct Draw {
     /// independent records and then with the stayers as blocks: the separable sum, the split, single
     /// and contrast first terms, the pair term, the estimate, the fallback and the stayers' squares.
     combined: Vec<[f64; 8]>,
+    /// With controls, for each target with the kernel of the joint estimate in the pair term, with the contrast
+    /// rule and then with every match's own square, with independent records and then with the stayers as
+    /// blocks, and the flags in place: the separable sum, the contrast first term, the pair term and the estimate.
+    joint: Vec<[f64; 4]>,
 }
 
 /// The further linear combinations of the components in the fixtures: weights on the worker variance, the firm
@@ -114,6 +121,12 @@ impl Fixture {
             .take(m * (m + 1) / 2)
             .map(|x| [x[0], x[1], x[2], x[3]])
             .collect();
+        let pairs = usize::from(name == "controls") * m * (m + 1) / 2;
+        let joint = lines
+            .by_ref()
+            .take(pairs)
+            .map(|x| x.try_into().unwrap())
+            .collect();
         let ratios: Vec<Vec<f64>> = lines.by_ref().take(n).collect();
         let directions = if name == "controls" { 0 } else { 4 };
         let direction = (0..directions)
@@ -169,7 +182,11 @@ impl Fixture {
             let combined = (0..4 * COMBINATIONS.len())
                 .map(|_| lines.next().unwrap().try_into().unwrap())
                 .collect();
+            let joint = (0..pairs.min(16))
+                .map(|_| lines.next().unwrap().try_into().unwrap())
+                .collect();
             draws.push(Draw {
+                joint,
                 outcome,
                 left_out,
                 load,
@@ -193,6 +210,7 @@ impl Fixture {
             records: records as f64,
             rows,
             entry,
+            joint,
             maker_inverse: ratios.iter().map(|x| x[3]).collect(),
             ratio: with_sum([0, 1, 2].map(|k| ratios.iter().map(|x| x[k]).collect())),
             direction,
@@ -212,9 +230,28 @@ impl Fixture {
         }
     }
 
-    fn exact(&self, u: usize, v: usize) -> [f64; 4] {
+    fn place(&self, u: usize, v: usize) -> usize {
         let (u, v) = (u.min(v), u.max(v));
-        self.entry[u * (2 * self.movers - u + 1) / 2 + v - u]
+        u * (2 * self.movers - u + 1) / 2 + v - u
+    }
+
+    fn exact(&self, u: usize, v: usize) -> [f64; 4] {
+        self.entry[self.place(u, v)]
+    }
+
+    /// Entries of B that give the kernel of the joint estimate with the two-way ratios.
+    fn exact_joint(&self, u: usize, v: usize) -> [f64; 5] {
+        let ([p, ..], [w, f, c, on_contrasts]) = (self.exact(u, v), self.joint[self.place(u, v)]);
+        let share = if u == v { p - 1.0 } else { p };
+        let two_way = |t: usize| 0.5 * share * (self.ratio[t][u] + self.ratio[t][v]);
+        let firm = two_way(1);
+        [
+            p,
+            w - two_way(0),
+            f - firm,
+            c - two_way(2),
+            on_contrasts - firm,
+        ]
     }
 }
 
@@ -406,6 +443,7 @@ fn stayers_as_blocks_reproduce_the_dense_reference() {
                         leading: Some(Leading {
                             value: [0, 1, 2, 3].map(|t| x.direction[t].0),
                             mode,
+                            between: None,
                             weight: mode,
                             within: None,
                             bound: None,
@@ -792,6 +830,7 @@ fn single_matches_reproduce_the_dense_reference() {
                 leading: Some(Leading {
                     value: [0, 1, 2, 3].map(|t| x.direction[t].0),
                     mode,
+                    between: None,
                     weight: mode,
                     within: None,
                     bound: None,
@@ -823,6 +862,74 @@ fn single_matches_reproduce_the_dense_reference() {
                         );
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The kernel of the joint estimate in the pair term and in the corrections of the first term, against the dense
+/// reference, with either rule for two matches and for the stayers, and with flagged units. The numbers are not
+/// those with the two-way kernel.
+#[test]
+fn the_kernel_of_the_joint_estimate_reproduces_the_dense_reference() {
+    let x = Fixture::read("controls");
+    for squares in [false, true] {
+        let network = Network::new(x.units()).unwrap();
+        let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+        let options = PanelOptions {
+            pairs: usize::MAX >> 1,
+            alternatives: false,
+            reroute: false,
+            two_match_squares: squares,
+            ..PanelOptions::default()
+        };
+        let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+        panel.set_exact_kernel(|u, v| x.exact_joint(u, v));
+        for (draw, blocks) in x.draws.iter().flat_map(|x| [(x, false), (x, true)]) {
+            let deviation = panel
+                .stayer_deviations(&draw.blocks.residual, &draw.blocks.effect)
+                .unwrap();
+            let (flagged, bound, _) = draw.flagged.as_ref().unwrap();
+            let input = PanelOutcome {
+                outcome: &draw.outcome,
+                load: slices(&draw.load),
+                ratio: slices(&x.ratio),
+                left_out: &draw.left_out,
+                maker_inverse: &x.maker_inverse,
+                records: x.records,
+                controls: Some(ControlOutcome {
+                    within: slices(&draw.within),
+                    varies: &x.varies,
+                    flagged,
+                    bound: slices(bound),
+                    own_square: None,
+                    left_out: None,
+                }),
+                blocks: blocks.then(|| StayerBlocks {
+                    deviation: &deviation,
+                    pairs: [0.0; 4],
+                    centered: false,
+                    controls: None,
+                }),
+                leading: None,
+            };
+            let place = |t: usize| 4 * t + 2 * usize::from(squares) + usize::from(blocks);
+            let want = [0, 1, 2, 3].map(|t| draw.joint[place(t)]);
+            let found = panel.evaluate(input, want.map(|x| x[0])).unwrap();
+            for (t, (got, want)) in found.iter().zip(&want).enumerate() {
+                let scale = got.fallback.abs() + want[2].abs();
+                for (a, b) in [
+                    (got.first_contrast, want[1]),
+                    (got.pair, want[2]),
+                    (got.variance, want[3]),
+                ] {
+                    assert!(
+                        close(a, b, scale),
+                        "{squares} {blocks} target {t}: {a} against {b}"
+                    );
+                }
+                let two_way = draw.single[t].0[usize::from(blocks) * 3 + 1];
+                assert!(!squares || (want[3] - two_way).abs() > 1e-6 * scale);
             }
         }
     }
@@ -1449,6 +1556,7 @@ fn the_leading_covariance_matches_the_dense_reference() {
                         leading: Some(Leading {
                             value: [0, 1, 2, 3].map(|t| x.direction[t].0),
                             mode,
+                            between: None,
                             weight: mode,
                             within: None,
                             bound: None,
@@ -1695,6 +1803,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
                             leading: Some(Leading {
                                 value,
                                 mode: slices(&mode),
+                                between: None,
                                 weight: slices(&inputs.weight),
                                 within: controls.then(|| slices(&inputs.weight_within)),
                                 bound: controls.then(|| slices(&inputs.weight_bound)),

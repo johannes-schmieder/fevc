@@ -51,6 +51,8 @@ pub(super) struct BlockActions {
     start: Vec<usize>,
     record: Vec<Record>,
     probes: usize,
+    /// The sums are those of the exact blocks.
+    exact: bool,
     /// B_gg times the vectors, by record, primitive target and vector.
     sum: Vec<[[f64; VECTORS]; PRIMITIVE_TARGETS]>,
 }
@@ -92,6 +94,9 @@ pub(super) struct BlockPart {
     /// c'T_g B_gg 1_g, and the product of the rest of T_g B_gg 1_g with the leave-out residuals.
     pub(super) ones: [f64; PRIMITIVE_TARGETS],
     pub(super) ones_bound: [f64; PRIMITIVE_TARGETS],
+    /// 1_g'B_gg T_g X_g by primitive target and control where the blocks are exact (`fill`): the unit's part of
+    /// `BlockParts::level`, for the entries of the kernel. Empty with projections, which do not form them.
+    pub(super) level: [Vec<f64>; PRIMITIVE_TARGETS],
 }
 
 impl BlockActions {
@@ -139,6 +144,7 @@ impl BlockActions {
             start,
             record,
             probes: 0,
+            exact: false,
             sum,
         }))
     }
@@ -161,6 +167,7 @@ impl BlockActions {
             start,
             record: record.collect(),
             probes: 1,
+            exact: true,
             sum,
         }
     }
@@ -242,7 +249,7 @@ impl BlockActions {
         &mut self,
         between: impl Fn(usize, usize) -> [f64; PRIMITIVE_TARGETS] + Sync,
     ) {
-        self.probes = 1;
+        (self.probes, self.exact) = (1, true);
         for block in 0..self.unit.len() {
             let range = self.start[block]..self.start[block + 1];
             for i in range.clone() {
@@ -360,6 +367,7 @@ impl BlockActions {
             bound: [0.0; PRIMITIVE_TARGETS],
             ones: [0.0; PRIMITIVE_TARGETS],
             ones_bound: [0.0; PRIMITIVE_TARGETS],
+            level: core::array::from_fn(|_| if self.exact { vec![0.0; q] } else { Vec::new() }),
         };
         for t in 0..PRIMITIVE_TARGETS {
             // T_g on the two images: c'M_gg^-1 x is the common part of M_gg^-1 x.
@@ -382,6 +390,9 @@ impl BlockActions {
                 for k in 0..q {
                     score[t][k] += rest * within[i * q + k];
                     level[t][k] += ones[i] * rows[i * q + k];
+                }
+                for (own, x) in out.level[t].iter_mut().zip(&rows[i * q..]) {
+                    *own += ones[i] * x;
                 }
             }
         }
