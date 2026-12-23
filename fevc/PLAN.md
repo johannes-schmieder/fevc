@@ -172,9 +172,9 @@ Status (December 21, after the second outside review; development measurements, 
   about 35 units (3.5 s), the second and the first search of the leading directions (2.5 to 3.0 and 2.2
   to 2.6 s), the pseudo-noise fits (1.3 s) and the replicate groups (0.8 to 1.1 s): many narrow solver
   calls that use the threads badly. In work, with every number held to the bit.
-- **Third outside review of 6ee69558** (December 22; not yet verified, three independent checks in
-  work). Its verdict: keep `inference(split)` an option, do not switch the default, and withhold the
-  claim that `fevc_test` allows any dependence within a match. It confirms as repaired or correct: the
+- **Third outside review of 6ee69558** (December 22; verified, see the next two items). Its verdict:
+  keep `inference(split)` an option, do not switch the default, and withhold the claim that
+  `fevc_test` allows any dependence within a match. It confirms as repaired or correct: the
   two-match bound under a fixed centre, the stayers' blocks, the exact correction by record for controls
   that vary within a match, the flagged unit's change of the joint estimate, exact point estimates beside
   the split pass, direct standard errors of fixed combinations, the joint projections, rank and sample of
@@ -197,10 +197,36 @@ Status (December 21, after the second outside review; development measurements, 
   structured way (0.86 of the true standard deviation against 1.04 with wider sets in a constructed
   example, which is the size of the gap to KSS's code on the observed samples), and judges averaging over
   prediction sets sound.
-- **Next, in this order.** The speed work (in work); the verification of the third review, then its
-  fixes in the order it sets (the restriction test's units and centring; the leading score's invariance
-  and the q = 1 intervals; the three fitted-control understatements; the centring term; `e(V)`; the
-  refusals and numerical safeguards; the prediction sets). Then a fourth review of the changes and a
+- **The third review, verified** (December 22; three independent checks, development runs). Every
+  counterexample reproduces. *Defects with an exact or cheap remedy:* a stayer's records as separate
+  units in `fevc_test` (the whole stayer becomes one block); the leave-out variance of the leading score,
+  which moves with a control's origin (with the year entered as a calendar number the q = 1 intervals
+  were 6 to 46 per cent longer on a small panel and the kind of interval changed in up to 29 per cent of
+  draws; coverage held; the remedy is to centre the controls), and, found in the check, the same
+  dependence of the ordinary variances under `centering(none)` with controls; the balanced two-firm
+  network that loses its results; the warning about a dominant unit, computed by record where it should
+  be by match or whole stayer (wrong for the sum by a factor of 1.3 to 2.6); the deletion accepted
+  without being estimable and the rounding case in the test; rerouted fits outside the planning limit;
+  the stayers' ratios outside the numerical error. *No general remedy, so a diagnostic and plain words:*
+  the variance of the restriction statistic with fitted controls; the pair term with controls on large
+  panels (exact on small ones; on the calibrated panels the standard error errs on the safe side).
+  *Negligible on calibrated panels:* a two-match worker's square beside a control (at most 0.004 per
+  cent of the standard error) and the centring term (at most 0.06 per cent of the variance). *Taken as
+  improvements:* the tighter two-match rule, with both squares kept where a control varies within a
+  match, for flagged units and in the q = 1 matrices; a one-prediction unit's own centred square in the
+  test; averaging over choices of prediction sets on small panels and in the test. The prediction sets
+  themselves stay: the constructed example does not account for the gap to KSS's code on the observed
+  samples. The sum's q = 1 interval with controls stays only if it passes a coverage criterion written
+  down before the rerun.
+- **Decided by the owner** (December 22). `inference(split)` no longer posts `e(V)`; `combinations()`
+  gives the standard errors of combinations. This replaces the December 21 choice to repair and keep
+  the matrix. The grounds: under the default options it was posted in 0 to 36 per cent of draws, the
+  signs of its off-diagonal entries often disagreed with the truth, and on calibrated panels it gave no
+  test that `combinations()` does not give at least as well.
+- **Next, in this order.** The speed work (in work). The fixes in `fevc` (control origin, the two-firm
+  failure, the warning's unit, the two-match square beside controls, a certificate for the leading
+  direction on small panels, the tighter two-match rule, the planning limit, `e(V)`, the help texts);
+  the fixes in `fevc_test`; averaging over prediction sets. Then a fourth review of the changes and a
   newly registered campaign, before any decision on the default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
   prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
