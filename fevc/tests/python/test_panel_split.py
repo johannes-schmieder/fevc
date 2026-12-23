@@ -1112,7 +1112,48 @@ def test_the_rule_for_two_matches_needs_no_condition_on_the_errors(name):
                 for rule in lowest:
                     ratio = prob @ p.estimate(Y, k, blocks, twomatch=rule)["estimate"] / variance
                     lowest[rule] = min(lowest[rule], ratio)
-        assert lowest["symmetric"] < 0.8 and lowest["bound"] > 1.2, (blocks, lowest)
+        assert lowest["symmetric"] < 0.8 and lowest["bound"] > 1.1, (blocks, lowest)
+
+
+@pytest.mark.parametrize("q, larger, kept", [(0.1, 0.98987, 1.20614), (0.2, 0.95368, 1.40553)])
+def test_the_larger_square_alone_is_kept_only_for_loads_of_one_sign(q, larger, kept):
+    # Four movers (AB, ABC, ABC, BC) and errors in the first one's matches only, at zero and one less
+    # their probabilities q and 1 - q; the other outcomes give the two loads the means C_ab and -C_ab.
+    # The mean of the estimate over the variance of the sum is below one with the larger square of the two
+    # matches in every outcome. The rule drops no square here, since the loads have opposite signs.
+    rows = [[0, 1], [0, 1, 2], [0, 1, 2], [1, 2]]
+    p = _Small(rows)
+    X = PS.design(np.repeat(np.arange(4), [len(r) for r in rows]), np.concatenate(rows), p.units)[0]
+    C = p.kernels["sum"]
+    mu = X @ np.linalg.lstsq(C[[0, 1]] @ X, C[0, 1] * np.array([1.0, -1.0]), rcond=None)[0]
+    Y = np.repeat(mu[None], 4, axis=0)
+    Y[:, 0] += [-q, -q, 1 - q, 1 - q]
+    Y[:, 1] += [q - 1, q, q - 1, q]
+    prob = np.outer([1 - q, q], [q, 1 - q]).ravel()
+    T = np.sum((Y @ C) * Y, axis=1)
+    variance = prob @ (T - prob @ T) ** 2
+    rule = p.estimate(Y, "sum", twomatch="bound")
+    both = p.estimate(Y, "sum", twomatch="bound", varies=np.ones(p.units.n, bool))
+    change = 2.0 * (Y @ C)[:, :2] * ((Y - Y @ p.P.T) / p.maker)[:, :2]
+    least = both["estimate"] - np.min(change ** 2, axis=1)
+    ratio = [prob @ x / variance for x in (least, rule["estimate"], both["estimate"])]
+    assert np.allclose(ratio, [larger, kept, kept], atol=1e-5), ratio
+
+
+def test_matches_within_which_a_control_varies_keep_both_squares():
+    # Outcomes that move only within two matches of one worker, by the load w and independent signs: the
+    # variance of the estimate is 8 w^2, the mean of the two squares, and the larger one alone wherever the
+    # changes have opposite signs has the mean 6 w^2.
+    p = _Small([[0, 0, 1, 1]] * 4)
+    units, w = p.units, 0.3
+    within = np.zeros((4, units.n))
+    within[:, :2] = w * np.array([[1, 1], [1, -1], [-1, 1], [-1, -1]])
+    zero = np.zeros((4, units.n))
+    for varies, ratio in ((None, 1.0), (np.arange(units.n) == 1, 1.0), (np.zeros(units.n, bool), 0.75)):
+        out = p.estimate(zero, "sum", twomatch="bound", within=within, varies=varies)
+        assert np.isclose(out["estimate"].mean(), ratio * 8 * w ** 2, rtol=1e-12)
+    Z = np.array([[0, 1, 1, 1] * 4, [2, 2, 5, 5] * 4]).T
+    assert PS.varying_units(units, Z).tolist() == [True, False] * 4
 
 
 # Weights on the worker variance, the firm variance and the covariance.
@@ -1179,13 +1220,21 @@ def test_two_matches_enter_with_the_change_of_the_statistic():
     rng = np.random.RandomState(6)
     y = rng.standard_normal(p.units.n)
     left = (y - p.P @ y) / p.maker
+    dropped = 0
     for k in ("worker", "sum"):
         hollow = p.kernels[k]
         for C in (hollow, hollow + np.diag(0.3 * np.abs(hollow).max() * rng.standard_normal(p.units.n))):
             out = {rule: p.estimate(y[None], k, C=C, twomatch=rule) for rule in ("bound", "symmetric")}
-            change = [y @ C @ y - z @ C @ z for z in y - np.diag(left)]
-            assert np.isclose(out["bound"]["first_D"][0], np.sum(np.square(change)), rtol=1e-10)
+            change = np.array([y @ C @ y - z @ C @ z for z in y - np.diag(left)])
+            pairs = change[np.stack([p.plan.cell_a, p.plan.cell_b])]
+            # Of two changes of opposite sign the larger square alone.
+            square = np.where(np.prod(pairs, 0) < 0, np.max(pairs ** 2, 0), np.sum(pairs ** 2, 0))
+            dropped += int(np.sum(np.prod(pairs, 0) < 0))
+            assert np.isclose(out["bound"]["first_D"][0], np.sum(square), rtol=1e-10)
+            both = p.estimate(y[None], k, C=C, twomatch="bound", varies=np.ones(p.units.n, bool))
+            assert np.isclose(both["first_D"][0], np.sum(change ** 2), rtol=1e-10)
             assert out["bound"]["pair"][0] == out["symmetric"]["pair"][0]
+    assert 0 < dropped < 4 * len(p.plan.cell_a), dropped
     # The firm variance has no entry between the two matches and one rule.
     out = [p.estimate(y[None], "firm", twomatch=rule)["estimate"][0] for rule in ("bound", "symmetric")]
     assert out[0] == out[1]

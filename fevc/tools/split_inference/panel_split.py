@@ -63,7 +63,7 @@ from .reference import SplitSupport, ctilde, pinv_sym, target_kernel, variance_e
 
 __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_design",
            "joint_ratios", "joint_blocks", "joint_loads", "record_terms",
-           "replacement_changes", "efron_stein_bound", "stayer_groups",
+           "replacement_changes", "efron_stein_bound", "varying_units", "stayer_groups",
            "stayer_deviations", "stayer_deviations_controls", "block_kernel",
            "coefficients_without_worker", "contrast_choice", "StayerSplits",
            "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
@@ -315,6 +315,16 @@ def record_terms(Yrec, loads, rec: Records, center=0.0, delta=None):
     Yu = Yt @ rec.E
     dev = Yt - Yu @ rec.E.T
     return Yu, loads @ rec.E, (loads * dev) @ (rec.E != 0)
+
+
+def varying_units(units: Units, Z):
+    """Units within which a control takes more than one value over the records."""
+    Z = np.asarray(Z, dtype=float).reshape(len(units.rec_unit), -1)
+    first = np.full(units.n, -1)
+    first[units.rec_unit[::-1]] = np.arange(len(units.rec_unit))[::-1]
+    out = np.zeros(units.n, bool)
+    np.logical_or.at(out, units.rec_unit, (Z != Z[first[units.rec_unit]]).any(axis=1))
+    return out
 
 
 def stayer_groups(units: Units):
@@ -1116,7 +1126,7 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
              cover: bool = False, cell_pairs: bool = True, lam="exact", shift=None, within=None,
              branch: str = "max", reroute: Reroute = None, lead=None, changes: Changes = None,
              left_out=None, flagged=None, bound=None, blocks=None, block_kernel=None,
-             twomatch: str = "symmetric", choice=None):
+             twomatch: str = "symmetric", choice=None, varies=None):
     """Variance estimates for outcome rows Y (R, n), scaled coordinates.
 
     center: design-fixed centre per unit (scaled) for the centred squares of the sign branch;
@@ -1134,9 +1144,15 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         D_x^2,   D_x = 2 (a_x r_x + w_x) - C_xx r_x^2,
     r_x the residual of unit x from the fit without it (left_out; without it from its first
     prediction), the change of the statistic when y_x is replaced by its prediction (C_xx = 0 for
-    exact kernels). The cell then has no corrections of its own; its pairs with other units and
+    exact kernels). Where the raw loads sqrt(f_x) a_x of the two units have one sign, only the
+    larger of the two squares is kept: with d the residual of the contrast this is
+    4 max(g^2, h^2) d^2 for 4 (g^2 + h^2) d^2, and the bound holds without a condition on the
+    errors. Both squares stay for a cell with a unit within which a control varies (varies) and with
+    lead. The cell then has no corrections of its own; its pairs with other units and
     the missing product of its own pair are as before. With lead the outer products of
     (lead_x r_x, D_x) take the place of the bound on the two branches.
+    varies: (n,) booleans, the units within which a control varies (varying_units). None without
+    within; with within and no varies every unit of two or more records counts as one.
     cover: add Cbar^2 tau~^2, which covers the within-pair product 4 Cbar^2 v_a v_b for any
     kurtosis.
     lam: the Lambda correction of the two-unit rule (the proved bound needs it): "exact" uses
@@ -1205,6 +1221,9 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
     fl = np.zeros(n, bool) if flagged is None else np.asarray(flagged, bool)
     if twomatch not in ("symmetric", "bound") or (twomatch == "bound" and rule != "max"):
         raise ValueError("twomatch is symmetric or, with rule max, bound")
+    if varies is None:
+        varies = np.zeros(n, bool) if within is None else np.asarray(mass) > 1.5
+    vary = np.asarray(varies, bool)
     if fl.any() and (lead is not None or rule == "kss"):
         raise ValueError("flagged units need rule max or sum and no leading direction")
     stayer_blocks = []
@@ -1410,7 +1429,11 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
                     wa, wb = (0.0, 0.0) if wi is None else (wi[a], wi[b])
                     Da = 2.0 * (cy[a] * ra + wa) - C[a, a] * ra**2
                     Db = 2.0 * (cy[b] * rb + wb) - C[b, b] * rb**2
-                    Ua, Ub = (np.where(single, Da**2 + Db**2, x) for x in (Ua, Ub))
+                    # The larger square alone where the two raw loads have one sign: the residuals of
+                    # the two units have opposite signs, and so do the changes.
+                    drop = (Da * Db < 0.0) & ~(vary[a] | vary[b]) if lead is None else np.zeros(nc, bool)
+                    kept = np.where(drop, np.maximum(Da**2, Db**2), Da**2 + Db**2)
+                    Ua, Ub = (np.where(single, kept, x) for x in (Ua, Ub))
                     extra = np.where(single, 0.0, extra)
                 # A flagged cell: its two units' bounds and nothing else.
                 cell = fl[a] | fl[b]

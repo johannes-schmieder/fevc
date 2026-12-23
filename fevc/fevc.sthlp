@@ -738,7 +738,9 @@ the worker's effect appears in these two matches only. The default,
 change of the estimate when the match's outcomes are replaced by their
 prediction from the fit without that match. The mean of this square is at
 least the match's part of the sampling variance whatever the distribution of
-the errors. {cmd:twomatch(symmetric)} uses the unbiased estimate of the sum
+the errors. Where the estimate gives the two matches weights of the same sign
+the larger of the two squares is enough, and the smaller one is left out;
+both are kept where a control varies within either match. {cmd:twomatch(symmetric)} uses the unbiased estimate of the sum
 and gives smaller standard errors. It has two conditions: the errors have
 zero third moments, as symmetric errors have, and their tails are at least
 as heavy as the normal distribution's. If they fail, the standard errors of

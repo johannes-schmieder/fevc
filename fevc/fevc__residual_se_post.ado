@@ -547,7 +547,7 @@ program define _fevc_split_se_post, eclass
     ereturn local twomatch "$VCKSS_SE_TWOMATCH"
     if "$VCKSS_SE_TWOMATCH"=="bound" {
         ereturn local inference_method                            ///
-            "`e(inference_method)'; for the worker variance and the sum each match of a two-match worker enters with the squared change of the estimate when its outcomes are replaced by their leave-out prediction"
+            "`e(inference_method)'; for the worker variance and the sum each match of a two-match worker enters with the squared change of the estimate when its outcomes are replaced by their leave-out prediction, or the two matches with the larger square where their loads have the same sign"
     }
     else {
         ereturn local inference_variance_warning                  ///

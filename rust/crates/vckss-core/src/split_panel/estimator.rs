@@ -73,7 +73,8 @@ pub struct PanelOptions {
     pub reroute: bool,
     /// Where the kernel joins the two matches of a two-match worker, or the two independent records
     /// of a stayer, each of the two enters the first term with the square of its own change of the
-    /// estimate, which needs no condition on the errors' third and fourth moments. False: the two
+    /// estimate, or the two with the larger square alone (`kept_squares`), which needs no
+    /// condition on the errors' third and fourth moments. False: the two
     /// share the product of two residuals of their contrast, whose bound needs errors with zero
     /// third moments and tails at least as heavy as the normal distribution's.
     pub two_match_squares: bool,
@@ -682,6 +683,8 @@ pub struct LeadingCovariance {
 pub struct ControlOutcome<'a> {
     /// Load-weighted deviations of the records of a unit from their mean.
     pub within: [&'a [f64]; TARGETS],
+    /// Units within which a control varies: their records have loads of their own.
+    pub varies: &'a [bool],
     /// Units on whose products the fitted controls have too much leverage, and the load-weighted
     /// leave-out residual whose square replaces the part of such a unit; it has no pair products.
     pub flagged: &'a [bool],
@@ -2268,7 +2271,9 @@ impl SplitPanel {
             || input.maker_inverse.len() != n
             || input.blocks.is_some_and(|x| x.deviation.len() != n)
             || input.controls.is_some_and(|c| {
-                c.flagged.len() != n || c.within.iter().chain(&c.bound).any(|x| x.len() != n)
+                c.flagged.len() != n
+                    || c.varies.len() != n
+                    || c.within.iter().chain(&c.bound).any(|x| x.len() != n)
             })
         {
             return Err(BackendError::invalid(
@@ -2560,6 +2565,24 @@ fn record_changes(
         let own = kernel.diagonal(u);
         core::array::from_fn(|t| 2.0 * d * input.load[t][u as usize] - own[t] * d * d)
     })
+}
+
+/// What two units that the kernel joins add to the first term, from the changes of the estimate when
+/// either is replaced by its prediction from the fit without it: the sum of the squares, or the
+/// larger one alone where the changes have opposite signs.
+///
+/// With d the residual of the contrast the changes are 2 g d and -2 h d, g and h the loads of the
+/// two means, so their signs differ where g h > 0. Then the smaller square can go: given all other
+/// outcomes g = A + c V and h = B + c U with the errors U, V of the two means and one c, and the mean of
+/// min(g^2, h^2) 1{g h > 0} U V is not negative, because U and V move the two loads the same way. The
+/// note has the proof. It needs one residual for both units and loads without a part within the units.
+fn kept_squares([a, b]: [f64; 2]) -> f64 {
+    let (p, q) = (a * a, b * b);
+    if a * b < 0.0 {
+        p.max(q)
+    } else {
+        p + q
+    }
 }
 
 /// The firm variance. Its kernel sees a two-match worker only through the contrast of the two
@@ -3337,9 +3360,16 @@ impl Evaluation<'_> {
     /// Given the other outcomes the load (Cy)_u is fixed and the residual r_u is the unit's error
     /// plus a fixed number, so the squares supply the unit's part of the variance whatever the
     /// distribution of its error. The products of the two matches' errors are then supplied twice.
+    ///
+    /// Without a leading direction the smaller square goes where `kept_squares` says so, unless a
+    /// control varies within either match. The outer products of the two changes with a leading
+    /// score have no such rule: neither may be left out of a matrix that bounds every combination.
     fn single_matches(&self, own: [usize; 2], alone: f64) -> [Each; 3] {
         let mut out = [[0.0; TARGETS]; 3];
-        for (u, sign) in own.into_iter().zip([1.0, -1.0]) {
+        let varies = |u: usize| self.input.controls.is_some_and(|c| c.varies[u]);
+        let one_square = self.input.leading.is_none() && !own.into_iter().any(varies);
+        let mut changes = [[0.0; 2]; TARGETS];
+        for (x, (u, sign)) in own.into_iter().zip([1.0, -1.0]).enumerate() {
             let residual = sign * self.panel.mass[u].sqrt() * alone;
             let (load, entry) = (self.load(u), self.own_entry(u));
             let within = self.control(u).map_or([0.0; TARGETS], |x| x.0);
@@ -3352,7 +3382,11 @@ impl Evaluation<'_> {
                 out[0][t] += change * change;
                 out[1][t] += score * score;
                 out[2][t] += score * change;
+                changes[t][x] = change;
             }
+        }
+        if one_square {
+            out[0] = changes.map(kept_squares);
         }
         out
     }
@@ -3947,7 +3981,11 @@ impl Evaluation<'_> {
             if self.panel.options.two_match_squares {
                 let [a, b] = record_changes(&self.input, &self.worker, [p, q], difference);
                 for k in (0..TARGETS).filter(|&k| self.level[k]) {
-                    out[5][k] = a[k] * a[k] + b[k] * b[k];
+                    out[5][k] = if self.input.leading.is_none() {
+                        kept_squares([a[k], b[k]])
+                    } else {
+                        a[k] * a[k] + b[k] * b[k]
+                    };
                 }
             }
             if let [Some((_, Some(f))), Some((_, Some(g)))] =
@@ -4347,6 +4385,33 @@ mod tests {
             assert_eq!(error.code, ErrorCode::ResourceLimit);
         }
         assert_eq!(((((1_u64 << 31) - 1) << 1) | 1) as u32, u32::MAX);
+    }
+
+    /// The outside review's example for the squares of two matches: loads g = 1 + V and h = -1 + U and the
+    /// contrast U - V, with the errors U and V of two points at 0 and 1 less their probabilities p and 1 - p. The mean
+    /// of what is kept is to be at least E(4 g^2) Var U + E(4 h^2) Var V, all but the product of the worker's
+    /// own two variances. The larger square alone falls short; the rule does not.
+    #[test]
+    fn the_larger_square_is_enough_only_for_loads_of_one_sign() {
+        let mut lowest = [f64::INFINITY; 2];
+        for p in [0.05, 0.1, 0.2, 0.25, 0.3] {
+            let variance = p * (1.0 - p);
+            let need = 4.0 * (2.0 * variance + 2.0 * variance * variance);
+            let (mut kept, mut larger) = (0.0, 0.0);
+            for (i, j) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let (u, v) = (f64::from(i) - p, f64::from(j) - (1.0 - p));
+                let weight =
+                    (if i == 1 { p } else { 1.0 - p }) * (if j == 1 { 1.0 - p } else { p });
+                let changes = [2.0 * (1.0 + v) * (u - v), -2.0 * (-1.0 + u) * (u - v)];
+                kept += weight * kept_squares(changes);
+                larger += weight * changes[0].powi(2).max(changes[1].powi(2));
+            }
+            lowest = [lowest[0].min(kept / need), lowest[1].min(larger / need)];
+        }
+        assert!(lowest[0] > 1.05 && lowest[1] < 0.85, "{lowest:?}");
+        // One sign, and the changes of opposite sign.
+        assert_eq!(kept_squares([3.0, -2.0]), 9.0);
+        assert_eq!(kept_squares([3.0, 2.0]), 13.0);
     }
 
     struct Rng(u64);

@@ -15,6 +15,8 @@ struct Fixture {
     worker: Vec<u32>,
     firm: Vec<u32>,
     mass: Vec<f64>,
+    /// Units within which a control varies.
+    varies: Vec<bool>,
     movers: usize,
     workers: usize,
     firms: usize,
@@ -184,6 +186,7 @@ impl Fixture {
             worker: units.iter().map(|x| x[0] as u32).collect(),
             firm: units.iter().map(|x| x[1] as u32).collect(),
             mass: units.iter().map(|x| x[2]).collect(),
+            varies: units.iter().map(|x| x[3] > 0.5).collect(),
             movers: m,
             workers,
             firms,
@@ -254,6 +257,7 @@ fn exact_entries_reproduce_the_dense_reference() {
                             records: x.records,
                             controls: (name == "controls").then(|| ControlOutcome {
                                 within: slices(&draw.within),
+                                varies: &x.varies,
                                 flagged,
                                 bound: slices(bound),
                                 own_square: None,
@@ -327,6 +331,7 @@ fn stayers_as_blocks_reproduce_the_dense_reference() {
                 records: x.records,
                 controls: (name == "controls").then(|| ControlOutcome {
                     within: slices(&draw.within),
+                    varies: &x.varies,
                     flagged,
                     bound: slices(bound),
                     own_square: None,
@@ -486,6 +491,7 @@ fn sensitivity_diagnostics_reproduce_the_dense_reference() {
                         records: x.records,
                         controls: (name == "controls").then(|| ControlOutcome {
                             within: slices(&draw.within),
+                            varies: &x.varies,
                             flagged,
                             bound: slices(bound),
                             own_square: None,
@@ -678,7 +684,8 @@ fn sensitivity_diagnostics_say_why_a_number_is_missing() {
 }
 
 /// Every match of a two-match worker, and each of two independent records of a stayer, with its own
-/// square against the dense reference, with independent records of the stayers and with the stayers as
+/// square, or the larger of the two where their loads have one sign and no control varies within them,
+/// against the dense reference, with independent records of the stayers and with the stayers as
 /// blocks: the contrast first term, the estimate, the fallback and the covariance of the leading
 /// score with the remainder. The pair term is that of the contrast rule bit for bit, and the
 /// numbers behind the lead shares are those of the contrast rule with independent records. Nearly
@@ -721,6 +728,7 @@ fn single_matches_reproduce_the_dense_reference() {
                 records: x.records,
                 controls: (name == "controls").then(|| ControlOutcome {
                     within: slices(&draw.within),
+                    varies: &x.varies,
                     flagged,
                     bound: slices(bound),
                     own_square: None,
@@ -860,6 +868,7 @@ fn combinations_reproduce_the_dense_reference() {
                     records: x.records,
                     controls: (name == "controls").then(|| ControlOutcome {
                         within: slices(&within),
+                        varies: &x.varies,
                         flagged,
                         bound: slices(&bound),
                         own_square: None,
@@ -995,15 +1004,87 @@ fn a_single_match_enters_with_the_literal_change_of_the_estimate() {
         };
         let whole = form(y);
         let (mut want, mut hollow) = (0.0, 0.0);
-        for &u in &own {
-            let mut other = y.clone();
-            other[u] -= left_out[u];
-            want += (whole - form(&other)).powi(2);
-            hollow += (2.0 * left_out[u] * load[t][u]).powi(2);
+        // Of two changes of opposite sign the larger square alone.
+        let kept = |[a, b]: [f64; 2]| {
+            let (a, b, one) = (a * a, b * b, a * b < 0.0);
+            if one {
+                a.max(b)
+            } else {
+                a + b
+            }
+        };
+        let mut dropped = 0;
+        for pair in own.chunks(2) {
+            let changes = [0, 1].map(|k| {
+                let mut other = y.clone();
+                other[pair[k]] -= left_out[pair[k]];
+                whole - form(&other)
+            });
+            dropped += usize::from(changes[0] * changes[1] < 0.0);
+            want += kept(changes);
+            hollow += kept([0, 1].map(|k| 2.0 * left_out[pair[k]] * load[t][pair[k]]));
         }
+        assert!(
+            dropped > 5 && dropped < own.len() / 2 - 5,
+            "{dropped} pairs"
+        );
         let got = out[t].first_contrast;
         assert!((got - want).abs() < 1e-8 * want, "target {t}: {got} {want}");
         assert!((hollow - want).abs() > 1e-4 * want, "target {t}");
+    }
+}
+
+/// Where a control varies within the matches of a two-match worker the change of the estimate has a part
+/// from the records' deviations, whose sign does not follow the loads. Outcomes that move only
+/// within the matches, by one load w and independent signs in the two, give the estimate the variance 8 w^2,
+/// and both squares are needed for it: with the larger one alone wherever the signs differ the
+/// mean would be 6 w^2.
+#[test]
+fn matches_within_which_a_control_varies_keep_both_squares() {
+    let x = Fixture::read("pairs");
+    let n = x.mass.len();
+    let network = Network::new(x.units()).unwrap();
+    let own = network.edge_units[0];
+    let paths = SplitPaths::from_weighted_rows(x.rows.clone(), network.edges()).unwrap();
+    let options = PanelOptions {
+        two_match_squares: true,
+        ..PanelOptions::default()
+    };
+    let mut panel = SplitPanel::with_predictions(x.units(), network, paths, options).unwrap();
+    panel.set_exact(|u, v| x.exact(u, v));
+    let (zero, none) = (vec![0.0; n], vec![false; n]);
+    let mean = |varies: &[bool], t: usize| -> f64 {
+        let of = |[a, b]: [f64; 2]| {
+            let mut within = zero.clone();
+            (within[own[0] as usize], within[own[1] as usize]) = (0.3 * a, 0.3 * b);
+            let input = PanelOutcome {
+                outcome: &zero,
+                load: [&zero; 4],
+                ratio: slices(&x.ratio),
+                left_out: &zero,
+                maker_inverse: &x.maker_inverse,
+                records: x.records,
+                controls: Some(ControlOutcome {
+                    within: [&within; 4],
+                    varies,
+                    flagged: &none,
+                    bound: [&zero; 4],
+                    own_square: None,
+                }),
+                blocks: None,
+                leading: None,
+            };
+            panel.evaluate(input, [0.0; 4]).unwrap()[t].variance
+        };
+        let signs = [[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]];
+        signs.map(of).iter().sum::<f64>() / 4.0
+    };
+    let mut varies = none.clone();
+    varies[own[1] as usize] = true;
+    for t in [0, 3] {
+        let variance = 8.0 * 0.3 * 0.3;
+        assert!((mean(&varies, t) / variance - 1.0).abs() < 1e-12);
+        assert!((mean(&none, t) / variance - 0.75).abs() < 1e-12);
     }
 }
 
@@ -1476,6 +1557,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
             x.worker.push(worker);
             x.firm.push(0);
             x.mass.push(1.0);
+            x.varies.push(false);
             for t in 0..4 {
                 let value = x.ratio[t][first - 1];
                 x.ratio[t].push(value);
@@ -1584,6 +1666,7 @@ fn the_order_of_a_stayers_records_changes_nothing() {
                     records: x.records,
                     controls: controls.then(|| ControlOutcome {
                         within: slices(&inputs.within),
+                        varies: &x.varies,
                         flagged: &inputs.flagged,
                         bound: slices(&inputs.bound),
                         own_square: None,
@@ -1931,6 +2014,7 @@ fn a_flagged_unit_has_no_pair_products() {
                     records: x.records,
                     controls: Some(ControlOutcome {
                         within: slices(&draw.within),
+                        varies: &x.varies,
                         flagged: &all,
                         bound: slices(&draw.load),
                         own_square: None,

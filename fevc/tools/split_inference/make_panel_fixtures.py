@@ -1,6 +1,7 @@
 """Fixtures that bind the native general-panel split variance to the dense reference.
 
-Each fixture holds one small synthetic panel: the deletion units, the reference's predictions as
+Each fixture holds one small synthetic panel: the deletion units (worker, firm, records, and whether a
+control varies within the unit), the reference's predictions as
 weights on the edges of the native network, exact P and B entries between movers' units, two
 outcome draws with their loads and within-unit terms, and the reference's terms for the four
 components. The last panel has year dummies and tenure as controls; its loads are those of the
@@ -19,7 +20,7 @@ replaced the movers' part (with the flags of the panel with controls in place). 
 entries of the leading covariance.
 
 After these come the estimates in which each match of a two-match worker, and each of two records of a
-stayer, enters with its own square (twomatch "bound"): per component the first term of these workers,
+stayer, enters with its own square, or the two with the larger one (twomatch "bound"): per component the first term of these workers,
 the estimate and the bound on every unit, with independent records and then with the stayers as blocks
 (with the flags of the panel with controls); and without controls the 11, 12 and 22 entries of
 the leading covariance, likewise for both. Nearly every mover of the panel "pairs" has two matches.
@@ -95,6 +96,17 @@ def masked_draw(units, X, P, plan, C):
     raise ValueError("no draw with a movers' part that is not positive")
 
 
+def year_and_tenure(w, f, year):
+    """Year dummies and the years since the match began, by record."""
+    T = int(year.max()) + 1
+    Z = np.zeros((len(w), T - 1))
+    Z[np.arange(len(w)), np.maximum(year - 1, 0)] = year > 0
+    key = w.astype(np.int64) * (int(f.max()) + 1) + f
+    began = np.full(int(key.max()) + 1, T)
+    np.minimum.at(began, key, year)
+    return np.column_stack([Z, year - began[key]])
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     sensitivity = {name: [] for name, *_ in PANELS}
@@ -129,8 +141,12 @@ def main():
         B = {k: X @ sinv @ targets[k] @ sinv @ X.T for k in primitive}
         ratio = {k: np.diag(B[k]) / (1.0 - np.diag(P)) for k in primitive}
         lines = [f"{n} {m} {len(edges)} {int(units.worker.max()) + 1} {int(units.firm.max()) + 1} {len(w)}"]
+        varies = np.zeros(n, bool)
+        if with_controls:
+            Z = year_and_tenure(w, f, year)
+            varies = PS.varying_units(units, Z)
         for u in range(n):
-            lines.append(f"{units.worker[u]} {units.firm[u]} {units.mass[u]:.17g}")
+            lines.append(f"{units.worker[u]} {units.firm[u]} {units.mass[u]:.17g} {int(varies[u])}")
         for e in edges:
             if len(e) == 2:
                 c = cell[e]
@@ -154,13 +170,6 @@ def main():
         psi = 0.15 * rng.standard_normal(int(units.firm.max()) + 1)
         alpha = 0.30 * rng.standard_normal(int(units.worker.max()) + 1)
         if with_controls:
-            T = int(year.max()) + 1
-            Z = np.zeros((len(w), T - 1))
-            Z[np.arange(len(w)), np.maximum(year - 1, 0)] = year > 0
-            key = w.astype(np.int64) * (int(f.max()) + 1) + f
-            began = np.full(int(key.max()) + 1, T)
-            np.minimum.at(began, key, year)
-            Z = np.column_stack([Z, year - began[key]])
             rec = PS.record_design(w, f, units, Z, targets, "fixedoffset")
             Yrec = alpha[w] + psi[f] + 0.02 * year + 0.2 * (rng.exponential(1.0, (2, len(w))) - 1.0)
             draws = []
@@ -239,7 +248,7 @@ def main():
                 for blocks in (None, deviation):
                     single = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None],
                                          within=within[None], changes=changes, left_out=(left_out[None], maker),
-                                         blocks=blocks, twomatch="bound", **flags)
+                                         blocks=blocks, twomatch="bound", varies=varies, **flags)
                     single_rows[-1] += [float(single[key][0]) for key in ("first_D", "estimate", "conservative")]
                 if not with_controls:
                     C1 = directions[k][2]
@@ -276,7 +285,7 @@ def main():
                     for blocks in (None, deviation):
                         est = PS.estimate(y, C, plan, np.zeros(n), units.mass, shift=(load - C @ y)[None],
                                           within=within[None], left_out=(left_out[None], maker), blocks=blocks,
-                                          twomatch=twomatch, **flags)
+                                          twomatch=twomatch, varies=varies, **flags)
                         first = np.where(flag, 0.0, a) if with_controls else a
                         first = first if blocks is None else first * units.mover
                         combined_rows.append([float(first @ (C * C) @ first)] + [float(est[key][0]) for key in (

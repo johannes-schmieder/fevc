@@ -15,7 +15,7 @@ use super::leading_direction::{Confirmed, ControlFit, Filler};
 use super::residual_noise_attachment::{
     prepare_leading, remainder_target_rhs, LeadingState, Operative,
 };
-use super::split_panel_blocks::BlockParts;
+use super::split_panel_blocks::{varies_within, BlockParts};
 use super::split_panel_combinations::{self as combinations, Batch};
 use super::split_panel_stayers::{
     coefficients as coefficients_of_controls, solve_complement, Inputs, Stayers, RANK_TOLERANCE,
@@ -288,6 +288,8 @@ pub(super) struct LeftOut {
     pub(super) sum: Vec<f64>,
     pub(super) within: Vec<f64>,
     deviations: Vec<f64>,
+    /// Units within which a control varies.
+    varies: Vec<bool>,
     /// For every two-match worker whose contrast has one prediction, the deviations of the
     /// controls of its records from the match means, record by record, scaled by the root of the
     /// record's frequency.
@@ -441,10 +443,12 @@ pub(super) fn left_out(
     let factor = precision_factor(precision, q)?;
     let units = (plan, movers);
     let share = control_share(problem, units, panel, residualized, &factor, interrupt)?;
+    let varies = |rows: &Vec<usize>| varies_within(controls, rows);
     Ok(LeftOut {
         sum,
         within,
         deviations,
+        varies: plan.rows.iter().map(varies).collect(),
         single,
         share,
         joint: None,
@@ -1561,12 +1565,16 @@ pub(super) fn run(
         left_out: deleted_adjusted,
         maker_inverse,
         records: problem.physical_total as f64,
-        controls: controls.as_ref().map(|(x, flagged)| ControlOutcome {
-            within: slices(&x.within),
-            flagged,
-            bound: slices(&x.bound),
-            own_square: own_square.as_deref(),
-        }),
+        controls: controls
+            .as_ref()
+            .zip(left_out.as_ref())
+            .map(|((x, flagged), left_out)| ControlOutcome {
+                within: slices(&x.within),
+                varies: &left_out.varies,
+                flagged,
+                bound: slices(&x.bound),
+                own_square: own_square.as_deref(),
+            }),
         blocks: deviation.map(|deviation| StayerBlocks {
             deviation,
             pairs: [0.0; TARGETS],
@@ -3061,15 +3069,15 @@ fn finish_leading(
         PanelOutcome {
             load: slices(adjusted.as_ref().map_or(&state.influence, |x| &x.0.unit)),
             ratio: slices(&state.ratio),
-            controls: adjusted
-                .as_ref()
-                .zip(flagged)
-                .map(|((loads, _), flagged)| ControlOutcome {
+            controls: adjusted.as_ref().zip(flagged.zip(control)).map(
+                |((loads, _), (flagged, ((_, left_out), _)))| ControlOutcome {
                     within: slices(&loads.within),
+                    varies: &left_out.varies,
                     flagged,
                     bound: slices(&loads.bound),
                     own_square,
-                }),
+                },
+            ),
             leading: Some(Leading {
                 value,
                 mode: modes,
@@ -3792,6 +3800,7 @@ mod tests {
                 sum: row(),
                 within: left_within,
                 deviations: vec![0.0; n],
+                varies: vec![false; n],
                 single: Vec::new(),
                 share: 0.0,
                 joint: None,

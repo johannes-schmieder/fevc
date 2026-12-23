@@ -240,6 +240,16 @@ runs the engine once more for every stayer, with its outcomes at the fit of
 all other records, with controls fitted jointly and held fixed and with a
 control that only one stayer identifies.
 
+Two matches under `twomatch(bound)`. In `tests/split_panel.rs`,
+`single_matches_reproduce_the_dense_reference` and
+`a_single_match_enters_with_the_literal_change_of_the_estimate` compare the
+squares, one or both, with the dense reference and with the literal changes
+of the estimate; `matches_within_which_a_control_varies_keep_both_squares` has a
+case whose variance needs both. The unit test
+`the_larger_square_is_enough_only_for_loads_of_one_sign` has the outside
+review's example against the larger square in every case, and
+`test_panel_split.py` the same on a panel of four movers.
+
 Observation deletion. `tests/split_observation_units.rs`:
 `routes_agree_on_a_two_period_panel` and `routes_agree_on_a_longer_panel`
 run the observation route and the match route on panels whose units are

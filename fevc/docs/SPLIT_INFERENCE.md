@@ -375,7 +375,8 @@ the mean of its residual product over every split of the other records into two 
 depend on the order of the records; stayers with four or more records get unbiased products for every
 pair of records; a two-match worker may use either of its two contrast
 predictions in a pair. Each match of a two-match worker enters the worker variance and the sum with its own
-square (`twomatch(bound)`; see finding 1 of the second outside review). The firm variance takes the contrast of a two-match worker as one unit with
+square, or the two with the larger one where their loads have the same sign (`twomatch(bound)`; see finding 1 of the second
+outside review and finding 11 of the third). The firm variance takes the contrast of a two-match worker as one unit with
 KSS's pair rules, as in their first-difference design. A unit with one prediction, and the bound on
 every unit, use the residual from the fit without the unit, or the contrast itself where its expected
 square is smaller, judged from averages over the contrasts whose predictions do not use it. With controls the loads are those of the point estimate that is
@@ -1499,6 +1500,34 @@ variance takes them: a mover's match with all its records, and a whole stayer un
 and the covariance 0.092 (0.014). On simulated panels of realistic shape the sum's figure grows by a factor of 1.0 to 2.6 (0.005 to 0.009 and
 0.020 to 0.052, for example) and stays below 0.1; those of the others move by at most 0.0003. No estimate, standard error or interval
 changes, and no solve is added.
+
+**Finding 11: one square for two matches.** Under `twomatch(bound)` each of the two matches of a worker with two adds the square of the change of the
+estimate at its prediction, 4 g² d² and 4 h² d² with g and h the loads of the two means and d the residual of their difference. Where g and h have
+the same sign the larger one is enough, and the smaller is now left out: 4 max(g², h²) d². No condition on the errors is added; the note has the statement and
+the proof (the proposition on the larger square). Both squares stay where the loads have opposite signs, where a control varies within either match, for units that take a
+bound for the leverage of the controls, and in the matrices of the q = 1 interval. The stayers' squares under `stayernoise(bound)` are as before; the
+two records of a stayer with independent records follow the rule. The larger square in every case would not do: in the reviewer's example
+with loads of opposite sign it supplies 0.84 of what is needed, and on a panel of four movers (AB, ABC, ABC, BC) the mean estimate for the sum is 0.95 of the variance, against 1.41
+with the rule.
+
+*Development runs* (dense form of the estimator with exact entries, 300 draws on each fixed panel, no controls). The mean variance estimate over the true variance with
+both squares and with the rule, and the change of the mean standard error in per cent; simulation errors of the ratios are 0.01 to 0.13. The panels have 1,800 records on two periods
+(900 workers), 568 (movers only) and 2,173 on six years.
+
+| Panel, errors | Stayers | Worker: before, after | Change | Sum: before, after | Change |
+|---|---|---|---|---|---|
+| two periods, normal | `bound` | 4.88, 4.84 | -0.3 | 7.03, 6.92 | -0.8 |
+| two periods, normal | `independent` | 3.32, 3.14 | -3.0 | 2.68, 2.19 | -9.5 |
+| two periods, lognormal | `bound` | 4.79, 4.77 | -0.2 | 7.00, 6.93 | -0.5 |
+| two periods, lognormal | `independent` | 3.24, 3.12 | -1.9 | 2.63, 2.32 | -6.3 |
+| two periods, normal, four times the error variance | `bound` | 4.24, 4.22 | -0.2 | 3.18, 3.11 | -1.1 |
+| two periods, normal, four times the error variance | `independent` | 4.64, 4.55 | -1.1 | 4.07, 3.79 | -3.6 |
+| movers only, normal | none | 3.27, 2.89 | -5.9 | 3.02, 2.59 | -7.5 |
+| movers only, Bernoulli | none | 2.58, 2.44 | -2.7 | 2.31, 2.14 | -3.7 |
+| six years, normal | `bound` | 9.86, 9.73 | -0.6 | 13.15, 12.94 | -0.8 |
+| six years, normal | `independent` | 1.92, 1.79 | -3.5 | 1.71, 1.50 | -6.4 |
+
+The firm variance and the covariance do not have this rule and do not change.
 
 **The interval of the sum, decided.** *The sum keeps the normal interval, with controls as without.* The variance of the leading score, on
 which the q = 1 interval of the sum rested, had moved with a control's origin. So a criterion for keeping that interval was written

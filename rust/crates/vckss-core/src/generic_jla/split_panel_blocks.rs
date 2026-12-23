@@ -30,6 +30,13 @@ const VECTORS: usize = 3;
 /// smaller eigenvalue than its own tolerance, so a smaller pivot is a failure of the pass.
 const PIVOT: f64 = 1.0e-12;
 
+/// Whether a control takes more than one value on these stored rows of a unit.
+pub(super) fn varies_within(controls: &[Vec<f64>], rows: &[usize]) -> bool {
+    controls
+        .iter()
+        .any(|x| rows.iter().any(|&r| x[r] != x[rows[0]]))
+}
+
 struct Record {
     row: usize,
     root: f64,
@@ -99,16 +106,11 @@ impl BlockActions {
         left_out: &[f64],
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<Option<Self>> {
-        let varies = |rows: &[usize]| {
-            controls
-                .iter()
-                .any(|x| rows[1..].iter().any(|&r| x[r] != x[rows[0]]))
-        };
         let mut unit = Vec::new();
         let mut start = vec![0];
         for (u, rows) in plan.rows.iter().enumerate() {
             checkpoint_chunk(interrupt, u, "split_panel_blocks")?;
-            if rows.len() > 1 && varies(rows) {
+            if varies_within(controls, rows) {
                 unit.push(u as u32);
                 start.push(start[start.len() - 1] + rows.len());
             }

@@ -239,6 +239,14 @@ plugins `inference(split)` returns point estimates and says why.
   one observation of a stayer at a time and left out what a control adds within a
   match, and could be 20 times too small. The warning names matches and
   stayers. No estimate or interval changes.
+- `twomatch(bound)` keeps only the larger of the squares of a worker's two matches where
+  the estimate gives the two weights of the same sign, which needs no new
+  condition on the errors. On simulated panels the standard errors of the
+  worker variance and the sum fall by 0.2 to 1.1 per cent under the defaults, and by
+  1 to 10 per cent with movers only or `stayernoise(independent)`; the mean
+  variance estimate stays well above the true variance. Both squares are kept where a
+  control varies within either match and in the q = 1 interval.
+  `twomatch(symmetric)` does not change.
 - `inference(split)` reports the standard errors that exist where another
   component has none. The covariance of the worker and firm effects has no
   sampling error where all workers are at the same firms, and the firm

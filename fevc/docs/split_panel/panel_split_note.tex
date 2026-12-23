@@ -69,7 +69,8 @@ rest is bounded by a maximum over the two matches (Section~\ref{sec:two}).
 estimate from below. It gives $\E\hat V\ge V$ for the firm variance and the covariance under any
 error distribution, and for the worker variance and the sum under zero third moments and a
 kurtosis condition that normal and heavier-tailed errors satisfy. Skewness adds a stated term.
-Proposition~\ref{prop:single} drops both conditions with one square for each of the two matches.
+Proposition~\ref{prop:single} drops both conditions with one square for each of the two matches, and
+Proposition~\ref{prop:larger} keeps only the larger square where their loads have the same sign.
 \item \textbf{Simulations} (Section~\ref{sec:sim}). In all 48 cases (twelve panels and error
 distributions, four components) the mean of $\hat V$ is at least 1.05$\,V$ and coverage of
 the normal interval is 0.94 to 1.00.
@@ -368,11 +369,59 @@ $T_w=J_w=0$. With the shift, $a_xd_x+w_x$ is, given the other units, $a_x\vareps
 its mean square is at least $\Var(a_x\varepsilon_x+w_x\mid y_{-x})$, as for the units of $\cN$ in the proof of
 Proposition~\ref{prop:shift}.\qed
 
+\paragraph{One square where the two loads have one sign.} Part of what the two squares hold can go without a new
+condition (third outside review of the native version). Let $G_x=\sqrt{f_x}\,\hat g_x$ be the load of the mean of match $x$ and
+$d=d_a/\sqrt{f_a}=-d_b/\sqrt{f_b}$ the residual of the difference of the two means, one number for both units because the fit without
+$a$ predicts $\bar y_a$ by $\bar y_b$ plus a difference of firm effects.
+
+\begin{proposition}[The larger square]\label{prop:larger}
+Under the conditions of Proposition~\ref{prop:single}, for a worker of $\cD_1$ with one $d$ for both units the two
+terms \eqref{eq:single} can be replaced by
+\begin{equation}\label{eq:larger}
+ 4\max(G_a^2,G_b^2)\,d^2\ \text{ if } G_aG_b>0,\qquad 4(G_a^2+G_b^2)\,d^2\ \text{ otherwise,}
+\end{equation}
+and $\E[\hat V]\ge V+\sum_{w\in\cD_1}4C_{ab}^2\sigma_a^2\sigma_b^2$ still holds.
+\end{proposition}
+
+\noindent\emph{Proof.} Condition on the outcomes of all other units and let $U$, $W$ be the errors of $\bar y_a$ and
+$\bar y_b$, independent with means zero and variances $s$, $t$. With $c=\sqrt{f_af_b}\,C_{ab}$, and because $C$ is symmetric with a zero
+diagonal, $G_a=A+cW$, $G_b=B+cU$ and $d=H+U-W$ with $A,B,H$ fixed. The rule subtracts $4fd^2$ from the two
+squares, $f=\min(G_a^2,G_b^2)\mathbf 1\{G_aG_b>0\}$. As $U$ is independent of $G_a$ and $W$,
+$\E[G_a^2d^2]=s\E G_a^2+\E[G_a^2(H-W)^2]$, and likewise $\E[G_b^2d^2]=t\E G_b^2+\E[G_b^2(H+U)^2]$. Only the parts
+$s\E G_a^2+t\E G_b^2$ are used in the proof of Proposition~\ref{prop:single}. So it is enough that
+\[
+ \E[fd^2]\le\E[G_a^2(H-W)^2]+\E[G_b^2(H+U)^2].
+\]
+Now $d^2=(H+U)^2+(H-W)^2-H^2-2UW$, $0\le f\le G_b^2$ and $f\le G_a^2$, so the inequality follows from $\E[fUW]\ge0$. For real
+$G_a,G_b$
+\[
+ f=\int_0^\infty2r\bigl[\mathbf 1\{G_a>r\}\mathbf 1\{G_b>r\}+\mathbf 1\{G_a<-r\}\mathbf 1\{G_b<-r\}\bigr]dr ,
+\]
+and $G_a$ depends on $W$ only, $G_b$ on $U$ only. Hence
+$\E[UW\mathbf 1\{G_a>r\}\mathbf 1\{G_b>r\}]=\E[W\mathbf 1\{A+cW>r\}]\,\E[U\mathbf 1\{B+cU>r\}]$. $W$ has mean zero and the
+indicator is monotone in $W$ in the direction of the sign of $c$, so the first factor has that sign or is zero, and so has the
+second: the product is not negative. The same holds for the second part of the integral. The order of integration can be changed because
+$f|UW|\le(G_a^2+G_b^2)|UW|/2$ has a finite mean. The inequality holds for all values of the other outcomes, and what the
+rule supplies to every pair with a unit outside the worker is as before.\qed
+
+\noindent The conditions are used. (i) \emph{One sign.} The larger square alone in every case is not enough: with
+$G_a=1+W$, $G_b=-1+U$, $d=U-W$ and two-point errors at 0 and 1 less their probabilities $1/4$ and $3/4$ it supplies 0.84 of
+$4(s\E G_a^2+t\E G_b^2)$, and on a panel of four movers (AB, ABC, ABC, BC) it gives 0.95 of $V$ for the sum, where \eqref{eq:larger}
+gives 1.41. (ii) \emph{No part within the matches.} With a control that varies within $a$ or $b$ the changes are $2(G_ad+w_a)$
+and $2(-G_bd+w_b)$, and the sign of $w_a$ follows the records of the match: if the outcomes move only within the matches
+the larger square alone where the changes have opposite signs can supply three quarters of the variance. Both squares stay there. (iii)
+\emph{A zero diagonal and known coefficients of the controls}, as in Proposition~\ref{prop:single}. Both squares also stay for units that take
+a bound for the leverage of the controls, and in the $2\times2$ matrix of a leading score and the remainder
+(Section~\ref{sec:tight}): a symmetric positive semidefinite matrix that is at most each of two outer products of vectors with different directions is zero.
+The squares of stayers in blocks are not affected. The rule covers the two records of a stayer with independent records, for which
+$f_a=f_b=1$. In development runs it lowers the mean standard error of the worker variance and of the sum by 0.2 to 1.1 per cent under the defaults
+and by 1 to 10 per cent with movers only or independent records of the stayers.
+
 \noindent The square of $d_x$ holds the noise of the prediction, and $\sigma_a^2$ and $\sigma_b^2$ are no longer tied by
 $\tilde\tau_w$: this is the cost. In exact enumerations over two-point errors on five small panels (250 random laws
 each) the smallest $\E\hat V/V$ of the worker variance and the sum is 1.15 or more, with the stayers' records
 independent or in blocks (Section~\ref{sec:tight}); with \eqref{eq:rule} it is 0.17 to 1.21. Where a stayer has two
-independent records they are the two units of a worker of $\cD_1$. This rule is the default of the native version,
+independent records they are the two units of a worker of $\cD_1$. These enumerations are with both squares. The rule with \eqref{eq:larger} is the default of the native version,
 \texttt{twomatch(bound)}; \texttt{twomatch(symmetric)} uses \eqref{eq:rule}. The simulations of Section~\ref{sec:sim}
 use \eqref{eq:rule}.
 
