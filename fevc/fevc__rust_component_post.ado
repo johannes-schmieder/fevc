@@ -184,6 +184,11 @@ program define fevc__rust_component_post, eclass
             ereturn local inference_independence "mutually independent mover units and physical stayer observations"
             ereturn local inference_frequency "mover regression mass; literal independent stayer copies"
             ereturn local inference_variance_conditioning "within-type normalized midranks; separate polynomial coefficients"
+            // The standard errors are those of the combined estimate. Under
+            // observation deletion the population is posted from stayers().
+            foreach name in population population_requested population_selected {
+                ereturn local inference_`name' "movers and stayers"
+            }
         }
     }
     ereturn matrix component_unit_receipt = `units'

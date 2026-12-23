@@ -63,6 +63,7 @@ assert strpos(`"`e(inference_offset_warning)'"',"no controls")>0
 assert e(inference_independent_units)==400
 assert e(inference_mover_units)==400
 assert e(inference_stayer_units)==0
+assert "`e(inference_population)'"=="movers"
 assert e(deletion_units)==400
 assert e(N_physical)==1600
 assert abs(e(inference_effective_matches)-400)<1e-10

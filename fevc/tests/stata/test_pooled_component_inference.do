@@ -79,6 +79,8 @@ if "`deletion'"=="match" {
     assert e(inference_independent_units)==128+r(sum)
     // The stayers are the repeat-measurement sets.
     assert e(inference_repeat_sets)==32
+    // The native route names the population; Mata does not post it.
+    if "`backend'"=="rust" assert "`e(inference_population)'"=="movers and stayers"
 }
 else {
     quietly summarize fw, meanonly

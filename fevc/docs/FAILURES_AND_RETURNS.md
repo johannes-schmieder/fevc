@@ -358,7 +358,10 @@ them. They do not certify the structured conditional-variance assumption.
 `e(inference_reference_guarantee)` record the selected supported tuple and its
 interpretation limits. Paired requested/selected inference fields reconcile
 deletion, population, variance model, reference, backend, solver, and result
-family. `e(result_family)` remains `generic` because the
+family. The population is that of the standard errors: under match deletion
+`movers and stayers` where stayers are in the estimate and `movers` otherwise,
+under observation deletion the value of `stayers()`, `both` or `movers`. The
+Mata backend does not post it. `e(result_family)` remains `generic` because the
 component result is a versioned augmentation of that prepared JLA family.
 For structured `q=1`, `e(component_q1_diagnostics)` also reports the raw
 leave-out leading-mode variance product and the remainder-identity error.

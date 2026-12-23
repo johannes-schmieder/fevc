@@ -301,6 +301,16 @@ if `native' {
         display "model versus none: " mreldif(`b',`point')
         assert mreldif(`b',`point')<1e-10
         matrix `model' = e(b)
+        * The default method names the population of its standard errors too.
+        assert e(inference_stayer_units)>0
+        foreach name in population population_requested population_selected {
+            assert "`e(inference_`name')'"=="movers and stayers"
+        }
+        quietly fevc log_wage `controls', `common' inference(model) stayers(movers)
+        assert e(inference_stayer_units)==0
+        foreach name in population population_requested population_selected {
+            assert "`e(inference_`name')'"=="movers"
+        }
         quietly fevc log_wage `controls', `common' inference(split)
         _split_check `point'
         assert "`e(inference_request)'"=="split"

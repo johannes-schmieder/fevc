@@ -340,7 +340,10 @@ plugins `inference(split)` returns point estimates and says why.
   block, or one unit per observation under `stayernoise(independent)`. They named
   the movers alone, or single observations in either case. The column `Num. err.` of
   `estat inference` is described as what it holds, the numerical standard error of
-  the reported variance.
+  the reported variance. The three population results of the default
+  repeat-measurement standard errors are "movers and stayers" as well under match
+  deletion with stayers in the estimate, where they were "movers". No number
+  changes.
 - `stayernoise()` can change the kind of interval, though seldom, and the
   help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement
