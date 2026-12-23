@@ -1012,7 +1012,7 @@ pub(super) fn run(
     drop(solved);
 
     let mut leading = if leading_requested {
-        Some(prepare_leading(
+        let found = prepare_leading(
             problem,
             prepared,
             solver,
@@ -1029,8 +1029,11 @@ pub(super) fn run(
             &mut solve_receipts,
             None,
             None,
+            None,
+            None,
             interrupt,
-        )?)
+        )?;
+        Some(found.0)
     } else {
         None
     };
@@ -1442,7 +1445,8 @@ pub(super) fn match_diagnostics(
 ///
 /// The directions are found one after the other, each started from the
 /// previous one: under a bottleneck the targets share their direction, and
-/// the later searches then need a couple of solves. For every target the
+/// the later searches then need a couple of solves. The split-sample pass has
+/// some of them confirmed by a second search beside the first. For every target the
 /// remainder kernel is the target's kernel with its diagonal ratio net of the
 /// direction, minus the rank-one part; its influence on the outcome costs one
 /// solve.
@@ -1466,31 +1470,30 @@ pub(super) fn prepare_leading(
     mut deferred: Option<&mut split_panel_attachment::Deferred>,
     // And beside controls it takes the directions of the matrices with their fit.
     operative: Option<&Operative<'_>>,
+    // And it searches the first so many targets from another start, within so many steps.
+    second: Option<(usize, u32)>,
+    // And it has solves that can be made beside the searches.
+    filler: Option<&mut dyn leading_direction::Filler>,
     interrupt: &mut dyn InterruptCheck,
-) -> Result<LeadingState> {
+) -> Result<(LeadingState, Option<leading_direction::Confirmed>)> {
     let rows = working_y.len();
     let before = solve_receipts.len();
-    let mut direction: Vec<leading_direction::LeadingDirection> = Vec::new();
-    for target in 0..REPORTED_TARGETS {
-        let previous = direction.last().map(|previous| &previous.coefficients);
-        let sum = operative.filter(|_| target == REPORTED_TARGETS - 1);
-        let found = leading_direction::leading_direction(
-            problem,
-            solver,
-            inference_rows,
-            target,
-            sum.and_then(|x| x.sum.0.as_ref()).or(previous),
-            operative.map(|x| &x.controls),
-            (
-                prepared.options.spectrum_iterations,
-                prepared.options.spectrum_tolerance,
-            ),
-            solve_receipts,
-            deferred.as_deref_mut(),
-            interrupt,
-        )?;
-        direction.push(found);
-    }
+    let (direction, confirmed) = leading_direction::leading_directions(
+        problem,
+        solver,
+        inference_rows,
+        operative.and_then(|x| x.sum.0.as_ref()),
+        operative.map(|x| &x.controls),
+        (
+            prepared.options.spectrum_iterations,
+            prepared.options.spectrum_tolerance,
+        ),
+        second,
+        solve_receipts,
+        deferred.as_deref_mut(),
+        filler,
+        interrupt,
+    )?;
     let direction_solves = (solve_receipts.len() - before) as u32;
 
     let mut ratio: [Vec<f64>; REPORTED_TARGETS] = core::array::from_fn(|_| Vec::new());
@@ -1601,7 +1604,7 @@ pub(super) fn prepare_leading(
             solution,
         ));
     }
-    Ok(state)
+    Ok((state, confirmed))
 }
 
 /// Assemble the decomposition and the interval of every reported target.

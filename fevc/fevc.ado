@@ -3567,6 +3567,8 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
     if `generic_execution' {
         local component_work = 0
         if `component_requested' local component_work = `component_inference_receipt'[1,22]-`component_gram_probes'
+        // The split pass can make solves ahead that nothing takes: work only.
+        if "$VCKSS_SE_MODEL"=="split_sample" local component_work = max(`component_work',`generic_work'[1,16])
         local execution_ok = rowsof(`generic_work')==1 & colsof(`generic_work')==23
         if `execution_ok' {
             forvalues column=1/22 {

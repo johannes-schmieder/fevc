@@ -1070,6 +1070,47 @@ impl<'a> PreparedModelSolver<'a> {
         )
     }
 
+    /// Whether this solver, with controls, and `effects`, without them, take the worker and firm
+    /// effects of a right-hand side from one direct solver.
+    pub(crate) fn shares_solves_with(&self, effects: &PreparedModelSolver<'_>) -> bool {
+        match (&self.direct, &effects.direct) {
+            (Some(own), Some(other)) => {
+                own.is(other)
+                    && self.control_schur.direct_geometry.is_some()
+                    && effects.control_schur.direct_geometry.is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// `solve_batch_with_interrupt` on this solver and on `effects` for right-hand sides without a part
+    /// for the controls, where `shares_solves_with` holds: every column takes one solve for both.
+    /// `beside` gets the solutions on `effects`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn solve_batch_with_effects(
+        &self,
+        effects: &PreparedModelSolver<'_>,
+        worker_rhs: &[f64],
+        firm_rhs: &[f64],
+        columns: usize,
+        batch_width: usize,
+        beside: &mut dyn FnMut(&[ModelSolve], &mut dyn InterruptCheck) -> Result<()>,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<ModelBatchSolve> {
+        let direct = self.direct.as_ref().ok_or_else(|| {
+            BackendError::invariant("generic_full_cmg", "shared solves need the direct solver")
+        })?;
+        direct.solve_batch_with_effects(
+            (self, effects),
+            worker_rhs,
+            firm_rhs,
+            columns,
+            batch_width,
+            beside,
+            interrupt,
+        )
+    }
+
     /// As `solve_batch_with_interrupt`, for a caller that takes the complete residual of the
     /// model operator at the solver's gate as the certificate of every column. On the route
     /// with the direct solver that solver's own final verdict is deferred to this
@@ -1077,13 +1118,18 @@ impl<'a> PreparedModelSolver<'a> {
     /// one. Returns for each column the residual by which the direct solver's check would
     /// have refused it, or zero. A call that fails leaves no work on the direct solver's
     /// count.
+    ///
+    /// On that route the columns that fail its check are refined to one target. Those of each of the
+    /// `groups`, given by their numbers of columns, take a target of their own, as in a call of
+    /// their own, so a caller can put several calls into one without a change of any bit. Without
+    /// groups every physical batch is one. On the other routes a column's arithmetic is its own.
     pub(crate) fn solve_batch_deferring_with_interrupt(
         &self,
         worker_rhs: &[f64],
         firm_rhs: &[f64],
         control_rhs: &[f64],
         columns: usize,
-        batch_width: usize,
+        (batch_width, groups): (usize, &[usize]),
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<(ModelBatchSolve, Vec<f64>)> {
         if let Some(direct) = &self.direct {
@@ -1093,7 +1139,7 @@ impl<'a> PreparedModelSolver<'a> {
                 firm_rhs,
                 control_rhs,
                 columns,
-                batch_width,
+                (batch_width, groups),
                 interrupt,
             );
         }

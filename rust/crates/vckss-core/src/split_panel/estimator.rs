@@ -322,6 +322,10 @@ pub struct SplitPanel {
     /// Three-plus-match units with two predictions that use an edge: (edge, side and position).
     /// Made by the first evaluation.
     users: OnceLock<(Vec<usize>, Vec<(u32, u32)>)>,
+    /// `Supports::case` of either order of every exceptional pair, and with the contrasts as units.
+    /// Made by the first evaluation: they follow from the predictions, and take a good part of
+    /// the time of an evaluation.
+    cases: OnceLock<Vec<[u8; 4]>>,
     values: Values,
     /// Units whose listed entries are exact although the others are projected.
     exact: Vec<u32>,
@@ -1099,6 +1103,7 @@ impl SplitPanel {
                 runs,
             },
             users: OnceLock::new(),
+            cases: OnceLock::new(),
             values,
             exact: Vec::new(),
             exact_solves: 0,
@@ -1147,6 +1152,22 @@ impl SplitPanel {
         }
         users.shrink_to_fit();
         (users_start, users)
+    }
+
+    fn cases(&self) -> &[[u8; 4]] {
+        self.cases.get_or_init(|| {
+            let (sup, units) = (self.supports(), self.supports().as_units());
+            let of = |pair: &EdgePair| {
+                let (e, l) = (pair.i as usize, pair.l as usize);
+                [
+                    sup.case(e, l),
+                    sup.case(l, e),
+                    units.case(e, l),
+                    units.case(l, e),
+                ]
+            };
+            self.frame.par_iter().map(of).collect()
+        })
     }
 
     fn listing(&self) -> Listing<'_> {
@@ -1361,13 +1382,15 @@ impl SplitPanel {
             // The users of an edge are positions of the supports. A pair or a two-match worker
             // keeps at most its predicted noise, 40 bytes, and one search result with the
             // overhead of its table; a search holds 4 bytes for every edge of the graph and 28
-            // for every node. And a replicate of the first term holds at most 48 numbers for every
-            // unit: its geometry, loads and products, and the corrections of every two-match worker.
+            // for every node; and the cases of a pair take 4. And a replicate of the first term
+            // holds at most 48 numbers for every unit: its geometry, loads and products, and the
+            // corrections of every two-match worker.
             evaluation: 48 * of(&self.mass)
                 + (network.contrasts * size_of::<OnceLock<Corrections>>()) as u64
                 + 8 * (edges + 1)
                 + 8 * positions
                 + (40 + 48) * noisy
+                + 4 * self.frame.len() as u64
                 + threads * (4 * edges + 28 * nodes),
         }
     }
@@ -1615,14 +1638,30 @@ impl SplitPanel {
     }
 
     /// Puts exact values in place of the projected entries of `units`: `value(k, v)` is (P, B
-    /// worker, B firm, B covariance) of unit `units[k]` and unit `v`.
+    /// worker, B firm, B covariance) of unit `units[k]` and unit `v`. The rows of two units of
+    /// `units` agree to the accuracy of their solves; the entry of the pair is from the row of the one
+    /// in the later group of `group` successive units, and within a group from that of the first
+    /// unit of the pair. So one call for all units leaves the entries of one call for each group.
     pub fn set_exact_units(
         &mut self,
         units: &[u32],
+        group: usize,
         value: impl Fn(usize, usize) -> [f64; 4] + Sync,
     ) {
         let scale = self.scale;
-        let find = |u: u32| units.iter().position(|&x| x == u);
+        let mut place = vec![NONE; self.mass.len()];
+        for (k, &u) in units.iter().enumerate() {
+            place[u as usize] = k as u32;
+        }
+        let of = |u: u32| place[u as usize];
+        let row = |u: u32, v: u32| match (of(u), of(v)) {
+            (NONE, NONE) => None,
+            (NONE, k) => Some((k as usize, u)),
+            (first, k) if k != NONE && k as usize / group > first as usize / group => {
+                Some((k as usize, u))
+            }
+            (k, _) => Some((k as usize, v)),
+        };
         let listing = Listing {
             network: &self.network,
             paths: &self.paths,
@@ -1642,9 +1681,7 @@ impl SplitPanel {
                             let mut entries = p.iter_mut().zip(b.iter_mut());
                             listing.walk(run, |u, v| {
                                 let (p, b) = entries.next().expect("a listed pair has entries");
-                                let found =
-                                    find(u).map(|k| (k, v)).or_else(|| find(v).map(|k| (k, u)));
-                                let Some((k, other)) = found else { return };
+                                let Some((k, other)) = row(u, v) else { return };
                                 let x = value(k, other as usize);
                                 for h in 0..2 {
                                     p[h] = (x[0] / scale[0][h]) as f32;
@@ -2218,7 +2255,13 @@ impl SplitPanel {
         within(&self.pool, || {
             self.check_lengths(&input)?;
             let products = self.products(&input);
-            let terms = self.evaluate_with(input, &products, separable)?;
+            // The numerical error of these pair sums is not reported.
+            let evaluation = Evaluation {
+                noise: false,
+                ..self.evaluation(input, &products)
+            };
+            let terms = Self::finite(evaluation.run(separable)?)?;
+            drop(evaluation);
             let sums = LeadingSums {
                 panel: self,
                 input,
@@ -2340,6 +2383,7 @@ impl SplitPanel {
 
     fn evaluation<'a>(&'a self, input: PanelOutcome<'a>, products: &'a Products) -> Evaluation<'a> {
         self.users.get_or_init(|| self.users());
+        self.cases();
         let outcome = Searches::of(input.outcome);
         let mut kept = self
             .searches
@@ -2365,6 +2409,7 @@ impl SplitPanel {
             overlap: Overlap::Compute,
             weights: None,
             worker: WORKER,
+            noise: true,
         }
     }
 
@@ -2675,6 +2720,8 @@ struct Evaluation<'a> {
     weights: Option<&'a [Weights; TARGETS]>,
     /// The targets' weights on the worker variance.
     worker: Each,
+    /// The noise of the projected entries is asked for (`TargetVariance::entry_error`), or else zero.
+    noise: bool,
 }
 
 /// The corrections of the two branches of a two-match worker for what its two predictions share, by
@@ -3212,7 +3259,7 @@ impl Evaluation<'_> {
         let panel = self.panel;
         let Listed { slot, u, v } = pair;
         let exact = |u: u32| panel.exact.binary_search(&u).is_ok();
-        if matches!(panel.values, Values::Exact(_)) || exact(u) || exact(v) {
+        if !self.noise || matches!(panel.values, Values::Exact(_)) || exact(u) || exact(v) {
             return [0.0; TARGETS];
         }
         let slots = [u as usize, v as usize, slot];
@@ -3324,15 +3371,15 @@ impl Evaluation<'_> {
     }
 
     /// Products of the variances of the values of edges `e` and `l`, each edge one unit, for a
-    /// nonnegative and for a negative coefficient (compare `product`).
-    fn edge_product(&self, e: usize, l: usize) -> [f64; 2] {
+    /// nonnegative and for a negative coefficient (compare `product`), given their case as units.
+    fn edge_product(&self, case: u8, e: usize, l: usize) -> [f64; 2] {
         let sup = self.panel.supports().as_units();
         let x = self.products;
         let single =
             |e: usize, other: usize| x.value[e] * x.residual[usize::from(sup.has(0, e, other))][e];
         let split = |e: usize| x.residual[0][e] * x.residual[1][e];
         let square = |e: usize| x.value[e] * x.value[e];
-        match sup.case(e, l) {
+        match case {
             1 => [single(e, l) * single(l, e); 2],
             2 => [split(e) * single(l, e); 2],
             3 => [single(e, l) * split(l); 2],
@@ -3818,8 +3865,10 @@ impl Evaluation<'_> {
             .fold([0.0; TARGETS], |sum, c| add(sum, c.map(f64::abs)));
         let single = &self.products.single[0];
         let weight = f64::from(pair.weight);
+        let [forward, backward, as_units @ ..] = panel.cases()[index];
         let firm = if self.is_firm(FIRM) {
-            let firm = weight * self.exceptional_firm(scratch, (e, l), (&coefficient, &sign))?;
+            let inputs = (&coefficient, &sign);
+            let firm = weight * self.exceptional_firm(scratch, (e, l), as_units, inputs)?;
             for c in coefficient.iter_mut().flatten() {
                 c[FIRM] = 0.0;
             }
@@ -3861,7 +3910,6 @@ impl Evaluation<'_> {
             }
             return Ok((with_firm(sum.map(|x| 2.0 * weight * x)), size));
         }
-        let (forward, backward) = (sup.case(e, l), sup.case(l, e));
         if forward >= 4 && backward >= 4 {
             let rerouted = self.reroute(scratch, e, l)?;
             if rerouted.iter().any(Option::is_some) {
@@ -3897,6 +3945,7 @@ impl Evaluation<'_> {
         &self,
         scratch: &mut Scratch,
         (e, l): (usize, usize),
+        [forward, backward]: [u8; 2],
         (coefficient, sign): (&[[Each; 2]; 2], &[[Each; 2]; 2]),
     ) -> Result<f64> {
         let (us, vs) = (self.units(e), self.units(l));
@@ -3914,8 +3963,7 @@ impl Evaluation<'_> {
         let (c, negative) = (average(coefficient), average(sign) < 0.0);
         let x = self.products;
         let default = x.value[e] * x.residual[0][e] * x.value[l] * x.residual[0][l];
-        let sup = self.panel.supports().as_units();
-        if sup.case(e, l) >= 4 && sup.case(l, e) >= 4 {
+        if forward >= 4 && backward >= 4 {
             let rerouted = self.reroute(scratch, e, l)?;
             let count = rerouted.iter().flatten().count();
             if count > 0 {
@@ -3930,7 +3978,9 @@ impl Evaluation<'_> {
             }
         }
         let sign = usize::from(negative);
-        Ok(c * (self.edge_product(e, l)[sign] + self.edge_product(l, e)[sign] - 2.0 * default))
+        let one = self.edge_product(forward, e, l)[sign];
+        let two = self.edge_product(backward, l, e)[sign];
+        Ok(c * (one + two - 2.0 * default))
     }
 
     /// Independent records of one stayer: split and contrast first terms, fallback, correction of
@@ -4854,6 +4904,7 @@ mod tests {
                 metric: [1.0; TARGETS],
                 weights: None,
                 worker: WORKER,
+                noise: true,
             };
             let graph = &panel.network.graph;
             let mut scratch = Scratch::new(graph.n_firms(), graph.n_edges());

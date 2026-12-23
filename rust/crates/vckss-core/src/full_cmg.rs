@@ -7,6 +7,7 @@
 //! mathematically independent RHS columns. Experimental fused and mixed-
 //! precision implementations are intentionally absent from this module.
 
+use std::ops::Range;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -20,7 +21,9 @@ use crate::error::{BackendError, ErrorCode, Result};
 use crate::full_cmg_host::{ColumnResult, HostCmg, HostPool, WorkspacePool};
 use crate::interrupt::{CancellationInterrupt, CancellationToken, InterruptCheck, NeverInterrupt};
 use crate::krylov::{PcgOptions, PcgReceipt};
-use crate::operator::{stable_norm, SymmetricOperator, TwoWayOperator, TwoWaySolution};
+use crate::operator::{
+    stable_norm, FullResidual, SymmetricOperator, TwoWayOperator, TwoWaySolution,
+};
 use crate::problem::CompressedProblem;
 
 pub const FULL_CMG_SCHEMA: &str = "CMG_FULL_V2";
@@ -743,6 +746,38 @@ impl FullCmgDirectSolver {
         Ok(())
     }
 
+    /// Counts the work since `before`, read with `receipt()`, once more, but for its time: its columns
+    /// stand for as many further right-hand sides that take the same solutions.
+    pub(crate) fn count_again(&self, before: &FullCmgReceipt) -> Result<()> {
+        let mut receipt = self
+            .receipt
+            .lock()
+            .map_err(|_| BackendError::invariant("cmg_full_v2", "receipt lock poisoned"))?;
+        let counts = |x: &mut FullCmgReceipt, visit: &mut dyn FnMut(&mut u64)| {
+            for count in [
+                &mut x.rhs_count,
+                &mut x.batch_calls,
+                &mut x.serial_batches,
+                &mut x.planned_batches,
+                &mut x.across_rhs_batches,
+                &mut x.total_iterations,
+                &mut x.total_operator_applications,
+                &mut x.total_preconditioner_applications,
+                &mut x.refinement_attempts,
+                &mut x.refined_columns,
+            ] {
+                visit(count);
+            }
+        };
+        let mut earlier = Vec::new();
+        counts(&mut before.clone(), &mut |count| earlier.push(*count));
+        let mut earlier = earlier.into_iter();
+        counts(&mut receipt, &mut |count| {
+            *count += *count - earlier.next().unwrap_or(*count);
+        });
+        Ok(())
+    }
+
     pub(crate) fn record_model_work(
         &self,
         explicit: usize,
@@ -841,7 +876,7 @@ impl FullCmgDirectSolver {
             columns,
             pcg,
             full_residual_tolerance,
-            false,
+            (false, std::slice::from_ref(&(0..columns))),
             interrupt,
         )
     }
@@ -853,6 +888,10 @@ impl FullCmgDirectSolver {
     /// its residual can stand above the gate for a solution whose residual, formed row by
     /// row, is far below it. The gate still chooses the columns to refine and sets their
     /// targets, so a call whose columns all meet it does the same arithmetic either way.
+    ///
+    /// A column's arithmetic is its own but for the refinement, whose absolute target comes from
+    /// all failing columns of a call. Here it comes from those of the same one of the `groups`,
+    /// which cover the columns: the call returns bit for bit what one call for each group returns.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn solve_batch_deferring(
         &self,
@@ -862,7 +901,7 @@ impl FullCmgDirectSolver {
         columns: usize,
         pcg: PcgOptions,
         full_residual_tolerance: f64,
-        defer: bool,
+        (defer, groups): (bool, &[Range<usize>]),
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<FullCmgDirectSolve> {
         let _profile =
@@ -948,7 +987,7 @@ impl FullCmgDirectSolver {
         let solve_start = Instant::now();
         let full_options = full_pcg_options(pcg)?;
         let (execution, solved_columns) =
-            self.solve_scalar_columns(&right_hand_sides, None, columns, full_options)?;
+            self.solve_scalar_columns(&right_hand_sides, None, columns, &|_| full_options)?;
         let solve_nanoseconds = solve_start.elapsed().as_nanos();
         interrupt.checkpoint("cmg_full_v2_solve_complete")?;
 
@@ -969,6 +1008,7 @@ impl FullCmgDirectSolver {
             &right_hand_sides,
             &initial_index,
             solved_columns,
+            Some(full_residual_tolerance),
             interrupt,
         )?;
         let extraction_nanoseconds = extraction_start.elapsed().as_nanos();
@@ -1016,15 +1056,28 @@ impl FullCmgDirectSolver {
             extraction_nanoseconds,
         };
         let mut batch_receipts = vec![initial_receipt];
-        let mut failing = failing_columns(&solution, &receipts, full_residual_tolerance)?;
         let mut refinement_attempts = 0_usize;
         let mut refined_columns = 0_usize;
-        for factor in REFINEMENT_FACTORS {
+        for (round, factor) in REFINEMENT_FACTORS.into_iter().enumerate() {
+            // The failing columns of all groups, and the numbers of those of each group.
+            let mut failing = Vec::new();
+            let mut together = Vec::new();
+            for own in groups {
+                let found = failing_columns(
+                    &solution[own.clone()],
+                    &receipts[own.clone()],
+                    full_residual_tolerance,
+                )?;
+                if !found.is_empty() {
+                    together.push(found.len());
+                    failing.extend(found.into_iter().map(|column| own.start + column));
+                }
+            }
             if failing.is_empty() {
                 break;
             }
             interrupt.checkpoint("cmg_full_v2_refinement")?;
-            refinement_attempts += 1;
+            refinement_attempts += together.len();
             refined_columns = refined_columns.checked_add(failing.len()).ok_or_else(|| {
                 BackendError::new(
                     ErrorCode::ResourceLimit,
@@ -1077,18 +1130,26 @@ impl FullCmgDirectSolver {
                 )?;
             }
             let refinement_rhs_nanoseconds = refinement_rhs_start.elapsed().as_nanos();
-            let smallest_rhs_norm = refinement_rhs
+            let mut norms = refinement_rhs
                 .chunks_exact(self.hybrid.vertices())
-                .map(euclidean_norm)
-                .fold(f64::INFINITY, f64::min);
-            let refinement_options =
-                refinement_pcg_options(pcg, factor, full_residual_tolerance, smallest_rhs_norm)?;
+                .map(euclidean_norm);
+            let mut refinement_options = Vec::with_capacity(failing.len());
+            for count in together {
+                let smallest_rhs_norm = norms.by_ref().take(count).fold(f64::INFINITY, f64::min);
+                let options = refinement_pcg_options(
+                    pcg,
+                    factor,
+                    full_residual_tolerance,
+                    smallest_rhs_norm,
+                )?;
+                refinement_options.extend((0..count).map(|_| options));
+            }
             let refinement_solve_start = Instant::now();
             let (refinement_execution, refined_solved) = self.solve_scalar_columns(
                 &refinement_rhs,
                 Some(&refinement_initial),
                 failing.len(),
-                refinement_options,
+                &|column| refinement_options[column],
             )?;
             let refinement_solve_nanoseconds = refinement_solve_start.elapsed().as_nanos();
             interrupt.checkpoint("cmg_full_v2_refinement_solve_complete")?;
@@ -1100,6 +1161,7 @@ impl FullCmgDirectSolver {
                 &refinement_rhs,
                 &failing,
                 refined_solved,
+                (round + 1 < REFINEMENT_FACTORS.len()).then_some(full_residual_tolerance),
                 interrupt,
             )?;
             let refinement_extraction_nanoseconds = refinement_extract_start.elapsed().as_nanos();
@@ -1121,12 +1183,14 @@ impl FullCmgDirectSolver {
                 solve_nanoseconds: refinement_solve_nanoseconds,
                 extraction_nanoseconds: refinement_extraction_nanoseconds,
             });
-            failing = failing_columns(&solution, &receipts, full_residual_tolerance)?;
         }
-        if defer {
-            // Only a residual that is not a finite number is still refused here.
-            failing = failing_columns(&solution, &receipts, f64::INFINITY)?;
-        }
+        // With `defer` only a residual that is not a finite number is still refused here.
+        let refused = if defer {
+            f64::INFINITY
+        } else {
+            full_residual_tolerance
+        };
+        let failing = failing_columns(&solution, &receipts, refused)?;
         if let Some(&column) = failing.first() {
             return Err(BackendError::new(
                 ErrorCode::FullResidualFailed,
@@ -1169,7 +1233,8 @@ impl FullCmgDirectSolver {
         right_hand_sides: &[f64],
         initial_guesses: Option<&[f64]>,
         columns: usize,
-        options: FullPcgOptions,
+        // By column.
+        options: &(dyn Fn(usize) -> FullPcgOptions + Sync),
     ) -> Result<(FullCmgExecution, Vec<FullCmgSolvedColumn>)> {
         let report = self
             .solver
@@ -1217,6 +1282,7 @@ impl FullCmgDirectSolver {
         right_hand_sides: &[f64],
         source_columns: &[usize],
         solved_columns: Vec<FullCmgSolvedColumn>,
+        refined_above: Option<f64>,
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<Vec<FullCmgExtractedColumn>> {
         if source_columns.len() != solved_columns.len() {
@@ -1270,6 +1336,7 @@ impl FullCmgDirectSolver {
                                 source_column,
                                 rhs_column,
                                 solved_column,
+                                refined_above,
                                 &mut CancellationInterrupt::new(cancellation.clone()),
                             ),
                             None => self.extract_solved_column(
@@ -1280,6 +1347,7 @@ impl FullCmgDirectSolver {
                                 source_column,
                                 rhs_column,
                                 solved_column,
+                                refined_above,
                                 &mut NeverInterrupt,
                             ),
                         },
@@ -1345,6 +1413,10 @@ impl FullCmgDirectSolver {
         ))
     }
 
+    /// The worker effects of a solved column and its residuals. A column is refined where its reduced or
+    /// its complete residual is above the gate. Where a refinement can still follow, `refined_above`
+    /// is the gate, and a column whose reduced residual is above it comes back without the
+    /// worker effects and with an infinite complete residual: its refinement needs neither.
     #[allow(clippy::too_many_arguments)]
     fn extract_solved_column(
         &self,
@@ -1355,6 +1427,7 @@ impl FullCmgDirectSolver {
         source_column: usize,
         rhs_column: usize,
         solved_column: FullCmgSolvedColumn,
+        refined_above: Option<f64>,
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<FullCmgExtractedColumn> {
         let worker_begin = source_column * operator.problem().workers();
@@ -1369,6 +1442,24 @@ impl FullCmgDirectSolver {
         )?;
         receipt.zero_rhs =
             stable_norm(&right_hand_sides[rhs_begin..rhs_begin + self.hybrid.firms()]) == 0.0;
+        let reduced_residual = receipt.relative_residual;
+        if refined_above.is_some_and(|gate| reduced_residual > gate) {
+            return Ok(FullCmgExtractedColumn {
+                solution: TwoWaySolution {
+                    worker: Vec::new(),
+                    firm,
+                    reduced_firm: reduced,
+                    residual: FullResidual {
+                        worker: Vec::new(),
+                        firm: Vec::new(),
+                        absolute_norm: f64::INFINITY,
+                        relative_norm: f64::INFINITY,
+                        rhs_norm: f64::NAN,
+                    },
+                },
+                receipt,
+            });
+        }
         let worker = operator.reconstruct_worker_with_interrupt(
             &worker_rhs[worker_begin..worker_begin + operator.problem().workers()],
             &firm,
@@ -1929,7 +2020,6 @@ pub(crate) mod weak_link {
 mod tests {
     use super::*;
     use crate::interrupt::NeverInterrupt;
-    use crate::operator::FullResidual;
     use crate::problem::CanonicalInput;
     use crate::types::InputColumns;
 
@@ -2289,7 +2379,7 @@ mod tests {
             1,
             WEAK_LINK_PCG,
             complete_residual_tolerance(WEAK_LINK_PCG.tolerance),
-            defer,
+            (defer, std::slice::from_ref(&(0..1))),
             &mut NeverInterrupt,
         )
     }

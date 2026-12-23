@@ -3,6 +3,8 @@
 //! The deletion-neutral direct FE solve used beneath generic JLA. Statistical
 //! probes, physical-copy deletion and target corrections remain in generic_jla.
 
+use std::ops::Range;
+
 use super::*;
 use crate::full_cmg::{FullCmgDirectSolver, FullCmgPhase, FullCmgPlanOptions, FullCmgReceipt};
 use crate::generic_batch::ModelPcgStatus;
@@ -312,6 +314,11 @@ impl<'a> PreparedModelSolver<'a> {
 }
 
 impl SharedDirectSolver<'_> {
+    /// Whether both are the same solver.
+    pub(super) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.solver, &other.solver)
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, FullCmgDirectSolver>> {
         self.solver.lock().map_err(|_| {
             BackendError::new(
@@ -337,7 +344,7 @@ impl SharedDirectSolver<'_> {
             1,
             FullCmgPhase::Fit,
             None,
-            false,
+            (false, &[]),
             interrupt,
         )?;
         batch.0.solution.into_iter().next().ok_or_else(|| {
@@ -388,7 +395,7 @@ impl SharedDirectSolver<'_> {
             width,
             FullCmgPhase::Probe,
             None,
-            false,
+            (false, &[]),
             interrupt,
         )
         .map(|solved| solved.0)
@@ -398,7 +405,8 @@ impl SharedDirectSolver<'_> {
     /// of the model operator at the same gate is then the certificate of every column, as it
     /// is on the routes without the direct solver. Returns for each column the residual by
     /// which the direct solver's check would have refused it, or zero. A call that fails
-    /// leaves no work on the direct solver's count.
+    /// leaves no work on the direct solver's count. The columns of each of the `groups`, given by their
+    /// numbers of columns, are refined as in a call of their own.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn solve_batch_deferring(
         &self,
@@ -407,7 +415,7 @@ impl SharedDirectSolver<'_> {
         firm: &[f64],
         control: &[f64],
         columns: usize,
-        width: usize,
+        (width, groups): (usize, &[usize]),
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<(ModelBatchSolve, Vec<f64>)> {
         self.solve_phase(
@@ -419,7 +427,7 @@ impl SharedDirectSolver<'_> {
             width,
             FullCmgPhase::Probe,
             None,
-            true,
+            (true, groups),
             interrupt,
         )
     }
@@ -446,7 +454,7 @@ impl SharedDirectSolver<'_> {
             width,
             FullCmgPhase::Fit,
             Some(options),
-            false,
+            (false, &[]),
             interrupt,
         )
         .map(|solved| solved.0)
@@ -463,7 +471,7 @@ impl SharedDirectSolver<'_> {
         width: usize,
         phase: FullCmgPhase,
         override_options: Option<ModelSolverOptions>,
-        defer: bool,
+        (defer, groups): (bool, &[usize]),
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<(ModelBatchSolve, Vec<f64>)> {
         let _profile =
@@ -489,7 +497,7 @@ impl SharedDirectSolver<'_> {
                 width,
                 phase,
                 override_options,
-                false,
+                (false, groups),
                 interrupt,
             );
         }
@@ -509,7 +517,7 @@ impl SharedDirectSolver<'_> {
             width,
             phase,
             override_options,
-            true,
+            (true, groups),
             interrupt,
         );
         if solved.is_err() {
@@ -530,7 +538,7 @@ impl SharedDirectSolver<'_> {
         width: usize,
         phase: FullCmgPhase,
         override_options: Option<ModelSolverOptions>,
-        defer: bool,
+        (defer, groups): (bool, &[usize]),
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<(ModelBatchSolve, Vec<f64>)> {
         let setup = solver.receipt()?.setup;
@@ -539,6 +547,7 @@ impl SharedDirectSolver<'_> {
             |options| (options.pcg, options.full_residual_tolerance()),
         );
         let width = width.min(setup.maximum_batch_rhs);
+        let batches = physical_batches(columns, width, groups)?;
         let mut solution = Vec::new();
         reserve_exact(&mut solution, columns, "generic direct results")?;
         let mut deferred = Vec::new();
@@ -547,8 +556,9 @@ impl SharedDirectSolver<'_> {
         }
         let workers = model.operator.workers();
         let firms = model.operator.firms();
-        for first in (0..columns).step_by(width) {
-            let count = width.min(columns - first);
+        for (first, groups) in &batches {
+            let first = *first;
+            let count = groups.last().map_or(0, |group| group.end);
             let batch = solver.solve_batch_deferring(
                 &self.operator,
                 &worker[first * workers..(first + count) * workers],
@@ -556,7 +566,7 @@ impl SharedDirectSolver<'_> {
                 count,
                 pcg_options,
                 gate,
-                defer,
+                (defer, groups),
                 interrupt,
             )?;
             if batch.solution.len() != count || batch.pcg.len() != count {
@@ -596,46 +606,20 @@ impl SharedDirectSolver<'_> {
                     };
                     // Keep scientific failures in their logical slots so an
                     // earlier column's refinement/error still takes precedence.
-                    *slot = Some((|| {
-                        let mut coefficients = ModelCoefficients {
-                            worker: solved_worker,
-                            firm: solved_firm,
-                            control: Vec::new(),
-                        };
-                        if let Some(geometry) = &model.control_schur.direct_geometry {
-                            geometry.complete_solution(&mut coefficients, rhs, interrupt)?;
-                        }
-                        // Certify through the generic original operator as well as the
-                        // direct solver's independent complete-system/refinement gate.
-                        let residual = model.operator.full_residual_with_interrupt(
-                            &coefficients.worker,
-                            &coefficients.firm,
-                            &coefficients.control,
-                            rhs,
-                            interrupt,
-                        )?;
-                        let pcg = ModelPcgReceipt {
-                            status: if pcg.zero_rhs && rhs.control.iter().all(|&v| v == 0.0) {
-                                ModelPcgStatus::ZeroRhs
-                            } else {
-                                ModelPcgStatus::Converged
-                            },
-                            iterations: pcg.iterations,
-                            relative_residual: pcg.relative_residual,
-                            residual_replacements: pcg.residual_replacements,
-                            operator_applications: pcg.operator_applications,
-                            preconditioner_applications: pcg.preconditioner_applications,
-                        };
-                        Ok(ModelSolve {
-                            coefficients,
-                            receipt: ModelSolveReceipt {
-                                pcg,
-                                full_residual_tolerance: gate,
-                                full_residual: residual.relative_norm,
-                            },
-                            residual,
-                        })
-                    })());
+                    let pcg = ModelPcgReceipt {
+                        status: if pcg.zero_rhs && rhs.control.iter().all(|&v| v == 0.0) {
+                            ModelPcgStatus::ZeroRhs
+                        } else {
+                            ModelPcgStatus::Converged
+                        },
+                        iterations: pcg.iterations,
+                        relative_residual: pcg.relative_residual,
+                        residual_replacements: pcg.residual_replacements,
+                        operator_applications: pcg.operator_applications,
+                        preconditioner_applications: pcg.preconditioner_applications,
+                    };
+                    let effects = (solved_worker, solved_firm);
+                    *slot = Some(complete_column(model, effects, pcg, rhs, gate, interrupt));
                     Ok(())
                 },
                 interrupt,
@@ -651,35 +635,15 @@ impl SharedDirectSolver<'_> {
                 let mut certified = certified.ok_or_else(|| {
                     BackendError::invariant("generic_full_cmg", "missing certified column")
                 })??;
-                let ModelSolve {
-                    coefficients,
-                    residual,
-                    receipt,
-                } = &mut certified;
-                if model.control_schur.direct_geometry.is_some() && residual.relative_norm > gate {
-                    self.refine_controlled(
-                        model,
-                        solver,
-                        coefficients,
-                        residual,
-                        &mut receipt.pcg,
-                        rhs,
-                        pcg_options,
-                        gate,
-                        interrupt,
-                    )?;
-                }
-                if !certifies(residual.relative_norm, gate) {
-                    return Err(BackendError::new(
-                        ErrorCode::FullResidualFailed,
-                        "generic_full_cmg",
-                        format!(
-                            "column {column}: original residual {} exceeds {gate}",
-                            residual.relative_norm
-                        ),
-                    ));
-                }
-                receipt.full_residual = residual.relative_norm;
+                let limits = (pcg_options, gate);
+                self.settle_column(
+                    model,
+                    solver,
+                    (column, &mut certified),
+                    rhs,
+                    limits,
+                    interrupt,
+                )?;
                 solution.push(certified);
             }
         }
@@ -697,6 +661,127 @@ impl SharedDirectSolver<'_> {
             0,
         )?;
         Ok((ModelBatchSolve { columns, solution }, deferred))
+    }
+
+    /// Refines a completed column where its residual asks for it, and certifies it.
+    fn settle_column(
+        &self,
+        model: &PreparedModelSolver<'_>,
+        solver: &FullCmgDirectSolver,
+        (column, solve): (usize, &mut ModelSolve),
+        rhs: ModelRhs<'_>,
+        (pcg_options, gate): (PcgOptions, f64),
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<()> {
+        let ModelSolve {
+            coefficients,
+            residual,
+            receipt,
+        } = solve;
+        if model.control_schur.direct_geometry.is_some() && residual.relative_norm > gate {
+            self.refine_controlled(
+                model,
+                solver,
+                coefficients,
+                residual,
+                &mut receipt.pcg,
+                rhs,
+                pcg_options,
+                gate,
+                interrupt,
+            )?;
+        }
+        if !certifies(residual.relative_norm, gate) {
+            return Err(BackendError::new(
+                ErrorCode::FullResidualFailed,
+                "generic_full_cmg",
+                format!(
+                    "column {column}: original residual {} exceeds {gate}",
+                    residual.relative_norm
+                ),
+            ));
+        }
+        receipt.full_residual = residual.relative_norm;
+        Ok(())
+    }
+
+    /// `solve_batch` for a `model` with controls and for its worker and firm part `effects`, on right-hand
+    /// sides without a part for the controls. The solution with controls is that of the effects
+    /// alone less a combination of the controls' projections (`complete_solution`), so both follow
+    /// from one solve. `beside` gets the solutions of the effects, which are those of `solve_batch` on them;
+    /// the call returns those of `solve_batch` on `model`. The solver counts the columns for both.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn solve_batch_with_effects(
+        &self,
+        (model, effects): (&PreparedModelSolver<'_>, &PreparedModelSolver<'_>),
+        worker: &[f64],
+        firm: &[f64],
+        columns: usize,
+        width: usize,
+        beside: &mut dyn FnMut(&[ModelSolve], &mut dyn InterruptCheck) -> Result<()>,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<ModelBatchSolve> {
+        let before = self.lock()?.receipt()?;
+        let solved = self.solve_batch(effects, worker, firm, &[], columns, width, interrupt)?;
+        beside(&solved.solution, interrupt)?;
+        let _profile =
+            crate::pipeline_profile::Scope::new(crate::pipeline_profile::Phase::ModelSolve);
+        let solver = self.lock()?;
+        solver.count_again(&before)?;
+        let (pcg_options, gate) = solver.phase_options(FullCmgPhase::Probe);
+        let (workers, firms) = (model.operator.workers(), model.operator.firms());
+        let control = vec![0.0; model.operator.controls()];
+        let rhs = |column: usize| ModelRhs {
+            worker: rhs_column(worker, column, workers),
+            firm: rhs_column(firm, column, firms),
+            control: &control,
+        };
+        let mut certified = Vec::new();
+        reserve_exact(&mut certified, columns, "generic certified result slots")?;
+        certified.resize_with(columns, || None);
+        crate::ordered_work::run(
+            Some(crate::ordered_work::Pool::Cmg(&solver)),
+            columns,
+            solved
+                .solution
+                .into_iter()
+                .map(Box::new)
+                .zip(&mut certified),
+            "generic_full_cmg_certification",
+            |column, (solve, slot), interrupt| {
+                let effects = (solve.coefficients.worker, solve.coefficients.firm);
+                let pcg = solve.receipt.pcg;
+                *slot = Some(complete_column(
+                    model,
+                    effects,
+                    pcg,
+                    rhs(column),
+                    gate,
+                    interrupt,
+                ));
+                Ok(())
+            },
+            interrupt,
+        )?;
+        let mut solution = Vec::new();
+        reserve_exact(&mut solution, columns, "generic direct results")?;
+        for (column, certified) in certified.into_iter().enumerate() {
+            let mut certified = certified.ok_or_else(|| {
+                BackendError::invariant("generic_full_cmg", "missing certified column")
+            })??;
+            let limits = (pcg_options, gate);
+            self.settle_column(
+                model,
+                &solver,
+                (column, &mut certified),
+                rhs(column),
+                limits,
+                interrupt,
+            )?;
+            solution.push(certified);
+        }
+        solver.record_model_work(0, columns, 0)?;
+        Ok(ModelBatchSolve { columns, solution })
     }
 
     /// Fixed full-system iterative correction. Only a failing logical column
@@ -795,6 +880,76 @@ impl SharedDirectSolver<'_> {
         }
         Ok(())
     }
+}
+
+/// The solution of `model` from the worker and firm effects of the direct solver, with its residual.
+fn complete_column(
+    model: &PreparedModelSolver<'_>,
+    (worker, firm): (Vec<f64>, Vec<f64>),
+    pcg: ModelPcgReceipt,
+    rhs: ModelRhs<'_>,
+    gate: f64,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<ModelSolve> {
+    let mut coefficients = ModelCoefficients {
+        worker,
+        firm,
+        control: Vec::new(),
+    };
+    if let Some(geometry) = &model.control_schur.direct_geometry {
+        geometry.complete_solution(&mut coefficients, rhs, interrupt)?;
+    }
+    // Certify through the generic original operator as well as the
+    // direct solver's independent complete-system/refinement gate.
+    let residual = model.operator.full_residual_with_interrupt(
+        &coefficients.worker,
+        &coefficients.firm,
+        &coefficients.control,
+        rhs,
+        interrupt,
+    )?;
+    Ok(ModelSolve {
+        coefficients,
+        receipt: ModelSolveReceipt {
+            pcg,
+            full_residual_tolerance: gate,
+            full_residual: residual.relative_norm,
+        },
+        residual,
+    })
+}
+
+/// The physical batches of a call, at most `width` columns each: the first column and the groups that
+/// are refined together, by their columns within the batch. A group stays in one batch where it
+/// fits. Without `groups` every batch is one.
+fn physical_batches(
+    columns: usize,
+    width: usize,
+    groups: &[usize],
+) -> Result<Vec<(usize, Vec<Range<usize>>)>> {
+    let all = [columns];
+    let groups = if groups.is_empty() { &all } else { groups };
+    if groups.iter().sum::<usize>() != columns {
+        return Err(BackendError::invariant(
+            "generic_full_cmg",
+            "the groups of a solver call do not cover its columns",
+        ));
+    }
+    let mut batches: Vec<(usize, Vec<Range<usize>>)> = Vec::new();
+    let mut next = 0;
+    for &group in groups {
+        for first in (0..group).step_by(width.max(1)) {
+            let size = width.max(1).min(group - first);
+            match batches.last_mut() {
+                Some((start, own)) if next + size - *start <= width => {
+                    own.push(next - *start..next + size - *start);
+                }
+                _ => batches.push((next, core::iter::once(0..size).collect())),
+            }
+            next += size;
+        }
+    }
+    Ok(batches)
 }
 
 /// The certificate of a column: its complete residual through the model operator is finite and
@@ -1175,7 +1330,7 @@ mod tests {
                 &x.firm_rhs,
                 &[],
                 1,
-                1,
+                (1, &[]),
                 interrupt,
             )
         } else {
@@ -1221,6 +1376,148 @@ mod tests {
         let receipt = model.full_cmg_receipt().unwrap().unwrap();
         assert_eq!(receipt.rhs_count, 1);
         assert!(receipt.maximum_complete_residual <= gate);
+    }
+
+    /// Right-hand sides of different sizes that all fail the direct solver's own check: their
+    /// refinement has one absolute target for a group, so the solutions depend on the groups. One call
+    /// with groups returns what a call for each group returns, bit for bit, also where the
+    /// capacity of the solver cuts it into batches, and counts the same columns.
+    #[test]
+    fn groups_of_a_call_are_refined_as_calls_of_their_own() {
+        let x = weak_link(|k| (1_u64 << 27) << (k % 3));
+        let weights = row_weights(&x.problem);
+        let scale = [1.0, 30.0, 0.1, 9.0, 0.7, 5.0, 1.5];
+        let side = |x: &[f64]| -> Vec<f64> {
+            let column = |s: &f64| x.iter().map(|x| s * x).collect::<Vec<f64>>();
+            scale.iter().flat_map(column).collect()
+        };
+        let (worker, firm) = (side(&x.worker_rhs), side(&x.firm_rhs));
+        let (workers, firms) = (x.problem.workers(), x.problem.firms());
+        let print = |solved: &[ModelSolve]| -> Vec<String> {
+            solved.iter().map(|x| format!("{x:?}")).collect()
+        };
+        for (threads, capacity) in [(1, 7), (4, 7), (4, 5), (4, 3)] {
+            let model = direct_fe(&x.problem, &weights, threads, capacity);
+            let solve = |first: usize, groups: &[usize]| {
+                let columns = groups.iter().sum::<usize>();
+                let end = first + columns;
+                let solved = model
+                    .solve_batch_deferring_with_interrupt(
+                        &worker[first * workers..end * workers],
+                        &firm[first * firms..end * firms],
+                        &[],
+                        columns,
+                        (capacity, groups),
+                        &mut NeverInterrupt,
+                    )
+                    .unwrap();
+                assert!(solved.1.iter().all(|&x| x > 0.0));
+                print(&solved.0.solution)
+            };
+            let count = || model.full_cmg_receipt().unwrap().unwrap().rhs_count;
+            let mut together = Vec::new();
+            for groups in [&[2, 1, 3, 1][..], &[1; 7], &[3, 3, 1]] {
+                let before = count();
+                let found = solve(0, groups);
+                assert_eq!(count() - before, 7);
+                let mut first = 0;
+                let mut expected = Vec::new();
+                for &group in groups {
+                    expected.extend(solve(first, &[group]));
+                    first += group;
+                }
+                assert_eq!(found, expected, "threads {threads} capacity {capacity}");
+                together.push(found);
+            }
+            // The groups matter here.
+            assert_ne!(together[0], together[1]);
+        }
+        assert!(physical_batches(7, 3, &[2, 4]).is_err());
+        let one = |end: usize| core::iter::once(0..end).collect::<Vec<_>>();
+        assert_eq!(
+            physical_batches(9, 4, &[2, 1, 6]).unwrap(),
+            [(0, vec![0..2, 2..3]), (3, one(4)), (7, one(2))]
+        );
+    }
+
+    /// One solve for the model with controls and for its worker and firm part gives what a solve for each
+    /// gives, bit for bit, and counts for both.
+    #[test]
+    fn a_solve_shared_with_the_effects_equals_one_for_each() {
+        let problem = problem();
+        let weights = row_weights(&problem);
+        let data = CanonicalModelData {
+            controls: &problem.controls,
+            ..fe_data(&problem, &weights)
+        };
+        let columns = 5;
+        let mut worker = vec![0.0; columns * data.workers];
+        let mut firm = vec![0.0; columns * data.firms];
+        for column in 1..columns {
+            for (row, weight) in weights.iter().enumerate() {
+                let value = weight * ((row + column * 11) as f64 * 0.17).cos();
+                worker[column * data.workers + data.row_worker[row] as usize] += value;
+                firm[column * data.firms + data.row_firm[row] as usize] += value;
+            }
+        }
+        let control = vec![0.0; columns * problem.controls.len()];
+        for (threads, capacity) in [(1, 5), (4, 5), (4, 3)] {
+            let fe = direct_fe(&problem, &weights, threads, capacity);
+            let routing = ModelRoutingOptions {
+                route: ModelSolverRoute::Cmg,
+                ..Default::default()
+            };
+            let never = &mut NeverInterrupt;
+            let model = PreparedModelSolver::prepare_generic_jla_direct_controlled(
+                data, routing, &fe, never,
+            )
+            .unwrap();
+            assert!(model.shares_solves_with(&fe) && !fe.shares_solves_with(&fe));
+            assert!(!model.shares_solves_with(&direct_fe(&problem, &weights, 1, 1)));
+            let work = || {
+                let x = model.full_cmg_receipt().unwrap().unwrap();
+                [
+                    x.rhs_count,
+                    x.batch_calls,
+                    x.total_iterations,
+                    x.total_operator_applications,
+                    x.total_preconditioner_applications,
+                    x.model_diagnostics.controlled_rhs_count,
+                ]
+            };
+            let start = work();
+            let separate = model
+                .solve_batch_with_interrupt(&worker, &firm, &control, columns, columns, never)
+                .unwrap();
+            let effects = fe
+                .solve_batch_with_interrupt(&worker, &firm, &[], columns, columns, never)
+                .unwrap();
+            let middle = work();
+            let mut beside = String::new();
+            let shared = model
+                .solve_batch_with_effects(
+                    &fe,
+                    &worker,
+                    &firm,
+                    columns,
+                    columns,
+                    &mut |solution, _| {
+                        beside = format!("{solution:?}");
+                        Ok(())
+                    },
+                    never,
+                )
+                .unwrap();
+            let end = work();
+            assert_eq!(beside, format!("{:?}", effects.solution));
+            assert_eq!(
+                format!("{:?}", shared.solution),
+                format!("{:?}", separate.solution)
+            );
+            for k in 0..start.len() {
+                assert_eq!(end[k] - middle[k], middle[k] - start[k], "count {k}");
+            }
+        }
     }
 
     #[test]
@@ -1334,7 +1631,7 @@ mod tests {
                             &firm,
                             &[],
                             columns,
-                            width,
+                            (width, &[]),
                             &mut NeverInterrupt,
                         )
                         .unwrap();

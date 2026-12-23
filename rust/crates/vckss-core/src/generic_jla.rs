@@ -37,6 +37,7 @@ mod split_panel_replicates;
 mod split_panel_score;
 mod split_panel_sensitivity;
 mod split_panel_stayers;
+mod split_panel_waiting;
 mod statistical_batches;
 pub use numerical::{NumericalMcResult, NumericalReplayRhs, NumericalRhsPhase};
 
@@ -3089,76 +3090,40 @@ fn run_generic_jla_with_execution_interrupt(
             )
         })
         .transpose()?;
-    let mut target = target_correction(
-        problem,
-        &target_plan,
-        &working_y,
-        &deleted_adjusted,
-        working_solver,
-        &row_order,
-        match_rows_for_target
+    let target_rows = TargetRows {
+        row_order: &row_order,
+        match_rows: match_rows_for_target
             .as_ref()
             .map(|plan| plan.rows.as_slice()),
-        hybrid.map(|plan| plan.stayer_rows.as_slice()),
-        probe_plan.map_or(rng, |p| CounterRng::new(p.target_seed)),
-        GenericJlaOptions {
-            probes: target_probes,
-            ..options
-        },
-        component_inference.is_some(),
-        &mut rhs_receipts,
-        match_rows_for_target.as_ref(),
-        numerical_state.as_mut(),
-        &residual,
-        center_map.as_ref(),
-        if offset_pass || split_exact.is_some() {
-            None
-        } else {
-            split_panel.as_mut()
-        },
-        record_plan.as_ref().map(|record| &record.plan),
-        split_blocks.as_mut().filter(|_| split_exact.is_none()),
-        interrupt,
-    )?;
-    if let Some((found, _)) = &exact_geometry {
-        // For the pass alone; the point estimate's correction is `mean`.
-        target.diagonal = Some(found.diagonal.clone());
-        target.mean_centered = found.correction;
-    }
+        stayer_rows: hybrid.map(|plan| plan.stayer_rows.as_slice()),
+        match_plan_for_numerical: match_rows_for_target.as_ref(),
+        residual: &residual,
+        split_plan: record_plan.as_ref().map(|record| &record.plan),
+    };
     let mut offset_receipts = Vec::new();
     let exact_offset = exact_geometry.as_ref().and_then(|x| x.1.as_ref());
-    let offset_target = match (offset_y.as_ref(), offset_state.as_ref()) {
-        _ if exact_offset.is_some() => exact_offset.map(|found| TargetCorrection {
-            mean: found.correction,
-            mean_centered: found.correction,
-            mcse: VarianceComponents::default(),
-            maximum_solve_relres: 0.0,
-            diagonal: Some(found.diagonal.clone()),
+    let recorded_by_offset = offset_pass || split_exact.is_some();
+    let mut split_of_offset = None;
+    let mut split_of_point = None;
+    if recorded_by_offset {
+        split_of_offset = split_panel.as_mut();
+    } else {
+        split_of_point = split_panel.as_mut();
+    }
+    let mut offset = match (offset_y.as_ref(), offset_state.as_ref()) {
+        _ if exact_offset.is_some() => None,
+        (Some(outcome), Some((adjusted, _))) => Some(TargetPass {
+            working_y: outcome,
+            deleted_adjusted: adjusted,
+            solver: &fe_solver,
+            retain_diagonal: true,
+            rhs_receipts: &mut offset_receipts,
+            numerical: None,
+            center_map: None,
+            split: split_of_offset,
+            split_blocks: None,
+            sums: TargetSums::default(),
         }),
-        (Some(outcome), Some((adjusted, _))) => Some(target_correction(
-            problem,
-            &target_plan,
-            outcome,
-            adjusted,
-            &fe_solver,
-            &row_order,
-            match_rows_for_target
-                .as_ref()
-                .map(|plan| plan.rows.as_slice()),
-            hybrid.map(|plan| plan.stayer_rows.as_slice()),
-            rng,
-            options,
-            true,
-            &mut offset_receipts,
-            match_rows_for_target.as_ref(),
-            None,
-            &residual,
-            None,
-            split_panel.as_mut(),
-            record_plan.as_ref().map(|record| &record.plan),
-            None,
-            interrupt,
-        )?),
         (None, None) => None,
         _ => {
             return Err(BackendError::invariant(
@@ -3166,6 +3131,62 @@ fn run_generic_jla_with_execution_interrupt(
                 "the offset pass lost its outcome or unit geometry",
             ))
         }
+    };
+    // The offset pass takes the projections of the point estimate with their solves, less what the
+    // controls add to them, where one solver has both.
+    let shared = probe_plan.is_none() && working_solver.shares_solves_with(&fe_solver);
+    let (mut target, beside) = target_correction(
+        problem,
+        &target_plan,
+        target_rows,
+        probe_plan.map_or(rng, |p| CounterRng::new(p.target_seed)),
+        GenericJlaOptions {
+            probes: target_probes,
+            ..options
+        },
+        TargetPass {
+            working_y: &working_y,
+            deleted_adjusted: &deleted_adjusted,
+            solver: working_solver,
+            retain_diagonal: component_inference.is_some(),
+            rhs_receipts: &mut rhs_receipts,
+            numerical: numerical_state.as_mut(),
+            center_map: center_map.as_ref(),
+            split: split_of_point,
+            split_blocks: split_blocks.as_mut().filter(|_| split_exact.is_none()),
+            sums: TargetSums::default(),
+        },
+        offset.take_if(|_| shared),
+        interrupt,
+    )?;
+    if let Some((found, _)) = &exact_geometry {
+        // For the pass alone; the point estimate's correction is `mean`.
+        target.diagonal = Some(found.diagonal.clone());
+        target.mean_centered = found.correction;
+    }
+    let offset_target = match (exact_offset, offset) {
+        (Some(found), _) => Some(TargetCorrection {
+            mean: found.correction,
+            mean_centered: found.correction,
+            mcse: VarianceComponents::default(),
+            maximum_solve_relres: 0.0,
+            diagonal: Some(found.diagonal.clone()),
+        }),
+        (None, Some(pass)) => {
+            let rows = target_rows;
+            target_correction(
+                problem,
+                &target_plan,
+                rows,
+                rng,
+                options,
+                pass,
+                None,
+                interrupt,
+            )
+            .map(|x| Some(x.0))?
+        }
+        (None, None) => beside,
     };
     // The point estimates of the three primitive components, for combinations of them, and the
     // outcomes net of the fitted controls.
@@ -9164,68 +9185,272 @@ fn component_inference_peak_forecast(
     ])
 }
 
+/// What an estimate of the correction takes from the target projections, and its sums over them.
+struct TargetPass<'a, 'b> {
+    working_y: &'a [f64],
+    deleted_adjusted: &'a [f64],
+    solver: &'a PreparedModelSolver<'b>,
+    retain_diagonal: bool,
+    rhs_receipts: &'a mut Vec<GenericJlaRhsReceipt>,
+    numerical: Option<&'a mut numerical::State>,
+    center_map: Option<&'a crate::centering::jla::Map>,
+    split: Option<&'a mut SplitPanel>,
+    split_blocks: Option<&'a mut split_panel_blocks::BlockActions>,
+    sums: TargetSums,
+}
+
+#[derive(Default)]
+struct TargetSums {
+    draws: Vec<VarianceComponents>,
+    increments: Option<Vec<VarianceComponents>>,
+    maximum_solve_relres: f64,
+    diagonal: Option<[Vec<StableAccumulator>; PRIMITIVE_TARGETS]>,
+    /// The stored rows of the entries of `diagonal` (`statistical_batches::diagonal_rows`).
+    diagonal_rows: Option<Vec<u32>>,
+}
+
+/// What all estimates from the same target projections share.
+#[derive(Clone, Copy)]
+struct TargetRows<'a> {
+    row_order: &'a [usize],
+    match_rows: Option<&'a [Vec<usize>]>,
+    stayer_rows: Option<&'a [bool]>,
+    match_plan_for_numerical: Option<&'a MatchPlan>,
+    residual: &'a [f64],
+    /// Units of the split pass when they are not the matches of `match_plan_for_numerical`.
+    split_plan: Option<&'a MatchPlan>,
+}
+
+impl TargetPass<'_, '_> {
+    fn allocate(
+        &mut self,
+        problem: &CompressedProblem,
+        probes: usize,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<()> {
+        self.sums.draws = repeated(
+            probes,
+            VarianceComponents::default(),
+            "target-probe draws",
+            interrupt,
+            "generic_jla_target_allocate",
+        )?;
+        if self.center_map.is_some() {
+            self.sums.increments = Some(repeated(
+                probes,
+                VarianceComponents::default(),
+                "centering target increments",
+                interrupt,
+                "centering_allocate",
+            )?);
+        }
+        if self.retain_diagonal {
+            let controls = self.solver.operator().controls();
+            self.sums.diagonal_rows = statistical_batches::diagonal_rows(problem, controls);
+            let rows = self.sums.diagonal_rows.as_ref();
+            let entries = rows.map_or(problem.outcome.len(), Vec::len);
+            let mut allocate = || {
+                repeated(
+                    entries,
+                    StableAccumulator::default(),
+                    "target diagonal accumulators",
+                    interrupt,
+                    "generic_jla_target_allocate",
+                )
+            };
+            self.sums.diagonal = Some([allocate()?, allocate()?, allocate()?]);
+        }
+        Ok(())
+    }
+
+    /// Adds a batch of projections, `first` the first of them: a worker and a firm solve for each.
+    fn record(
+        &mut self,
+        problem: &CompressedProblem,
+        rows: TargetRows<'_>,
+        options: GenericJlaOptions,
+        first: usize,
+        solution: &[ModelSolve],
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<()> {
+        let _statistics_profile = ProfileScope::new(ProfilePhase::TargetStatistics);
+        let (solver, sums, width) = (self.solver, &mut self.sums, solution.len() / 2);
+        let (working_y, deleted_adjusted) = (self.working_y, self.deleted_adjusted);
+        statistical_batches::validate_predictions(solver, solution, interrupt)?;
+        for local in 0..width {
+            let worker_solve = &solution[2 * local];
+            let firm_solve = &solution[2 * local + 1];
+            let probe = Some(
+                u32::try_from(first + local)
+                    .map_err(|_| resource("target probe index is not representable as u32"))?,
+            );
+            self.rhs_receipts.push(rhs_receipt(
+                GenericJlaRhsPhase::Target,
+                GenericJlaRhsSide::Worker,
+                probe,
+                worker_solve,
+            ));
+            self.rhs_receipts.push(rhs_receipt(
+                GenericJlaRhsPhase::Target,
+                GenericJlaRhsSide::Firm,
+                probe,
+                firm_solve,
+            ));
+            sums.maximum_solve_relres = sums
+                .maximum_solve_relres
+                .max(worker_solve.residual.relative_norm)
+                .max(firm_solve.residual.relative_norm);
+        }
+        solver.statistical_work(
+            sums.draws[first..first + width].iter_mut(),
+            "generic_jla_target_statistics",
+            |local, draw, interrupt| {
+                *draw = statistical_batches::target_draw(
+                    problem,
+                    solver,
+                    &solution[2 * local..2 * local + 2],
+                    working_y,
+                    deleted_adjusted,
+                    options.deletion,
+                    rows.row_order,
+                    rows.match_rows,
+                    rows.stayer_rows,
+                    interrupt,
+                )?;
+                Ok(())
+            },
+            interrupt,
+        )?;
+        if let (Some(map), Some(increments)) = (self.center_map, sums.increments.as_mut()) {
+            for local in 0..width {
+                let mut w = zeroed_f64_with_interrupt(
+                    problem.outcome.len(),
+                    "centering worker prediction",
+                    interrupt,
+                    "centering_allocate",
+                )?;
+                let mut f = zeroed_f64_with_interrupt(
+                    problem.outcome.len(),
+                    "centering firm prediction",
+                    interrupt,
+                    "centering_allocate",
+                )?;
+                let wc = &solution[2 * local].coefficients;
+                let fc = &solution[2 * local + 1].coefficients;
+                solver.operator().predict_into_with_interrupt(
+                    &wc.worker,
+                    &wc.firm,
+                    &wc.control,
+                    &mut w,
+                    interrupt,
+                )?;
+                solver.operator().predict_into_with_interrupt(
+                    &fc.worker,
+                    &fc.firm,
+                    &fc.control,
+                    &mut f,
+                    interrupt,
+                )?;
+                increments[first + local] = map.contract(&w, &f, interrupt)?;
+            }
+        }
+        if let Some(state) = self.numerical.as_mut() {
+            for local in 0..width {
+                state.target(
+                    problem,
+                    solver,
+                    &solution[2 * local..2 * local + 2],
+                    working_y,
+                    rows.residual,
+                    rows.match_plan_for_numerical,
+                    first + local,
+                    interrupt,
+                )?;
+            }
+        }
+        if let (Some(split), Some(plan)) = (
+            self.split.as_deref_mut(),
+            rows.split_plan.or(rows.match_plan_for_numerical),
+        ) {
+            let batch = (first, options.probes as usize);
+            split_panel_attachment::record_target(split, problem, plan, solution, batch)?;
+        }
+        if let Some(blocks) = self.split_blocks.as_deref_mut() {
+            blocks.record(solver, solution, interrupt)?;
+        }
+        if let Some(diagonal) = sums.diagonal.as_mut() {
+            let rows = sums.diagonal_rows.as_deref();
+            statistical_batches::target_diagonal(solver, solution, rows, diagonal, interrupt)?;
+        }
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        problem: &CompressedProblem,
+        probes: u32,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<TargetCorrection> {
+        let sums = self.sums;
+        let by_cell = sums.diagonal_rows.is_some();
+        if let Some(state) = self.numerical {
+            state.conditional(&sums.draws)?;
+        }
+        let mut mean = component_mean(&sums.draws, interrupt)?;
+        let mcse = component_mcse(&sums.draws, mean, interrupt)?;
+        let mean_centered = mean;
+        if let Some(increments) = sums.increments {
+            let increment = component_mean(&increments, interrupt)?;
+            mean.worker += increment.worker;
+            mean.firm += increment.firm;
+            mean.covariance += increment.covariance;
+            mean.total += increment.total;
+        }
+        Ok(TargetCorrection {
+            mean,
+            mean_centered,
+            mcse,
+            maximum_solve_relres: sums.maximum_solve_relres,
+            diagonal: sums.diagonal.map(|values| {
+                let probes = f64::from(probes);
+                values.map(|target| {
+                    let mean = target.into_iter().map(|value| value.finish() / probes);
+                    let mean: Vec<f64> = mean.collect();
+                    if by_cell {
+                        let cells = problem.row_cell.iter();
+                        cells.map(|&cell| mean[cell as usize]).collect()
+                    } else {
+                        mean
+                    }
+                })
+            }),
+        })
+    }
+}
+
+/// The correction of `pass`, and that of `beside` from the same projections with one solve for both,
+/// where `PreparedModelSolver::shares_solves_with` holds.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn target_correction(
     problem: &CompressedProblem,
     plan: &TargetPlan,
-    working_y: &[f64],
-    deleted_adjusted: &[f64],
-    solver: &PreparedModelSolver<'_>,
-    row_order: &[usize],
-    match_rows: Option<&[Vec<usize>]>,
-    stayer_rows: Option<&[bool]>,
+    rows: TargetRows<'_>,
     rng: CounterRng,
     options: GenericJlaOptions,
-    retain_diagonal: bool,
-    rhs_receipts: &mut Vec<GenericJlaRhsReceipt>,
-    match_plan_for_numerical: Option<&MatchPlan>,
-    mut numerical: Option<&mut numerical::State>,
-    residual: &[f64],
-    center_map: Option<&crate::centering::jla::Map>,
-    mut split: Option<&mut SplitPanel>,
-    // Units of the split pass when they are not the matches of `match_plan_for_numerical`.
-    split_plan: Option<&MatchPlan>,
-    mut split_blocks: Option<&mut split_panel_blocks::BlockActions>,
+    mut pass: TargetPass<'_, '_>,
+    mut beside: Option<TargetPass<'_, '_>>,
     interrupt: &mut dyn InterruptCheck,
-) -> Result<TargetCorrection> {
+) -> Result<(TargetCorrection, Option<TargetCorrection>)> {
     let _profile = ProfileScope::new(ProfilePhase::Target);
+    let solver = pass.solver;
     let workers = problem.workers();
     let firms = problem.firms();
     let q = solver.operator().controls();
     let probes = options.probes as usize;
-    let mut draws = repeated(
-        probes,
-        VarianceComponents::default(),
-        "target-probe draws",
-        interrupt,
-        "generic_jla_target_allocate",
-    )?;
-    let mut increments = if center_map.is_some() {
-        Some(repeated(
-            probes,
-            VarianceComponents::default(),
-            "centering target increments",
-            interrupt,
-            "centering_allocate",
-        )?)
-    } else {
-        None
-    };
-    let mut maximum_solve_relres = 0.0_f64;
-    let mut diagonal_sum = if retain_diagonal {
-        let mut allocate = || {
-            repeated(
-                problem.outcome.len(),
-                StableAccumulator::default(),
-                "target diagonal accumulators",
-                interrupt,
-                "generic_jla_target_allocate",
-            )
-        };
-        Some([allocate()?, allocate()?, allocate()?])
-    } else {
-        None
-    };
+    pass.allocate(problem, probes, interrupt)?;
+    if let Some(beside) = &mut beside {
+        beside.allocate(problem, probes, interrupt)?;
+    }
     for first in (0..probes).step_by(options.target_batch_width) {
         crate::progress::advance(crate::progress::TARGETS, first, probes);
         interrupt.checkpoint("generic_jla_target_batch")?;
@@ -9385,154 +9610,34 @@ fn target_correction(
         drop(worker_correction);
         drop(firm_correction);
         drop(rhs_profile);
-        let solved = solver.solve_batch_with_interrupt(
-            &worker_rhs,
-            &firm_rhs,
-            &control_rhs,
-            columns,
-            columns,
-            interrupt,
-        )?;
-        let _statistics_profile = ProfileScope::new(ProfilePhase::TargetStatistics);
-        statistical_batches::validate_predictions(solver, &solved.solution, interrupt)?;
-        for local in 0..width {
-            let worker_solve = &solved.solution[2 * local];
-            let firm_solve = &solved.solution[2 * local + 1];
-            let probe = Some(
-                u32::try_from(first + local)
-                    .map_err(|_| resource("target probe index is not representable as u32"))?,
-            );
-            rhs_receipts.push(rhs_receipt(
-                GenericJlaRhsPhase::Target,
-                GenericJlaRhsSide::Worker,
-                probe,
-                worker_solve,
-            ));
-            rhs_receipts.push(rhs_receipt(
-                GenericJlaRhsPhase::Target,
-                GenericJlaRhsSide::Firm,
-                probe,
-                firm_solve,
-            ));
-            maximum_solve_relres = maximum_solve_relres
-                .max(worker_solve.residual.relative_norm)
-                .max(firm_solve.residual.relative_norm);
-        }
-        solver.statistical_work(
-            draws[first..first + width].iter_mut(),
-            "generic_jla_target_statistics",
-            |local, draw, interrupt| {
-                *draw = statistical_batches::target_draw(
-                    problem,
-                    solver,
-                    &solved.solution[2 * local..2 * local + 2],
-                    working_y,
-                    deleted_adjusted,
-                    options.deletion,
-                    row_order,
-                    match_rows,
-                    stayer_rows,
-                    interrupt,
-                )?;
-                Ok(())
-            },
-            interrupt,
-        )?;
-        if let (Some(map), Some(increments)) = (center_map, increments.as_mut()) {
-            for local in 0..width {
-                let mut w = zeroed_f64_with_interrupt(
-                    problem.outcome.len(),
-                    "centering worker prediction",
-                    interrupt,
-                    "centering_allocate",
-                )?;
-                let mut f = zeroed_f64_with_interrupt(
-                    problem.outcome.len(),
-                    "centering firm prediction",
-                    interrupt,
-                    "centering_allocate",
-                )?;
-                let wc = &solved.solution[2 * local].coefficients;
-                let fc = &solved.solution[2 * local + 1].coefficients;
-                solver.operator().predict_into_with_interrupt(
-                    &wc.worker,
-                    &wc.firm,
-                    &wc.control,
-                    &mut w,
-                    interrupt,
-                )?;
-                solver.operator().predict_into_with_interrupt(
-                    &fc.worker,
-                    &fc.firm,
-                    &fc.control,
-                    &mut f,
-                    interrupt,
-                )?;
-                increments[first + local] = map.contract(&w, &f, interrupt)?;
-            }
-        }
-        if let Some(state) = numerical.as_mut() {
-            for local in 0..width {
-                state.target(
-                    problem,
-                    solver,
-                    &solved.solution[2 * local..2 * local + 2],
-                    working_y,
-                    residual,
-                    match_plan_for_numerical,
-                    first + local,
-                    interrupt,
-                )?;
-            }
-        }
-        if let (Some(split), Some(plan)) = (
-            split.as_deref_mut(),
-            split_plan.or(match_plan_for_numerical),
-        ) {
-            split_panel_attachment::record_target(
-                split,
-                problem,
-                plan,
-                &solved.solution,
-                (first, probes),
-            )?;
-        }
-        if let Some(blocks) = split_blocks.as_deref_mut() {
-            blocks.record(solver, &solved.solution, interrupt)?;
-        }
-        if let Some(diagonal) = diagonal_sum.as_mut() {
-            statistical_batches::target_diagonal(solver, &solved.solution, diagonal, interrupt)?;
-        }
+        let solved = match &mut beside {
+            None => solver.solve_batch_with_interrupt(
+                &worker_rhs,
+                &firm_rhs,
+                &control_rhs,
+                columns,
+                columns,
+                interrupt,
+            )?,
+            Some(beside) => solver.solve_batch_with_effects(
+                beside.solver,
+                &worker_rhs,
+                &firm_rhs,
+                columns,
+                columns,
+                &mut |solution, interrupt| {
+                    beside.record(problem, rows, options, first, solution, interrupt)
+                },
+                interrupt,
+            )?,
+        };
+        pass.record(problem, rows, options, first, &solved.solution, interrupt)?;
     }
     crate::progress::advance(crate::progress::TARGETS, probes, probes);
-    if let Some(state) = numerical.as_mut() {
-        state.conditional(&draws)?;
-    }
-    let mut mean = component_mean(&draws, interrupt)?;
-    let mcse = component_mcse(&draws, mean, interrupt)?;
-    let mean_centered = mean;
-    if let Some(increments) = increments {
-        let increment = component_mean(&increments, interrupt)?;
-        mean.worker += increment.worker;
-        mean.firm += increment.firm;
-        mean.covariance += increment.covariance;
-        mean.total += increment.total;
-    }
-    Ok(TargetCorrection {
-        mean,
-        mean_centered,
-        mcse,
-        maximum_solve_relres,
-        diagonal: diagonal_sum.map(|values| {
-            let probes = f64::from(options.probes);
-            values.map(|target| {
-                target
-                    .into_iter()
-                    .map(|value| value.finish() / probes)
-                    .collect()
-            })
-        }),
-    })
+    let beside = beside
+        .map(|x| x.finish(problem, options.probes, interrupt))
+        .transpose()?;
+    Ok((pass.finish(problem, options.probes, interrupt)?, beside))
 }
 
 #[cfg(test)]

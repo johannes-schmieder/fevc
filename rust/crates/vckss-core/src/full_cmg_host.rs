@@ -348,7 +348,7 @@ impl HostCmg {
         rhs: &[f64],
         guesses: Option<&[f64]>,
         columns: usize,
-        options: PcgOptions,
+        options: &(dyn Fn(usize) -> PcgOptions + Sync),
         workspace: &mut WorkspacePool,
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<ColumnResult>, CmgError> {
@@ -397,7 +397,7 @@ impl HostCmg {
                     .transpose()?,
                 PcgBatchMut::contiguous(&mut solution, 1, n)?,
                 &mut diagnostics,
-                options,
+                options(column),
                 std::slice::from_mut(scratch),
                 context,
             )?;

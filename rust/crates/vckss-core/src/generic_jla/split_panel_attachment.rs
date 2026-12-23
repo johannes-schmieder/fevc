@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use super::leading_direction::{larger_eigenvalue, Confirmation, ControlFit};
+use super::leading_direction::{Confirmed, ControlFit, Filler};
 use super::residual_noise_attachment::{
     prepare_leading, remainder_target_rhs, LeadingState, Operative,
 };
@@ -20,11 +20,13 @@ use super::split_panel_combinations::{self as combinations, Batch};
 use super::split_panel_stayers::{
     coefficients as coefficients_of_controls, solve_complement, Inputs, Stayers, RANK_TOLERANCE,
 };
+use super::split_panel_waiting::{Noise, Value, Waiting};
 use super::*;
 use crate::component_inference::{
     finish_q1_interval, residual_noise_result, ComponentJointStatus, ComponentQ0Status,
     ComponentQ1Status, ComponentQ1TargetResult, ComponentSpectrumDiagnostics,
 };
+use crate::model_solver::ModelBatchSolve;
 use crate::residual_noise::{
     center_units, ControlAdjustment, Diagnostic, NoiseMoments, RepeatControl, ResidualCovariance,
 };
@@ -41,9 +43,17 @@ const CONTROL_LEVERAGE_LIMIT: f64 = 0.05;
 /// Units with extreme outcomes that are taken out of the pseudo-noise and solved for.
 const EXTREME_UNITS: usize = 8;
 
+/// The most units with exact rows, over the planned width of the pass, whose solutions are held together
+/// (four for each): at most what the draws of one batch take, twenty solutions and right-hand sides each.
+const MOST_ROWS: usize = 5;
+
 /// Solver columns of the pass that were accepted with the direct solver's verdict deferred.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Deferred {
+    /// The most columns of one call of the solver where it has a pool with an admitted capacity and
+    /// solves the columns side by side; zero on the route without one, whose calls keep the
+    /// width of the pass.
+    wide: usize,
     columns: u64,
     /// Largest residual of the direct solver's own check among them.
     direct: f64,
@@ -52,11 +62,24 @@ pub(super) struct Deferred {
 }
 
 impl Deferred {
+    /// Whether the solver takes so many columns side by side in one call.
+    pub(super) fn takes(&self, columns: usize) -> bool {
+        self.wide >= columns
+    }
+
+    /// `columns`, or as many of them as the solver takes side by side in one call.
+    pub(super) fn most(&self, columns: usize) -> usize {
+        self.wide.min(columns)
+    }
+
     /// One solver call of the split-sample pass. Every solve of the pass is certified by the
     /// complete residual of the model operator at the solver's gate, which forms the prediction
     /// of each row first and is the only certificate on the routes without the direct solver.
     /// The direct solver's own check of the same residual cancels at firms with many records
     /// and can refuse a column that this residual certifies, so its verdict is set aside here.
+    ///
+    /// The columns come out as from calls of `width` columns each, bit for bit, but the solver
+    /// takes up to `wide` of them at once.
     pub(super) fn solve(
         &mut self,
         solver: &PreparedModelSolver<'_>,
@@ -65,29 +88,76 @@ impl Deferred {
         columns: usize,
         width: usize,
         interrupt: &mut dyn InterruptCheck,
-    ) -> Result<crate::model_solver::ModelBatchSolve> {
+    ) -> Result<ModelBatchSolve> {
+        let groups: Vec<usize> = (0..columns)
+            .step_by(width)
+            .map(|first| width.min(columns - first))
+            .collect();
+        self.solve_groups(solver, worker, firm, &groups, interrupt)
+    }
+
+    /// The same with the columns as from one call for each of the `groups`, given by their numbers
+    /// of columns.
+    pub(super) fn solve_groups(
+        &mut self,
+        solver: &PreparedModelSolver<'_>,
+        worker: &[f64],
+        firm: &[f64],
+        groups: &[usize],
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<ModelBatchSolve> {
+        let (solved, verdicts) = self.solve_apart(solver, worker, firm, groups, interrupt)?;
+        verdicts.into_iter().for_each(|x| self.count(x));
+        Ok(solved)
+    }
+
+    /// Adds an accepted column to the count of those with a deferred verdict, if it is one.
+    pub(super) fn count(&mut self, Verdict { direct, accurate }: Verdict) {
+        if direct > 0.0 {
+            self.columns += 1;
+            self.direct = self.direct.max(direct);
+            self.accurate = self.accurate.max(accurate);
+        }
+    }
+
+    /// `solve_groups`, with the verdicts on the columns left to the caller to count.
+    pub(super) fn solve_apart(
+        &self,
+        solver: &PreparedModelSolver<'_>,
+        worker: &[f64],
+        firm: &[f64],
+        groups: &[usize],
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<(ModelBatchSolve, Vec<Verdict>)> {
+        let width = groups.iter().fold(self.wide, |a, &b| a.max(b));
         let (solved, direct) = solver.solve_batch_deferring_with_interrupt(
             worker,
             firm,
             &[],
-            columns,
-            width,
+            groups.iter().sum(),
+            (width, groups),
             interrupt,
         )?;
-        for (solution, &direct) in solved.solution.iter().zip(&direct) {
-            if direct > 0.0 {
-                self.columns += 1;
-                self.direct = self.direct.max(direct);
-                self.accurate = self.accurate.max(solution.receipt.full_residual);
-            }
-        }
-        Ok(solved)
+        let verdict = |(k, solution): (usize, &ModelSolve)| Verdict {
+            direct: direct.get(k).copied().unwrap_or(0.0),
+            accurate: solution.receipt.full_residual,
+        };
+        let verdicts = solved.solution.iter().enumerate().map(verdict).collect();
+        Ok((solved, verdicts))
     }
+}
+
+/// The residuals of a column by the direct solver's own check, zero where that accepts it, and by the
+/// model operator.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Verdict {
+    direct: f64,
+    accurate: f64,
 }
 
 /// Failures of a solve for exact rows after which the pass goes on without them: the solver
 /// did not certify a column, or its iteration did not converge or broke down.
-fn uncertified(error: &BackendError) -> bool {
+pub(super) fn uncertified(error: &BackendError) -> bool {
     matches!(
         error.code,
         ErrorCode::FullResidualFailed
@@ -989,36 +1059,80 @@ pub(super) fn two_way_residuals<const N: usize>(
     (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<[Vec<f64>; N]> {
-    let (mut worker, mut firm) = (Vec::new(), Vec::new());
-    for x in vectors {
-        let rhs = settled_transpose_rhs(problem, solver, units, |unit| x[unit], interrupt)?;
-        worker.extend(rhs.0);
-        firm.extend(rhs.1);
-    }
-    let solved = deferred.solve(solver, &worker, &firm, N, N, interrupt)?;
-    let mut prediction = vec![0.0; vectors[0].len()];
-    let mut out: [Vec<f64>; N] = core::array::from_fn(|_| Vec::new());
-    for (t, out) in out.iter_mut().enumerate() {
-        let solution = &solved.solution[t];
-        component_predict(
-            problem,
-            units,
-            solver,
-            &solution.coefficients,
-            &mut prediction,
-            interrupt,
-        )?;
-        *out = vectors[t]
-            .iter()
-            .zip(&prediction)
-            .map(|(x, p)| x - p)
-            .collect();
+    let fits = two_way_fits(
+        problem,
+        solver,
+        units,
+        (N, N),
+        |column, unit| vectors[column][unit],
+        (receipts, deferred),
+        interrupt,
+    )?;
+    let vectors = vectors.each_ref().map(Vec::as_slice);
+    less_two_way_fits(problem, solver, units, vectors, &fits, interrupt)
+}
+
+/// The two-way fits of the vectors `value(column, unit)`, one solve each, as in calls of `group` of
+/// them.
+pub(super) fn two_way_fits(
+    problem: &CompressedProblem,
+    solver: &PreparedModelSolver<'_>,
+    units: ComponentInferenceRows<'_>,
+    (columns, group): (usize, usize),
+    value: impl Fn(usize, usize) -> f64 + Sync,
+    (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<Vec<ModelSolve>> {
+    let (worker, firm) = right_hand_sides(
+        problem,
+        solver,
+        columns,
+        |column, worker, firm, interrupt| {
+            let value = |unit: usize| value(column, unit);
+            let rhs = settled_transpose_rhs(problem, solver, units, value, interrupt)?;
+            worker.copy_from_slice(&rhs.0);
+            firm.copy_from_slice(&rhs.1);
+            Ok(())
+        },
+        interrupt,
+    )?;
+    let solved = deferred.solve(solver, &worker, &firm, columns, group, interrupt)?;
+    for (column, solution) in solved.solution.iter().enumerate() {
         receipts.push(component_solve_receipt(
             ComponentInferenceSolvePhase::Influence,
-            t as u32,
+            (column % group) as u32,
             solution,
         ));
     }
+    Ok(solved.solution)
+}
+
+/// Each vector less the prediction of its fit.
+pub(super) fn less_two_way_fits<const N: usize>(
+    problem: &CompressedProblem,
+    solver: &PreparedModelSolver<'_>,
+    units: ComponentInferenceRows<'_>,
+    vectors: [&[f64]; N],
+    fits: &[ModelSolve],
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<[Vec<f64>; N]> {
+    let mut out: [Vec<f64>; N] = core::array::from_fn(|_| Vec::new());
+    side_by_side(
+        solver,
+        out.iter_mut(),
+        "split_panel_predict",
+        |t, out, interrupt| {
+            let mut prediction = vec![0.0; vectors[t].len()];
+            let fit = &fits[t].coefficients;
+            component_predict(problem, units, solver, fit, &mut prediction, interrupt)?;
+            for (x, p) in vectors[t].iter().zip(&mut prediction) {
+                *p = x - *p;
+            }
+            *out = prediction;
+            Ok(())
+        },
+        interrupt,
+    )?;
     Ok(out)
 }
 
@@ -1123,7 +1237,14 @@ pub(super) fn run(
     let (workers, firms) = (problem.workers(), problem.firms());
     let draws = crate::component_inference::residual_noise_draws(prepared.options.probes)?;
     let mut receipts = Vec::new();
-    let mut deferred = Deferred::default();
+    // The solver takes at most `admitted` columns in one call, fewer than the planned width
+    // where a memory budget lowered its capacity.
+    let capacity = solver.owned_batch_capacity()?;
+    let admitted = capacity.unwrap_or(usize::MAX).max(1);
+    let mut deferred = Deferred {
+        wide: capacity.unwrap_or(0),
+        ..Deferred::default()
+    };
     // Right-hand side of the kernel image of one unit vector, given its worker-firm fit.
     let kernel_rhs = |target: usize,
                       outcome: &[f64],
@@ -1200,9 +1321,6 @@ pub(super) fn run(
     }
     drop(solved);
 
-    // The solver takes at most `admitted` columns in one call, fewer than the planned width
-    // where a memory budget lowered its capacity.
-    let admitted = solver.owned_batch_capacity()?.unwrap_or(usize::MAX).max(1);
     let q1 = prepared.options.reference_distribution == ComponentReferenceDistribution::Q1;
     // The two-way coefficients of the controls, for the leading directions and for stayers as blocks.
     let factor = control
@@ -1247,42 +1365,6 @@ pub(super) fn run(
             },
             sum: x.sum_direction(inputs.factor, inputs.records),
         });
-
-    let mut leading = if q1 {
-        Some(prepare_leading(
-            problem,
-            prepared,
-            solver,
-            coefficients,
-            units,
-            working_y,
-            centered,
-            residual,
-            maker_inverse,
-            target_diagonal,
-            &influence,
-            proxy,
-            mass,
-            &mut receipts,
-            Some(&mut deferred),
-            operative.as_ref(),
-            interrupt,
-        )?)
-    } else {
-        None
-    };
-    if let Some(state) = &mut leading {
-        confirm_directions(
-            problem,
-            prepared,
-            solver,
-            units,
-            state,
-            operative.as_ref(),
-            (&mut receipts, &mut deferred),
-            interrupt,
-        )?;
-    }
 
     // sum_{u,v} C_uv^2 a_u a_v over all pairs: with v = sqrt(a+) z or sqrt(a-) z, the mean over
     // the random signs z of sum_u a_u (Cv)_u^2 is the part of the positive or of the negative a_v.
@@ -1377,6 +1459,282 @@ pub(super) fn run(
         ComponentInferenceRows::Match { mover_units, .. } => mover_units.unwrap_or(rows),
         ComponentInferenceRows::Observation { .. } => 0,
     };
+    // Which contrasts with one prediction take their own square, chosen from outcomes net of the
+    // controls at the coefficients of the fit without the contrast's worker.
+    let own_square = match (control, &factor, &left_out) {
+        (Some(control), Some(factor), Some(left_out)) => {
+            let moved = coefficients_without_workers(
+                &panel,
+                control,
+                factor,
+                &left_out.single,
+                (residual, maker_inverse),
+            )?;
+            let columns: Vec<&[f64]> = control.collapsed.chunks(rows).collect();
+            Some(panel.own_squares(working_y, &columns, maker_inverse, &moved)?)
+        }
+        _ => None,
+    };
+    // A flagged unit enters with its bound alone: none of its products is in the pair sums.
+    if let Some((_, flagged)) = &controls {
+        for (u, _) in flagged.iter().enumerate().filter(|x| *x.1) {
+            for product in &mut product {
+                product[u] = 0.0;
+            }
+        }
+    }
+    // Stayers as blocks: their records enter through the change of the estimate at the centre of
+    // each stayer. With controls the centre comes from the fit without the stayer, and the
+    // change takes the kernel of the reported estimate.
+    let mut deviation = if prepared.stayer_blocks {
+        let ComponentInferenceRows::Match { plan, .. } = units else {
+            return Err(BackendError::invariant(
+                "split_panel",
+                "the split pass needs deletion matches",
+            ));
+        };
+        let effect: Vec<f64> = plan
+            .cell
+            .iter()
+            .map(|&cell| coefficients.worker[problem.cell_worker[cell as usize] as usize])
+            .collect();
+        Some(panel.stayer_deviations(residual, &effect)?)
+    } else {
+        None
+    };
+    let mut block_controls = None;
+    let mut found_stayers = None;
+    if let (Some(deviation), Some(inputs), Some(coefficients), Some(left_out)) = (
+        deviation.as_mut(),
+        &block_inputs,
+        &control_coefficients,
+        &left_out,
+    ) {
+        let raw: Vec<f64> = inputs
+            .plan
+            .rows
+            .iter()
+            .map(|rows| problem.outcome[rows[0]])
+            .collect();
+        let found = Stayers::new(
+            problem,
+            inputs,
+            coefficients,
+            core::mem::take(deviation),
+            (residual, &raw),
+            interrupt,
+        )?;
+        let kernel = |weights: &[Weights; TARGETS], ratios: &[Vec<f64>; TARGETS]| {
+            let joint = left_out.joint_ratios(weights);
+            let joint = joint.as_ref().map(|(ratio, level)| (ratio, level.as_ref()));
+            found.estimate(problem, inputs, weights, ratios, joint)
+        };
+        for batch in &mut batches {
+            batch.blocks = Some(kernel(&batch.weights, &batch.ratio)?);
+        }
+        block_controls = Some(kernel(&REPORTED, &all_ratios)?);
+        found_stayers = Some(found);
+    }
+    let deviation = match &found_stayers {
+        Some(found) => Some(found.deviation.as_slice()),
+        None => deviation.as_deref(),
+    };
+    let mut input = PanelOutcome {
+        outcome: working_y,
+        load: slices(controls.as_ref().map_or(&all_loads, |x| &x.0.unit)),
+        ratio: slices(&all_ratios),
+        left_out: deleted_adjusted,
+        maker_inverse,
+        records: problem.physical_total as f64,
+        controls: controls.as_ref().map(|(x, flagged)| ControlOutcome {
+            within: slices(&x.within),
+            flagged,
+            bound: slices(&x.bound),
+            own_square: own_square.as_deref(),
+        }),
+        blocks: deviation.map(|deviation| StayerBlocks {
+            deviation,
+            pairs: [0.0; TARGETS],
+            centered,
+            controls: block_controls.as_ref().map(slices),
+        }),
+        leading: None,
+    };
+    // The records of a stayer in a block have no product in the pair sums. The lead shares rest on
+    // the estimate with independent records, whose pairs with a stayer's record are formed beside
+    // the sums: those of two stayers' records here, those of a mover's unit and a stayer's
+    // record from the kernel images of the movers' pseudo-noise and from the exact rows.
+    let stayers = deviation.map(|_| {
+        let pairs = panel.stayer_pairs(&input, &product);
+        let own = product.each_mut().map(|x| {
+            let own = x[movers..].to_vec();
+            x[movers..].fill(0.0);
+            own
+        });
+        (own, pairs)
+    });
+    let mut beside = [0.0_f64; TARGETS];
+    // Rows of the kernel by solves: for the entries with most of the noise of the projections, and
+    // for the units with most of the noise of the sum over the draws. The pairs of all these units
+    // are summed from their rows and left out of the draws.
+    let mut wanted = panel.heavy_units(input)?;
+    if exact.is_none() {
+        for unit in extreme_units(&product, ratios, leverage, movers) {
+            if !wanted.contains(&unit) {
+                wanted.push(unit);
+            }
+        }
+    }
+    let width_limit = prepared.options.batch_width.min(admitted).clamp(1, draws);
+    // The replicates' vectors and the exact rows wait for no leading direction: beside the searches where
+    // these leave threads, and where the solutions of all rows together take no more than those of a batch
+    // of draws. A planned width below three splits the images of a unit over calls.
+    let geometry = split_panel_replicates::Geometry {
+        input,
+        target_diagonal,
+        fit: left_out.as_ref().and_then(|x| x.joint.as_ref()),
+    };
+    let ahead = q1
+        && exact.is_none()
+        && width_limit >= PRIMITIVE_TARGETS
+        && wanted.len() <= MOST_ROWS * width_limit
+        && deferred.most(solver.owned_batch_workers()?) >= TARGETS + PRIMITIVE_TARGETS;
+    let changed = if ahead {
+        split_panel_replicates::changes(&panel, &geometry)
+    } else {
+        Vec::new()
+    };
+    let of_groups = |column: usize, unit: usize| {
+        let (group, target) = (column / PRIMITIVE_TARGETS, column % PRIMITIVE_TARGETS);
+        changed[group].of_outcome(&geometry, target, unit)
+    };
+    let rng = CounterRng::new(prepared.options.seed);
+    // The products of the units that stay in the draws, those without exact rows.
+    let left_in_draws = |chosen: &[u32]| {
+        product.each_ref().map(|product| {
+            if exact.is_some() {
+                return vec![0.0; product.len()];
+            }
+            let mut product = product.clone();
+            for &unit in chosen {
+                product[unit as usize] = 0.0;
+            }
+            product
+        })
+    };
+    // The vectors v of `width` draws from the first on, one after the other.
+    let pseudo_noise = |drawn: &[Vec<f64>; 2],
+                        (first, width): (usize, usize),
+                        interrupt: &mut dyn InterruptCheck|
+     -> Result<Vec<f64>> {
+        let part = drawn.each_ref().map(|product| {
+            [1.0, -1.0].map(|sign: f64| -> Vec<f64> {
+                product
+                    .iter()
+                    .map(|&a| (sign * a).max(0.0).sqrt())
+                    .collect()
+            })
+        });
+        let mut outcome = vec![0.0; rows * width * VECTORS];
+        side_by_side(
+            solver,
+            outcome.chunks_mut(rows),
+            "split_panel_noise",
+            |column, outcome, interrupt| {
+                let (draw, vector) = (first + column / VECTORS, column % VECTORS);
+                for (row, value) in outcome.iter_mut().enumerate() {
+                    checkpoint_chunk(interrupt, row, "split_panel_noise")?;
+                    let sign = rng.rademacher(
+                        ProbeDomain::ComponentInference,
+                        draw as u64,
+                        addresses.entity[row],
+                        addresses.subdraw[row],
+                    );
+                    *value = f64::from(sign) * part[vector][draw % 2][row];
+                }
+                if centered {
+                    center_units(outcome, mass, interrupt)?;
+                }
+                Ok(())
+            },
+            interrupt,
+        )?;
+        Ok(outcome)
+    };
+    // The place of the vector of a kernel image among those of all draws.
+    let vector_of_image =
+        |column: usize| column / IMAGES.len() * VECTORS + IMAGES[column % IMAGES.len()].1;
+    // Where one batch holds all draws their fits and kernel images are solved for ahead too, with the
+    // units that will have exact rows if no solve fails. Beside the solutions for the rows these are
+    // fewer than the solutions and right-hand sides that a batch of draws takes (`MOST_ROWS`).
+    let rows_ahead = wanted.clone();
+    let noise_ahead = if ahead && draws <= width_limit {
+        let drawn = left_in_draws(&rows_ahead);
+        Some(pseudo_noise(&drawn, (0, draws), interrupt)?)
+    } else {
+        None
+    };
+    let noise_value = |column: usize, unit: usize| {
+        let outcome = noise_ahead.as_deref().unwrap_or_default();
+        outcome[column * rows + unit]
+    };
+    let noise_image = |column: usize,
+                       fit: &ModelCoefficients,
+                       worker: &mut [f64],
+                       firm: &mut [f64],
+                       interrupt: &mut dyn InterruptCheck| {
+        let outcome = noise_ahead.as_deref().unwrap_or_default();
+        let outcome = &outcome[vector_of_image(column) * rows..][..rows];
+        let target = IMAGES[column % IMAGES.len()].0;
+        kernel_rhs(target, outcome, fit, worker, firm, interrupt)
+    };
+    let mut waiting = ahead.then(|| {
+        let of_groups: (usize, Value<'_>) = (changed.len() * PRIMITIVE_TARGETS, &of_groups);
+        let rows = (&rows_ahead[..], width_limit);
+        let mut waiting = Waiting::new(problem, solver, units, rows, Some(of_groups));
+        if noise_ahead.is_some() {
+            waiting.add_noise(Noise {
+                vectors: draws * VECTORS,
+                value: &noise_value,
+                images: draws * IMAGES.len(),
+                vector: &vector_of_image,
+                image: &noise_image,
+            });
+        }
+        waiting
+    });
+    let leading = if q1 {
+        // For the variance of the sum the eigenvalues are known (`confirm_directions`). The second
+        // searches start with no direction close to theirs, so they have twice the cap.
+        let second = prepared.options.spectrum_iterations.saturating_mul(2);
+        let (mut state, confirmed) = prepare_leading(
+            problem,
+            prepared,
+            solver,
+            coefficients,
+            units,
+            working_y,
+            centered,
+            residual,
+            maker_inverse,
+            target_diagonal,
+            &influence,
+            proxy,
+            mass,
+            &mut receipts,
+            Some(&mut deferred),
+            operative.as_ref(),
+            Some((TARGETS - 1, second)),
+            waiting.as_mut().map(|x| x as &mut dyn Filler),
+            interrupt,
+        )?;
+        let tolerance = prepared.options.spectrum_tolerance;
+        let found = (confirmed, operative.as_ref(), tolerance);
+        confirm_directions(&mut state, found, &mut receipts);
+        Some(state)
+    } else {
+        None
+    };
     // The scores of the leading directions as forms in the outcomes. With the controls fitted
     // jointly their leave-out variance is that of the joint fit, which also recentres the leading
     // squares, and the loads of the remainders follow it.
@@ -1445,137 +1803,18 @@ pub(super) fn run(
         }
         _ => None,
     };
-    // Which contrasts with one prediction take their own square, chosen from outcomes net of the
-    // controls at the coefficients of the fit without the contrast's worker.
-    let own_square = match (control, &factor, &left_out) {
-        (Some(control), Some(factor), Some(left_out)) => {
-            let moved = coefficients_without_workers(
-                &panel,
-                control,
-                factor,
-                &left_out.single,
-                (residual, maker_inverse),
-            )?;
-            let columns: Vec<&[f64]> = control.collapsed.chunks(rows).collect();
-            Some(panel.own_squares(working_y, &columns, maker_inverse, &moved)?)
-        }
-        _ => None,
-    };
-    // A flagged unit enters with its bound alone: none of its products is in the pair sums.
-    if let Some((_, flagged)) = &controls {
-        for (u, _) in flagged.iter().enumerate().filter(|x| *x.1) {
-            for product in &mut product {
-                product[u] = 0.0;
-            }
-        }
-    }
-    // Stayers as blocks: their records enter through the change of the estimate at the centre of
-    // each stayer. With controls the centre comes from the fit without the stayer, and the
-    // change takes the kernel of the reported estimate.
-    let mut deviation = if prepared.stayer_blocks {
-        let ComponentInferenceRows::Match { plan, .. } = units else {
-            return Err(BackendError::invariant(
-                "split_panel",
-                "the split pass needs deletion matches",
-            ));
-        };
-        let effect: Vec<f64> = plan
-            .cell
-            .iter()
-            .map(|&cell| coefficients.worker[problem.cell_worker[cell as usize] as usize])
-            .collect();
-        Some(panel.stayer_deviations(residual, &effect)?)
-    } else {
-        None
-    };
-    let mut block_controls = None;
-    let mut stayer_controls = None;
-    if let (Some(deviation), Some(inputs), Some(coefficients), Some(left_out)) = (
-        deviation.as_mut(),
-        &block_inputs,
-        &control_coefficients,
-        &left_out,
+    let stayer_controls = match (
+        (&found_stayers, &block_inputs, &block_controls),
+        (&leading, &mode_loads),
     ) {
-        let raw: Vec<f64> = inputs
-            .plan
-            .rows
-            .iter()
-            .map(|rows| problem.outcome[rows[0]])
-            .collect();
-        let found = Stayers::new(
-            problem,
-            inputs,
-            coefficients,
-            core::mem::take(deviation),
-            (residual, &raw),
-            interrupt,
-        )?;
-        let kernel = |weights: &[Weights; TARGETS], ratios: &[Vec<f64>; TARGETS]| {
-            let joint = left_out.joint_ratios(weights);
-            let joint = joint.as_ref().map(|(ratio, level)| (ratio, level.as_ref()));
-            found.estimate(problem, inputs, weights, ratios, joint)
-        };
-        for batch in &mut batches {
-            batch.blocks = Some(kernel(&batch.weights, &batch.ratio)?);
-        }
-        let estimate = kernel(&REPORTED, &all_ratios)?;
-        if let (Some(state), Some(weight)) = (&leading, &mode_loads) {
+        ((Some(found), Some(inputs), Some(estimate)), (Some(state), Some(weight))) => {
             let weight = slices(&weight.unit);
             let score = score_inputs.as_ref().zip(joint_score.as_ref());
             let score = score.map(|(inputs, x)| (inputs, &x.variance));
-            stayer_controls =
-                Some(found.remainder(inputs, &estimate, &all_ratios, state, weight, score)?);
+            Some(found.remainder(inputs, estimate, &all_ratios, state, weight, score)?)
         }
-        block_controls = Some(estimate);
-        *deviation = found.deviation;
-    }
-    let mut input = PanelOutcome {
-        outcome: working_y,
-        load: slices(controls.as_ref().map_or(&all_loads, |x| &x.0.unit)),
-        ratio: slices(&all_ratios),
-        left_out: deleted_adjusted,
-        maker_inverse,
-        records: problem.physical_total as f64,
-        controls: controls.as_ref().map(|(x, flagged)| ControlOutcome {
-            within: slices(&x.within),
-            flagged,
-            bound: slices(&x.bound),
-            own_square: own_square.as_deref(),
-        }),
-        blocks: deviation.as_deref().map(|deviation| StayerBlocks {
-            deviation,
-            pairs: [0.0; TARGETS],
-            centered,
-            controls: block_controls.as_ref().map(slices),
-        }),
-        leading: None,
+        _ => None,
     };
-    // The records of a stayer in a block have no product in the pair sums. The lead shares rest on
-    // the estimate with independent records, whose pairs with a stayer's record are formed beside
-    // the sums: those of two stayers' records here, those of a mover's unit and a stayer's
-    // record from the kernel images of the movers' pseudo-noise and from the exact rows.
-    let stayers = deviation.as_ref().map(|_| {
-        let pairs = panel.stayer_pairs(&input, &product);
-        let own = product.each_mut().map(|x| {
-            let own = x[movers..].to_vec();
-            x[movers..].fill(0.0);
-            own
-        });
-        (own, pairs)
-    });
-    let mut beside = [0.0_f64; TARGETS];
-    // Rows of the kernel by solves: for the entries with most of the noise of the projections, and
-    // for the units with most of the noise of the sum over the draws. The pairs of all these units
-    // are summed from their rows and left out of the draws.
-    let mut wanted = panel.heavy_units(input)?;
-    if exact.is_none() {
-        for unit in extreme_units(&product, ratios, leverage, movers) {
-            if !wanted.contains(&unit) {
-                wanted.push(unit);
-            }
-        }
-    }
-    let width_limit = prepared.options.batch_width.min(admitted).clamp(1, draws);
     // For the four targets, and then for every batch of further combinations.
     let mut solved_part = vec![[[0.0_f64; TARGETS]; 2]; 1 + batches.len()];
     // These rows are a refinement. The matches that need them most bridge weakly joined parts of
@@ -1618,14 +1857,27 @@ pub(super) fn run(
         batch: None,
     };
     let all_kernels = kernels.with(&batches);
-    // A unit takes one solve for its row of P and one for each of the three rows of B.
-    for some in wanted.chunks(width_limit) {
+    // A unit takes one solve for its row of P and one for each of the three rows of B. Beside each
+    // other the solutions of two widths of units take less than those of a batch of draws.
+    let together = match &waiting {
+        Some(_) => wanted.len().max(1),
+        None if deferred.wide > width_limit => 2 * width_limit,
+        None => width_limit,
+    };
+    for some in wanted.chunks(together) {
+        let mut own;
+        let waiting = match waiting.as_mut() {
+            Some(waiting) => waiting,
+            None => {
+                own = Waiting::new(problem, solver, units, (some, width_limit), None);
+                &mut own
+            }
+        };
         let (done, rows) = exact_rows(
-            problem,
-            solver,
-            units,
+            (problem, match_units(units)?),
             &mut panel,
             (some, &wanted),
+            waiting,
             &all_kernels,
             width_limit,
             (&mut receipts, &mut deferred),
@@ -1668,98 +1920,84 @@ pub(super) fn run(
     }
     drop(all_kernels);
     drop(center);
-    let drawn = product.each_ref().map(|product| {
-        if exact.is_some() {
-            return vec![0.0; product.len()];
+    let mut solved_noise = None;
+    let of_groups = match waiting {
+        Some(mut waiting) => {
+            waiting.drop_rows();
+            if noise_ahead.is_some() {
+                if chosen == rows_ahead {
+                    solved_noise = Some(waiting.finish_noise(&mut deferred, interrupt)?);
+                } else {
+                    // The draws are made again with the units that have no rows in them.
+                    let spare = waiting.solved_noise();
+                    receipts.extend(spare_receipts(&receipts, spare));
+                }
+            }
+            let solved = waiting.finish_others(&mut deferred, interrupt)?;
+            // Of rows that were solved for before the solves for the centering failed.
+            let rows = waiting.receipts_of_rows();
+            panel.count_exact_solves(rows.len() as u64);
+            receipts.extend(rows);
+            receipts.extend(waiting.receipts_of_others());
+            Some(solved)
         }
-        let mut product = product.clone();
-        for &unit in &chosen {
-            product[unit as usize] = 0.0;
-        }
-        product
-    });
-    let part = drawn.each_ref().map(|product| {
-        [1.0, -1.0].map(|sign: f64| -> Vec<f64> {
-            product
-                .iter()
-                .map(|&a| (sign * a).max(0.0).sqrt())
-                .collect()
-        })
-    });
-    let rng = CounterRng::new(prepared.options.seed);
+        None => None,
+    };
+    let drawn = left_in_draws(&chosen);
     let mut separable = vec![[0.0_f64; TARGETS]; draws / 2];
     let mut remainder = [0.0_f64; TARGETS];
     for first in (0..draws).step_by(width_limit) {
         crate::progress::advance(crate::progress::INFERENCE, first, draws);
         interrupt.checkpoint("split_panel_batch")?;
         let width = width_limit.min(draws - first);
-        let vectors = width * VECTORS;
-        let mut outcome = vec![0.0; rows * vectors];
-        let mut worker = vec![0.0; workers * vectors];
-        let mut firm = vec![0.0; firms * vectors];
-        admitted_work(
-            solver,
-            admitted,
-            outcome
-                .chunks_mut(rows)
-                .zip(worker.chunks_mut(workers).zip(firm.chunks_mut(firms))),
-            "split_panel_noise",
-            |column, (outcome, (worker, firm)), interrupt| {
-                let (draw, vector) = (first + column / VECTORS, column % VECTORS);
-                for (row, value) in outcome.iter_mut().enumerate() {
-                    checkpoint_chunk(interrupt, row, "split_panel_noise")?;
-                    let sign = rng.rademacher(
-                        ProbeDomain::ComponentInference,
-                        draw as u64,
-                        addresses.entity[row],
-                        addresses.subdraw[row],
-                    );
-                    *value = f64::from(sign) * part[vector][draw % 2][row];
-                }
-                if centered {
-                    center_units(outcome, mass, interrupt)?;
-                }
-                let value = |unit: usize| outcome[unit];
-                let rhs = settled_transpose_rhs(problem, solver, units, value, interrupt)?;
-                worker.copy_from_slice(&rhs.0);
-                firm.copy_from_slice(&rhs.1);
-                Ok(())
-            },
-            interrupt,
-        )?;
-        let fitted = deferred.solve(solver, &worker, &firm, vectors, width, interrupt)?;
+        let columns = width * IMAGES.len();
+        let made;
+        let outcome = match (&solved_noise, &noise_ahead) {
+            (Some(_), Some(outcome)) => outcome,
+            _ => {
+                made = pseudo_noise(&drawn, (first, width), interrupt)?;
+                &made
+            }
+        };
+        let (fitted, images) = match solved_noise.take() {
+            Some(solved) => solved,
+            None => {
+                let value = |column: usize, unit: usize| outcome[column * rows + unit];
+                let image = |column: usize,
+                             fit: &ModelCoefficients,
+                             worker: &mut [f64],
+                             firm: &mut [f64],
+                             interrupt: &mut dyn InterruptCheck| {
+                    let outcome = &outcome[vector_of_image(column) * rows..][..rows];
+                    let target = IMAGES[column % IMAGES.len()].0;
+                    kernel_rhs(target, outcome, fit, worker, firm, interrupt)
+                };
+                let mut waiting = Waiting::new(problem, solver, units, (&[], width), None);
+                waiting.add_noise(Noise {
+                    vectors: width * VECTORS,
+                    value: &value,
+                    images: columns,
+                    vector: &vector_of_image,
+                    image: &image,
+                });
+                waiting.finish_noise(&mut deferred, interrupt)?
+            }
+        };
         let vector = |local: usize, vector: usize| {
             let column = local * VECTORS + vector;
             (
                 &outcome[column * rows..(column + 1) * rows],
-                &fitted.solution[column].coefficients,
+                &fitted[column].coefficients,
             )
         };
-        let columns = width * IMAGES.len();
-        let mut worker = vec![0.0; workers * columns];
-        let mut firm = vec![0.0; firms * columns];
-        admitted_work(
-            solver,
-            admitted,
-            worker.chunks_mut(workers).zip(firm.chunks_mut(firms)),
-            "split_panel_kernel_rhs",
-            |column, (worker, firm), interrupt| {
-                let (target, which) = IMAGES[column % IMAGES.len()];
-                let (outcome, fit) = vector(column / IMAGES.len(), which);
-                kernel_rhs(target, outcome, fit, worker, firm, interrupt)
-            },
-            interrupt,
-        )?;
-        let images = deferred.solve(solver, &worker, &firm, columns, width, interrupt)?;
         // The remainder kernels of the four targets on the same pseudo-noise.
         let remainder_images = match &leading {
             Some(state) => {
-                admitted_work(
+                let (worker, firm) = right_hand_sides(
+                    problem,
                     solver,
-                    admitted,
-                    worker.chunks_mut(workers).zip(firm.chunks_mut(firms)),
-                    "split_panel_remainder_rhs",
-                    |column, (worker, firm), interrupt| {
+                    columns,
+                    |column, worker, firm, interrupt| {
                         let target = column % TARGETS;
                         let (outcome, fit) = vector(column / TARGETS, vector_of(target));
                         remainder_target_rhs(
@@ -1780,7 +2018,6 @@ pub(super) fn run(
             }
             None => None,
         };
-        drop((worker, firm));
         // Of the kernels, of the remainder kernels, and of the kernels over the stayers' records.
         // And of the kernels of every batch of further combinations.
         let mut sums = vec![([[0.0; TARGETS]; 3], vec![[0.0; TARGETS]; batches.len()]); width];
@@ -1804,7 +2041,7 @@ pub(super) fn run(
                 let mut image: [Vec<f64>; IMAGES.len()] = core::array::from_fn(|_| Vec::new());
                 for ((k, image), (target, which)) in image.iter_mut().enumerate().zip(IMAGES) {
                     *image = finish(
-                        &images.solution[local * IMAGES.len() + k].coefficients,
+                        &images[local * IMAGES.len() + k].coefficients,
                         target,
                         vector(local, which).0,
                         &residual[which],
@@ -1882,14 +2119,14 @@ pub(super) fn run(
                 receipts.push(component_solve_receipt(
                     ComponentInferenceSolvePhase::CovarianceProbe,
                     draw as u32,
-                    &fitted.solution[local * VECTORS + which],
+                    &fitted[local * VECTORS + which],
                 ));
             }
             for (k, (target, _)) in IMAGES.into_iter().enumerate() {
                 receipts.push(component_solve_receipt(
                     ComponentInferenceSolvePhase::Influence,
                     target as u32,
-                    &images.solution[local * IMAGES.len() + k],
+                    &images[local * IMAGES.len() + k],
                 ));
             }
             if let Some(images) = &remainder_images {
@@ -1997,6 +2234,7 @@ pub(super) fn run(
                     own: flagged_own.as_ref(),
                 }),
         },
+        of_groups.map(|fits| (changed, fits)),
         (&mut receipts, &mut deferred),
         interrupt,
     )?;
@@ -2192,6 +2430,18 @@ fn admitted_work<I: Send>(
     Ok(())
 }
 
+/// `admitted_work` with the capacity of the solver.
+pub(super) fn side_by_side<I: Send>(
+    solver: &PreparedModelSolver<'_>,
+    items: impl Iterator<Item = I>,
+    phase: &'static str,
+    operation: impl Fn(usize, I, &mut dyn InterruptCheck) -> Result<()> + Sync,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<()> {
+    let admitted = solver.owned_batch_capacity()?.unwrap_or(usize::MAX).max(1);
+    admitted_work(solver, admitted, items, phase, operation, interrupt)
+}
+
 /// The units with most of the noise of the sum over the draws, by a rough measure: the square of
 /// the leave-out product times that of the leave-out ratio times the leverage, which stands for the
 /// squared kernel entries of a unit. With long-tailed outcomes a few units carry much of it.
@@ -2271,22 +2521,30 @@ impl Center {
             vectors.extend(state.ratio.iter().map(Vec::as_slice));
         }
         interrupt.checkpoint("split_panel_exact")?;
-        let rhs = vectors
-            .iter()
-            .map(|ratio| {
-                let value = |u: usize| ratio[u] * root[u];
-                settled_transpose_rhs(problem, solver, units, value, interrupt)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut counted = 0;
-        let (solved, failed) = solve_certified(
+        let columns = vectors.len();
+        let rhs = right_hand_sides(
+            problem,
             solver,
-            rhs,
-            width,
-            (receipts, &mut counted, deferred),
+            columns,
+            |column, worker, firm, interrupt| {
+                let ratio = vectors[column];
+                let value = |u: usize| ratio[u] * root[u];
+                let rhs = settled_transpose_rhs(problem, solver, units, value, interrupt)?;
+                worker.copy_from_slice(&rhs.0);
+                firm.copy_from_slice(&rhs.1);
+                Ok(())
+            },
             interrupt,
-        );
-        panel.count_exact_solves(counted);
+        )?;
+        let (solved, failed) = solve_certified(solver, (&rhs, columns), width, deferred, interrupt);
+        for (column, solution) in solved.iter().enumerate() {
+            receipts.push(component_solve_receipt(
+                ComponentInferenceSolvePhase::Influence,
+                column as u32,
+                solution,
+            ));
+        }
+        panel.count_exact_solves(solved.len() as u64);
         failed?;
         let fitted = unit_value(problem, plan, |k| &solved[k].coefficients);
         let of = |k: usize, v: usize| -0.5 * (vectors[k][v] * root[v] - fitted(k, v));
@@ -2353,56 +2611,74 @@ impl Center {
     }
 }
 
-/// Solves in calls of at most `width` columns and returns the solutions of the columns before the
-/// first that fails, with its error. The solver certifies or rejects a call as a whole, and a
-/// column can fail in a wider call that it passes alone, so the columns of a call that fails as
-/// `uncertified` describes are solved again one at a time: the columns kept are then the same
-/// for every width. An
-/// accepted call is on the solver's own count of its work and a failed one is not: the direct
-/// solver puts its count back, and on the other routes a call is one physical batch, since
-/// `width` is at most the planned width of the pass. The receipts and `counted` therefore hold
-/// every accepted call, also when a later one fails, and they agree with the solver's count.
-fn solve_certified(
+/// Right-hand sides side by side, each written by `build(column, worker, firm)`.
+pub(super) fn right_hand_sides(
+    problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
-    rhs: Vec<(Vec<f64>, Vec<f64>)>,
+    columns: usize,
+    build: impl Fn(usize, &mut [f64], &mut [f64], &mut dyn InterruptCheck) -> Result<()> + Sync,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let (workers, firms) = (problem.workers(), problem.firms());
+    let mut worker = vec![0.0; workers * columns];
+    let mut firm = vec![0.0; firms * columns];
+    side_by_side(
+        solver,
+        worker.chunks_mut(workers).zip(firm.chunks_mut(firms)),
+        "split_panel_rhs",
+        |column, (worker, firm), interrupt| build(column, worker, firm, interrupt),
+        interrupt,
+    )?;
+    Ok((worker, firm))
+}
+
+/// Solves `columns` right-hand sides as in calls of at most `width` columns and returns the solutions
+/// of the columns before the first that fails, with its error. The solver certifies or rejects a call as
+/// a whole, and a column can fail in a wider call that it passes alone, so the columns of a call that
+/// fails as `uncertified` describes are solved again one at a time: the columns kept are then the
+/// same for every width. Where the solver takes more columns at once (`Deferred::wide`) one call
+/// holds several of these, and they are made one by one only if it fails.
+///
+/// An accepted call is on the solver's own count of its work and a failed one is not: the direct
+/// solver puts its count back, and on the other routes a call is one physical batch, since
+/// `width` is at most the planned width of the pass and `wide` the capacity of the pool. The solutions
+/// therefore are those of every accepted call, also when a later one fails, and their number agrees
+/// with the solver's count.
+pub(super) fn solve_certified(
+    solver: &PreparedModelSolver<'_>,
+    ((worker, firm), columns): (&(Vec<f64>, Vec<f64>), usize),
     width: usize,
-    (receipts, counted, deferred): (
-        &mut Vec<ComponentInferenceSolveReceipt>,
-        &mut u64,
-        &mut Deferred,
-    ),
+    deferred: &mut Deferred,
     interrupt: &mut dyn InterruptCheck,
 ) -> (Vec<ModelSolve>, Result<()>) {
-    let mut out = Vec::with_capacity(rhs.len());
-    let mut call = |call: &[(Vec<f64>, Vec<f64>)],
-                    out: &mut Vec<ModelSolve>,
-                    interrupt: &mut dyn InterruptCheck|
-     -> Result<()> {
-        let columns = call.len();
-        let worker: Vec<f64> = call.iter().flat_map(|x| x.0.iter().copied()).collect();
-        let firm: Vec<f64> = call.iter().flat_map(|x| x.1.iter().copied()).collect();
+    let (workers, firms) = (worker.len() / columns, firm.len() / columns);
+    let width = width.max(1);
+    let wide = deferred.wide.max(width);
+    let mut out = Vec::with_capacity(columns);
+    let mut call = |first: usize, end: usize, interrupt: &mut dyn InterruptCheck| -> Result<()> {
+        let worker = &worker[first * workers..end * workers];
+        let firm = &firm[first * firms..end * firms];
         let found = interrupt
             .checkpoint("split_panel_exact")
-            .and_then(|()| deferred.solve(solver, &worker, &firm, columns, columns, interrupt))?;
-        for solution in &found.solution {
-            receipts.push(component_solve_receipt(
-                ComponentInferenceSolvePhase::Influence,
-                out.len() as u32,
-                solution,
-            ));
-        }
-        *counted += columns as u64;
+            .and_then(|()| deferred.solve(solver, worker, firm, end - first, width, interrupt))?;
         out.extend(found.solution);
         Ok(())
     };
-    for columns in rhs.chunks(width.max(1)) {
-        match call(columns, &mut out, interrupt) {
+    // From the widest call to the single columns: a call that fails is made again in narrower ones.
+    let widths = [wide - wide % width, width, 1];
+    let mut waiting = vec![(0, columns, 0)];
+    while let Some((first, end, level)) = waiting.pop() {
+        let step = widths[level];
+        if end - first > step {
+            waiting.push((first + step, end, level));
+        }
+        let own = (first, end.min(first + step));
+        match call(own.0, own.1, interrupt) {
             Ok(()) => {}
-            Err(error) if columns.len() > 1 && uncertified(&error) => {
-                for column in columns.chunks(1) {
-                    if let Err(error) = call(column, &mut out, interrupt) {
-                        return (out, Err(error));
-                    }
+            Err(error) if uncertified(&error) => {
+                match (level + 1..widths.len()).find(|&k| widths[k] < own.1 - own.0) {
+                    Some(level) => waiting.push((own.0, own.1, level)),
+                    None => return (out, Err(error)),
                 }
             }
             Err(error) => return (out, Err(error)),
@@ -2548,7 +2824,13 @@ impl<'a> Kernels<'a> {
             })
         };
         let elsewhere = |v: usize| f64::from(!wanted.contains(&(v as u32))) * 2.0;
-        let rest = over(&|v| term(v, elsewhere(v)));
+        let rest = over(&|v| {
+            // A unit without products, as a stayer's record in a block, adds zeros.
+            if product.iter().all(|a| a[v] == 0.0) {
+                return [[0.0; TARGETS]; 2];
+            }
+            term(v, elsewhere(v))
+        });
         let beside = self.stayers.map_or([0.0; TARGETS], |own| {
             let first = rows - own[0].len();
             let sums = over(&|v| {
@@ -2653,100 +2935,44 @@ fn exact_sums(
         .collect()
 }
 
-/// Solves for the rows of P and B of the units `some`, a chunk of `wanted`. They replace the
-/// projected entries of the panel, and give the terms of sum_{u,v} C_uv^2 a_u a_v in the rows of
-/// these units.
+/// The rows of P and B of the units `some`, a chunk of `wanted`, by the solves of `waiting` for them. They
+/// replace the projected entries of the panel, and give the terms of sum_{u,v} C_uv^2 a_u a_v in
+/// the rows of these units.
 ///
 /// Returns the number of units of `some`, from the first, that have their rows, and their rows for
 /// each of the `kernels`.
 /// It is below the length of `some` when a solve failed as `uncertified` describes: the unit of
 /// the column that failed and those after it are left as they were.
-#[allow(clippy::too_many_arguments)]
 fn exact_rows(
-    problem: &CompressedProblem,
-    solver: &PreparedModelSolver<'_>,
-    units: ComponentInferenceRows<'_>,
+    (problem, plan): (&CompressedProblem, &MatchPlan),
     panel: &mut SplitPanel,
     (some, wanted): (&[u32], &[u32]),
+    waiting: &mut Waiting<'_, '_>,
     kernels: &[Kernels<'_>],
     width: usize,
     (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<(usize, Vec<Vec<ExactRow>>)> {
-    let ComponentInferenceRows::Match { plan, .. } = units else {
-        return Err(BackendError::invariant(
-            "split_panel_exact",
-            "the split pass needs deletion matches",
-        ));
-    };
-    let mut counted = 0;
-    let rhs = some
-        .iter()
-        .map(|&u| {
-            let one = |unit: usize| f64::from(u8::from(unit == u as usize));
-            settled_transpose_rhs(problem, solver, units, one, interrupt)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let none = (0, Vec::new());
-    let (fit, failed) = solve_certified(
-        solver,
-        rhs,
-        width,
-        (receipts, &mut counted, deferred),
-        interrupt,
-    );
-    match failed {
-        Err(error) if !uncertified(&error) => {
-            panel.count_exact_solves(counted);
-            return Err(error);
-        }
-        _ if fit.is_empty() => {
-            panel.count_exact_solves(counted);
-            return Ok(none);
-        }
-        _ => {}
-    }
-    let some = &some[..fit.len()];
-    let rhs = fit
-        .iter()
-        .flat_map(|fit| (0..PRIMITIVE_TARGETS).map(move |target| (fit, target)))
-        .map(|(fit, target)| {
-            let fit = &fit.coefficients;
-            let (mut worker, mut firm, _) = primitive_target_rhs(problem, fit, target, interrupt)?;
-            let (fit, w, f) = (Some(fit), &mut worker, &mut firm);
-            settle_kernel_rhs(problem, solver, units, fit, |_| 0.0, w, f, interrupt)?;
-            Ok((worker, firm))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    // One call for the three images of a unit. The direct solver refines all failing columns of
-    // a call to one absolute target, set by the smallest right-hand side among them; an image of
-    // another unit with a large solution may not reach it, and the call then fails as a whole.
-    // A planned width below three splits a unit's images over calls, and a unit has its rows
-    // when all three are solved.
-    let (image, failed) = solve_certified(
-        solver,
-        rhs,
-        width.min(PRIMITIVE_TARGETS),
-        (receipts, &mut counted, deferred),
-        interrupt,
-    );
-    panel.count_exact_solves(counted);
-    match failed {
-        Err(error) if !uncertified(&error) => return Err(error),
-        _ => {}
-    }
-    let done = image.len() / PRIMITIVE_TARGETS;
+    let done = waiting.finish_rows(deferred, interrupt)?;
+    let own = waiting.receipts_of_rows();
+    panel.count_exact_solves(own.len() as u64);
+    receipts.extend(own);
     if done == 0 {
-        return Ok(none);
+        return Ok((0, Vec::new()));
     }
+    let waiting = &*waiting;
     let some = &some[..done];
-    let row = unit_value(problem, plan, |k| &fit[k].coefficients);
-    let images = unit_value(problem, plan, |k| &image[k].coefficients);
+    // `unit_value` of the row of P and of its three images.
     let value = |k: usize, v: usize| {
-        let b = |target: usize| images(k * PRIMITIVE_TARGETS + target, v);
-        [row(k, v), b(0), b(1), b(2)]
+        let cell = plan.cell[v] as usize;
+        let worker = problem.cell_worker[cell] as usize;
+        let firm = problem.cell_firm[cell] as usize;
+        let root = (plan.physical_count[v] as f64).sqrt();
+        let of = |x: &ModelCoefficients| root * (x.worker[worker] + x.firm[firm]);
+        let b = |target: usize| of(waiting.image(k * PRIMITIVE_TARGETS + target));
+        [of(waiting.row(k)), b(0), b(1), b(2)]
     };
-    panel.set_exact_units(some, value);
+    panel.set_exact_units(some, width, value);
 
     let mut out = Vec::with_capacity(some.len());
     for (k, &h) in some.iter().enumerate() {
@@ -2966,57 +3192,47 @@ fn identity_scale(values: [f64; 2], outcome: &[f64], influence: &[f64]) -> f64 {
     values.iter().fold(gross.max(1.0), |a, x| a.max(x.abs()))
 }
 
+/// For `count` solves whose results nothing rests on: they are on the solver's count, and so on that of
+/// the `receipts`, without a residual.
+fn spare_receipts(
+    receipts: &[ComponentInferenceSolveReceipt],
+    count: usize,
+) -> Vec<ComponentInferenceSolveReceipt> {
+    let Some(first) = receipts.first() else {
+        return Vec::new();
+    };
+    let spare = ComponentInferenceSolveReceipt {
+        phase: ComponentInferenceSolvePhase::Unused,
+        target_or_probe: 0,
+        iterations: 0,
+        reduced_residual: 0.0,
+        complete_residual: 0.0,
+        full_residual_tolerance: first.full_residual_tolerance,
+    };
+    vec![spare; count]
+}
+
 /// Looks for larger eigenvalues than those of the directions found. For the variance of the sum the
 /// eigenvalues are known: all are equal without controls, and `Operative::sum` has the largest beside
 /// them. A solve that fails leaves the directions unconfirmed; the standard errors do not need them.
-#[allow(clippy::too_many_arguments)]
 fn confirm_directions(
-    problem: &CompressedProblem,
-    prepared: &ComponentExecution<'_>,
-    solver: &PreparedModelSolver<'_>,
-    units: ComponentInferenceRows<'_>,
     state: &mut LeadingState,
-    operative: Option<&Operative<'_>>,
-    (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
-    interrupt: &mut dyn InterruptCheck,
-) -> Result<()> {
+    (found, operative, tolerance): (Option<Confirmed>, Option<&Operative<'_>>, f64),
+    receipts: &mut Vec<ComponentInferenceSolveReceipt>,
+) {
     const SUM: usize = TARGETS - 1;
-    let options = &prepared.options;
-    // Twice the cap of the first searches: these start with no direction close to theirs.
-    let cap = options.spectrum_iterations.saturating_mul(2);
-    let limits = (cap, options.spectrum_tolerance);
-    let before = receipts.len();
-    let searched = larger_eigenvalue(
-        problem,
-        solver,
-        units,
-        &state.direction[..SUM],
-        operative.map(|x| &x.controls),
-        limits,
-        receipts,
-        deferred,
-        interrupt,
-    );
-    match searched {
-        Ok(found) => state.confirmation[..SUM].copy_from_slice(&found),
-        Err(error) if uncertified(&error) => {
-            // The receipts name the target of every solve.
-            for (target, x) in state.confirmation[..SUM].iter_mut().enumerate() {
-                let targets = receipts[before..].iter().map(|x| x.target_or_probe);
-                *x = Confirmation {
-                    steps: targets.filter(|&x| x as usize == target).count() as u32,
-                    confirmed: false,
-                };
-            }
+    if let Some(found) = found {
+        for (own, found) in state.confirmation.iter_mut().zip(found.confirmation) {
+            *own = found;
         }
-        Err(error) => return Err(error),
+        receipts.extend(found.receipts);
+        receipts.extend(spare_receipts(receipts, found.spare));
     }
     if let Some(x) = operative {
         let gap = (state.direction[SUM].eigenvalue - x.sum.1).abs();
-        state.confirmation[SUM].confirmed = gap <= options.spectrum_tolerance * x.sum.1;
+        state.confirmation[SUM].confirmed = gap <= tolerance * x.sum.1;
     }
     state.direction_solves += state.confirmation.iter().map(|x| x.steps).sum::<u32>();
-    Ok(())
 }
 
 /// With the controls fitted jointly: the leave-out variance of the leading scores, the shift of the

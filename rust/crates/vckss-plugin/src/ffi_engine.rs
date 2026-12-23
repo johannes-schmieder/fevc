@@ -10060,7 +10060,7 @@ fn component_inference_result_receipt_v4(
                 .filter(|target| target.status == ComponentQ1Status::Computed)
                 .count() as u32
         }),
-        solver_columns: u32::try_from(result.solve_receipts.len())
+        solver_columns: u32::try_from(result.used_solves())
             .map_err(|_| resource_error("component_inference_result", "solver column count"))?,
         critical_draws: result.q1.as_ref().map_or(0, |targets| {
             targets

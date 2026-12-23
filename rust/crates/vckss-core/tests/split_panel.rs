@@ -1261,10 +1261,10 @@ fn exact_units_replace_the_noise_of_the_projections() {
     let noisy = panel.evaluate(input, separable).unwrap();
     let heavy = panel.heavy_units(input).unwrap();
     assert!(!heavy.is_empty() && heavy.len() <= 32, "{heavy:?}");
-    panel.set_exact_units(&heavy, |k, v| x.exact(heavy[k] as usize, v));
+    panel.set_exact_units(&heavy, 8, |k, v| x.exact(heavy[k] as usize, v));
     let better = panel.evaluate(input, separable).unwrap();
     let rest: Vec<u32> = (0..n as u32).filter(|u| !heavy.contains(u)).collect();
-    panel.set_exact_units(&rest, |k, v| x.exact(rest[k] as usize, v));
+    panel.set_exact_units(&rest, 8, |k, v| x.exact(rest[k] as usize, v));
     let exact = panel.evaluate(input, separable).unwrap();
     for t in 0..4 {
         assert!(noisy[t].entry_error > better[t].entry_error && better[t].entry_error > 0.0);

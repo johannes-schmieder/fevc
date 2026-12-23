@@ -23,13 +23,26 @@
 //! `u'S v + (Z'Xu)'T^-1 (Z'Xv)` of `R'Xu` and `R'Xv`. A step still takes one solve.
 //!
 //! A small residual shows that a direction is an eigenvector, not that its
-//! eigenvalue is the largest. `larger_eigenvalue` therefore looks for a larger
-//! one from a start of its own.
+//! eigenvalue is the largest. The second searches (`Second`) therefore look for a
+//! larger one from a start of their own.
+//!
+//! The first searches follow each other, since each starts from the direction before it.
+//! The second ones wait for nothing but the eigenvalue that ends them, so they run beside the first:
+//! a step of all of them is one solver call. The work between two solves is spread over
+//! the threads by vectors and by blocks of entries. No sum is cut, so every number is the one
+//! that a single thread finds.
+use rayon::prelude::*;
+
 use super::*;
+use crate::interrupt::CancellationInterrupt;
+use split_panel_attachment::{side_by_side, uncertified, Deferred, Verdict};
 
 /// Vectors kept before a restart, and Ritz vectors carried across it.
 const BASIS: usize = 6;
 const KEPT: usize = 3;
+
+/// Entries that one thread takes at a time.
+const BLOCK: usize = 1 << 14;
 
 pub(super) struct LeadingDirection {
     /// Rayleigh quotient of the reported direction.
@@ -48,26 +61,79 @@ pub(super) struct LeadingDirection {
     pub coefficients: ModelCoefficients,
 }
 
-type Pair = (Vec<f64>, Vec<f64>);
+/// Worker and firm coefficients; there are none of controls.
+type Pair = ModelCoefficients;
+
+fn pair(worker: Vec<f64>, firm: Vec<f64>) -> Pair {
+    ModelCoefficients {
+        worker,
+        firm,
+        control: Vec::new(),
+    }
+}
 
 fn inner(left: &Pair, right: &Pair) -> f64 {
     let mut value = StableAccumulator::default();
-    for (a, b) in left.0.iter().zip(&right.0) {
+    for (a, b) in left.worker.iter().zip(&right.worker) {
         value.add(a * b);
     }
-    for (a, b) in left.1.iter().zip(&right.1) {
+    for (a, b) in left.firm.iter().zip(&right.firm) {
         value.add(a * b);
     }
     value.finish()
 }
 
-fn axpy(target: &mut Pair, scale: f64, source: &Pair) {
-    for (a, b) in target.0.iter_mut().zip(&source.0) {
-        *a += scale * b;
+/// Whether this thread belongs to a pool on which it can spread its work.
+pub(super) fn on_pool() -> bool {
+    rayon::current_thread_index().is_some_and(|_| rayon::current_num_threads() > 1)
+}
+
+/// Both results, side by side on a thread of the solver's pool, whose check for an interrupt can be
+/// shared, and one after the other elsewhere.
+fn both<A: Send, B: Send>(
+    interrupt: &mut dyn InterruptCheck,
+    first: impl FnOnce(&mut dyn InterruptCheck) -> A + Send,
+    second: impl FnOnce(&mut dyn InterruptCheck) -> B + Send,
+) -> (A, B) {
+    match interrupt.cancellation_token().filter(|_| on_pool()) {
+        Some(token) => rayon::join(
+            || first(&mut CancellationInterrupt::new(token.clone())),
+            || second(&mut CancellationInterrupt::new(token.clone())),
+        ),
+        None => (first(interrupt), second(interrupt)),
     }
-    for (a, b) in target.1.iter_mut().zip(&source.1) {
-        *a += scale * b;
+}
+
+/// `of` of every item, side by side where this thread has a pool.
+fn each<T: Sync, R: Send>(items: &[T], of: impl Fn(&T) -> R + Send + Sync) -> Vec<R> {
+    if on_pool() {
+        items.par_iter().map(of).collect()
+    } else {
+        items.iter().map(of).collect()
     }
+}
+
+/// Adds the terms, scale times vector, to every entry in their order.
+fn add_vectors(target: &mut [f64], terms: &[(f64, &[f64])]) {
+    let of = |(block, target): (usize, &mut [f64])| {
+        for (scale, source) in terms {
+            for (a, b) in target.iter_mut().zip(&source[block * BLOCK..]) {
+                *a += scale * b;
+            }
+        }
+    };
+    if on_pool() {
+        target.par_chunks_mut(BLOCK).enumerate().for_each(of);
+    } else {
+        target.chunks_mut(BLOCK).enumerate().for_each(of);
+    }
+}
+
+fn add_terms(target: &mut Pair, terms: &[(f64, &Pair)]) {
+    let worker: Vec<(f64, &[f64])> = terms.iter().map(|x| (x.0, &x.1.worker[..])).collect();
+    let firm: Vec<(f64, &[f64])> = terms.iter().map(|x| (x.0, &x.1.firm[..])).collect();
+    add_vectors(&mut target.worker, &worker);
+    add_vectors(&mut target.firm, &firm);
 }
 
 /// The fitted controls in the matrix whose directions are sought, control by control.
@@ -93,26 +159,87 @@ struct Operator<'a, 'b> {
     control: Option<&'a ControlFit<'a>>,
 }
 
-fn model(vector: &Pair) -> ModelCoefficients {
-    ModelCoefficients {
-        worker: vector.0.clone(),
-        firm: vector.1.clone(),
-        control: Vec::new(),
-    }
-}
-
 /// The product with `v` in the operator's inner product of `S^-1 image`.
 fn against(image: &Pair, vector: &Pair, dual: &Dual) -> f64 {
     inner(image, dual.as_ref().map_or(vector, |x| &x.0))
 }
 
 impl Operator<'_, '_> {
+    /// `X v` by unit.
+    fn predict(
+        &self,
+        vector: &Pair,
+        output: &mut [f64],
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<()> {
+        let ComponentInferenceRows::Match { plan, .. } = self.rows else {
+            return component_predict(
+                self.problem,
+                self.rows,
+                self.solver,
+                vector,
+                output,
+                interrupt,
+            );
+        };
+        if !on_pool() {
+            return component_predict(
+                self.problem,
+                self.rows,
+                self.solver,
+                vector,
+                output,
+                interrupt,
+            );
+        }
+        interrupt.checkpoint("grouped_component_predict")?;
+        let of = |(block, output): (usize, &mut [f64])| -> bool {
+            let first = block * BLOCK;
+            let units = plan.cell[first..].iter().zip(&plan.physical_count[first..]);
+            for (output, (&cell, &count)) in output.iter_mut().zip(units) {
+                *output = (count as f64).sqrt()
+                    * (vector.worker[self.problem.cell_worker[cell as usize] as usize]
+                        + vector.firm[self.problem.cell_firm[cell as usize] as usize]);
+            }
+            output.iter().all(|x| x.is_finite())
+        };
+        let finite: Vec<bool> = output.par_chunks_mut(BLOCK).enumerate().map(of).collect();
+        if finite.contains(&false) {
+            return Err(nonfinite("collapsed-match prediction is nonfinite"));
+        }
+        Ok(())
+    }
+
+    /// `X'x` for a vector over the units.
+    fn transpose(&self, x: &[f64], interrupt: &mut dyn InterruptCheck) -> Result<Pair> {
+        let ComponentInferenceRows::Match { plan, .. } = self.rows else {
+            let sum = component_transpose_rhs(self.problem, self.rows, x, interrupt)?;
+            return Ok(pair(sum.0, sum.1));
+        };
+        let side = |count: usize, place: &[u32], interrupt: &mut dyn InterruptCheck| {
+            let label = "grouped_component_transpose";
+            let mut sum = zeroed_f64_with_interrupt(count, "component RHS side", interrupt, label)?;
+            let units = plan.cell.iter().zip(&plan.physical_count).zip(x);
+            for (group, ((&cell, &count), x)) in units.enumerate() {
+                checkpoint_chunk(interrupt, group, label)?;
+                sum[place[cell as usize] as usize] += (count as f64).sqrt() * x;
+            }
+            Ok(sum)
+        };
+        let (workers, firms) = (self.problem.workers(), self.problem.firms());
+        let (worker, firm): (Result<Vec<f64>>, Result<Vec<f64>>) = both(
+            interrupt,
+            |interrupt| side(workers, &self.problem.cell_worker, interrupt),
+            |interrupt| side(firms, &self.problem.cell_firm, interrupt),
+        );
+        Ok(pair(worker?, firm?))
+    }
+
     /// `Z'x` for a vector over the units.
     fn moments(&self, control: &ControlFit<'_>, x: &[f64]) -> Result<Vec<f64>> {
-        control
-            .collapsed
-            .chunks(x.len())
-            .map(|column| component_prediction_inner(column, x))
+        let columns: Vec<&[f64]> = control.collapsed.chunks(x.len()).collect();
+        each(&columns, |column| component_prediction_inner(column, x))
+            .into_iter()
             .collect()
     }
 
@@ -124,18 +251,16 @@ impl Operator<'_, '_> {
         prediction: &mut [f64],
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<(f64, Dual)> {
-        component_predict(
-            self.problem,
-            self.rows,
-            self.solver,
-            &model(vector),
-            prediction,
+        self.predict(vector, prediction, interrupt)?;
+        let prediction = &*prediction;
+        let (square, moments) = both(
             interrupt,
-        )?;
-        let mut square = component_prediction_inner(prediction, prediction)?;
+            |_| component_prediction_inner(prediction, prediction),
+            |_| self.control.map(|x| Ok((x, self.moments(x, prediction)?))),
+        );
+        let mut square = square?;
         let mut fitted = None;
-        if let Some(control) = self.control {
-            let moments = self.moments(control, prediction)?;
+        if let Some((control, moments)) = moments.transpose()? {
             let t: Vec<f64> = control
                 .precision
                 .chunks(moments.len())
@@ -149,7 +274,7 @@ impl Operator<'_, '_> {
             return Err(nonfinite("a leading-direction vector is nonfinite"));
         }
         if norm > 0.0 {
-            for value in vector.0.iter_mut().chain(vector.1.iter_mut()) {
+            for value in vector.worker.iter_mut().chain(vector.firm.iter_mut()) {
                 *value /= norm;
             }
         }
@@ -158,17 +283,13 @@ impl Operator<'_, '_> {
                 t.iter_mut().for_each(|x| *x /= norm);
             }
             let mut dual = vector.clone();
-            let columns = control
-                .worker
-                .chunks(vector.0.len())
-                .zip(control.firm.chunks(vector.1.len()));
-            for (t, (worker, firm)) in t.iter().zip(columns) {
-                for (x, g) in dual.0.iter_mut().zip(worker) {
-                    *x += t * g;
-                }
-                for (x, g) in dual.1.iter_mut().zip(firm) {
-                    *x += t * g;
-                }
+            for (target, columns) in [
+                (&mut dual.worker, control.worker),
+                (&mut dual.firm, control.firm),
+            ] {
+                let columns = columns.chunks(target.len());
+                let terms: Vec<(f64, &[f64])> = t.iter().copied().zip(columns).collect();
+                add_vectors(target, &terms);
             }
             (dual, t)
         });
@@ -187,27 +308,32 @@ impl Operator<'_, '_> {
         dual: &Dual,
         interrupt: &mut dyn InterruptCheck,
     ) -> Result<Pair> {
-        let vector = model(dual.as_ref().map_or(vector, |x| &x.0));
-        let rhs = reported_target_rhs(self.problem, &vector, target, interrupt)?;
-        let mut image = (rhs.0, rhs.1);
-        let rounding = target_rhs_rounding(self.problem, &vector, interrupt)?;
+        let vector = dual.as_ref().map_or(vector, |x| &x.0);
+        let (rhs, rounding) = both(
+            interrupt,
+            |interrupt| reported_target_rhs(self.problem, vector, target, interrupt),
+            |interrupt| target_rhs_rounding(self.problem, vector, interrupt),
+        );
+        let rhs = rhs?;
+        let mut image = pair(rhs.0, rhs.1);
+        let rounding = rounding?;
         if image
-            .0
+            .worker
             .iter()
-            .chain(&image.1)
+            .chain(&image.firm)
             .all(|value| value.abs() <= rounding)
         {
-            image.0.fill(0.0);
-            image.1.fill(0.0);
+            image.worker.fill(0.0);
+            image.firm.fill(0.0);
         }
         settle_kernel_rhs(
             self.problem,
             self.solver,
             self.rows,
-            Some(&vector),
+            Some(vector),
             |_| 0.0,
-            &mut image.0,
-            &mut image.1,
+            &mut image.worker,
+            &mut image.firm,
             interrupt,
         )?;
         Ok(image)
@@ -221,7 +347,11 @@ impl Operator<'_, '_> {
                 .map(|index| start_value(first + from + index))
                 .collect()
         };
-        (of(0, workers), of(workers, firms))
+        pair(of(0, workers), of(workers, firms))
+    }
+
+    fn units(&self) -> usize {
+        self.rows.len(self.problem)
     }
 }
 
@@ -292,121 +422,115 @@ fn start_value(index: u64) -> f64 {
     (-2.0 * first.ln()).sqrt() * (core::f64::consts::TAU * second).cos()
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub(super) fn leading_direction(
-    problem: &CompressedProblem,
-    solver: &PreparedModelSolver<'_>,
-    inference_rows: ComponentInferenceRows<'_>,
+/// The search for the direction of one target, between two solves.
+struct First {
     target: usize,
-    start: Option<&ModelCoefficients>,
-    control: Option<&ControlFit<'_>>,
-    (cap, tolerance): (u32, f64),
-    receipts: &mut Vec<ComponentInferenceSolveReceipt>,
-    // The split-sample pass certifies its solves through this entry; see `Deferred::solve`.
-    mut deferred: Option<&mut split_panel_attachment::Deferred>,
-    interrupt: &mut dyn InterruptCheck,
-) -> Result<LeadingDirection> {
-    let rows = inference_rows.len(problem);
-    if cap < 2 || !tolerance.is_finite() || tolerance <= 0.0 || target >= REPORTED_TARGETS {
-        return Err(invalid("leading-direction inputs are invalid"));
-    }
-    let (workers, firms) = (problem.workers(), problem.firms());
-    let operator = Operator {
-        problem,
-        solver,
-        rows: inference_rows,
-        control,
-    };
-    let mut prediction = vec![0.0; rows];
-    let vanishes = |image: &Pair| image.0.iter().chain(&image.1).all(|&value| value == 0.0);
+    basis: Vec<(Pair, Dual)>,
+    /// The target on the basis, row by row.
+    projected: Vec<f64>,
+    /// The image of the last vector of the basis: the next right-hand side.
+    image: Pair,
+    prediction: Vec<f64>,
+    steps: u32,
+}
 
-    let mut first: Pair = match start {
-        Some(value) if value.worker.len() == workers && value.firm.len() == firms => {
-            (value.worker.clone(), value.firm.clone())
-        }
-        Some(_) => return Err(invalid("leading-direction start has the wrong dimension")),
-        None => operator.fixed_start(0),
-    };
-    let (norm, mut dual) = operator.normalise(&mut first, &mut prediction, interrupt)?;
-    if norm <= 0.0 {
-        return Err(invalid("leading-direction start vanishes on the units"));
-    }
-    let mut image = operator.apply(target, &first, &dual, interrupt)?;
-    // The direction of another target can lie in this target's null space: the search then
-    // starts again from the fixed sequence, which an image of zero leaves only for a target
-    // with no spectrum at all.
-    if start.is_some() && vanishes(&image) {
-        first = operator.fixed_start(0);
-        let norm;
-        (norm, dual) = operator.normalise(&mut first, &mut prediction, interrupt)?;
+impl First {
+    fn new(
+        operator: &Operator<'_, '_>,
+        target: usize,
+        start: Option<&ModelCoefficients>,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<Self> {
+        let (workers, firms) = (operator.problem.workers(), operator.problem.firms());
+        let mut prediction = vec![0.0; operator.units()];
+        let mut first: Pair = match start {
+            Some(value) if value.worker.len() == workers && value.firm.len() == firms => {
+                pair(value.worker.clone(), value.firm.clone())
+            }
+            Some(_) => return Err(invalid("leading-direction start has the wrong dimension")),
+            None => operator.fixed_start(0),
+        };
+        let (norm, mut dual) = operator.normalise(&mut first, &mut prediction, interrupt)?;
         if norm <= 0.0 {
             return Err(invalid("leading-direction start vanishes on the units"));
         }
-        image = operator.apply(target, &first, &dual, interrupt)?;
+        let mut image = operator.apply(target, &first, &dual, interrupt)?;
+        // The direction of another target can lie in this target's null space: the search then
+        // starts again from the fixed sequence, which an image of zero leaves only for a target
+        // with no spectrum at all.
+        let mut values = image.worker.iter().chain(&image.firm);
+        if start.is_some() && values.all(|&value| value == 0.0) {
+            first = operator.fixed_start(0);
+            let norm;
+            (norm, dual) = operator.normalise(&mut first, &mut prediction, interrupt)?;
+            if norm <= 0.0 {
+                return Err(invalid("leading-direction start vanishes on the units"));
+            }
+            image = operator.apply(target, &first, &dual, interrupt)?;
+        }
+        Ok(Self {
+            target,
+            projected: vec![against(&image, &first, &dual)],
+            basis: vec![(first, dual)],
+            image,
+            prediction,
+            steps: 0,
+        })
     }
-    let mut projected = vec![against(&image, &first, &dual)];
-    let mut basis = vec![(first, dual)];
-    let mut steps = 0_u32;
-    let no_controls: [f64; 0] = [];
-    loop {
-        interrupt.checkpoint("leading_direction_step")?;
-        let solved = match deferred.as_deref_mut() {
-            Some(deferred) => deferred.solve(solver, &image.0, &image.1, 1, 1, interrupt)?,
-            None => solver.solve_batch_with_interrupt(
-                &image.0,
-                &image.1,
-                &no_controls,
-                1,
-                1,
-                interrupt,
-            )?,
-        };
-        steps += 1;
-        let solution = &solved.solution[0];
-        receipts.push(component_solve_receipt(
-            ComponentInferenceSolvePhase::SpectrumIteration,
-            target as u32,
-            solution,
-        ));
-        let mut next: Pair = (
-            solution.coefficients.worker.clone(),
-            solution.coefficients.firm.clone(),
-        );
-        drop(solved);
+
+    /// The step after the solve for `image`: the direction once the search has ended.
+    fn advance(
+        &mut self,
+        operator: &Operator<'_, '_>,
+        mut next: Pair,
+        (cap, tolerance): (u32, f64),
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<Option<LeadingDirection>> {
+        let target = self.target;
+        self.steps += 1;
+        let steps = self.steps;
+        let (basis, prediction) = (&self.basis, &mut self.prediction);
         // `S`-orthogonalise against the basis. For u = S^-1 g the inner
         // product <u, v>_S is g'v.
         let size = basis.len();
-        for (vector, dual) in &basis {
-            let weight = against(&image, vector, dual);
-            axpy(&mut next, -weight, vector);
-        }
+        let subtract = |next: &mut Pair, weights: &[f64]| {
+            let terms: Vec<(f64, &Pair)> = weights
+                .iter()
+                .zip(basis)
+                .map(|(weight, (vector, _))| (-weight, vector))
+                .collect();
+            add_terms(next, &terms);
+        };
+        let image = &self.image;
+        subtract(
+            &mut next,
+            &each(basis, |(vector, dual)| against(image, vector, dual)),
+        );
         // The solve is inexact, and near convergence what is left of the new
         // vector is small beside what was removed. A second pass with the
         // normal matrix applied to the vector itself restores orthogonality
         // to rounding; it costs a prediction and a transpose, not a solve.
-        component_predict(
-            problem,
-            inference_rows,
-            solver,
-            &model(&next),
-            &mut prediction,
+        operator.predict(&next, prediction, interrupt)?;
+        let found = &*prediction;
+        let (normal, moments) = both(
             interrupt,
-        )?;
-        let normal = component_transpose_rhs(problem, inference_rows, &prediction, interrupt)?;
-        let normal: Pair = (normal.0, normal.1);
-        let moments = control
-            .map(|control| operator.moments(control, &prediction))
-            .transpose()?;
-        for (vector, dual) in &basis {
-            let mut weight = inner(&normal, vector);
-            if let (Some(moments), Some((_, t))) = (&moments, dual) {
-                weight += moments.iter().zip(t).map(|(a, b)| a * b).sum::<f64>();
-            }
-            axpy(&mut next, -weight, vector);
-        }
+            |interrupt| operator.transpose(found, interrupt),
+            |_| operator.control.map(|x| operator.moments(x, found)),
+        );
+        let (normal, moments) = (normal?, moments.transpose()?);
+        subtract(
+            &mut next,
+            &each(basis, |(vector, dual)| {
+                let mut weight = inner(&normal, vector);
+                if let (Some(moments), Some((_, t))) = (&moments, dual) {
+                    weight += moments.iter().zip(t).map(|(a, b)| a * b).sum::<f64>();
+                }
+                weight
+            }),
+        );
         drop(normal);
-        let (norm, next_dual) = operator.normalise(&mut next, &mut prediction, interrupt)?;
-        let (values, vectors) = symmetric_eigen(size, &projected);
+        let (norm, next_dual) = operator.normalise(&mut next, prediction, interrupt)?;
+        let (values, vectors) = symmetric_eigen(size, &self.projected);
         let mut order = (0..size).collect::<Vec<_>>();
         order.sort_by(|&a, &b| values[b].abs().total_cmp(&values[a].abs()));
         let lead = order[0];
@@ -415,13 +539,10 @@ pub(super) fn leading_direction(
         // without spectrum on the subspace has nothing left to find.
         let invariant = scale == 0.0 || norm <= 1.0e-12 * scale;
         let (border, next_image, residual) = if invariant {
-            (Vec::new(), (Vec::new(), Vec::new()), 0.0)
+            (Vec::new(), pair(Vec::new(), Vec::new()), 0.0)
         } else {
             let next_image = operator.apply(target, &next, &next_dual, interrupt)?;
-            let border = basis
-                .iter()
-                .map(|(vector, dual)| against(&next_image, vector, dual))
-                .collect::<Vec<_>>();
+            let border = each(basis, |(vector, dual)| against(&next_image, vector, dual));
             let mut residual = StableAccumulator::default();
             for index in 0..size {
                 residual.add(border[index] * vectors[index * size + lead]);
@@ -433,17 +554,27 @@ pub(super) fn leading_direction(
             };
             (border, next_image, residual)
         };
+        let zero = || {
+            pair(
+                vec![0.0; operator.problem.workers()],
+                vec![0.0; operator.problem.firms()],
+            )
+        };
         let converged = invariant || (residual <= tolerance && steps >= 2);
         if converged || steps >= cap {
-            let mut vector: Pair = (vec![0.0; workers], vec![0.0; firms]);
-            for (index, (member, _)) in basis.iter().enumerate() {
-                axpy(&mut vector, vectors[index * size + lead], member);
-            }
-            let (length, dual) = operator.normalise(&mut vector, &mut prediction, interrupt)?;
+            let mut vector = zero();
+            let terms: Vec<(f64, &Pair)> = basis
+                .iter()
+                .enumerate()
+                .map(|(index, (member, _))| (vectors[index * size + lead], member))
+                .collect();
+            add_terms(&mut vector, &terms);
+            let (length, dual) = operator.normalise(&mut vector, prediction, interrupt)?;
             if length <= 0.0 {
                 return Err(nonfinite("the leading direction vanishes on the units"));
             }
-            for value in &mut prediction {
+            let mut mode = core::mem::take(prediction);
+            for value in &mut mode {
                 *value /= length;
             }
             let image = operator.apply(target, &vector, &dual, interrupt)?;
@@ -451,15 +582,15 @@ pub(super) fn leading_direction(
             if !eigenvalue.is_finite() || !residual.is_finite() {
                 return Err(nonfinite("the leading eigenvalue is nonfinite"));
             }
-            return Ok(LeadingDirection {
+            return Ok(Some(LeadingDirection {
                 eigenvalue,
                 second_eigenvalue: if size > 1 { values[order[1]] } else { 0.0 },
                 residual,
                 steps,
                 converged,
-                mode: prediction,
-                coefficients: model(&vector),
-            });
+                mode,
+                coefficients: vector,
+            }));
         }
         if size >= BASIS {
             // Thick restart: the Ritz vectors of largest magnitude and the
@@ -468,14 +599,25 @@ pub(super) fn leading_direction(
             let kept = &order[..KEPT.min(size)];
             let mut reduced = Vec::with_capacity(kept.len() + 1);
             for &ritz in kept {
-                let mut vector: Pair = (vec![0.0; workers], vec![0.0; firms]);
-                let empty = |(_, t): &(Pair, Vec<f64>)| (vector.clone(), vec![0.0; t.len()]);
+                let weight = |index: usize| vectors[index * size + ritz];
+                let mut vector = zero();
+                let terms: Vec<(f64, &Pair)> = basis
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (member, _))| (weight(index), member))
+                    .collect();
+                add_terms(&mut vector, &terms);
+                let empty = |(_, t): &(Pair, Vec<f64>)| (zero(), vec![0.0; t.len()]);
                 let mut dual = basis[0].1.as_ref().map(empty);
-                for (index, (member, own)) in basis.iter().enumerate() {
-                    let weight = vectors[index * size + ritz];
-                    axpy(&mut vector, weight, member);
-                    if let (Some((pair, t)), Some(own)) = (&mut dual, own) {
-                        axpy(pair, weight, &own.0);
+                if let Some((sum, t)) = &mut dual {
+                    let members = || {
+                        let own = basis.iter().enumerate();
+                        own.filter_map(|(index, (_, own))| Some((weight(index), own.as_ref()?)))
+                    };
+                    let terms: Vec<(f64, &Pair)> =
+                        members().map(|(weight, own)| (weight, &own.0)).collect();
+                    add_terms(sum, &terms);
+                    for (weight, own) in members() {
                         for (t, own) in t.iter_mut().zip(&own.1) {
                             *t += weight * own;
                         }
@@ -496,23 +638,73 @@ pub(super) fn leading_direction(
                 matrix[kept.len() * order_new + position] = coupling;
             }
             matrix[order_new * order_new - 1] = against(&next_image, &next, &next_dual);
-            basis = reduced;
-            projected = matrix;
+            self.basis = reduced;
+            self.projected = matrix;
         } else {
             let order_new = size + 1;
             let mut matrix = vec![0.0; order_new * order_new];
             for row in 0..size {
                 for column in 0..size {
-                    matrix[row * order_new + column] = projected[row * size + column];
+                    matrix[row * order_new + column] = self.projected[row * size + column];
                 }
                 matrix[row * order_new + size] = border[row];
                 matrix[size * order_new + row] = border[row];
             }
             matrix[order_new * order_new - 1] = against(&next_image, &next, &next_dual);
-            projected = matrix;
+            self.projected = matrix;
         }
-        basis.push((next, next_dual));
-        image = next_image;
+        self.basis.push((next, next_dual));
+        self.image = next_image;
+        Ok(None)
+    }
+}
+
+/// The first searches: one for every reported target, each started from the direction before it.
+struct Chain<'a> {
+    /// The start of the last target, where it has one of its own.
+    last: Option<&'a ModelCoefficients>,
+    limits: (u32, f64),
+    found: Vec<LeadingDirection>,
+    search: Option<First>,
+}
+
+impl Chain<'_> {
+    /// Begins the search of the next target, if one is left.
+    fn begin(
+        &mut self,
+        operator: &Operator<'_, '_>,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<()> {
+        let target = self.found.len();
+        self.search = None;
+        if target < REPORTED_TARGETS {
+            let previous = self.found.last().map(|previous| &previous.coefficients);
+            let own = self.last.filter(|_| target == REPORTED_TARGETS - 1);
+            self.search = Some(First::new(operator, target, own.or(previous), interrupt)?);
+        }
+        Ok(())
+    }
+
+    /// The step after a solve, with the start of the next search where one ends.
+    fn advance(
+        &mut self,
+        operator: &Operator<'_, '_>,
+        solution: Pair,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<()> {
+        let Some(search) = &mut self.search else {
+            return Ok(());
+        };
+        if let Some(found) = search.advance(operator, solution, self.limits, interrupt)? {
+            self.found.push(found);
+            self.begin(operator, interrupt)?;
+        }
+        Ok(())
+    }
+
+    /// The eigenvalue of a target whose search has ended.
+    fn eigenvalue(&self, target: usize) -> Option<f64> {
+        self.found.get(target).map(|x| x.eigenvalue)
     }
 }
 
@@ -535,132 +727,399 @@ impl Default for Confirmation {
 }
 
 /// One target's search from another start: a Lanczos iteration of two vectors.
+///
+/// It tells whether the target's direction is that of the largest absolute eigenvalue, as far as
+/// a search from an independent start can. Its Ritz values never exceed the largest eigenvalue, so
+/// one above the direction's own by more than the tolerance proves the direction wrong. The search
+/// ends there or when its own leading pair meets the tolerance of the first search; a direction is
+/// not confirmed either when it does not settle within the cap. The first search can stop short of
+/// the leading direction where its start, the direction of another target, has almost no part in it,
+/// as on networks with a symmetry.
 struct Second {
     target: usize,
     previous: Option<Pair>,
     vector: Pair,
     dual: Dual,
+    /// The next right-hand side.
+    image: Pair,
+    prediction: Vec<f64>,
     /// The projected matrix, which is tridiagonal.
     diagonal: Vec<f64>,
     beside: Vec<f64>,
-    found: Option<bool>,
+    /// By step the largest absolute Ritz value, and whether its pair meets the tolerance.
+    history: Vec<(f64, bool)>,
+    /// By step the receipt of its solve, with the verdict of the split-sample pass on it.
+    receipts: Vec<(ComponentInferenceSolveReceipt, Option<Verdict>)>,
 }
 
 /// The place in the fixed sequence of the start of the second searches, beyond that of any
 /// coefficient.
 const SECOND_START: u64 = 1 << 40;
 
-/// Whether the directions of the targets 0, 1, ... are those of the largest absolute eigenvalue, as far as
-/// a search from an independent start tells. Its Ritz values never exceed the largest eigenvalue, so
-/// one above a direction's own by more than `tolerance` proves the direction wrong. The search
-/// ends there or when its own leading pair meets the tolerance of the first search; a direction is
-/// not confirmed either when it does not settle within `cap` steps. The first search can stop short of the
-/// leading direction where its start, the direction of another target, has almost no part in it, as on
-/// networks with a symmetry. The targets share their solver calls.
+impl Second {
+    /// The searches of the targets 0, 1, ... from their common start.
+    fn begin(
+        operator: &Operator<'_, '_>,
+        targets: usize,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<Vec<Self>> {
+        let mut prediction = vec![0.0; operator.units()];
+        let mut vector = operator.fixed_start(SECOND_START);
+        let (norm, dual) = operator.normalise(&mut vector, &mut prediction, interrupt)?;
+        if norm <= 0.0 {
+            return Err(invalid("leading-direction start vanishes on the units"));
+        }
+        (0..targets)
+            .map(|target| {
+                Ok(Self {
+                    target,
+                    previous: None,
+                    image: operator.apply(target, &vector, &dual, interrupt)?,
+                    vector: vector.clone(),
+                    dual: dual.clone(),
+                    prediction: prediction.clone(),
+                    diagonal: Vec::new(),
+                    beside: Vec::new(),
+                    history: Vec::new(),
+                    receipts: Vec::new(),
+                })
+            })
+            .collect()
+    }
+
+    /// The step at which the search ends and what it says there, given the direction's eigenvalue.
+    /// A search that ran beside the first one can have made steps after it.
+    fn verdict(&self, eigenvalue: Option<f64>, tolerance: f64) -> Option<(usize, bool)> {
+        let bound = eigenvalue?.abs() * (1.0 + tolerance);
+        let end = |&(scale, settled): &(f64, bool)| scale > bound || settled;
+        let step = self.history.iter().position(end)?;
+        Some((step + 1, self.history[step].0 <= bound))
+    }
+
+    /// Whether the search needs another solve.
+    fn open(&self, eigenvalue: Option<f64>, (cap, tolerance): (u32, f64)) -> bool {
+        self.history.len() < cap as usize
+            && !self.history.last().is_some_and(|x| x.1)
+            && self.verdict(eigenvalue, tolerance).is_none()
+    }
+
+    fn advance(
+        &mut self,
+        operator: &Operator<'_, '_>,
+        solution: Pair,
+        eigenvalue: Option<f64>,
+        limits: (u32, f64),
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<()> {
+        let tolerance = limits.1;
+        let own = against(&self.image, &self.vector, &self.dual);
+        let mut next = solution;
+        let mut terms = vec![(-own, &self.vector)];
+        if let (Some(previous), Some(&beside)) = (&self.previous, self.beside.last()) {
+            terms.push((-beside, previous));
+        }
+        add_terms(&mut next, &terms);
+        let (norm, dual) = operator.normalise(&mut next, &mut self.prediction, interrupt)?;
+        self.diagonal.push(own);
+        let size = self.diagonal.len();
+        let mut matrix = vec![0.0; size * size];
+        for (k, own) in self.diagonal.iter().enumerate() {
+            matrix[k * size + k] = *own;
+        }
+        for (k, beside) in self.beside.iter().enumerate() {
+            matrix[k * size + k + 1] = *beside;
+            matrix[(k + 1) * size + k] = *beside;
+        }
+        let (values, vectors) = symmetric_eigen(size, &matrix);
+        let lead = (0..size)
+            .max_by(|&a, &b| values[a].abs().total_cmp(&values[b].abs()))
+            .unwrap_or(0);
+        let scale = values[lead].abs();
+        let residual = norm * vectors[(size - 1) * size + lead].abs();
+        let settled =
+            scale == 0.0 || norm <= 1.0e-12 * scale || (size >= 2 && residual <= tolerance * scale);
+        self.history.push((scale, settled));
+        self.beside.push(norm);
+        self.previous = Some(core::mem::replace(&mut self.vector, next));
+        self.dual = dual;
+        if self.open(eigenvalue, limits) {
+            self.image = operator.apply(self.target, &self.vector, &self.dual, interrupt)?;
+        }
+        Ok(())
+    }
+}
+
+/// What the second searches found. A solve that the solver does not certify or that does not converge
+/// ends them all, and then none of the directions is confirmed.
+pub(super) struct Confirmed {
+    pub confirmation: Vec<Confirmation>,
+    pub receipts: Vec<ComponentInferenceSolveReceipt>,
+    /// The verdicts on the same solves.
+    verdicts: Vec<Verdict>,
+    /// Solves on the solver's count that the searches did not need after all.
+    pub spare: usize,
+}
+
+/// Solves that wait for nothing in the searches and fill the calls of their steps.
+pub(super) trait Filler: Send {
+    /// Takes the solutions of the columns offered last, and builds the next right-hand sides, at most
+    /// `room` columns. On a thread of the solver's pool.
+    fn prepare(
+        &mut self,
+        solutions: Vec<ModelSolve>,
+        room: usize,
+        interrupt: &mut dyn InterruptCheck,
+    ) -> Result<()>;
+
+    /// The right-hand sides built last: their worker and firm parts, and the numbers of columns that
+    /// are solved as in a call of their own.
+    fn offered(&mut self) -> (Vec<f64>, Vec<f64>, Vec<usize>);
+
+    /// The call with them failed and is made again without them. No more are asked for.
+    fn refused(&mut self);
+}
+
+type Task<'t> = Box<dyn FnOnce(&mut dyn InterruptCheck) -> Result<()> + Send + 't>;
+
+/// The tasks side by side on the threads of the solver, also a single one, which can then spread its
+/// own work.
+fn together(
+    solver: &PreparedModelSolver<'_>,
+    mut tasks: Vec<Task<'_>>,
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<()> {
+    if tasks.len() == 1 {
+        tasks.push(Box::new(|_| Ok(())));
+    }
+    side_by_side(
+        solver,
+        tasks.into_iter(),
+        "leading_direction_work",
+        |_, task, interrupt| task(interrupt),
+        interrupt,
+    )
+}
+
+/// The leading directions of the four reported targets. The last one starts from `last` where that is
+/// given. With `second` the first so many targets are also searched from another start, each within so
+/// many steps. The `filler` takes the threads that the searches leave to the solver.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn larger_eigenvalue(
+pub(super) fn leading_directions(
     problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
     inference_rows: ComponentInferenceRows<'_>,
-    found: &[LeadingDirection],
+    last: Option<&ModelCoefficients>,
     control: Option<&ControlFit<'_>>,
-    (cap, tolerance): (u32, f64),
+    limits: (u32, f64),
+    second: Option<(usize, u32)>,
     receipts: &mut Vec<ComponentInferenceSolveReceipt>,
-    deferred: &mut split_panel_attachment::Deferred,
+    // The split-sample pass certifies its solves through this entry; see `Deferred::solve`.
+    mut deferred: Option<&mut Deferred>,
+    mut filler: Option<&mut dyn Filler>,
     interrupt: &mut dyn InterruptCheck,
-) -> Result<Vec<Confirmation>> {
+) -> Result<(Vec<LeadingDirection>, Option<Confirmed>)> {
+    let (cap, tolerance) = limits;
+    if cap < 2 || !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err(invalid("leading-direction inputs are invalid"));
+    }
     let operator = Operator {
         problem,
         solver,
         rows: inference_rows,
         control,
     };
-    let mut prediction = vec![0.0; inference_rows.len(problem)];
-    let mut vector = operator.fixed_start(SECOND_START);
-    let (norm, dual) = operator.normalise(&mut vector, &mut prediction, interrupt)?;
-    if norm <= 0.0 {
-        return Err(invalid("leading-direction start vanishes on the units"));
+    let mut chain = Chain {
+        last,
+        limits,
+        found: Vec::with_capacity(REPORTED_TARGETS),
+        search: None,
+    };
+    let limits = (second.map_or(0, |x| x.1), tolerance);
+    let mut confirmed = None;
+    // Beside the first searches where the solver takes the columns of both at once. A failure of such a
+    // call can come from a step that the second searches would not make once the eigenvalue is known,
+    // so they are then made again after the first ones, as they are where the solver takes them alone.
+    let mut spare = 0;
+    let mut beside = match (second, deferred.as_deref()) {
+        (Some((targets, _)), Some(deferred)) if deferred.takes(targets + 1) => Some(targets),
+        _ => None,
+    };
+    let mut searches: Vec<Second> = Vec::new();
+    let targets = beside.unwrap_or(0);
+    let mut tasks: Vec<Task<'_>> = vec![Box::new(|i| chain.begin(&operator, i))];
+    if targets > 0 {
+        tasks.push(Box::new(|i| {
+            searches = Second::begin(&operator, targets, i)?;
+            Ok(())
+        }));
     }
-    let mut searches: Vec<Second> = (0..found.len())
-        .map(|target| Second {
-            target,
-            previous: None,
-            vector: vector.clone(),
-            dual: dual.clone(),
-            diagonal: Vec::new(),
-            beside: Vec::new(),
-            found: None,
-        })
-        .collect();
-    drop((vector, dual));
-    for step in 1..=cap {
+    // A call has a column for every thread at most, so that no search waits for another column.
+    let threads = match &deferred {
+        Some(deferred) => deferred.most(solver.owned_batch_workers()?),
+        None => 0,
+    };
+    if let Some(filler) = filler.as_deref_mut() {
+        let room = threads.saturating_sub(targets + 1);
+        tasks.push(Box::new(move |i| filler.prepare(Vec::new(), room, i)));
+    }
+    together(solver, tasks, interrupt)?;
+    loop {
+        let known: Vec<Option<f64>> = searches
+            .iter()
+            .map(|x| chain.eigenvalue(x.target))
+            .collect();
+        let open: Vec<bool> = searches
+            .iter()
+            .zip(&known)
+            .map(|(x, &known)| x.open(known, limits))
+            .collect();
+        let width = open.iter().filter(|&&x| x).count();
+        let first = usize::from(chain.search.is_some());
+        if first + width == 0 {
+            // Without a search beside the first ones the second searches come now.
+            match second.filter(|_| beside.is_none() && confirmed.is_none()) {
+                Some((targets, _)) if searches.is_empty() => {
+                    let begin: Task<'_> = Box::new(|i| {
+                        searches = Second::begin(&operator, targets, i)?;
+                        Ok(())
+                    });
+                    together(solver, vec![begin], interrupt)?;
+                    continue;
+                }
+                _ => break,
+            }
+        }
         interrupt.checkpoint("leading_direction_step")?;
-        let (mut images, mut worker, mut firm) = (Vec::new(), Vec::new(), Vec::new());
-        for x in searches.iter().filter(|x| x.found.is_none()) {
-            let image = operator.apply(x.target, &x.vector, &x.dual, interrupt)?;
-            worker.extend_from_slice(&image.0);
-            firm.extend_from_slice(&image.1);
-            images.push(image);
+        let active = || searches.iter().zip(&open).filter(|x| *x.1).map(|x| x.0);
+        let images = chain.search.iter().map(|x| &x.image);
+        let images = images.chain(active().map(|x| &x.image));
+        // The columns of the filler come first.
+        let (mut worker, mut firm, mut groups) = filler
+            .as_deref_mut()
+            .map_or_else(Default::default, |x| x.offered());
+        let beside_searches: usize = groups.iter().sum();
+        for image in images {
+            worker.extend_from_slice(&image.worker);
+            firm.extend_from_slice(&image.firm);
         }
-        let width = images.len();
-        if width == 0 {
-            break;
-        }
-        let solved = deferred.solve(solver, &worker, &firm, width, width, interrupt)?;
+        groups.extend([first, width].into_iter().filter(|&x| x > 0));
+        let solved = match deferred.as_deref_mut() {
+            Some(deferred) => deferred.solve_apart(solver, &worker, &firm, &groups, interrupt),
+            None => solver
+                .solve_batch_with_interrupt(&worker, &firm, &[], 1, 1, interrupt)
+                .map(|solved| (solved, Vec::new())),
+        };
         drop((worker, firm));
-        let active = searches.iter_mut().filter(|x| x.found.is_none());
-        for ((x, image), solution) in active.zip(&images).zip(&solved.solution) {
+        let (mut solved, mut verdicts) = match (solved, filler.as_deref_mut()) {
+            (Ok((solved, verdicts)), _) => (solved.solution.into_iter(), verdicts.into_iter()),
+            (Err(error), Some(filler)) if beside_searches > 0 && uncertified(&error) => {
+                filler.refused();
+                continue;
+            }
+            (Err(error), _) if width > 0 && uncertified(&error) => {
+                if beside.take().is_some() {
+                    spare += searches.iter().map(|x| x.history.len()).sum::<usize>();
+                    searches.clear();
+                } else {
+                    confirmed = Some(collect(&searches, &known, tolerance, true));
+                    searches.clear();
+                }
+                continue;
+            }
+            (Err(error), _) => return Err(error),
+        };
+        if let Some(deferred) = deferred.as_deref_mut() {
+            // Those of the second searches wait until it is known which of the solves are needed.
+            let own = verdicts.by_ref().take(beside_searches + first);
+            own.for_each(|x| deferred.count(x));
+        }
+        let mut tasks: Vec<Task<'_>> = Vec::new();
+        if let Some(filler) = filler.as_deref_mut() {
+            let own: Vec<ModelSolve> = solved.by_ref().take(beside_searches).collect();
+            let room = threads.saturating_sub(first + width);
+            tasks.push(Box::new(move |i| filler.prepare(own, room, i)));
+        }
+        let (operator, chain) = (&operator, &mut chain);
+        if let Some(search) = &chain.search {
+            let solution = solved.next().ok_or_else(lost)?;
             receipts.push(component_solve_receipt(
                 ComponentInferenceSolvePhase::SpectrumIteration,
-                x.target as u32,
-                solution,
+                search.target as u32,
+                &solution,
             ));
-            let own = against(image, &x.vector, &x.dual);
-            let mut next: Pair = (
-                solution.coefficients.worker.clone(),
-                solution.coefficients.firm.clone(),
+            let solution = solution.coefficients;
+            let solution = pair(solution.worker, solution.firm);
+            tasks.push(Box::new(move |i| chain.advance(operator, solution, i)));
+        }
+        let active = searches.iter_mut().zip(&open).zip(&known);
+        for ((x, _), &known) in active.filter(|x| *x.0 .1) {
+            let solution = solved.next().ok_or_else(lost)?;
+            let receipt = component_solve_receipt(
+                ComponentInferenceSolvePhase::SpectrumIteration,
+                x.target as u32,
+                &solution,
             );
-            axpy(&mut next, -own, &x.vector);
-            if let (Some(previous), Some(&beside)) = (&x.previous, x.beside.last()) {
-                axpy(&mut next, -beside, previous);
-            }
-            let (norm, dual) = operator.normalise(&mut next, &mut prediction, interrupt)?;
-            x.diagonal.push(own);
-            let size = x.diagonal.len();
-            let mut matrix = vec![0.0; size * size];
-            for (k, own) in x.diagonal.iter().enumerate() {
-                matrix[k * size + k] = *own;
-            }
-            for (k, beside) in x.beside.iter().enumerate() {
-                matrix[k * size + k + 1] = *beside;
-                matrix[(k + 1) * size + k] = *beside;
-            }
-            let (values, vectors) = symmetric_eigen(size, &matrix);
-            let lead = (0..size)
-                .max_by(|&a, &b| values[a].abs().total_cmp(&values[b].abs()))
-                .unwrap_or(0);
-            let scale = values[lead].abs();
-            let residual = norm * vectors[(size - 1) * size + lead].abs();
-            if scale > found[x.target].eigenvalue.abs() * (1.0 + tolerance) {
-                x.found = Some(false);
-            } else if scale == 0.0
-                || norm <= 1.0e-12 * scale
-                || (step >= 2 && residual <= tolerance * scale)
-            {
-                x.found = Some(true);
-            }
-            x.beside.push(norm);
-            x.previous = Some(core::mem::replace(&mut x.vector, next));
-            x.dual = dual;
+            x.receipts.push((receipt, verdicts.next()));
+            let solution = solution.coefficients;
+            let solution = pair(solution.worker, solution.firm);
+            tasks.push(Box::new(move |i| {
+                x.advance(operator, solution, known, limits, i)
+            }));
+        }
+        together(solver, tasks, interrupt)?;
+    }
+    if second.is_some() && confirmed.is_none() {
+        let known: Vec<Option<f64>> = searches
+            .iter()
+            .map(|x| chain.eigenvalue(x.target))
+            .collect();
+        confirmed = Some(collect(&searches, &known, tolerance, false));
+    }
+    if let Some(confirmed) = &mut confirmed {
+        confirmed.spare += spare;
+        if let Some(deferred) = deferred {
+            let own = confirmed.verdicts.drain(..);
+            own.for_each(|x| deferred.count(x));
         }
     }
-    Ok(searches
+    Ok((chain.found, confirmed))
+}
+
+fn lost() -> BackendError {
+    BackendError::invariant("leading_direction", "a solver call lost a column")
+}
+
+/// The findings of the second searches up to the steps at which they end, with their receipts step by
+/// step.
+fn collect(searches: &[Second], known: &[Option<f64>], tolerance: f64, failed: bool) -> Confirmed {
+    let confirmation: Vec<Confirmation> = searches
         .iter()
-        .map(|x| Confirmation {
-            steps: x.diagonal.len() as u32,
-            confirmed: x.found == Some(true),
+        .zip(known)
+        .map(|(x, &known)| {
+            let (steps, confirmed) = x
+                .verdict(known, tolerance)
+                .unwrap_or((x.history.len(), false));
+            Confirmation {
+                steps: steps as u32,
+                confirmed: confirmed && !failed,
+            }
         })
-        .collect())
+        .collect();
+    let most = confirmation.iter().map(|x| x.steps).max().unwrap_or(0);
+    let solves: Vec<(ComponentInferenceSolveReceipt, Option<Verdict>)> = (0..most)
+        .flat_map(|step| {
+            let own = searches.iter().zip(&confirmation);
+            own.filter(move |x| step < x.1.steps)
+                .map(move |x| x.0.receipts[step as usize])
+        })
+        .collect();
+    let made: usize = searches.iter().map(|x| x.history.len()).sum();
+    Confirmed {
+        confirmation,
+        spare: made - solves.len(),
+        receipts: solves.iter().map(|x| x.0).collect(),
+        verdicts: solves.iter().filter_map(|x| x.1).collect(),
+    }
 }
 
 #[cfg(test)]

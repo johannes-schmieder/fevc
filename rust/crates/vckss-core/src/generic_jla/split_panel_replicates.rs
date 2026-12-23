@@ -8,12 +8,13 @@
 //! ratios, so each evaluation takes one solve for each primitive target.
 
 use super::split_panel_attachment::{
-    control_loads, slices, two_way_residuals, with_sum, with_weights, Deferred, JointShift, LeftOut,
+    control_loads, side_by_side, slices, two_way_fits, with_sum, with_weights, Deferred, JointFit,
+    JointShift, LeftOut,
 };
 use super::split_panel_combinations::Batch;
 use super::*;
 use crate::residual_noise::{center_units, ControlAdjustment};
-use crate::split_panel::{ControlOutcome, PanelOutcome, PanelReport, REPORTED, TARGETS};
+use crate::split_panel::{ControlOutcome, PanelOutcome, PanelReport, Without, REPORTED, TARGETS};
 
 /// The least leave-out factor's denominator of a joint fit without a group, as a share of the
 /// full one: the change of the two-way leverage is an approximation there, which must not
@@ -44,6 +45,34 @@ pub(super) struct Controls<'a> {
     pub(super) own: Option<&'a [Vec<f64>; TARGETS]>,
 }
 
+impl Inputs<'_> {
+    fn geometry(&self) -> Geometry<'_> {
+        Geometry {
+            input: self.input,
+            target_diagonal: self.target_diagonal,
+            fit: self
+                .control
+                .as_ref()
+                .and_then(|x| x.left_out.joint.as_ref()),
+        }
+    }
+}
+
+/// What the changes without a group rest on.
+#[derive(Clone, Copy)]
+pub(super) struct Geometry<'a> {
+    pub(super) input: PanelOutcome<'a>,
+    pub(super) target_diagonal: &'a [Vec<f64>; PRIMITIVE_TARGETS],
+    pub(super) fit: Option<&'a JointFit>,
+}
+
+/// The changes without each of the groups, whose fits take three solves for each.
+pub(super) fn changes(panel: &SplitPanel, geometry: &Geometry<'_>) -> Vec<Changed> {
+    (0..panel.replicates())
+        .map(|g| Changed::new(panel, geometry, g))
+        .collect()
+}
+
 /// The standard error of the reported variances from the projected ratios and leave-out factors, that
 /// of the variances of every batch of combinations, and the number of solves. Zero with exact entries.
 #[allow(clippy::type_complexity)]
@@ -52,24 +81,43 @@ pub(super) fn first_term_error(
     solver: &PreparedModelSolver<'_>,
     units: ComponentInferenceRows<'_>,
     inputs: &Inputs<'_>,
+    // The changes with their fits, where these were solved for beside the leading directions.
+    ahead: Option<(Vec<Changed>, Vec<ModelSolve>)>,
     (receipts, deferred): (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<([f64; TARGETS], Vec<[f64; TARGETS]>, u32)> {
     let groups = inputs.panel.replicates();
+    let (changed, fits) = match ahead {
+        Some(ahead) => ahead,
+        None if groups == 0 => (Vec::new(), Vec::new()),
+        None => {
+            // The solves of all groups stand in one call.
+            let geometry = inputs.geometry();
+            let changed = changes(inputs.panel, &geometry);
+            let fits = two_way_fits(
+                problem,
+                solver,
+                units,
+                (groups * PRIMITIVE_TARGETS, PRIMITIVE_TARGETS),
+                |column, u| {
+                    let (group, t) = (column / PRIMITIVE_TARGETS, column % PRIMITIVE_TARGETS);
+                    changed[group].of_outcome(&geometry, t, u)
+                },
+                (receipts, deferred),
+                interrupt,
+            )?;
+            (changed, fits)
+        }
+    };
     // By group: for the four targets, and then for every batch.
     let mut found: Vec<Vec<[f64; TARGETS]>> = Vec::with_capacity(groups);
-    for g in 0..groups {
+    for (changed, fits) in changed.iter().zip(fits.chunks(PRIMITIVE_TARGETS)) {
         interrupt.checkpoint("split_panel_replicate")?;
         found.push(replicate(
-            problem,
-            solver,
-            units,
-            inputs,
-            g,
-            (receipts, deferred),
-            interrupt,
+            problem, solver, units, inputs, changed, fits, interrupt,
         )?);
     }
+    drop((changed, fits));
     let count = groups as f64;
     let error = |k: usize| -> [f64; TARGETS] {
         core::array::from_fn(|t| {
@@ -86,17 +134,74 @@ pub(super) fn first_term_error(
     Ok((error(0), combined, (groups * PRIMITIVE_TARGETS) as u32))
 }
 
+/// The movers' units without one group of projections.
+pub(super) struct Changed {
+    without: Without,
+    /// Of the joint fit: the leave-out factor less the group over the full one. The projections of the
+    /// joint target diagonals are those of the two-way ones, whose noise stands for theirs.
+    joint_factor: Option<Vec<f64>>,
+}
+
+impl Changed {
+    fn new(panel: &SplitPanel, geometry: &Geometry<'_>, g: usize) -> Self {
+        let without = panel.without(g);
+        let joint_factor = geometry.fit.map(|fit| {
+            let share = |u: usize| 1.0 - without.leverage[u] * fit.maker_inverse[u];
+            (0..without.maker.len())
+                .map(|u| 1.0 / share(u).max(LEAST_SHARE))
+                .collect()
+        });
+        Self {
+            without,
+            joint_factor,
+        }
+    }
+
+    /// The two-way ratio of mover unit `u`.
+    fn ratio(&self, geometry: &Geometry<'_>, t: usize, u: usize) -> f64 {
+        let maker = geometry.input.maker_inverse[u] * self.without.maker[u];
+        (geometry.target_diagonal[t][u] + self.without.target[t][u]) * maker
+    }
+
+    /// The change of the ratio behind the loads, and the outcome of the correction.
+    fn step(&self, geometry: &Geometry<'_>, t: usize, u: usize) -> (f64, f64) {
+        match (geometry.fit, &self.joint_factor) {
+            (Some(fit), Some(factor)) => {
+                let (b, m) = (fit.diagonal[t][u], fit.maker_inverse[u]);
+                (
+                    ((b + self.without.target[t][u]) * factor[u] - b) * m,
+                    fit.outcome[u],
+                )
+            }
+            _ => (
+                self.ratio(geometry, t, u) - geometry.input.ratio[t][u],
+                geometry.input.outcome[u],
+            ),
+        }
+    }
+
+    /// The change times the outcome of the correction, zero for the stayers' records.
+    pub(super) fn of_outcome(&self, geometry: &Geometry<'_>, t: usize, u: usize) -> f64 {
+        if u >= self.without.maker.len() {
+            return 0.0;
+        }
+        let (step, outcome) = self.step(geometry, t, u);
+        step * outcome
+    }
+}
+
+/// The variances without a group, given the two-way `fits` of the changes times the outcome.
 fn replicate(
     problem: &CompressedProblem,
     solver: &PreparedModelSolver<'_>,
     units: ComponentInferenceRows<'_>,
     inputs: &Inputs<'_>,
-    g: usize,
-    solves: (&mut Vec<ComponentInferenceSolveReceipt>, &mut Deferred),
+    changed: &Changed,
+    fits: &[ModelSolve],
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<Vec<[f64; TARGETS]>> {
-    let input = inputs.input;
-    let without = inputs.panel.without(g);
+    let (input, geometry) = (inputs.input, &inputs.geometry());
+    let (without, joint_factor) = (&changed.without, &changed.joint_factor);
     let movers = without.maker.len();
     // The maker inverse less the group: a factor on the full one, one for the stayers' records.
     let scaled = |x: &[f64]| -> Vec<f64> {
@@ -111,53 +216,43 @@ fn replicate(
     let ratio: [Vec<f64>; PRIMITIVE_TARGETS] = core::array::from_fn(|t| {
         let mut out = input.ratio[t].to_vec();
         for u in 0..movers {
-            out[u] = (inputs.target_diagonal[t][u] + without.target[t][u]) * maker[u];
+            out[u] = changed.ratio(geometry, t, u);
         }
         out
     });
-    let fit = inputs
-        .control
-        .as_ref()
-        .and_then(|x| x.left_out.joint.as_ref());
-    // Of the joint fit: the leave-out factor less the group over the full one. The projections of the
-    // joint target diagonals are those of the two-way ones, whose noise stands for theirs.
-    let joint_factor: Option<Vec<f64>> = fit.map(|fit| {
-        (0..movers)
-            .map(|u| 1.0 / (1.0 - without.leverage[u] * fit.maker_inverse[u]).max(LEAST_SHARE))
-            .collect()
-    });
-    // The changes of the ratios behind the loads, times the outcome of the correction and times
-    // the residuals.
-    let mut change: [[Vec<f64>; PRIMITIVE_TARGETS]; 2] =
-        core::array::from_fn(|_| core::array::from_fn(|_| vec![0.0; input.outcome.len()]));
-    for t in 0..PRIMITIVE_TARGETS {
-        for u in 0..movers {
-            let (step, outcome) = match (fit, &joint_factor) {
-                (Some(fit), Some(factor)) => {
-                    let (b, m) = (fit.diagonal[t][u], fit.maker_inverse[u]);
-                    (
-                        ((b + without.target[t][u]) * factor[u] - b) * m,
-                        fit.outcome[u],
-                    )
-                }
-                _ => (ratio[t][u] - input.ratio[t][u], input.outcome[u]),
-            };
-            change[0][t][u] = step * outcome;
-            change[1][t][u] = step * inputs.residual[u];
-        }
-        if let Some(mass) = inputs.center {
-            center_units(&mut change[1][t], mass, interrupt)?;
-        }
-    }
-    let [solve, of_residual] = change;
-    let solved = two_way_residuals(problem, solver, units, &solve, solves, interrupt)?;
-    let loads: [Vec<f64>; PRIMITIVE_TARGETS] = core::array::from_fn(|t| {
-        inputs.influence[t]
-            .iter()
-            .zip(of_residual[t].iter().zip(&solved[t]))
-            .map(|(load, (residual, solved))| load - 0.5 * residual - 0.5 * solved)
-            .collect()
-    });
+    // By target: the change of the ratio times the residuals, and the loads.
+    let mut parts: [(Vec<f64>, Vec<f64>); PRIMITIVE_TARGETS] =
+        core::array::from_fn(|_| (Vec::new(), Vec::new()));
+    side_by_side(
+        solver,
+        parts.iter_mut(),
+        "split_panel_replicate",
+        |t, (of_residual, load), interrupt| {
+            let rows = input.outcome.len();
+            let mut change = vec![0.0; rows];
+            for (u, change) in change[..movers].iter_mut().enumerate() {
+                *change = changed.step(geometry, t, u).0 * inputs.residual[u];
+            }
+            if let Some(mass) = inputs.center {
+                center_units(&mut change, mass, interrupt)?;
+            }
+            let mut fitted = vec![0.0; rows];
+            let fit = &fits[t].coefficients;
+            component_predict(problem, units, solver, fit, &mut fitted, interrupt)?;
+            *load = (0..rows)
+                .map(|u| {
+                    let solved = changed.of_outcome(geometry, t, u) - fitted[u];
+                    inputs.influence[t][u] - 0.5 * change[u] - 0.5 * solved
+                })
+                .collect();
+            *of_residual = change;
+            Ok(())
+        },
+        interrupt,
+    )?;
+    let of_residual: [Vec<f64>; PRIMITIVE_TARGETS] =
+        core::array::from_fn(|t| core::mem::take(&mut parts[t].0));
+    let loads: [Vec<f64>; PRIMITIVE_TARGETS] = parts.map(|x| x.1);
     let (primitive, primitive_ratio) = (loads, ratio);
     let (loads, ratio) = (with_sum(&primitive), with_sum(&primitive_ratio));
     // The leave-out residuals of the units beside controls, over the root of the mass.

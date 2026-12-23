@@ -31,6 +31,19 @@ where the point estimate fits controls jointly), six per pseudo-noise draw (the 
 here), four for each unit with an exact row of the kernel (8 to 40 units, and three to seven solves for
 the centering of these rows), and the search for the leading directions with its remainder solves.
 
+**Calls of the solver.** The search for the leading directions is a chain: each of its solves needs the one
+before, and one solve keeps one thread busy. Most other solves of the pass do not wait for it. So a step of the first
+search shares its call with a step of the second search and, where threads are left, with the solves for the exact
+rows, the replicates of the first term and the pseudo-noise. Beside controls the pass needs the solutions of the point
+estimate's target projections without the controls. With the `cmg` preconditioner these are an intermediate result
+of the solves that the point estimate made, and are kept from there; so are those of the repeat-measurement
+pass. The direct solver refines the columns of a call to a target that they have in common, so a wide call carries
+the groups in which its columns would have been solved, and each group has its own target. The numbers are then those
+of separate calls, bit for bit. The eigenvalue of a direction can end the second search at a step that it has
+already passed. Such a solve, which nothing takes, is in the work of `e(rust_execution_receipt)` and not in
+`e(inference_solver_columns)`. When a solve for an exact row fails, the solves made by then can be others than in
+the order of the units: `exact_solves` and the largest residuals of the receipts, not the estimates, can depend on this.
+
 **Numerical noise.** Real wages have a few extreme values and a network has a few pairs of matches that it
 ties closely together. Four rules keep one of them from deciding the standard error.
 
@@ -69,16 +82,17 @@ which solves the pass accepts.
   counts these columns in `deferred_solves` and gives the largest residual of each check among them in
   `deferred_residual` and `accurate_residual`. The point estimate and the repeat-measurement pass keep the
   direct solver's check, and the full-CMG receipt's maximum residual covers the columns it certified itself.
-- **No exact row.** The solves for exact rows (the centering of the rows, the fits of the unit vectors and
-  their images) are made one unit per call where the planned width is three or more, and in one call of that
-  width otherwise. When one of them fails because a residual stays above the gate (`FullResidualFailed`),
+- **No exact row.** When one of the solves for exact rows (the centering of the rows, the fits of the unit
+  vectors and their images) fails because a residual stays above the gate (`FullResidualFailed`),
   the iteration limit is reached (`PcgMaxIterations`), or the iteration stagnates or breaks down
   (`PcgStagnation`, `PcgCurvatureBreakdown`, `PcgPreconditionerBreakdown`), that unit and every unit after
   it have no exact row: they stay in the draws with their projected entries, the units solved before keep
-  their rows, and the command goes on. A call of several columns that fails so is first solved again one
-  column at a time, and the unit of the first column that fails alone is the one that ends the rows, so
-  the units with exact rows do not depend on the width of the calls. Any other error, and any failure of another solve of the pass (loads,
-  pseudo-noise, the leading directions and their remainders), stops the attempt. A caught iteration-limit
+  their rows, and the command goes on. A call of several columns that fails so is first made again in calls
+  of the planned width (three for the images), and one of these that fails one column at a time. The unit
+  of the first column that fails alone is the one that ends the rows, so the units with exact rows do not
+  depend on the width of the calls. Any other error, and any failure of another solve of the pass (loads,
+  pseudo-noise, the leading directions and their remainders), stops the attempt. When a call that the
+  searches share with other solves fails, the searches first go on without these. A caught iteration-limit
   failure first runs its 10,000 iterations; these solves have no cap of their own.
 
 **Thread count.** The results do not depend on the number of threads or on the memory budget, which
@@ -520,6 +534,24 @@ December 16, before the rules under "Numerical noise", which add 35 to 167 solve
 | movers only, well mixed, 0.8 million | 5.5 | 1.26 | 1.52 | 2.45 | 2.70 |
 | movers only, unequal firm sizes, 0.8 million | 5.3 | 1.26 | 1.70 | 2.32 | 2.83 |
 | movers only, local moves, 0.8 million | 5.4 | 1.27 | 1.32 | 1.64 | 1.63 |
+
+**Time since the solves share calls** (development measurements on a shared machine: 16 threads, 200 projections, 8 draws,
+medians of three interleaved runs of the benchmark program on the simulated six-year panel of 1.06 million records;
+before = commit 6ee69558). The added time is that over the point estimate of the same version; its multiple of the point
+estimate's time is in parentheses. Instructions are of the whole program, in 10^9.
+
+| Panel, version | Point estimate (s) | Default adds (s) | Split adds (s) | Instructions: point, default, split |
+|---|---:|---:|---:|---:|
+| no controls, before | 5.15 | 4.39 (0.85) | 11.61 (2.25) | 503, 618, 1,039 |
+| no controls, after | 4.93 | 3.98 (0.81) | 5.39 (1.09) | 481, 568, 935 |
+| year dummies, before | 9.86 | 8.38 (0.85) | 17.26 (1.75) | 687, 1,155, 1,659 |
+| year dummies, after | 9.65 | 5.79 (0.60) | 7.97 (0.83) | 665, 905, 1,355 |
+
+Peak memory with split-sample standard errors goes from 3.9 to 3.7 GB, and from 4.8 to 4.6 GB with year dummies; the
+default's goes from 2.4 to 2.2 and to 2.6 GB. On a panel of 21,000 workers the call takes 1.07 seconds in place of 1.49 (point
+estimate 0.43 and 0.45), on one of 3,000 workers 0.29 in place of 0.32. The largest part of what is left without
+controls is the search for the leading directions, about 30 steps one after another, with half of the added time.
+No number changes: see "Calls of the solver" above.
 
 Numerical noise of the current version in the benchmark program (the campaign's numbers through the command
 are below): with 10 to 12 seeds for the projections, the pseudo-noise and the sample of pairs, the standard

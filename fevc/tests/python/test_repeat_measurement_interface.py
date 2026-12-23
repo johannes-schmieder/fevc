@@ -158,7 +158,7 @@ def test_stata_front_end_admits_the_model_explicitly_for_both_deletion_modes():
 
 def test_leading_directions_travel_through_their_own_export_and_one_stata_helper():
     core = read("rust/crates/vckss-core/src/generic_jla/leading_direction.rs")
-    assert "pub(super) fn leading_direction(" in core
+    assert "pub(super) fn leading_directions(" in core
     assert "const BASIS: usize = 6;" in core and "const KEPT: usize = 3;" in core
     attachment = read("rust/crates/vckss-core/src/generic_jla/residual_noise_attachment.rs")
     # Requested by the q1 reference on the repeat-measurement source only.

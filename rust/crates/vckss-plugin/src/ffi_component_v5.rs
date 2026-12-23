@@ -224,7 +224,7 @@ fn receipt_v5(
             },
             computed_targets: to_u32(computed_targets, "computed targets")?,
             solver_columns: to_u32(
-                result.solve_receipts.len()
+                result.used_solves()
                     + result
                         .residual_moments
                         .as_ref()

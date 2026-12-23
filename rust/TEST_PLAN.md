@@ -43,8 +43,9 @@ bitwise equality with the plain entry. `tally_holds_the_columns_with_a_deferred_
 in `split_panel_attachment.rs` checks the pass's tally. In
 `tests/split_panel_attachment.rs`,
 `failed_solves_for_exact_rows_leave_projected_entries` injects every caught
-failure code at every solver call for exact rows, on the diagonal queue and
-the direct solver, and checks which units keep their rows, the receipts and
+failure code at every solver call for exact rows, and one at each of the
+narrower calls that repeat it, on the diagonal queue and the direct solver,
+and checks which units keep their rows, the receipts and
 that other errors end the pass; `exact_rows_with_calls_narrower_than_a_unit`
 covers planned widths 1 and 2; and
 `separable_pair_sum_of_a_chunk_cut_short_matches_the_dense_kernels` compares
@@ -54,6 +55,22 @@ dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 size and offsets and `cshim_error_transport_test.c` the capability
 `component_split_api` 14. `fevc/tests/stata/test_split_inference.do` checks
 the 24 columns of `e(split_panel_design)`.
+
+Solver calls of the pass. In `model_full_cmg.rs`,
+`groups_of_a_call_are_refined_as_calls_of_their_own` puts right-hand sides of
+different sizes, all of which the direct solver refines, into one call and
+compares the solutions bit for bit with those of a call for each group, at one
+and four threads and at capacities that cut the call into batches; and
+`a_solve_shared_with_the_effects_equals_one_for_each` does the same for the
+solves that the model with controls shares with its worker and firm part, and
+for the solver's counts. In `tests/split_panel_attachment.rs`,
+`the_report_does_not_depend_on_the_threads_or_the_batch_widths` runs pools of 1,
+3, 8 and 16 threads (with sixteen, the solves for exact rows and replicates
+stand beside the searches for the leading directions), and
+`a_failed_call_of_the_searches_changes_no_number` makes one, two and three
+calls of these searches fail in turn on either route, and compares a run whose
+centering fails, so that the solves made beside the searches are not used, with
+one on four threads, which makes none there.
 
 Combinations of the components. `combinations_reproduce_the_dense_reference`
 (`tests/split_panel.rs`) compares every term of four combinations with the dense

@@ -586,14 +586,6 @@ impl FailAt {
             fired: false,
         }
     }
-
-    /// A failure that a solve of the same columns, alone or in narrower calls, meets again.
-    fn onward(code: ErrorCode, call: usize, inside: Option<&'static str>) -> Self {
-        Self {
-            onward: true,
-            ..Self::new(code, call, inside)
-        }
-    }
 }
 
 impl InterruptCheck for FailAt {
@@ -616,22 +608,25 @@ impl InterruptCheck for FailAt {
 }
 
 /// A solve for exact rows that fails as an uncertified or unconverged solve does not end the
-/// pass: when the columns of the failed call fail again alone, the units of that call and of all
-/// later ones keep their projected entries, and the engine still reconciles the solver's count of
+/// pass: when a column of the failed call fails again alone, its unit and all later
+/// ones keep their projected entries, and the engine still reconciles the solver's count of
 /// its work with the receipts of the pass.
 #[test]
 fn failed_solves_for_exact_rows_leave_projected_entries() {
     const FEW: u32 = 8;
     let hybrid = prepare(&panel(20_261_217));
-    // Eleven units in chunks of eight: two checkpoints for the centering, then for each chunk
-    // the call for its unit vectors and one call per unit for the three images.
-    const CALLS: usize = 2 + (1 + 8) + (1 + 3);
-    let units_before = |call: usize| match call {
-        0..=3 => 0,
-        4..=11 => call - 4,
-        12 => 8,
-        _ => 8 + (call - 13),
-    };
+    // Eleven units: two checkpoints for the centering, call 3 for the unit vectors and call 4 for
+    // the images. When call 3 fails, the unit vectors come eight and three at a time, and
+    // alone where that fails too. When call 4 fails, the images come unit by unit, and then alone.
+    const CALLS: usize = 4;
+    // The calls that fail, with every later one or alone, and the number of units with rows.
+    let mut failures: Vec<(Vec<usize>, bool, usize)> =
+        (1..=CALLS).map(|call| (vec![call], true, 0)).collect();
+    failures.extend((0..8).map(|unit| (vec![3, 4, 5 + unit], false, unit)));
+    failures.extend((0..3).map(|unit| (vec![3, 5, 6 + unit], false, 8 + unit)));
+    failures.extend((0..11).map(|unit| (vec![4, 5 + unit, 6 + unit], false, unit)));
+    // Calls whose columns all pass in narrower ones.
+    failures.extend([vec![3], vec![3, 5], vec![4], vec![4, 9]].map(|calls| (calls, false, 11)));
     for direct in [false, true] {
         // A point before the solver has done anything, and one after it has solved the columns:
         // on the direct route after that solver has counted its batch, on the queue before the
@@ -690,47 +685,48 @@ fn failed_solves_for_exact_rows_leave_projected_entries() {
             ErrorCode::PcgPreconditionerBreakdown,
         ];
         let mut by_units: Vec<Option<String>> = vec![None; 12];
-        for call in 1..=CALLS {
+        by_units[11] = Some(complete.2.clone());
+        for (k, (calls, onward, units)) in failures.iter().enumerate() {
+            let label = format!("direct {direct} calls {calls:?}");
             let mut found = Vec::new();
-            // One code at every point of the call; for the centering, the unit vectors and
-            // an image call of either chunk, every code before the call.
-            let every = [2, 3, 5, 12, 14].contains(&call);
+            // One code at every point of the calls; where all later calls fail too, every code
+            // before the call.
             let cases = inside
                 .iter()
-                .map(|&point| (caught[call % 5], point))
-                .chain(caught.iter().filter(|_| every).map(|&code| (code, None)));
+                .map(|&point| (caught[k % 5], point))
+                .chain(caught.iter().filter(|_| *onward).map(|&code| (code, None)));
             for (code, point) in cases {
                 // The first checkpoint is not within a solver call.
-                if call == 1 && point.is_some() {
+                if calls[0] == 1 && point.is_some() {
                     continue;
                 }
-                let mut fail = FailAt::onward(code, call, point);
+                let mut fail = FailAt::at(code, calls, point);
+                fail.onward = *onward;
                 let x = engine(&hybrid, 1_000, (FEW, WIDTH), direct, &mut fail)
-                    .unwrap_or_else(|e| panic!("direct {direct} call {call} {point:?}: {e:?}"));
-                assert!(fail.fired, "direct {direct} call {call} {point:?}");
+                    .unwrap_or_else(|e| panic!("{label} {point:?}: {e:?}"));
+                assert!(fail.failed >= *calls.last().unwrap(), "{label} {point:?}");
                 found.push(summary(&x));
             }
-            let units = units_before(call);
             for x in &found {
-                assert_eq!(x, &found[0], "direct {direct} call {call}");
+                assert_eq!(x, &found[0], "{label}");
             }
-            assert_eq!(found[0].0, units as u64, "direct {direct} call {call}");
+            assert_eq!(found[0].0, *units as u64, "{label}");
             // Calls that leave the same units with rows give the same estimates, whatever
             // was solved for the units that did not get theirs.
-            match &by_units[units] {
-                Some(expected) => assert_eq!(&found[0].2, expected, "direct {direct} call {call}"),
-                None => by_units[units] = Some(found[0].2.clone()),
+            match &by_units[*units] {
+                Some(expected) => assert_eq!(&found[0].2, expected, "{label}"),
+                None => by_units[*units] = Some(found[0].2.clone()),
             }
         }
         // The rows change the estimates: every unit taken out of the draws moves them.
-        for units in 1..11 {
+        for units in 1..12 {
+            assert!(by_units[units].is_some());
             assert_ne!(by_units[units], by_units[units - 1]);
         }
-        assert_ne!(by_units[10].as_ref(), Some(&complete.2));
 
         // Any other failure of the same calls ends the pass.
         for code in [ErrorCode::AllocationFailed, ErrorCode::UserBreak] {
-            for call in [2, 5, 12] {
+            for call in [2, 3, 4] {
                 for &point in inside {
                     let mut fail = FailAt::new(code, call, point);
                     let error =
@@ -742,23 +738,22 @@ fn failed_solves_for_exact_rows_leave_projected_entries() {
     }
 }
 
-/// A planned width below three splits the three images of a unit over several solver calls. A
-/// unit has its rows when all three are solved, and every call stays within the planned width,
-/// so that a failed call leaves nothing on the count of a solver without the direct attachment.
+/// A planned width below three splits the three images of a unit over several groups of columns. A
+/// unit has its rows when all three are solved. A call holds the groups of a chunk of two widths of
+/// units, and one that fails is made again in calls of the planned width, then column by column.
 #[test]
 fn exact_rows_with_calls_narrower_than_a_unit() {
     const FEW: u32 = 8;
     let hybrid = prepare(&panel(20_261_217));
-    // By width: the calls of a complete run, then a call whose failure leaves no unit with
-    // rows and one whose failure leaves the first unit with them.
-    //  2: the centering takes checkpoints 1 to 3, the first two unit vectors call 4, their six
-    //     images calls 5 to 7; the first unit's last image is in call 6. When call 6 fails, its
-    //     two columns are solved again alone in calls 7 and 8.
-    //  1: the centering takes checkpoints 1 to 4, the first unit vector call 5, its images
-    //     calls 6 to 8, the second unit vector call 9.
+    // By width: the calls of a complete run, then calls whose failure leaves no unit with
+    // rows and calls whose failure leaves the first unit with them. The centering takes
+    // checkpoints 1 and 2, the unit vectors of the first chunk call 3, and its images call 4.
+    //  2: when call 4 fails, the images come two by two from call 5 on. The first unit's last image
+    //     is in call 6, whose two columns are solved again alone in calls 7 and 8.
+    //  1: when call 4 fails, the images come alone, the first unit's in calls 5 to 7.
     let widths: [(usize, usize, &[usize], &[usize]); 2] = [
-        (2, 3 + 5 * 4 + 3, &[6, 7], &[6, 8]),
-        (1, 4 + 11 * 4, &[8], &[9]),
+        (2, 2 + 3 * 2, &[4, 6, 7], &[4, 6, 8]),
+        (1, 2 + 6 * 2, &[4, 7], &[4, 8]),
     ];
     for (width, calls, none, one) in widths {
         for direct in [false, true] {
@@ -777,9 +772,10 @@ fn exact_rows_with_calls_narrower_than_a_unit() {
                 (fail.calls, report.solves.exact_units, report.counts[4])
             };
             assert_eq!(units(&[0]), (calls, 11, 3 + 4 * 11), "width {width}");
-            if width > 1 {
-                // A call that fails once loses nothing: its columns pass alone.
-                assert_eq!(units(&[none[0]]).1, 11, "width {width} direct {direct}");
+            // A call that fails once loses nothing: its columns pass in narrower ones.
+            for call in 1..none.len() {
+                let calls = &none[..call];
+                assert_eq!(units(calls).1, 11, "width {width} direct {direct}");
             }
             assert_eq!(units(none).1, 0, "width {width} direct {direct}");
             assert_eq!(units(one).1, 1, "width {width} direct {direct}");
@@ -795,11 +791,11 @@ fn the_units_with_exact_rows_do_not_depend_on_the_width_of_the_calls() {
     const FEW: u32 = 8;
     let hybrid = prepare(&panel(20_261_217));
     // The calls that solve the sixth unit vector (`exact_rows_with_calls_narrower_than_a_unit`).
-    //  1: checkpoints 1 to 4 for the centering, then four calls per unit: call 25.
-    //  2: checkpoints 1 to 3, then a unit-vector call and three image calls per chunk of two:
-    //     call 12 for the third chunk, whose units are solved again alone in calls 13 and 14.
-    //  8: checkpoints 1 and 2, then call 3 for the first chunk, solved again alone in calls 4 to 9.
-    let widths: [(usize, &[usize]); 3] = [(1, &[25]), (2, &[12, 14]), (8, &[3, 9])];
+    // Checkpoints 1 and 2 are for the centering, then every chunk of two widths has two calls.
+    //  1: call 7 for the third chunk, whose units are solved again alone in calls 8 and 9.
+    //  2: call 5 for the second chunk, call 6 for its first two units, calls 7 and 8 for each alone.
+    //  8: call 3 for all units, call 4 for the first eight, calls 5 to 10 for the first six alone.
+    let widths: [(usize, &[usize]); 3] = [(1, &[7, 9]), (2, &[5, 6, 8]), (8, &[3, 4, 10])];
     for direct in [false, true] {
         let mut found = Vec::new();
         for (width, calls) in widths {
@@ -831,7 +827,8 @@ fn the_units_with_exact_rows_do_not_depend_on_the_width_of_the_calls() {
 /// The number of threads sets the widths of the batches of probes, and the caller sets those of
 /// the solver calls of the pass. Neither may change the result: with and without a control,
 /// under the q = 0 and the q = 1 reference and on both routes, the point estimate and every
-/// number of the report but its timings are the same bits in pools of 1, 3 and 8 threads.
+/// number of the report but its timings are the same bits in pools of 1, 3, 8 and 16 threads. With
+/// sixteen the solves for the exact rows and the replicates stand beside the searches.
 #[test]
 fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
     for control in [false, true] {
@@ -850,7 +847,7 @@ fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
             );
             let mut widths = Vec::new();
             let mut found: Vec<String> = Vec::new();
-            for (threads, width) in [(1, 8), (3, 3), (8, 2)] {
+            for (threads, width) in [(1, 8), (3, 3), (8, 2), (16, 8)] {
                 let pool = rayon::ThreadPoolBuilder::new()
                     .num_threads(threads)
                     .build()
@@ -938,6 +935,149 @@ fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
             for (k, x) in found.iter().enumerate().skip(1) {
                 assert!(*x == found[0], "{label}: run {k} differs");
             }
+        }
+    }
+}
+
+/// A step of the first searches for the leading directions shares its solver call with the second
+/// searches, the exact rows and the replicates. When such a call fails, the columns of the rows and
+/// replicates are left out of the searches, then the second searches are made after the first ones, and a
+/// first search that fails alone ends the pass. No number depends on where a column was solved, and
+/// every solve is on the count. With few draws the calls take their pseudo-noise too.
+#[test]
+fn a_failed_call_of_the_searches_changes_no_number() {
+    /// Fails at the first `label` after each of the chosen steps, which are counted from one, and, if
+    /// `alone`, at every call of the exact rows and of their centering outside the searches.
+    struct FailStep {
+        at: Vec<usize>,
+        label: &'static str,
+        alone: bool,
+        step: usize,
+        failed: usize,
+    }
+    impl InterruptCheck for FailStep {
+        fn checkpoint(&mut self, phase: &'static str) -> vckss_core::error::Result<()> {
+            if phase == "leading_direction_step" {
+                self.step += 1;
+            }
+            let chosen = self.failed < self.step && self.at.contains(&self.step);
+            if (phase == self.label && chosen) || (phase == "split_panel_exact" && self.alone) {
+                if chosen {
+                    self.failed = self.step;
+                }
+                let code = ErrorCode::PcgMaxIterations;
+                return Err(BackendError::new(code, phase, "injected failure"));
+            }
+            Ok(())
+        }
+    }
+    let hybrid = prepare(&panel(20_261_217));
+    let (problem, plan) = (&hybrid.problem, Some(&hybrid.plan));
+    for (direct, label, draws) in [
+        (true, "cmg_full_v2_solve", DRAWS),
+        (true, "generic_full_cmg_certification", WIDTH as u32),
+        (false, "model_diagonal_queue_collect", DRAWS),
+        (false, "model_diagonal_queue_collect", WIDTH as u32),
+    ] {
+        let run_on = |threads: usize, at: &[usize], alone: bool| {
+            let mut execution = GenericJlaExecutionOptions {
+                estimator: GenericJlaOptions {
+                    centering: Centering::Mean,
+                    deletion: DeletionMode::Match,
+                    nuisance: NuisanceMode::Joint,
+                    probes: 200,
+                    seed: 8_675_309,
+                    memory_budget: vckss_core::memory::MemoryBudget::Unspecified,
+                    ..GenericJlaOptions::default()
+                },
+                leverage_batch: BatchRequest::Auto,
+                target_batch: BatchRequest::Auto,
+                ..GenericJlaExecutionOptions::default()
+            };
+            let mut cmg = FullCmgPlanOptions::production(threads, 1.0e-12, None);
+            cmg.memory_budget = vckss_core::memory::MemoryBudget::Unspecified;
+            let options = ComponentInferenceOptions {
+                seed: 1_000,
+                probes: 4 * draws,
+                batch_width: WIDTH,
+                spectrum_iterations: 40,
+                reference_distribution: ComponentReferenceDistribution::Q1,
+                ..ComponentInferenceOptions::default()
+            };
+            let component =
+                prepare_split_sample_with_interrupt(problem, options, &mut NeverInterrupt).unwrap();
+            let mut fail = FailStep {
+                at: at.to_vec(),
+                label,
+                alone,
+                step: 0,
+                failed: 0,
+            };
+            let component = Some(&component);
+            let found = if direct {
+                execution.routing.route = ModelSolverRoute::Cmg;
+                run_generic_jla_with_direct_attachments_interrupt(
+                    problem, execution, None, component, plan, cmg, &mut fail,
+                )
+            } else {
+                run_generic_jla_with_resolved_execution_interrupt(
+                    problem, execution, None, component, plan, threads, cmg, &mut fail,
+                )
+            };
+            assert_eq!(fail.failed, at.last().copied().unwrap_or(0));
+            found.map(|x| {
+                let inference = x.component_inference.unwrap();
+                let mut report = inference.split_panel.unwrap();
+                report.seconds = Default::default();
+                // Of a solve that nothing took the plugin does not hear.
+                let leading = inference.split_leading.as_ref().unwrap();
+                let search =
+                    leading.direction_solves + leading.influence_solves + leading.kernel_solves;
+                let taken = u64::from(6 * draws + 3 + report.replicate_solves + search);
+                assert_eq!(
+                    inference.used_solves() as u64,
+                    taken + report.counts[4],
+                    "direct {direct} threads {threads} steps {at:?}"
+                );
+                if alone {
+                    // The rows solved for beside the searches are on the count, but not used.
+                    assert_eq!(report.solves.exact_units, 0);
+                    report.counts[4] = 0;
+                }
+                let numbers = format!(
+                    "{:?}\n{report:?}\n{:?}\n{:?}",
+                    inference.covariance,
+                    inference.split_leading,
+                    (
+                        inference.maximum_iterations,
+                        inference.maximum_reduced_residual,
+                        inference.maximum_complete_residual
+                    )
+                );
+                (numbers, inference.solve_receipts.len())
+            })
+        };
+        let run = |at: &[usize]| run_on(16, at, false);
+        let (numbers, solves) = run(&[]).unwrap();
+        // Four threads leave no room for other columns in the calls of the searches.
+        assert_eq!(run_on(4, &[], false).unwrap(), (numbers.clone(), solves));
+        // Without the centering no unit has rows: the solutions found beside the searches, those for
+        // pseudo-noise without these units among them, are not used. They are on the count and in the
+        // largest residuals, the last line of the numbers.
+        let (apart, fewest) = run_on(4, &[], true).unwrap();
+        let (beside, count) = run_on(16, &[], true).unwrap();
+        let report = |x: &str| x.rsplit_once('\n').unwrap().0.to_owned();
+        assert_eq!(report(&beside), report(&apart));
+        assert!(count > fewest);
+        for step in [1, 3] {
+            // The rows and replicates are solved for later, without a further solve.
+            assert_eq!(run(&[step]).unwrap(), (numbers.clone(), solves));
+            // The second searches begin again: their steps so far, three solves each, are made twice.
+            let (found, count) = run(&[step, step + 1]).unwrap();
+            assert_eq!(found, numbers);
+            assert_eq!(count, solves + 3 * (step - 1));
+            let error = run(&[step, step + 1, step + 2]).unwrap_err();
+            assert_eq!(error.code, ErrorCode::PcgMaxIterations);
         }
     }
 }
@@ -1079,10 +1219,10 @@ fn separable_pair_sum_matches_the_dense_kernels() {
 /// sum must then still agree with the dense kernels.
 #[test]
 fn separable_pair_sum_of_a_chunk_cut_short_matches_the_dense_kernels() {
-    // Checkpoint 8 opens the image call of the fifth unit of the first chunk (`units_before`
-    // in failed_solves_for_exact_rows_leave_projected_entries), and checkpoint 9 the solve of
+    // Checkpoint 4 opens the call for all images, checkpoint 9 the one for those of the fifth unit
+    // (failed_solves_for_exact_rows_leave_projected_entries), and checkpoint 10 the solve of
     // its first image alone.
-    separable_pair_sum_against_the_dense_kernels(Some((&[8, 9], 4)));
+    separable_pair_sum_against_the_dense_kernels(Some((&[4, 9, 10], 4)));
 }
 
 fn separable_pair_sum_against_the_dense_kernels(cut: Option<(&[usize], u64)>) {

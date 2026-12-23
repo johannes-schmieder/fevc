@@ -484,6 +484,15 @@ pub struct ComponentInferenceResult {
     pub q1: Option<[ComponentQ1TargetResult; REPORTED_TARGETS]>,
 }
 
+impl ComponentInferenceResult {
+    /// The number of solves that the result rests on.
+    pub fn used_solves(&self) -> usize {
+        let used =
+            |x: &&ComponentInferenceSolveReceipt| x.phase != ComponentInferenceSolvePhase::Unused;
+        self.solve_receipts.iter().filter(used).count()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ComponentInferenceSolvePhase {
     Influence,
@@ -491,6 +500,8 @@ pub enum ComponentInferenceSolvePhase {
     SpectrumStart,
     SpectrumIteration,
     SpectrumTrace,
+    /// A solve made ahead of its need whose solution nothing took. It is on the solver's own count.
+    Unused,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -303,6 +303,12 @@ plugins `inference(split)` returns point estimates and says why.
   intervals, `e(b)` and `e(V)` do not depend on the rule. In
   `e(inference_leading)`, `var_b1_fitted` is the method's own estimate,
   `var_b1_leaveout` the leave-out one and `var_b1` the value used.
+- `inference(split)` takes less time, and with the `cmg` preconditioner and
+  controls under `nuisance(joint)` so do the other standard errors. The
+  solves for the leading directions, the exact rows of the kernel, the
+  replicates of the first term and the pseudo-noise share calls of the solver,
+  and the further pass with fixed-offset units takes the solves that the point estimate
+  made. No reported number changes. `docs/SPLIT_INFERENCE.md` has the times.
 - `inference(model)` asks for repeat-measurement standard errors with the
   lead-share rule by name. It is `inference(auto)`, number for number, as
   in 0.6.0 and 0.6.1.

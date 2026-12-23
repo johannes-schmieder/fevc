@@ -354,9 +354,24 @@ pub(super) fn target_draw(
     Ok(result)
 }
 
+/// The stored rows on which the target diagonals are summed: all of them, or without controls the first
+/// one of every cell, on whose rows a projection has one prediction.
+pub(super) fn diagonal_rows(problem: &CompressedProblem, controls: usize) -> Option<Vec<u32>> {
+    if controls > 0 {
+        return None;
+    }
+    let mut first = vec![u32::MAX; problem.cells()];
+    for (row, &cell) in problem.row_cell.iter().enumerate().rev() {
+        first[cell as usize] = row as u32;
+    }
+    Some(first)
+}
+
 pub(super) fn target_diagonal(
     solver: &PreparedModelSolver<'_>,
     solved: &[ModelSolve],
+    // The stored rows of the entries, or none where the entries are the stored rows.
+    rows: Option<&[u32]>,
     diagonal: &mut [Vec<StableAccumulator>; 3],
     interrupt: &mut dyn InterruptCheck,
 ) -> Result<()> {
@@ -370,6 +385,8 @@ pub(super) fn target_diagonal(
         "generic_jla_target_diagonal",
         |job, ((worker, firm), covariance), interrupt| {
             for row in 0..worker.len() {
+                let entry = job * chunk + row;
+                let stored = rows.map_or(entry, |rows| rows[entry] as usize);
                 for (probe, pair) in solved.chunks_exact(2).enumerate() {
                     checkpoint_chunk(
                         interrupt,
@@ -382,13 +399,13 @@ pub(super) fn target_diagonal(
                         &left.worker,
                         &left.firm,
                         &left.control,
-                        job * chunk + row,
+                        stored,
                     )?;
                     let f = solver.operator().prediction_at(
                         &right.worker,
                         &right.firm,
                         &right.control,
-                        job * chunk + row,
+                        stored,
                     )?;
                     worker[row].add(w * w);
                     firm[row].add(f * f);

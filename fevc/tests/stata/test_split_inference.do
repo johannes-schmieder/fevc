@@ -1425,6 +1425,17 @@ if `native' {
     tempname steps
     scalar `steps' = `lead'[1,3]+`lead'[2,3]+`lead'[3,3]+`lead'[4,3]
     assert e(inference_leading_steps)==`steps'
+    * The searches run beside each other, and the second one has made steps by then that nothing
+    * takes. The receipts reconcile, with 16 threads and one, and the numbers agree.
+    foreach preconditioner in auto cmg {
+        foreach threads in 16 1 {
+            quietly fevc log_wage, worker(worker_id) firm(firm) inference(split) ///
+                preconditioner(`preconditioner') nativethreads(`threads') nodisplay
+            assert "`e(inference)'"=="split" & `"`e(inference_auto_reason)'"'==""
+            if `threads'==16 matrix `table' = e(inference_intervals)
+            else assert mreldif(e(inference_intervals),`table')==0
+        }
+    }
     restore
 }
 

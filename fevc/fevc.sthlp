@@ -920,7 +920,8 @@ for the centering of the outcome in these parts (none under
 {cmd:nuisance(joint)} the standard errors of every mode add one further
 pass of two solves per probe (400 by default), because they use a
 fixed-offset version of the units; {cmd:nuisance(fixedoffset)} avoids that
-pass. On the
+pass. Where the {cmd:cmg} preconditioner is used the point estimate has made
+these solves already, and the pass only evaluates them. On the
 Mata backend with {cmd:algorithm(jla)} the repeat-measurement standard
 errors are computed in a separate
 stage that costs about as much as the point estimates.
@@ -1598,7 +1599,8 @@ when the estimation of the controls enters and 1 without controls, and
 {cmd:e(inference_variance_warning)} the variance assumption. On the native
 backend
 {cmd:e(inference_offset_pass_solves)} counts the solves of the additional
-pass under joint nuisance with controls, and columns 39 to 78 of
+pass under joint nuisance with controls, whether it makes them or takes those
+of the point estimate, and columns 39 to 78 of
 {cmd:e(component_inference_receipt)} carry the diagnostics of the
 calculation as they crossed the plugin boundary.
 {cmd:e(projection_b)}, {cmd:e(projection_V)}, and
