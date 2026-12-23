@@ -123,10 +123,8 @@ spectrum of the joint fit's matrix, on a two-period panel with a control that
 the worker effects nearly absorb, and
 `a_direction_that_is_not_the_leading_one_is_not_confirmed` takes a panel with
 a mirror symmetry on which two of the searches stop at 0.81 of the largest
-eigenvalue. `test_split_inference.do` runs that panel through the command, checks the
-rule for the interval of the sum on a fixed table (its share with and without controls, a
-replaced variance, a direction that is not certified) and after every fit, and
-`test_inference_display.do` checks a panel whose sum has the q = 1 interval. The dense reference has
+eigenvalue. `test_split_inference.do` runs that panel through the command, and
+`test_inference_display.do` checks the line for the sum, whose interval is always normal. The dense reference has
 the closed form of the sum's eigenvalues (`test_panel_split.py`).
 
 Checks on weakly connected networks.

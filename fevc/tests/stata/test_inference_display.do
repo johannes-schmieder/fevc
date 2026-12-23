@@ -48,17 +48,6 @@ program define _disp_log
     exit `rc'
 end
 
-* The last fit with the q = 1 interval for the variance of the sum alone, for
-* the lines of the display that depend on which component has one.
-program define _disp_sum_alone, eclass
-    tempname table
-    matrix `table' = e(inference_intervals)
-    forvalues row = 1/4 {
-        matrix `table'[`row',7] = (`row'==4)
-    }
-    ereturn matrix inference_intervals = `table'
-end
-
 * Whether the logged display shows a text (expected 1) or not (0).
 program define _disp_has
     args expected text
@@ -374,39 +363,22 @@ foreach route of local routes {
         _disp_log fevc log_wage `even', `common' inference(split)
         assert el(e(split_panel_design),1,21)>0 & el(e(split_panel_design),1,21)<.1
         _disp_has 0 "Controls: one match or one stayer holds"
-        assert el(e(inference_intervals),4,7)==0
-        * Where the variance of the sum rests on a control that the worker and
-        * firm effects nearly absorb, its lead share, along that control, calls
-        * for the q = 1 interval like that of another component. The table then
-        * shows no standard error for it, and e(V) is not posted. The sum as a
-        * combination has a line that calls its normal interval a guide.
+        _disp_has 0 "Warning: the sum depends on a weakly identified coefficient"
+        * One line where the variance of the sum rests on a control that the
+        * worker and firm effects nearly absorb: the lead share of the sum, along
+        * that control. Its interval stays normal.
         tempvar near
         quietly generate double `near' = 3*mod(worker_id*7,11)+.05*rnormal()
-        _disp_log fevc log_wage `near', `common' inference(split) combinations(1 1 2)
+        _disp_log fevc log_wage `near', `common' inference(split)
         _disp_width
         tempname sum
         matrix `sum' = e(inference_intervals)
-        assert `sum'[4,10]>.1 & `sum'[4,7]==1 & `sum'[4,16]==0
-        assert `sum'[4,8]==`sum'[4,5] & `sum'[4,9]==`sum'[4,6]
-        assert e(inference_joint_posted)==0 & e(inference_q1_components)>=1
-        capture confirm matrix e(V)
-        assert _rc
-        _disp_has 0 "Warning: the sum depends"
-        _disp_has 1 "q = 1: Andrews-Mikusheva interval"
-        _disp_has 1 "e(V) is not posted: a component has a q = 1 interval."
-        _disp_has 1 "W + F + 2C: a component in it has a q = 1 interval"
+        assert `sum'[4,10]>.1 & `sum'[4,7]==0 & `sum'[4,16]==0
+        _disp_has 1 "Warning: the sum depends on a weakly identified coefficient of a control"
         _disp_log estat inference
         _disp_width
         _disp_has 1 "With controls the directions are those of the estimate with their"
-        _disp_has 1 "gets it by its lead share alone"
-        _disp_has 0 "sum: normal"
-        _disp_sum_alone
-        _disp_log fevc
-        _disp_has 1 "W + F + 2C: a component in it has a q = 1 interval"
-        _disp_log fevc log_wage, `common' inference(split)
-        _disp_log estat inference
         _disp_has 1 "sum: normal"
-        _disp_has 0 "gets it by its lead share alone"
     }
 
     * --- inference(auto) under split_first: which method, and why ----------

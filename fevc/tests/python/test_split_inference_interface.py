@@ -562,11 +562,11 @@ def test_split_carries_the_leading_directions_and_the_rule_of_auto():
     # independent records of the stayers, whatever stayernoise() says.
     assert "matrix `inputs' = __fevc_split_panel[1..4,10..12]" in fetch
     assert _column_names("split_panel")[9:12] == ["share_variance", "share_replaced", "share_score"]
-    # The last argument says that the pass carried controls: the rule then holds for the sum.
-    assert "regime_decide `computed' `posted' `level' `inputs' `=`units'[1,4]==0'" in fetch
+    assert "regime_decide `computed' `posted' `level' `inputs'" in fetch
     post = read("fevc/fevc__residual_se_post.ado")
-    assert "args V b level inputs controls" in post
-    assert "`controls' & `share'>`share_threshold' & !missing(`share'))" in post
+    assert "args V b level inputs" in post
+    # The variance of the sum keeps the normal interval, with controls as without.
+    assert "if `q1_ok' & `t'<4 & (!`usable' | `share'>`share_threshold') local regime = 1" in post
     assert "if `inputs'[`t',2]>0 local usable = 0" in post
     split_post = post[post.index("program define _fevc_split_se_post, eclass") :]
     assert "_fevc_se_regime_post" in split_post

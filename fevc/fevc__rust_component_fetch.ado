@@ -564,8 +564,7 @@ program define fevc__rust_component_fetch, rclass
             matrix `computed'[`row',`row'] = `target_status'[`row',1]
         }
         matrix `inputs' = __fevc_split_panel[1..4,10..12]
-        // The unit receipt's flag is 0 exactly when the pass carried controls.
-        fevc__residual_se_post regime_decide `computed' `posted' `level' `inputs' `=`units'[1,4]==0'
+        fevc__residual_se_post regime_decide `computed' `posted' `level' `inputs'
         if "$VCKSS_SE_ANY_Q1"=="1" matrix `receipt'[1,24] = 3
     }
     // The combinations with standard errors and normal intervals, kept under

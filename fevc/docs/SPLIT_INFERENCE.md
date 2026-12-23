@@ -792,7 +792,7 @@ the reported numerical error (12) and the leverage flag with many controls (9).
 | 17 | KSS's restriction test is undersized in simulations but not conservative in general | 0.6 to 4.4 per cent rejection on 56 cells | documented: the help file and RESTRICTION_TEST.md call it conservative in the simulations, not in general, and name the case that fails |
 | 18 | Production issues of the restriction reference | its sample rule agrees with the production rule on 70 of 120 thin panels | fixed in the reference; `fevc_test` takes the sample from `graph.rs`, group by group, counts the rank for any number of groups, keeps the matches of workers with three or more apart and handles a single class |
 | 19 | The chi-square reference of the variance in 3 has no general justification, and its power can vanish | | not offered: `fevc_test` uses the upper tail of the normal distribution |
-| 20 | A small residual does not show that a direction is the leading one, and the search takes the plug-in matrix without the controls | no miss in 447 searches; with age squared on two periods the sum's leading share rises from 0.002 to 0.75 | fixed for split: a second search from another start, and the matrix with the controls' fit (see below); with controls the sum gets the q = 1 interval by the rule of the other components |
+| 20 | A small residual does not show that a direction is the leading one, and the search takes the plug-in matrix without the controls | no miss in 447 searches; with age squared on two periods the sum's leading share rises from 0.002 to 0.75 | fixed for split: a second search from another start, and the matrix with the controls' fit (see below); the sum keeps the normal interval, with a warning where its lead share is above 10 per cent |
 | 21 | A stayer took the leave-out ratio of its first record, and first paths have no cap on their length | 0.003 to 0.03 per cent of the variance estimate with six records | the ratio: fixed, 5dab32b6; the paths: a limit on the planning work, never a cut path |
 | 22 | An imputed point estimate for the bias from dependence within a stayer has the right algebra and rests on an assumption; a second version, with the variance of one record, needs no matches of equal length | the reported worker variance is 5 to 9 per cent too high with dependent errors; the versions are off by -3.4 to +1.1 per cent where their assumption holds about right, and the second by +13 to +15 where stayers' errors have twice the variance | both are diagnostics of the option `sensitivity`, with a range where the lengths differ (see below) |
 
@@ -1112,7 +1112,8 @@ take of the controls has the eigenvalues (1 + μ)/N, μ those of (Z'M_0 Z)^-1 (t
 effects take): for one control 1 + μ = 1/(1 − R²), its variance inflation. The largest and its direction follow from q × q
 matrices, with G, and the search from there confirms them in one or two solves. The lead share in
 `e(inference_intervals)`, in the fourth row, is that of this direction, by the rule of the other components:
-(4λ² max(b² − V, 0) V + 2λ² V²) over the variance estimate. Above 10 per cent the sum gets the q = 1 interval (below).
+(4λ² max(b² − V, 0) V + 2λ² V²) over the variance estimate. Above 10 per cent a line under the table says that the sum depends on a
+weakly identified coefficient of a control and that its normal interval may be too short or skewed.
 
 *How often it matters.* On 60 dense panels of about 2,600 records (six years and two, 25 to 130 firms, three seeds, and a trend, year dummies, age
 squared, 19 to 23 and 47 to 51 occupation-by-year dummies) the direction of R'B_0 R is the one of B_0 for the firm variance and the
@@ -1136,12 +1137,11 @@ for three components and 21 per cent above for the sum. Along these directions t
 truth, which it was not along those of B_0 in the panels of finding 6.
 
 *The interval of the sum.* The q = 1 interval of the sum needs no new mathematics: the pass forms the direction, the variance of its score and
-the remainder's loads and variance for all four components alike. At first the rule, the display and the texts left the sum out,
-with a warning above a lead share of 10 per cent. Since December 22, 2026 the rule holds for it where the pass carries
-controls: above 10 per cent it has the q = 1 interval, no standard error, and `e(V)` is not posted. A replaced variance estimate alone
-does not call for it, since a direction with a small share takes nothing out of the sum's flat spectrum. It did not occur in the runs below.
-Without controls, and with repeat-measurement standard errors, whose directions leave the controls out, the sum keeps the
-normal interval, and no number of it changes.
+the remainder's loads and variance for all four components alike, and the interval is in columns 5 and 6 of
+`e(inference_intervals)`. It is not the reported one. For one day (commit d7f30456, December 22, 2026) the sum got it where the pass
+carried controls and its lead share was above 10 per cent. The runs below spoke for that. After the third review a criterion
+was written down before further runs, and the rule failed it ("The interval of the sum, decided" under that review): the sum has the
+normal interval always, with the warning.
 
 *Development runs* (native pass, exact leave-out ratios, normal errors, 1,000 or 2,000 draws in each cell, no
 registered protocol). A two-period panel of 800 records with year dummies and age squared, whose direction has 0.91 of the
@@ -1166,7 +1166,7 @@ the same kind and one of its movers alone (398 records) at a mean of 3 give the 
 With errors skewed to either side both cover 98.5 or more at a mean of 0.6; at a mean of 3 with `twomatch(bound)` the normal interval covers 98.2 to 98.7 and the q = 1
 interval 97.7 to 99.4. The pair not shown, `bound` with `symmetric`, was run at means of 1.5 and more and lies between the first and the last.
 
-The rule as it works on other panels, with the default options and with `stayernoise(independent)`, normal and skewed errors:
+The rule as it worked on other panels, with the default options and with `stayernoise(independent)`, normal and skewed errors:
 
 | Panel (records) | Share of the spectrum | Draws with q = 1 for the sum | Normal | q = 1 |
 |---|---|---|---|---|
@@ -1176,8 +1176,6 @@ The rule as it works on other panels, with the default options and with `stayern
 | the same (2,500; normal errors) | 0.14 | 2 | 99.9 to 100 | 99.9 to 100 |
 | six years, age squared (2,605) | 0.17 | 0 to 0.1 | 98.4 to 100 | 98.6 to 100 |
 | two periods, a year dummy (2,500) | 0.001 | 0 | 99.9 to 100 | 99.9 to 100 |
-
-Near the limit the kind of interval, and with it whether `e(V)` is posted, varies from draw to draw, as for the other components.
 
 *The second search.* Checked against exact spectra through the engine with exact ratios. On 180 panels (two periods, six years, and two weakly
 joined clusters; 60 to 300 workers) without controls, with year dummies and with age squared, one of 1,620 directions was
@@ -1476,6 +1474,36 @@ standard error of 0.9). The last columns are the draws in which the worker varia
 
 On the first panel the intervals were 25, 46 and 52 per cent longer than now for the first three components. The origin cost length and
 moved the kind of interval, not coverage.
+
+**The interval of the sum, decided.** *The sum keeps the normal interval, with controls as without.* The variance of the leading score, on
+which the q = 1 interval of the sum rested, had moved with a control's origin. So a criterion for keeping that interval was written
+before the repair and before any further run: 32 cells (eight kinds of panel with controls, two seeds, two pairs of options), 600 draws
+each, exact ratios, the interval measured against the mean of the estimator. The rule was to stay only if (1) with it the reported interval
+covered at least 92 per cent in every cell and 94 on average; (2) it covered no less than the normal interval, by two standard
+errors, wherever it fired in at least 5 per cent of the draws; (3) there was at least one cell in which the normal interval covered below 94
+or missed more than 5 on one side and the rule's interval covered 94 or more; and (4) a control's origin did not matter. It meets (1), (2) and
+(4). It fails (3): the normal interval covers at least 94.3 per cent and misses at most 3.5 on one side in every cell, so the
+rule has nothing to repair and only lengthens intervals. The line under the table that warns of a large lead share is back.
+
+*The 32 cells* (development runs). Coverage in per cent with the rule and without it, the draws in which it fires in per cent, the
+draws in which the whole interval lies below its target and above it, with the rule and without it, and the median length of the q = 1 interval over that of the normal one; the two
+seeds in turn. With the default options every interval covered in every draw, so the table has `stayernoise(independent)`
+`twomatch(symmetric)`; there the rule fired equally often and the ratios of the lengths were 1.03 to 1.13. Errors are normal but in the
+last row: Bernoulli(1/8), skewed against the worker's effect.
+
+| Panel, controls | Coverage | Fires | Misses with the rule | Without it | Length |
+|---|---|---|---|---|---|
+| two periods, 800 records, age squared | 99.5, 98.7; 99.7, 98.7 | 100; 100 | 0.0, 0.5; 0.0, 0.3 | 1.2, 0.2; 1.3, 0.0 | 1.23; 1.26 |
+| the same, calendar year | 94.3, 94.3; 96.3, 96.3 | 0; 0 | 3.0, 2.7; 2.0, 1.7 | 3.0, 2.7; 2.0, 1.7 | 1.22; 1.23 |
+| two periods, 2,500 records, age squared | 98.2, 98.0; 98.7, 98.2 | 29; 31 | 1.3, 0.5; 1.0, 0.3 | 1.5, 0.5; 1.5, 0.3 | 1.26; 1.25 |
+| six years, 816 records, calendar year | 95.8, 95.8; 97.5, 97.5 | 0; 0 | 1.8, 2.3; 1.5, 1.0 | 1.8, 2.3; 1.5, 1.0 | 1.08; 1.07 |
+| the same, age squared | 97.8, 97.8; 98.7, 98.7 | 12; 1 | 1.0, 1.2; 0.5, 0.8 | 1.0, 1.2; 0.5, 0.8 | 1.06; 1.06 |
+| the same, year dummies | 96.3, 96.3; 98.2, 98.2 | 0; 0 | 1.8, 1.8; 1.0, 0.8 | 1.8, 1.8; 1.0, 0.8 | 1.06; 1.06 |
+| the same, 23 occupation-by-year dummies | 98.5, 98.3; 99.7, 99.7 | 0; 0 | 1.0, 0.5; 0.2, 0.2 | 1.0, 0.7; 0.2, 0.2 | 1.04; 1.04 |
+| two periods, 800 records, age squared, skewed errors | 97.2, 95.7; 96.7, 95.8 | 100; 100 | 0.0, 2.8; 0.0, 3.3 | 3.3, 1.0; 3.5, 0.7 | 1.28; 1.31 |
+
+The panels where the normal interval did worst before (above, under the second review) had a part along age squared added to the true effects. They were not
+among the criterion's.
 
 **Finding 17: components without a variance.** Where every worker is at the same firms, as with 100 workers who all move between two firms,
 the covariance of the worker and firm effects is estimated without error: its kernel is zero. With exact ratios nothing but rounding was

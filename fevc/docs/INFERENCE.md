@@ -296,14 +296,14 @@ ten per cent of the estimated sampling variance,
 `(4 lambda^2 max(b^2 - V[b], 0) V[b] + 2 lambda^2 V[b]^2) / V-hat`, or when
 the high-rank variance estimate is not positive, and the normal interval
 otherwise; the variance of the sum, whose nonzero eigenvalues are all equal
-without controls,
+without controls, always
 keeps the normal interval. With split-sample standard errors `V-hat` is
 the split-sample variance estimate, and a component whose estimate was
 replaced because it was not positive also receives the `q = 1` interval
 when that exists. Their leading directions are those with the controls' fit,
 and there the sum has one along a control that the worker and firm effects
-nearly absorb: with controls its share decides as for the others, and a
-replaced variance alone does not ([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md),
+nearly absorb: a line under the table warns where its share is above ten per
+cent ([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md),
 finding 20 of the second outside review). With `inference(q1)` every target receives the
 `q = 1` interval when it exists. With `inference(highrank)` every target
 with a positive variance estimate receives the normal interval, whatever
@@ -322,8 +322,8 @@ every mode: estimate, standard error (blank for a `q = 1` component),
 the interval at `level()`, which interval it is (`normal` or `q = 1`,
 marked `*` when `inference(highrank)` or `inference(q1)` requested it) and
 the lead share, the statistic of the rule above (`variance_share`, column
-10 of `e(inference_intervals)`; `.` for the variance of the sum where
-the rule does not apply to it, without controls and with repeat-measurement standard errors, and under `inference(highrank)` for a direction
+10 of `e(inference_intervals)`; `.` for the variance of the sum, to which
+the rule does not apply, and under `inference(highrank)` for a direction
 the search did not find or resolve, with the line "Lead share .: no
 converged leading direction (see estat inference)"). The heading states the rule ("q = 1 interval when
 the lead share exceeds 10%") or the request. Under it at most a few lines

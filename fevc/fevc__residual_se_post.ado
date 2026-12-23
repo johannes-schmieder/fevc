@@ -7,7 +7,7 @@ program define fevc__residual_se_post, eclass
     // reported interval of every component before anything is posted; the
     // decision lives in this file and is reached through these two actions.
     if "`1'"=="regime_decide" {
-        _fevc_se_regime_decide `2' `3' `4' `5' `6'
+        _fevc_se_regime_decide `2' `3' `4' `5'
         exit
     }
     if "`1'"=="regime_clear" {
@@ -259,12 +259,12 @@ end
 // sampling variance, or when the high-rank variance estimate is not
 // positive; under inference(q1) wherever that interval exists; never under
 // inference(highrank), which keeps the normal interval of every component
-// and, through the unchanged joint status, e(V). Without controls the variance
-// of the sum has no dominant direction (its nonzero eigenvalues are all equal)
-// and keeps the normal interval under the rule; so it does with
-// repeat-measurement standard errors, whose directions leave the controls out.
-// With split-sample ones and controls it has one along a control that the
-// worker and firm effects nearly absorb, and the share decides.
+// and, through the unchanged joint status, e(V). The variance of the sum has
+// no dominant direction without controls (its nonzero eigenvalues are all equal)
+// and always keeps the normal interval under the rule. With split-sample standard
+// errors and controls it can have one, along a control that the worker and firm
+// effects nearly absorb; the display then warns
+// (docs/SPLIT_INFERENCE.md, "The interval of the sum, decided").
 //
 // V: 4 x 4 high-rank covariance. b: 1 x 4 estimates. level: confidence level
 // in per cent. Reads __fevc_se_leading (4 x 28, the layout of the native
@@ -284,14 +284,9 @@ end
 // search for the leading direction that stopped at its cap without
 // converging certifies no direction: that component has no q = 1 interval,
 // and its q1_status is 6, an uncertified mode.
-// controls (optional, with inputs): 1 when the pass carried controls. The rule
-// then holds for the share of the variance of the sum too. A replaced variance
-// alone does not change its interval: its spectrum is flat but for the
-// controls, and a direction with a small share takes nothing out of it.
 program define _fevc_se_regime_decide
     version 15.0
-    args V b level inputs controls
-    if "`controls'"=="" local controls 0
+    args V b level inputs
     local share_threshold .1
     global VCKSS_SE_ANY_Q1 0
     capture matrix drop __fevc_se_intervals
@@ -342,8 +337,7 @@ program define _fevc_se_regime_decide
             if `normal_ok' local regime = 0
         }
         else {
-            if `q1_ok' & cond(`t'<4,!`usable' | `share'>`share_threshold', ///
-                `controls' & `share'>`share_threshold' & !missing(`share')) local regime = 1
+            if `q1_ok' & `t'<4 & (!`usable' | `share'>`share_threshold') local regime = 1
             else if `normal_ok' local regime = 0
         }
         matrix `table'[`t',1] = `estimate'
