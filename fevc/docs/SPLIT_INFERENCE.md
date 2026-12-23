@@ -1477,6 +1477,28 @@ standard error of 0.9). The last columns are the draws in which the worker varia
 On the first panel the intervals were 25, 46 and 52 per cent longer than now for the first three components. The origin cost length and
 moved the kind of interval, not coverage.
 
+**Finding 17: components without a variance.** Where every worker is at the same firms, as with 100 workers who all move between two firms,
+the covariance of the worker and firm effects is estimated without error: its kernel is zero. With exact ratios nothing but rounding was
+left in the right-hand side of its kernel image. The solver looked for the solution of a vector without a direction and found none, and
+the whole pass stopped. A right-hand side whose every entry is within the derived rounding of its construction is now taken as zero,
+in the split pass. It is looked for only among targets whose image of the fitted coefficients is zero, so other panels
+do no more work and keep their numbers. With projections the noise of the ratios gives such a covariance a variance; the solves
+for exact rows of the kernel, which failed there, are found as well.
+
+A component whose variance estimate is at most 1e-24 of the largest of the four (a standard error of 1e-12 of the largest) has none, and
+this is said: `e(component_inference)` and `e(inference_intervals)` hold missing values, `q1_status` is 1, its row of
+`e(split_panel)` is zero, and a line under the table names it. The other components keep their standard errors. Before, one variance of
+exactly zero stopped the pass, and one of 1e-34 was reported. Outcomes can do the same as a network: where the wages of all movers stay as
+they are, no leave-out product of a mover is left, and the firm variance and the covariance have nothing to rest an estimate on.
+Only when all four are zero does the pass stop, as for a constant outcome.
+
+The second example ended with return code 498 and no estimates, for a reason that has nothing to do with split-sample standard errors:
+`inference(none)` and the default failed too. The projections leave the firm variance and the covariance no noise there, so the matrix of
+the numerical errors has eigenvalues that are zero up to rounding. The native code and the check of its results in Mata computed them with
+different signs; one reported a matrix as it was and the other one with an eigenvalue set to zero, and the
+check refused the results. It now takes the two as the same where the adjustment is within its tolerance of 1e-11. The check of the
+leading directions in the plugin also refused a variance of zero for a score whose status says that it has none; it no longer does.
+
 ### The differences from KSS's replication code on the leave-two-out samples, traced (December 21 and 22, 2026)
 
 On the two leave-two-out Veneto samples of KSS's Table IV the standard error of the firm variance from

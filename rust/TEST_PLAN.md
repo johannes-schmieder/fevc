@@ -156,6 +156,15 @@ level: to 1e-8 with exact geometry and 1e-7 with projections.
 `test_split_inference.do` does the same through the command with a
 calendar year.
 
+Components without a variance. In `tests/standard_error_inputs.rs`,
+`a_balanced_network_keeps_the_standard_errors_that_exist` runs 20 balanced
+networks of two and three firms with exact geometry and with projections, and
+`components_without_a_variance_estimate_do_not_stop_the_others` a panel of movers whose
+wages do not change. `cshim_error_transport_test.c` checks that a leading variance of
+zero passes with status 1 alone, and `test_split_inference.do` runs both panels
+through the command with `inference(none)`, `inference(model)` and
+`inference(split)`.
+
 Numerical error of the split-sample estimate. In
 `tests/split_panel_attachment.rs`,
 `the_numerical_error_is_the_spread_over_the_seeds` compares the mean reported

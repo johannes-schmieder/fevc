@@ -510,7 +510,42 @@ pub struct PanelReport {
     pub seconds: Seconds,
 }
 
+/// A variance of at most this share of the largest of the four components' is what rounding leaves of
+/// zero: its standard error is below 1e-12 of the largest.
+const ROUNDING_SHARE: f64 = 1e-24;
+
 impl PanelReport {
+    /// Whether the variance of a combination of the components with weights of this total size is zero up
+    /// to rounding beside those of the components.
+    pub fn no_variance(&self, variance: f64, size: f64) -> bool {
+        let of = |t: usize| self.covariance[t * (TARGETS + 1)];
+        let largest = (0..TARGETS).fold(0.0_f64, |a, t| a.max(of(t)));
+        variance <= ROUNDING_SHARE * largest * size * size
+    }
+
+    /// The components that have no standard error, because the network or the outcome leaves nothing in
+    /// their variance estimate but rounding: the covariance where every worker is at the same firms,
+    /// or the firm variance where all movers' wages change alike.
+    pub fn without_variance(&self) -> [bool; TARGETS] {
+        core::array::from_fn(|t| self.no_variance(self.covariance[t * (TARGETS + 1)], 1.0))
+    }
+
+    /// Leaves zeros for these components in place of the rounding.
+    pub fn withhold(&mut self, without: [bool; TARGETS]) {
+        for t in (0..TARGETS).filter(|&t| without[t]) {
+            for k in 0..TARGETS {
+                self.covariance[t * TARGETS + k] = 0.0;
+                self.covariance[k * TARGETS + t] = 0.0;
+            }
+            self.joint = false;
+            self.terms[t] = TargetVariance::default();
+            (self.replaced[t], self.share_replaced[t]) = (0, 0);
+            self.share_variance[t] = 0.0;
+            self.numerical_error[t] = 0.0;
+            self.pair_error[t] = 0.0;
+        }
+    }
+
     /// Adds the numerical standard error of the first term, or of what replaced the estimate.
     pub fn add_first_term_error(&mut self, error: [f64; TARGETS]) {
         for (total, error) in self.numerical_error.iter_mut().zip(error) {

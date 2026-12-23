@@ -625,7 +625,7 @@ real scalar vckss_nmc__stata_validate(real scalar probes, real scalar gate)
     real matrix cond, lev, raw, usable, rhs, A
     real rowvector se, meta, old
     struct vckss_nmc__covariance scalar checked
-    real scalar n, successful, i
+    real scalar n, successful, rounding, i
     string scalar status
     cond=st_matrix(st_global("VCKSS_NMC_COND"))
     lev=st_matrix(st_global("VCKSS_NMC_LEV"))
@@ -676,15 +676,20 @@ real scalar vckss_nmc__stata_validate(real scalar probes, real scalar gate)
             !vckss_nmc__relative_equal(lev,lev') |
             !vckss_nmc__relative_equal(raw,cond+lev)) return(0)
         checked=vckss_nmc__finalize(cond,lev)
-        if (checked.status!=status |
-            !vckss_nmc__relative_equal(checked.raw,raw) |
-            !vckss_nmc__relative_equal(meta[9],checked.psd_adjustment)) return(0)
+        /* Where the probes leave a component no noise its eigenvalue is zero up to
+           rounding, and two eigensolvers can give it either sign. One of them then
+           reports an adjustment of that size and the other none. */
+        rounding=anyof(("ok_local","ok_local_psd_adjusted"),status) &
+            anyof(("ok_local","ok_local_psd_adjusted"),checked.status) &
+            max((meta[9],checked.psd_adjustment))<=1e-11*max(abs(vec(raw)))
+        if (!rounding & (checked.status!=status |
+            !vckss_nmc__relative_equal(meta[9],checked.psd_adjustment))) return(0)
+        if (!vckss_nmc__relative_equal(checked.raw,raw)) return(0)
         if (status=="unstable_nonpsd") {
             return(all(vec(usable):==.) & all(se:==.))
         }
         return(vckss_nmc__relative_equal(usable,checked.usable) &
-            vckss_nmc__relative_equal(se,checked.mcse) &
-            vckss_nmc__relative_equal(meta[9],checked.psd_adjustment))
+            vckss_nmc__relative_equal(se,checked.mcse))
     }
     if (!all(vec(usable):==.) | !all(se:==.)) return(0)
     if (status=="replay_failed") {

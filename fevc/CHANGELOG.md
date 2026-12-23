@@ -234,6 +234,16 @@ plugins `inference(split)` returns point estimates and says why.
   The pass now takes the controls less their means. With
   `centering(none) nuisance(fixedoffset)` the estimate itself depends on the level
   of the controls, for every kind of standard error, and the help file says so.
+- `inference(split)` reports the standard errors that exist where another
+  component has none. The covariance of the worker and firm effects has no
+  sampling error where all workers are at the same firms, and the firm
+  variance has no variance estimate where all movers' wages stay the same. Either
+  stopped the calculation of all standard errors. The component without one is
+  now named under the table.
+- On a panel on which the random projections add no noise to a component the
+  native backend stopped with return code 498, with every `inference()`,
+  because a check of the numerical standard errors took the sign of a
+  rounding error for a disagreement. It returns the estimates now.
 - The leading directions of split-sample standard errors beside controls are
   those of the estimate with the controls' coefficients fitted. For the firm
   variance and the covariance they are those from before on simulated panels; for

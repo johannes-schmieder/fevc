@@ -688,7 +688,10 @@ native backend, posts (and so does `inference(auto)` under the test switch
 `split_first` where it reports them)
 `FEVC_SPLIT_SAMPLE_SE`, or
 `FEVC_SPLIT_SAMPLE_SE_PARTIAL` when a component variance is withheld
-(`FEVC_STRUCTURED_INFERENCE_UNAVAILABLE` when none is available), and
+(`FEVC_STRUCTURED_INFERENCE_UNAVAILABLE` when none is available; a variance estimate
+is withheld where it is zero up to rounding, as that of the covariance where every
+worker is at the same firms: its standard error, interval and `regime` are missing,
+its `q1_status` is 1 and its row of `e(split_panel)` is zero), and
 `FEVC_SPLIT_SAMPLE_Q1` when a component is reported with the `q = 1`
 interval. `e(inference)` is `split`; `e(inference_variance_fit)`,
 `e(inference_model)`, `e(inference_model_requested)` and

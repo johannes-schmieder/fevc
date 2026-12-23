@@ -992,11 +992,15 @@ program define _fevc_display_split_notes
         // twomatch(symmetric) was not positive. Column 7 says it of the
         // reported estimate: with stayers as blocks, of the movers' part.
         forvalues row = 1/4 {
+            if `row' == 1 local row_label "Worker variance"
+            else if `row' == 2 local row_label "Firm variance"
+            else if `row' == 3 local row_label "Worker-firm cov."
+            else local row_label "Total worker-firm"
+            // A variance of zero says that there is none.
+            if `panel'[`row',1]==0 & `panel'[`row',7]==0 {
+                di as txt "{p 0 2 2}`row_label': no standard error; in this network or with these outcomes its variance estimate is zero.{p_end}"
+            }
             if `panel'[`row',7]>0 | `panel'[`row',11]>0 {
-                if `row' == 1 local row_label "Worker variance"
-                else if `row' == 2 local row_label "Firm variance"
-                else if `row' == 3 local row_label "Worker-firm cov."
-                else local row_label "Total worker-firm"
                 local q1 0
                 if `intervals' local q1 = (`table'[`row',7]==1)
                 if `panel'[`row',7]==0 {

@@ -1541,6 +1541,60 @@ if `native' {
         assert e(inference_computed_targets)==4
     }
     restore
+    * Components without a variance estimate. Where all workers are at the same
+    * two firms the covariance is zero by design. Where all movers' wages stay
+    * the same nothing is left to rest the variance estimate of the firm variance
+    * and of the covariance on. The others keep their standard errors, and every
+    * estimate is that of a run without. The second panel stopped with a return code
+    * without standard errors as well: the numerical error of these two
+    * components is zero up to rounding, whose sign the check of it did not allow
+    * for.
+    foreach panel in balanced still {
+        preserve
+        clear
+        set seed 1
+        quietly set obs 100
+        generate long worker_id = cond("`panel'"=="balanced" | _n<=60,ceil(_n/2),100+ceil((_n-60)/20))
+        generate byte firm_id = cond(worker_id<=100,1+mod(_n,2),worker_id-100)
+        generate double log_wage = rnormal()
+        if "`panel'"=="still" quietly replace log_wage = mod(worker_id-1,2)-.5+ ///
+            cond(worker_id>100,2*(worker_id-101)-1-mod(worker_id-1,2)+mod(_n,2),0)
+        local withheld = cond("`panel'"=="balanced","3","2 3")
+        tempname b point ci table variances combined
+        foreach other in none model {
+            quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(rust) algorithm(jla) ///
+                inference(`other') nodisplay
+            if "`other'"=="none" matrix `b' = e(b)
+            matrix `point' = e(b)
+            assert mreldif(`point',`b')<1e-10 & "`e(status)'"!="WITHHELD"
+        }
+        set linesize 120
+        quietly log using `"`notes'"', text replace name(_split_notes)
+        fevc log_wage, worker(worker_id) firm(firm_id) backend(rust) algorithm(jla) ///
+            inference(split) combinations(0 0 1 \ 1 -1 0) sensitivity
+        quietly log close _split_notes
+        set linesize `caller_linesize'
+        assert "`e(inference)'"=="split" & `"`e(inference_auto_reason)'"'==""
+        matrix `point' = e(b)
+        assert mreldif(`point',`b')<1e-10 & e(inference_joint_posted)==0
+        assert e(inference_computed_targets)==4-`: word count `withheld''
+        matrix `ci' = e(component_inference)
+        matrix `table' = e(inference_intervals)
+        matrix `variances' = e(split_panel)
+        matrix `combined' = e(combinations)
+        forvalues t = 1/4 {
+            local none : list t in withheld
+            assert missing(`ci'[`t',2])==`none' & missing(`table'[`t',7])==`none'
+            assert (`variances'[`t',1]==0 & `table'[`t',16]==1)==`none'
+        }
+        assert !missing(`combined'[1,4]) & missing(`combined'[1,5]) & `combined'[2,5]>0
+        local reason "no standard error; in this network or with these outcomes"
+        _split_note_shown `"`notes'"' "Worker-firm cov.: `reason'"
+        if "`panel'"=="still" _split_note_shown `"`notes'"' "Firm variance: `reason'"
+        else _split_note_absent `"`notes'"' "Firm variance: `reason'"
+        estat inference
+        restore
+    }
 }
 
 macro drop SPLIT_SAME_STATUS SPLIT_SAME_MODEL

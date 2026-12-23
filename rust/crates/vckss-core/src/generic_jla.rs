@@ -7344,6 +7344,30 @@ fn settle_kernel_rhs(
     Ok(())
 }
 
+/// Takes a right-hand side `A_t beta + X'v` whose every entry is within the derived roundings of its
+/// construction as zero, and says so. It is that of a target which the design makes zero, as the
+/// covariance where every worker is at the same firms, or the outcome. A solver sees no zero in what
+/// rounding leaves of it: a vector of no particular direction, for which there may be no solution.
+fn clear_null_rhs(
+    problem: &CompressedProblem,
+    rows: ComponentInferenceRows<'_>,
+    fit: &ModelCoefficients,
+    value_at: impl Fn(usize) -> f64,
+    (worker, firm): (&mut [f64], &mut [f64]),
+    interrupt: &mut dyn InterruptCheck,
+) -> Result<bool> {
+    let entries = worker.iter().chain(firm.iter());
+    let largest = entries.fold(0.0_f64, |a, x| a.max(x.abs()));
+    let rounding = target_rhs_rounding(problem, fit, interrupt)?
+        + transpose_rounding(problem, rows, value_at, interrupt)?;
+    let null = rounding.is_finite() && largest <= rounding;
+    if null {
+        worker.fill(0.0);
+        firm.fill(0.0);
+    }
+    Ok(null)
+}
+
 /// The worker and firm parts of `X'v` as a right-hand side that `solver` accepts. The entries of
 /// a worker or firm with very many units round by more than the solver allows where the units
 /// have about the same small value, as the records of long stayers do.

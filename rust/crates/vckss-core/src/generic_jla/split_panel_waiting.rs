@@ -71,6 +71,8 @@ pub(super) struct Waiting<'a, 'b> {
     /// The unit vectors are solved as in calls of so many, and the images of a unit and every three
     /// of the further vectors as in a call of their own.
     width: usize,
+    /// The primitive targets whose images can be zero up to rounding, and are then taken as zero.
+    null: [bool; PRIMITIVE_TARGETS],
     value: Option<Value<'a>>,
     rows: Vec<Option<ModelSolve>>,
     images: Vec<Option<ModelSolve>>,
@@ -101,7 +103,7 @@ impl<'a, 'b> Waiting<'a, 'b> {
         problem: &'a CompressedProblem,
         solver: &'a PreparedModelSolver<'b>,
         units: ComponentInferenceRows<'a>,
-        (wanted, width): (&'a [u32], usize),
+        (wanted, width, null): (&'a [u32], usize, [bool; PRIMITIVE_TARGETS]),
         other: Option<(usize, Value<'a>)>,
     ) -> Self {
         Self {
@@ -110,6 +112,7 @@ impl<'a, 'b> Waiting<'a, 'b> {
             units,
             wanted,
             width,
+            null,
             value: other.map(|x| x.1),
             rows: empty(wanted.len()),
             images: empty(wanted.len() * PRIMITIVE_TARGETS),
@@ -147,8 +150,13 @@ impl<'a, 'b> Waiting<'a, 'b> {
                 let fit = &fit.coefficients;
                 let (mut worker, mut firm, _) =
                     primitive_target_rhs(problem, fit, target, interrupt)?;
-                let (fit, w, f) = (Some(fit), &mut worker, &mut firm);
-                settle_kernel_rhs(problem, solver, units, fit, |_| 0.0, w, f, interrupt)?;
+                let sides = (&mut worker[..], &mut firm[..]);
+                if !self.null[target]
+                    || !clear_null_rhs(problem, units, fit, |_| 0.0, sides, interrupt)?
+                {
+                    let (fit, w, f) = (Some(fit), &mut worker, &mut firm);
+                    settle_kernel_rhs(problem, solver, units, fit, |_| 0.0, w, f, interrupt)?;
+                }
                 (worker, firm)
             }
             Column::Other(k) => {

@@ -10,12 +10,14 @@
 //!   a right-hand side as built and has to give the same.
 //! * One pair of draws, which measures no numerical error of the split-sample pair sum.
 //! * A constant outcome, which leaves nothing to estimate a standard error from.
+//! * A balanced network, or movers whose wages all change alike, which leave some of the components without
+//!   a variance.
 
 use vckss_core::batch_plan::BatchRequest;
 use vckss_core::component_inference::{
     prepare_repeat_measurement_with_interrupt, prepare_split_sample_with_interrupt,
-    ComponentInferenceOptions, ComponentInferenceResult, ComponentInferenceUnit,
-    ComponentReferenceDistribution,
+    ComponentInferenceOptions, ComponentInferenceResult, ComponentInferenceUnit, ComponentQ0Status,
+    ComponentQ1Status, ComponentReferenceDistribution,
 };
 use vckss_core::error::{ErrorCode, Result};
 use vckss_core::full_cmg::FullCmgPlanOptions;
@@ -61,6 +63,9 @@ enum Source {
     Split,
     /// Split-sample standard errors with every stayer as one block, as the command asks for.
     Blocks,
+    /// The same with exact leave-out ratios and kernel entries, as the command has them on a small
+    /// panel.
+    Exact,
     Repeat,
 }
 
@@ -161,10 +166,13 @@ fn estimate(
     let never = &mut NeverInterrupt;
     let component = match source {
         Source::Split => prepare_split_sample_with_interrupt(&hybrid.problem, options, never),
-        Source::Blocks => {
+        Source::Blocks | Source::Exact => {
             prepare_split_sample_with_interrupt(&hybrid.problem, options, never).map(|mut x| {
                 x.stayer_blocks = true;
                 x.two_match_squares = true;
+                if source == Source::Exact {
+                    x.exact_limit = 2_000;
+                }
                 x
             })
         }
@@ -471,5 +479,84 @@ fn a_constant_outcome_stops_both_passes_with_a_reason() {
         let error = run(&movers, &stayers, 0.0, Source::Repeat, reference)
             .expect_err("a constant outcome has no standard errors");
         assert_eq!(error.code, ErrorCode::JlaConstraintFailed, "{error}");
+    }
+}
+
+/// Which components have a variance estimate; the others have a zero and a status that says so,
+/// and no interval.
+fn reported(result: &ComponentInferenceResult, label: &str) -> [bool; 4] {
+    let variance = variances(result);
+    let report = result.split_panel.as_ref().unwrap();
+    let leading = result.split_leading.as_ref().unwrap();
+    core::array::from_fn(|t| {
+        let given = variance[t] > 0.0;
+        assert!(given || variance[t] == 0.0, "{label}: {variance:?}");
+        let status = if given {
+            ComponentQ0Status::Computed
+        } else {
+            ComponentQ0Status::NonpositiveVariance
+        };
+        assert_eq!(result.q0_status[t], status, "{label} {t}");
+        if !given {
+            let q1 = &leading.q1[t];
+            assert_eq!(q1.status, ComponentQ1Status::NonpositiveVariance, "{label}");
+            assert!(q1.confidence_lower.is_nan());
+            assert_eq!(report.terms[t].variance, 0.0);
+            assert_eq!(report.numerical_error[t], 0.0);
+        }
+        given
+    })
+}
+
+/// Where every worker is at the same two firms the covariance of the worker and firm effects is zero
+/// by design. The solver found no solution for the rounding that its right-hand side consists of, and
+/// the standard errors of the other components were lost with it.
+#[test]
+fn a_balanced_network_keeps_the_standard_errors_that_exist() {
+    let reference = ComponentReferenceDistribution::Q1;
+    for firms in [2, 3] {
+        for seed in 0..10 {
+            let mut rng = Rng(seed);
+            let mut movers: Vec<Match> = (0..100 * firms)
+                .map(|k| (k / firms, k % firms, vec![0.0; 1]))
+                .collect();
+            fill_outcomes(&mut movers, &mut [], firms, &mut rng);
+            for source in [Source::Split, Source::Blocks, Source::Exact] {
+                let label = format!("{firms} firms, seed {seed}, {source:?}");
+                let result = run(&movers, &[], 0.0, source, reference)
+                    .unwrap_or_else(|error| panic!("{label}: {error}"));
+                // The projected ratios leave noise in the covariance's kernel, and it a variance.
+                let want = [true, true, source != Source::Exact, true];
+                assert_eq!(reported(&result, &label), want, "{label}");
+                let report = result.split_panel.as_ref().unwrap();
+                assert_eq!(report.exact, source == Source::Exact);
+                // The rows by solves are there too, in place of failures of the third target.
+                assert_eq!(report.solves.exact_units > 0, source != Source::Exact);
+            }
+        }
+    }
+}
+
+/// Thirty movers between two firms whose wages all stay the same, and two stayers: no leave-out product
+/// of a mover is left, so the firm variance and the covariance have nothing to rest a variance
+/// estimate on. The worker variance and the sum have the stayers' part.
+#[test]
+fn components_without_a_variance_estimate_do_not_stop_the_others() {
+    let movers: Vec<Match> = (0..60)
+        .map(|k| (k / 2, k % 2, vec![(k / 2 % 2) as f64 - 0.5]))
+        .collect();
+    let stayers: Vec<Match> = (0..2)
+        .map(|k| {
+            let level = 2.0 * k as f64 - 1.0;
+            let outcomes = (0..20).map(|r| level + (r % 2) as f64 - 0.5);
+            (k, k, outcomes.collect())
+        })
+        .collect();
+    let reference = ComponentReferenceDistribution::Q1;
+    for source in [Source::Split, Source::Blocks, Source::Exact] {
+        let result = run(&movers, &stayers, 0.0, source, reference)
+            .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        let label = format!("{source:?}");
+        assert_eq!(reported(&result, &label), [true, false, false, true]);
     }
 }

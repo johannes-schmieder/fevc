@@ -1178,6 +1178,19 @@ static void test_leading_variance_floor(void)
     /* With the stayers as blocks it holds their squares and is no such one. */
     assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 1, &solves) == 0);
     assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, 0, &solves) == 2);
+    /* A target without a variance estimate says so in its status and does not
+     * cost the others theirs; any other status needs a positive one, and no
+     * sum of squares is negative. */
+    leading.target[0].leading_variance_fitted = 0.0;
+    leading.target[0].leading_variance_leave_out = 0.0;
+    leading.target[0].leading_variance = 0.0;
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 0, &solves) == 0);
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 0, 0, &solves) == 0);
+    leading.target[0].status = 2u;
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 0, &solves) == 2);
+    leading.target[0].status = 1u;
+    leading.target[0].leading_variance_fitted = -0.25;
+    assert(vckss_check_leading(&leading, 7u, 32u, 0, 1, 1, &solves) == 2);
 }
 
 int main(void)

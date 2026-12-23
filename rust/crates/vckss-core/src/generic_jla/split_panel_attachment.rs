@@ -32,8 +32,8 @@ use crate::residual_noise::{
 };
 use crate::split_panel::estimator::PanelSolves;
 use crate::split_panel::{
-    combine, ControlOutcome, Leading, PanelOptions, PanelOutcome, PanelUnits, StayerBlocks,
-    Weights, FIRM, REPORTED, TARGETS,
+    combine, ControlOutcome, ImputedVariance, Leading, PanelOptions, PanelOutcome, PanelUnits,
+    SensitivityStatus, StayerBlocks, Weights, FIRM, REPORTED, TARGETS,
 };
 
 /// Units whose prediction residuals the fitted controls can shrink by more than this share of
@@ -1245,6 +1245,15 @@ pub(super) fn run(
         wide: capacity.unwrap_or(0),
         ..Deferred::default()
     };
+    // The targets whose image of the fitted coefficients is zero up to rounding. A target that the
+    // design makes zero is among them. Only their right-hand sides can be all rounding.
+    let mut null = [false; PRIMITIVE_TARGETS];
+    for (target, null) in null.iter_mut().enumerate() {
+        let (mut worker, mut firm, _) =
+            primitive_target_rhs(problem, coefficients, target, interrupt)?;
+        let sides = (&mut worker[..], &mut firm[..]);
+        *null = clear_null_rhs(problem, units, coefficients, |_| 0.0, sides, interrupt)?;
+    }
     // Right-hand side of the kernel image of one unit vector, given its worker-firm fit.
     let kernel_rhs = |target: usize,
                       outcome: &[f64],
@@ -1261,6 +1270,12 @@ pub(super) fn run(
         }
         for index in 0..firms {
             firm[index] = b[index] + score.1[index];
+        }
+        if null[target] {
+            let sides = (&mut *worker, &mut *firm);
+            if clear_null_rhs(problem, units, fit, value, sides, interrupt)? {
+                return Ok(());
+            }
         }
         let fit = Some(fit);
         settle_kernel_rhs(problem, solver, units, fit, value, worker, firm, interrupt)
@@ -1690,7 +1705,7 @@ pub(super) fn run(
     };
     let mut waiting = ahead.then(|| {
         let of_groups: (usize, Value<'_>) = (changed.len() * PRIMITIVE_TARGETS, &of_groups);
-        let rows = (&rows_ahead[..], width_limit);
+        let rows = (&rows_ahead[..], width_limit, null);
         let mut waiting = Waiting::new(problem, solver, units, rows, Some(of_groups));
         if noise_ahead.is_some() {
             waiting.add_noise(Noise {
@@ -1869,7 +1884,7 @@ pub(super) fn run(
         let waiting = match waiting.as_mut() {
             Some(waiting) => waiting,
             None => {
-                own = Waiting::new(problem, solver, units, (some, width_limit), None);
+                own = Waiting::new(problem, solver, units, (some, width_limit, null), None);
                 &mut own
             }
         };
@@ -1972,7 +1987,7 @@ pub(super) fn run(
                     let target = IMAGES[column % IMAGES.len()].0;
                     kernel_rhs(target, outcome, fit, worker, firm, interrupt)
                 };
-                let mut waiting = Waiting::new(problem, solver, units, (&[], width), None);
+                let mut waiting = Waiting::new(problem, solver, units, (&[], width, null), None);
                 waiting.add_noise(Noise {
                     vectors: width * VECTORS,
                     value: &value,
@@ -2181,18 +2196,17 @@ pub(super) fn run(
     let mut report = panel.report(input, mean, error)?;
     // The last replacement is a sum of squares over the units, so a variance that is still
     // not positive is zero: every leave-out product vanishes. There is then nothing to
-    // estimate a standard error from, and a zero must not be reported as one. A negative
+    // estimate a standard error from, and a zero, or what rounding leaves of it, must not be
+    // reported as one. The component is withheld, and the others are reported. A negative
     // bound is a failure of the pass, not of the data.
-    let unusable: Vec<usize> = (0..TARGETS)
-        .filter(|&t| report.covariance[t * TARGETS + t] <= 0.0)
-        .collect();
-    if unusable.iter().any(|&t| report.terms[t].fallback < 0.0) {
+    let without = report.without_variance();
+    if (0..TARGETS).any(|t| without[t] && report.terms[t].fallback < 0.0) {
         return Err(BackendError::invariant(
             "split_sample_variance",
             "the last-resort bound of a split-sample variance is negative",
         ));
     }
-    if !unusable.is_empty() {
+    if without == [true; TARGETS] {
         return Err(BackendError::new(
             ErrorCode::JlaConstraintFailed,
             "split_sample_variance",
@@ -2269,7 +2283,7 @@ pub(super) fn run(
                 }
                 _ => None,
             };
-            Some(split_panel_sensitivity::diagnostics(
+            let mut found = split_panel_sensitivity::diagnostics(
                 problem,
                 &panel,
                 (plan, movers),
@@ -2277,7 +2291,14 @@ pub(super) fn run(
                 (net, point),
                 of_controls,
                 least,
-            )?)
+            )?;
+            for t in (0..TARGETS).filter(|&t| without[t]) {
+                found.variance[t] = ImputedVariance {
+                    status: SensitivityStatus::NoFirstTerm,
+                    ..ImputedVariance::default()
+                };
+            }
+            Some(found)
         }
     };
     report.replicate_solves = replicate_solves;
@@ -2326,6 +2347,7 @@ pub(super) fn run(
                 joint_score.as_ref(),
                 controls.as_ref().map(|x| x.1.as_slice()),
                 own_square.as_deref(),
+                without,
                 (remainder, core::array::from_fn(|t| mean[t] + beside[t])),
                 draws as u32,
             )?;
@@ -2334,6 +2356,7 @@ pub(super) fn run(
         }
         None => None,
     };
+    report.withhold(without);
 
     let covariance = ResidualCovariance::split(&report)?;
     let moments = NoiseMoments::split(draws as u32);
@@ -3007,6 +3030,8 @@ fn finish_leading(
     joint: Option<&JointScore>,
     flagged: Option<&[bool]>,
     own_square: Option<&[bool]>,
+    // The components without a variance estimate, which have no q = 1 interval either.
+    without: [bool; TARGETS],
     (separable, full): ([f64; TARGETS], [f64; TARGETS]),
     draws: u32,
 ) -> Result<(crate::residual_noise::RepeatLeading, [f64; TARGETS])> {
@@ -3060,6 +3085,7 @@ fn finish_leading(
         // A search that did not converge has a status of its own.
         let confirmed = state.confirmation[t].confirmed || !found.converged;
         let status = match selected.status {
+            _ if without[t] => ComponentQ1Status::NonpositiveVariance,
             ComponentQ1Status::Computed if !confirmed => ComponentQ1Status::ModeNotLeading,
             status => status,
         };

@@ -142,6 +142,13 @@ pub(super) fn remainder_target_rhs(
     for index in 0..problem.firms() {
         firm[index] = target_firm[index] + score.1[index];
     }
+    // The search gives a target that the design makes zero the eigenvalue zero.
+    if state.direction[target].eigenvalue == 0.0 {
+        let sides = (&mut *worker, &mut *firm);
+        if clear_null_rhs(problem, inference_rows, fit, value, sides, interrupt)? {
+            return Ok(());
+        }
+    }
     settle_kernel_rhs(
         problem,
         solver,

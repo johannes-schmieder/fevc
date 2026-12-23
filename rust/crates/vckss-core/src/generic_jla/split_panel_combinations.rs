@@ -192,6 +192,13 @@ pub(super) fn results(
                     "the variance of a combination of the components is negative or nonfinite",
                 ));
             }
+            // A variance of zero says that there is no standard error.
+            let size = weights.iter().map(|x| x.abs()).sum();
+            let (variance, replaced, numerical_error) = if report.no_variance(variance, size) {
+                (0.0, 0, 0.0)
+            } else {
+                (variance, replaced, numerical_error)
+            };
             Ok(SplitCombination {
                 variance,
                 replaced,
