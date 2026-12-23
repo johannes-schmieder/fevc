@@ -309,6 +309,9 @@ plugins `inference(split)` returns point estimates and says why.
   replicates of the first term and the pseudo-noise share calls of the solver,
   and the further pass with fixed-offset units takes the solves that the point estimate
   made. No reported number changes. `docs/SPLIT_INFERENCE.md` has the times.
+- `algorithm(auto) engine(generic)` no longer stops with return code 498 on
+  a panel small enough for the exact calculation. It takes that calculation,
+  as `engine(auto)` does, with the same numbers. 0.6.1 has the defect too.
 - `inference(model)` asks for repeat-measurement standard errors with the
   lead-share rule by name. It is `inference(auto)`, number for number, as
   in 0.6.0 and 0.6.1.

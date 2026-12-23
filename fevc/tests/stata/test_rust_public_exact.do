@@ -138,6 +138,19 @@ foreach nuisance in joint fixedoffset {
             else assert mreldif(e(results),`rust_reference') == 0
         }
     }
+    // algorithm(auto) takes the exact calculation on a panel this small, with
+    // either spelling of the engine that carries it, and gives the same numbers.
+    foreach engine in auto generic {
+        quietly fevc y control, worker(worker) firm(firm)      ///
+            deletion(match) deletionid(deletion_id) algorithm(auto)  ///
+            nuisance(`nuisance') targetweight(target)                ///
+            backend(rust) engine(`engine') stayers(movers) nodisplay
+        assert `"`e(algorithm)'"' == "exact"
+        assert `"`e(engine_requested)'"' == "`engine'"
+        assert `"`e(engine_selected)'"' == "NOT_APPLICABLE"
+        assert e(probes) == 0
+        assert mreldif(e(results),`rust_reference') == 0
+    }
 }
 assert `"`c(rng)'"' == `"`caller_rng'"'
 assert c(rngstream) == `caller_stream'

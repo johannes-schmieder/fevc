@@ -1931,7 +1931,7 @@ program define _fevc_rust_generic_planned, eclass sortpreserve
     local exact_family_possible =                                ///
         "`algorithm_requested'"=="exact" |                       ///
         ("`algorithm_requested'"=="auto" &                        ///
-         "`engine_requested'"=="auto" &                           ///
+         inlist("`engine_requested'","auto","generic") &          ///
          "`preconditioner_requested'"=="auto" &                   ///
          "`batch_request'"=="auto" &                              ///
          !`wallseconds_supplied_code')
