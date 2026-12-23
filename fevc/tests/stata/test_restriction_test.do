@@ -225,6 +225,25 @@ assert abs(r(theta)-a_theta)<6*a_theta_error
 assert abs(r(variance)-a_variance)<6*a_variance_error
 fevc_test sparse, `id' equalgroups(g) nativethreads(1)
 assert r(theta)==a_theta & r(variance)==a_variance
+* A control for one match of a mover: with projections as on a small panel, a
+* deletion that the control makes impossible is refused with every seed. With
+* a second match in the control it is possible, and the few units of which the
+* control takes much have exact ratios.
+fevc_test sparse, `id' equalgroups(g) generate(smp)
+egen byte tag = tag(worker_id firm_id) if smp
+bysort worker_id (firm_id): egen byte matches = total(tag)
+egen long match = group(worker_id firm_id) if smp & matches>=2
+quietly summarize match
+local last = r(max)
+generate byte one = match==1
+generate byte two = match==1 | match==`last'
+foreach seed in 1 2 3 4 {
+    capture noisily fevc_test sparse, `id' equalgroups(g) controls(one) seed(`seed')
+    assert _rc==459
+    fevc_test sparse, `id' equalgroups(g) controls(two) seed(`seed')
+    assert r(exact)==0 & r(exact_ratios)<=4 & r(theta)<.
+}
+drop smp tag matches match one two
 matrix after = e(b)
 assert "`e(cmd)'"=="fevc" & mreldif(before,after)==0
 * Far from the hypothesis.

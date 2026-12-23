@@ -547,6 +547,14 @@ pub(super) struct Ratios {
 }
 
 impl Ratios {
+    /// Exact numbers for edge `e` in place of projected ones, without an error of their own.
+    pub(super) fn replace(&mut self, e: usize, ratio: f64, inverse: f64) {
+        (self.ratio[e], self.inverse[e], self.variance[e]) = (ratio, inverse, 0.0);
+        for [ratios, inverses] in &mut self.without {
+            (ratios[e], inverses[e]) = (ratio, inverse);
+        }
+    }
+
     pub(super) fn exact(model: &Model) -> Option<Self> {
         let mut out = Self::default();
         for e in 0..model.edges() {

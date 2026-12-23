@@ -27,7 +27,8 @@ pub const SPLIT_OUTPUT_LEN: usize = 96;
 /// (KSS q = 1 inference); slots 56-86 hold the joint and fixed points and the q = 1 pieces.
 /// Schema 7: the match-bound entry returns 72 slots, 63-67 the worker-level max bound.
 /// Schema 8: mode 5, the test of many restrictions on a general panel (`restriction_test`).
-pub const SPLIT_SCHEMA_V1: u32 = 8;
+/// Schema 9: mode 5 returns more than 43 slots, those after `seconds_evaluate`.
+pub const SPLIT_SCHEMA_V1: u32 = 9;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -207,6 +208,7 @@ fn restriction_test(
         test.seconds[0],
         test.seconds[1],
         start.elapsed().as_secs_f64(),
+        count(x.exact_ratios),
     ];
     out[..values.len()].copy_from_slice(&values);
     Ok(test.keep().to_vec())

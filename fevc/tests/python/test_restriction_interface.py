@@ -29,7 +29,8 @@ def test_results_have_the_same_names_and_order_in_all_layers():
         word = name.split("_")[-1]
         renamed = {"p": "normal", "stayers": "", "draws": "error", "sampling": "error", "entries": "error",
                    "first": "error", "contrasts": "units", "prediction": "units", "shared": "firms",
-                   "single": "", "plan": "seconds", "geometry": "seconds", "evaluate": "start"}
+                   "single": "", "plan": "seconds", "geometry": "seconds", "evaluate": "start",
+                   "ratios": "exact"}
         assert renamed.get(word, word) in " ".join(fields), (name, value)
     assert max(len("__fevc_test_" + name) for name in names) <= 32
 
@@ -37,7 +38,7 @@ def test_results_have_the_same_names_and_order_in_all_layers():
 def test_request_and_schema_agree():
     schema = int(re.search(r"SPLIT_SCHEMA_V1: u32 = (\d+);", API)[1])
     assert f"#define VCKSS_SPLIT_SCHEMA {schema}u" in HEADER
-    assert "if `schema'<8 {" in ADO and schema >= 8
+    assert f"if `schema'<{schema} {{" in ADO and schema >= 9
     assert "#define VCKSS_SPLIT_MODE_RESTRICTION_TEST 5u" in HEADER and "if mode == 5 {" in API
     assert "restrictiontestv1 `classes' `inferencedraws' `probes' `seed' `threads' `kss' 0 `width'" in ADO
     assert 'strcmp(argv[0], "restrictiontestv1") == 0' in SHIM

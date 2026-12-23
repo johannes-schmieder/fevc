@@ -186,6 +186,7 @@ random and repeat it, and report all of the results.
 {synopt:{cmd:r(firms_common)}}firms in the sets of two groups or more{p_end}
 {synopt:{cmd:r(firms_only)}}firms in the set of one group only{p_end}
 {synopt:{cmd:r(exact)}}1 without random projections{p_end}
+{synopt:{cmd:r(exact_ratios)}}with projections: units whose leave-out correction is exact, because the controls take much of it{p_end}
 {synopt:{cmd:r(probes)}, {cmd:r(draws)}, {cmd:r(seed)}}settings{p_end}
 {synopt:{cmd:r(native_threads)}, {cmd:r(pairs)}, {cmd:r(solves)}, {cmd:r(seconds)}}work of the native backend{p_end}
 

@@ -143,6 +143,9 @@ pub struct TestResult {
     /// The trace of Q without controls, by projections or exactly, less the rank.
     pub trace_error: f64,
     pub exact: bool,
+    /// Units with an exact leave-out ratio where the others are projected: the controls take much of
+    /// what the effects leave to them.
+    pub exact_ratios: usize,
     /// Units, those that are contrasts of two matches, those with one prediction.
     pub units: [usize; 3],
     pub records: usize,
@@ -165,6 +168,8 @@ pub struct RestrictionTest {
     joint: Option<Joint>,
     plan: Plan,
     ratios: Ratios,
+    /// Edges with exact ratios among projected ones, because the controls take much of them.
+    exact_ratios: usize,
     /// Ratios of the edges in the kernel, what the controls add, and the entry of an edge with itself.
     kernel: (Vec<f64>, Option<LowRank>, Vec<f64>),
     entries: Vec<[[f32; 2]; 2]>,
@@ -256,9 +261,13 @@ impl RestrictionTest {
         )?;
         let planned = start.elapsed().as_secs_f64();
         let mut solves = 2 * input.controls.len() as u64;
-        let (ratios, entries) = geometry(&model, &plan, &options)?;
+        let (mut ratios, entries) = geometry(&model, &plan, &options)?;
+        let mut exact_ratios = 0;
         if !model.is_exact() {
-            solves += 2 * options.probes as u64;
+            if let Some(joint) = &joint {
+                exact_ratios = joint.exact_ratios(&model, &mut ratios, options.probes)?;
+            }
+            solves += 2 * (options.probes + exact_ratios) as u64;
         }
         let kernel = match &joint {
             Some(joint) => {
@@ -274,6 +283,7 @@ impl RestrictionTest {
             joint,
             plan,
             ratios,
+            exact_ratios,
             kernel,
             entries,
             pool: None,
@@ -410,6 +420,7 @@ impl RestrictionTest {
             largest_share: share,
             trace_error: self.ratios.trace - model.rank as f64,
             exact: model.is_exact(),
+            exact_ratios: self.exact_ratios,
             units: [
                 plan.edges(),
                 model.network.contrasts,

@@ -1030,6 +1030,96 @@ fn a_control_that_rests_on_one_stayer_is_refused() {
 }
 
 #[test]
+fn projections_do_not_accept_a_deletion_that_the_controls_make_impossible() {
+    // Four movers between a hub and each of 2,001 firms. A control for one record cannot be estimated
+    // without its match; the projected ratios accepted it with 6 of these 11 seeds. A control for
+    // two records or more, each of another mover, can.
+    let firms: Vec<(u32, u32)> = (0..8_004).map(|w| (0, 1 + w / 4)).collect();
+    let rows = pairs(&firms);
+    let n = rows.0.len();
+    let run = |records: usize, exact: [usize; 2], seed: u64| {
+        let mut control = vec![0.0; n];
+        (0..records).for_each(|k| control[10 * k] = 1.0);
+        let input = TestInput {
+            worker: &rows.0,
+            firm: &rows.1,
+            code: &vec![0; n],
+            outcome: &[],
+            controls: &[&control],
+        };
+        let options = TestOptions {
+            seed,
+            exact,
+            ..TestOptions::new(Hypothesis::EqualWithin)
+        };
+        RestrictionTest::new(input, options)
+    };
+    let seeds: Vec<u64> = (1..=10).chain([8_675_309]).collect();
+    seeds.par_iter().for_each(|&seed| {
+        let error = run(1, [2_000, 10_000], seed).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NonestimableDeletion, "{seed}");
+        // Of a control for two records each match holds one half, the limit from which it is solved for.
+        for (records, most) in [(2, 2), (4, 0), (40, 0)] {
+            let test = run(records, [2_000, 10_000], seed).unwrap();
+            assert!(!test.model.is_exact());
+            assert!(test.exact_ratios <= most, "{records} {seed}");
+        }
+    });
+    // The exact ratios are those of the exact geometry, in the replicates too.
+    let (found, exact) = (
+        run(2, [0, 0], 1).unwrap(),
+        run(2, [3_000, 10_000], 1).unwrap(),
+    );
+    assert_eq!((found.exact_ratios, exact.exact_ratios), (1, 0));
+    let (a, b) = (&found.ratios, &exact.ratios);
+    for e in (0..found.model.edges()).filter(|&e| a.variance[e] == 0.0) {
+        close(a.ratio[e], b.ratio[e], 1e-3, "ratio");
+        close(a.inverse[e], b.inverse[e], 1.0, "left");
+        for [ratio, inverse] in &a.without {
+            assert_eq!((ratio[e], inverse[e]), (a.ratio[e], a.inverse[e]));
+        }
+    }
+}
+
+#[test]
+fn a_deletion_is_refused_where_the_effects_alone_leave_little_of_the_match() {
+    // A mover with two matches of 50 records across a ring of 160 firms: without controls the others
+    // leave 1 / 668 of the contrast. The control is a dummy for the second match, or has some
+    // variation elsewhere.
+    let mut firms: Vec<(u32, u32)> = Vec::new();
+    for a in 0..160 {
+        firms.extend([(a, (a + 1) % 160); 3]);
+    }
+    let (mut worker, mut firm) = pairs(&firms);
+    worker.extend([480; 100]);
+    firm.extend([0; 50].iter().chain(&[80; 50]));
+    let n = worker.len();
+    let code: Vec<u32> = firm.iter().map(|f| f % 8).collect();
+    for direct in [0, 1_000] {
+        let run = |elsewhere: usize| {
+            let mut control: Vec<f64> = (0..n).map(|i| f64::from(u8::from(i >= n - 50))).collect();
+            (0..elsewhere).for_each(|k| control[14 * k] = 1.0);
+            let input = TestInput {
+                worker: &worker,
+                firm: &firm,
+                code: &code,
+                outcome: &[],
+                controls: &[&control],
+            };
+            let options = TestOptions {
+                exact: [0, 0],
+                direct,
+                ..TestOptions::new(Hypothesis::EqualWithin)
+            };
+            RestrictionTest::new(input, options)
+        };
+        let error = run(0).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NonestimableDeletion, "{direct}");
+        assert_eq!(run(3).unwrap().rank(), 159 - 7);
+    }
+}
+
+#[test]
 fn an_estimate_that_is_not_positive_is_replaced_by_its_first_term() {
     let f = Fixture::read("groups_six_years");
     let test = f.test(&f.all(), f.options(), true);

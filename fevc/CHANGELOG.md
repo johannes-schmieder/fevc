@@ -471,7 +471,7 @@ plugins `inference(split)` returns point estimates and says why.
   states the numerical error. The standard error depends on how workers and
   firms are numbered, on panels of any size, which the output does not show. The test rejects fewer true hypotheses than its nominal
   level in the simulations, which is not a guarantee (`docs/RESTRICTION_TEST.md`).
-  It needs a native plugin with split schema 8; no symbol is added to the
+  It needs a native plugin with split schema 9; no symbol is added to the
   plugin's interface, and no number of the other commands changes.
 
 ## 0.6.1 — 2026-11-18

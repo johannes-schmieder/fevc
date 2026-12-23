@@ -22,10 +22,11 @@ int32_t vckss_rust_engine_centering_v1(uint64_t generation, uint32_t mode);
  * the groups of workers or classes of firms, r_weight the r_rows controls one
  * after the other, r_count = rows; bulk 0 groups, 1 classes; rule 1 the pair
  * rules of KSS; flags bit 0 leaves the outcome uncentred. The first
- * VCKSS_TEST_OUTPUT_LEN outputs are filled. From split schema 8. */
+ * VCKSS_TEST_OUTPUT_LEN outputs are filled: 43 of them in split schema 8,
+ * the others from schema 9. */
 #define VCKSS_SPLIT_MODE_RESTRICTION_TEST 5u
-#define VCKSS_TEST_OUTPUT_LEN 43u
-#define VCKSS_SPLIT_SCHEMA 8u
+#define VCKSS_TEST_OUTPUT_LEN 44u
+#define VCKSS_SPLIT_SCHEMA 9u
 int32_t vckss_rust_match_bounds_v1(
     uint64_t rows, const uint32_t *firm1, const uint32_t *firm2, const double *y1,
     const double *y2, uint64_t n_firms, uint32_t threads, double alpha, double fit_weight,

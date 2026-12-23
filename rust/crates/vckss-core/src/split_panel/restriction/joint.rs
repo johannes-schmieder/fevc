@@ -21,7 +21,7 @@
 
 use rayon::prelude::*;
 
-use super::model::Model;
+use super::model::{Model, Ratios};
 use super::sample::Sample;
 use super::variance::{sums, LowRank, Outcome};
 use crate::error::{BackendError, ErrorCode, Result};
@@ -34,6 +34,7 @@ const ABSORBED: f64 = 1e-12;
 const IDENTIFIED: f64 = 1e-7;
 /// Smallest pivot of M_gg for a prediction of the unit from the others.
 const MARGIN: f64 = 1e-9;
+const NO_PREDICTION: &str = "with the controls a match has no prediction from the others";
 
 /// The controls of the retained records in the order of the sample.
 #[derive(Debug)]
@@ -304,7 +305,7 @@ impl Joint {
                         factor[i * size + j] = if i == j {
                             if rest.is_nan() || rest <= MARGIN {
                                 return Err(nonestimable(if g < self.movers {
-                                    "with the controls a match has no prediction from the others"
+                                    NO_PREDICTION
                                 } else {
                                     "a control, or a combination of the controls, rests on one \
                                      worker who never changes firm, and cannot be estimated without \
@@ -324,6 +325,55 @@ impl Joint {
                 })
             })
             .collect()
+    }
+
+    /// Exact entries in place of the projected ones for the edges of matches from which the controls
+    /// take much of what the effects leave, and their number.
+    ///
+    /// The least eigenvalue of M_gg is at least the residual share of the match without controls less
+    /// the trace of A_g A_g'. Where the trace is small against that share the match has a prediction
+    /// without it. Where it is not, the two can cancel, and the error of the projected share decides
+    /// about a block that is singular. The share has a relative error of at most sqrt(2 / p) from p
+    /// projections: up to one half of it is five of these with 200.
+    pub(super) fn exact_ratios(
+        &self,
+        model: &Model,
+        ratios: &mut Ratios,
+        probes: usize,
+    ) -> Result<usize> {
+        const BATCH: usize = 256;
+        let most = (1.0 - 5.0 * (2.0 / probes as f64).sqrt()).clamp(0.1, 0.5);
+        let taken: Vec<f64> = (0..self.movers)
+            .map(|u| {
+                let rows = (self.units[u]..self.units[u + 1]).map(|r| self.row(0, r));
+                rows.map(|a| dot(a, a)).sum()
+            })
+            .collect();
+        let doubtful = |e: usize| {
+            let (units, part) = (model.network.edge_units[e], model.part[e]);
+            let left = |k: usize| part[k] * part[k] / ratios.inverse[e];
+            taken[units[0] as usize] > most * left(0)
+                || (units[1] != NONE && taken[units[1] as usize] > most * left(1))
+        };
+        let edges: Vec<usize> = (0..model.edges()).filter(|&e| doubtful(e)).collect();
+        for some in edges.chunks(BATCH) {
+            let ones: Vec<Vec<f64>> = some
+                .iter()
+                .map(|&e| {
+                    let mut x = vec![0.0; model.edges()];
+                    x[e] = 1.0;
+                    x
+                })
+                .collect();
+            for (&e, [p, q]) in some.iter().zip(model.images(&ones)?) {
+                let left = 1.0 - p[e];
+                if left.is_nan() || left <= MARGIN {
+                    return Err(nonestimable(NO_PREDICTION));
+                }
+                ratios.replace(e, q[e] / (model.rank as f64 * left), 1.0 / left);
+            }
+        }
+        Ok(edges.len())
     }
 
     /// M_gg^{-1} x = x + C (I - C'C)^{-1} C'x, of the deviations of x from its mean for a stayer.

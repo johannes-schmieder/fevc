@@ -87,7 +87,8 @@ program define fevc_test, rclass sortpreserve
         pair_correction z p variance_error error_draws error_sampling error_entries  ///
         error_first theta_error largest_gain largest_share trace_error exact units   ///
         contrasts one_prediction records matches workers stayers firms firms_shared  ///
-        firms_single groups pairs solves seconds_plan seconds_geometry seconds_evaluate
+        firms_single groups pairs solves seconds_plan seconds_geometry seconds_evaluate ///
+        exact_ratios
     foreach name of local names {
         tempname `name'
         scalar ``name'' = scalar(__fevc_test_`name')
@@ -191,6 +192,7 @@ program define fevc_test, rclass sortpreserve
         return scalar firms_only = `firms_single'
     }
     return scalar exact = `exact'
+    return scalar exact_ratios = `exact_ratios'
     return scalar probes = `probes'
     return scalar draws = `inferencedraws'
     return scalar seed = `seed'
@@ -234,7 +236,7 @@ program define _fevc_test_plugin, rclass
         capture local schema = scalar(__fevc_split_schema)
         capture scalar drop __fevc_split_schema
     }
-    if `schema'<8 {
+    if `schema'<9 {
         capture program drop fevc__test_native
         di as error "the installed native plugin of fevc predates fevc_test; update fevc and restart Stata"
         exit 199
