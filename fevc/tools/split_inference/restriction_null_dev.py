@@ -52,7 +52,7 @@ class HollowLoad:
 
     def variance(self, Y, own_contrast: bool = True) -> np.ndarray:
         net = self.network
-        Z, e1, e2, alone = net.residuals(np.atleast_2d(Y), own_contrast)
+        Z, e1, e2, alone = net.residuals(np.atleast_2d(Y), own_contrast, own_match=False)
         square = np.where(net.two, e1 * e2, alone**2)
         return (4.0 * np.sum((Z @ self.H.T) ** 2 * square, axis=1)
                 - RP._pair_sum(-self.pairs, net, Z, e1, e2, True))

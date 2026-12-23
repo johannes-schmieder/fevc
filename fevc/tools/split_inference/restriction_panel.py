@@ -609,10 +609,15 @@ class Pass:
                     self._options[int(i), int(l)] = found
         return self._options
 
-    def residuals(self, Y, own_contrast: bool = True, left=None):
+    def residuals(self, Y, own_contrast: bool = True, left=None, own_match: bool = True):
         """Edge outcomes z, the residuals of the two predictions and the residuals from the fit
         without the unit; `left` holds the latter by unit where they come from another fit.
 
+        own_match: a match with one prediction, of a worker with three matches or more, is its own
+        residual. For the variance the load g of the unit has to be free of the unit's error e, which
+        a hollow kernel gives: then E g^2 (m + e)^2 = E g^2 (m^2 + s) for the mean m of the outcome, at
+        least E g^2 s. The leave-out residual e - sum w_l e_l shares the errors e_l with g, and
+        E g^2 (sum w_l e_l)^2 has their fourth moments.
         own_contrast: a contrast with one prediction is its own residual where its expected square
         is smaller, judged from the contrasts whose predictions do not use it (KSS's practice).
         """
@@ -632,6 +637,8 @@ class Pass:
             own = (count > 0) & (error > 0) & (
                 self.scale[single] ** 2 * signal < error * (1.0 / self.maker[single] - 1.0))
             alone[:, single] = np.where(own, Z[:, single], alone[:, single])
+        if own_match:
+            alone[:, nc:] = np.where(self.two[nc:], alone[:, nc:], Z[:, nc:])
         return Z, e1, e2, alone
 
 
@@ -733,7 +740,7 @@ def _edge_terms(Y, res: Restriction, network: Pass):
 
 
 def kss_variance(Y, res: Restriction, network: Pass, pair_products: bool = True,
-                 own_contrast: bool = True) -> dict:
+                 own_contrast: bool = True, own_match: bool = True) -> dict:
     """Estimates B and A (pair_products False), for outcome rows Y (units; records with controls).
 
     estimate = first_contrast + first_split + first_single + first_stayer - pair,
@@ -747,7 +754,7 @@ def kss_variance(Y, res: Restriction, network: Pass, pair_products: bool = True,
     """
     Y = np.atleast_2d(Y)
     units, load, within, C, left, stayers = _edge_terms(Y, res, network)
-    Z, e1, e2, alone = network.residuals(units, own_contrast, left)
+    Z, e1, e2, alone = network.residuals(units, own_contrast, left, own_match)
     r1, r2 = np.where(network.two, e1, alone), np.where(network.two, e2, alone)
     out = {"first_" + k: v for k, v in _by_class(4.0 * (load * r1 + within) * (load * r2 + within), network).items()}
     out["first_stayer"] = stayers
@@ -768,8 +775,8 @@ def kss_variance(Y, res: Restriction, network: Pass, pair_products: bool = True,
 
 def expected_variance(res: Restriction, network: Pass, mu, v, third=None, fourth=None,
                       pair_products: bool = True) -> dict:
-    """Exact expectation of the estimate B or A (before any replacement, own_contrast False) without
-    controls, for independent unit errors with variances v, third moments and fourth moments
+    """Exact expectation of the estimate B or A (before any replacement, own_contrast and own_match False)
+    without controls, for independent unit errors with variances v, third moments and fourth moments
     (normal errors if not given).
 
     Also the true variance and the parts of the excess: `first` from the squared loads and

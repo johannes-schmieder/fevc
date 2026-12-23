@@ -83,7 +83,7 @@ def test_two_match_workers_enter_through_their_contrast(panel):
 
 def test_estimate_a_equals_panel_split(panel):
     res, net, Y, u = panel["res"], panel["nets"][0], panel["Y"], panel["d"].units
-    ours = RP.kss_variance(Y, res, net, pair_products=False)
+    ours = RP.kss_variance(Y, res, net, pair_products=False, own_match=False)
     theirs = PS.estimate(Y, res.K, net.plan, np.zeros(u.n), u.mass, changes=PS.Changes(res.K, net.plan, u),
                          left_out=(Y @ net.left_out.T, 1.0 - np.diag(res.PU)))
     size = ours["first_contrast"] + ours["first_split"] + ours["first_single"]
@@ -291,6 +291,33 @@ def test_exact_expectations(build, skewed):
         assert exact["null"]["first"] == 0.0
     else:
         assert exact["null"]["first"] > 0.0
+
+
+@pytest.mark.parametrize("null", [True, False], ids=["null", "alternative"])
+def test_own_squares_are_enough_on_average_and_have_no_fourth_moments(null):
+    """Two workers at three firms and one at the first two of them: the matches at the third firm have one
+    prediction. All outcomes of rare one-sided shocks to the eight matches."""
+    worker, firm = np.array([0, 0, 0, 1, 1, 1, 2, 2]), np.array([0, 1, 2, 0, 1, 2, 0, 1])
+    d = RP.equal_within(worker, firm, 0 * firm)
+    res = RP.restriction(d)
+    net = RP.network_of(res)
+    single = np.flatnonzero(~net.two)
+    assert d.units.n == 8 and (single >= net.contrasts).all() and len(single) == 2
+    level = np.array([0.0, 0.0, 0.0] if null else [0.0, 0.4, 1.0])
+    mu = np.array([0.3, -0.2, 0.1])[d.units.worker] + level[d.level_firm[d.units.firm]]
+    share, sd = 0.02, 0.3 * np.linspace(0.8, 1.2, 8)
+    draws = np.array(list(product((0, 1), repeat=8)))
+    weight = np.prod(np.where(draws == 1, share, 1 - share), axis=1)
+    Y = mu + np.where(draws == 1, np.sqrt((1 - share) / share), -np.sqrt(share / (1 - share))) * sd
+    own, left_out = (weight @ RP.kss_variance(Y, res, net, own_match=x)["first_single"] for x in (True, False))
+    # The part of the matches in the variance, and what their means add to it.
+    unit = np.argmax(net.edges[single], axis=1)
+    load = weight @ (Y @ res.K[:, unit]) ** 2
+    part = 4.0 * load @ sd[unit] ** 2
+    assert np.isclose(own, part + 4.0 * load @ mu[unit] ** 2)
+    assert part < own and part < left_out
+    # With means of the size of the errors the own squares are far smaller; not so with large ones.
+    assert own < left_out / 5 if null else own > left_out
 
 
 def test_hollow_load_keeps_a_skewed_error_out_of_its_own_weight():

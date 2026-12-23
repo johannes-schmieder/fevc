@@ -494,9 +494,15 @@ impl Plan {
         }
     }
 
-    /// KSS's choice for a contrast with one prediction: its own square where that is expected to be
-    /// smaller than the square of its leave-out residual, judged from the contrasts with two
-    /// predictions that do not use it (`SplitPanel::alone`).
+    /// Units whose own square stands for their variance: a match with one prediction, and a contrast with
+    /// one where KSS's choice falls on it, that is where it is expected to be smaller than the square of
+    /// the leave-out residual, judged from the contrasts with two predictions that do not use it
+    /// (`SplitPanel::alone`).
+    ///
+    /// The load of a unit does not depend on its own error, since the kernel is hollow. So the mean of
+    /// g_e^2 z_e^2 is E g_e^2 (s_e + m_e^2), with s_e the variance and m_e the mean of z_e: at least the
+    /// unit's part E g_e^2 s_e, whether or not the hypothesis holds. The leave-out residual has the errors
+    /// of the units that predict e, which are in g_e too, and brings their fourth moments.
     fn own_squares(&self, value: &[f64], residual: &[Vec<f64>; 2], inverse: &[f64]) -> Vec<bool> {
         let pooled = |e: usize| {
             let split = residual[0][e] * residual[1][e];
@@ -507,7 +513,8 @@ impl Plan {
             total = core::array::from_fn(|k| total[k] + pooled(e)[k]);
         }
         let (start, users) = &self.users;
-        let mut out = vec![false; self.edges()];
+        let own = |e: usize| e >= self.contrasts && self.one(e);
+        let mut out: Vec<bool> = (0..self.edges()).map(own).collect();
         for e in (0..self.contrasts).filter(|&e| self.one(e)) {
             let (mut sums, mut last) = (total, None);
             for &(m, _) in &users[start[e]..start[e + 1]] {
