@@ -308,14 +308,21 @@ part of it would not have the mean of the match it predicts, and the products bu
 therefore counts its steps (edges visited by the searches, and a sixth of the cube of a set's size for its fit) and is
 refused where
 
-- the steps of the predictions, with one more search and fit for every edge in the sets of a move with two
-  predictions (of the size of the larger set), exceed 1e11 plus 500,000 for every move of the network (a two-match
-  worker, or a match of a worker with more);
+- the steps of the predictions, with one more fit for every edge in the sets of a move with two
+  predictions (of 24 matches, or of the size of the larger set if that is more), exceed 1e11 plus 500,000 for every move
+  of the network (a two-match worker, or a match of a worker with more); the edges that the further searches visit
+  count too, as the evaluation makes them;
 - one prediction needs more than 2,000 matches, whose matrix alone takes 32 MB per thread; or
 - the pairs of units whose kernel entries the projections fill exceed 20 million plus 500 for every move.
 
-The rule looks at the network and nothing else, so the outcomes, the seeds and the number of threads do not matter.
-It applies before the first projection. `inference(split)` then returns the point estimates with the reason "the
+A prediction made for a pair of moves that use each other has at most the 24 matches, or the size of the larger set, that the plan
+counts. Where the detour that avoids the other move is longer, its fit is not begun and the pair takes KSS's rule for pairs without
+such a prediction, which is valid too. Before (finding 16 of the third outside review) the plan counted a fit of the size of the
+larger set, while the detour could be many times longer, so that the work was not bounded. On simulated panels of 20,000 and 215,000 workers
+none of the 68,594 and 704,329 predictions made for pairs had more than 11 and 17 matches, so nothing changes there.
+
+The rules on the plan look at the network and nothing else and apply before the first projection. Which pairs are searched for depends on the sample of
+pairs, so a network very close to the limit can be refused later, in the evaluation. The number of threads never matters. `inference(split)` then returns the point estimates with the reason "the
 calculation that carried them needs more planning work than allowed (long detours)"; it does not change the method or the
 predictions. The limits are far from panels of the usual shape:
 

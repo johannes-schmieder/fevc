@@ -28,7 +28,7 @@ use crate::split_panel::pairs::{
     exceptional_pairs, inverted, EdgePair, FrameSize, Sizes, Supports,
 };
 use crate::split_panel::predictions::{
-    fit_steps, predictions, too_much, PredictionOptions, Scratch, Steps,
+    most_rerouted, predictions, rerouted_steps, too_much, PredictionOptions, Scratch, Steps,
 };
 
 /// Everything that depends on the network alone.
@@ -48,6 +48,9 @@ pub(super) struct Plan {
     listed: usize,
     /// Edges with two predictions that use an edge: (edge, position and side).
     users: (Vec<usize>, Vec<(u32, u32)>),
+    options: PredictionOptions,
+    /// Steps of the plan, with those of the fits that the sum over pairs can ask for.
+    planned: u64,
     /// The reference's predictions of one unit that avoid another, in place of a search.
     #[cfg(test)]
     pub made: Option<std::collections::HashMap<(u32, u32), Vec<(u32, f64)>>>,
@@ -91,7 +94,7 @@ impl Plan {
                 "too many support positions",
             ));
         }
-        // As for the components: the searches that the evaluation can ask for.
+        // As for the components: the fits of further predictions that the evaluation can ask for.
         let steps = Steps::new(
             options.predictions.steps,
             edges,
@@ -101,11 +104,12 @@ impl Plan {
         for e in 0..edges {
             let [first, second] = [0, 1].map(|s| paths.offsets[s][e + 1] - paths.offsets[s][e]);
             if options.reroute && second > 0 {
-                let fit = fit_steps(first.max(second));
-                searches = searches.saturating_add(fit.saturating_mul((first + second) as u64));
+                let fits = rerouted_steps(&options.predictions, [first, second]);
+                searches = searches.saturating_add(fits);
             }
         }
         steps.add(searches)?;
+        let planned = steps.spent();
         let root = model.root.clone();
         let weights = [0, 1].map(|s| {
             let mut out = Vec::with_capacity(paths.edges[s].len());
@@ -127,6 +131,8 @@ impl Plan {
             frame_slot: Vec::new(),
             listed: 0,
             users: Default::default(),
+            options: options.predictions,
+            planned,
             #[cfg(test)]
             made: None,
         };
@@ -573,6 +579,8 @@ impl Plan {
             [4.0 * cross(side[0], side[1])]
         });
         const BLOCK: usize = 1_024;
+        // Every pair is searched for once, so the total does not depend on the threads.
+        let steps = Steps::new(self.options.steps, self.edges(), self.planned);
         let spare: Mutex<Vec<Scratch>> = Mutex::default();
         let blocks: Vec<[f64; 3]> = (0..self.frame.len().div_ceil(BLOCK))
             .into_par_iter()
@@ -582,7 +590,8 @@ impl Plan {
                     .unwrap_or_else(|| Scratch::new(self.graph.n_firms(), self.graph.n_edges()));
                 let mut sum = [0.0; 3];
                 for k in block * BLOCK..((block + 1) * BLOCK).min(self.frame.len()) {
-                    let [value, noise] = self.correction(kernel, x, k, reroute, &mut scratch)?;
+                    let search = reroute.then_some((&mut scratch, &steps));
+                    let [value, noise] = self.correction(kernel, x, k, search)?;
                     let missed = f64::from(self.frame[k].missed);
                     sum[0] += value;
                     sum[1] += missed * value * value;
@@ -652,8 +661,8 @@ impl Plan {
         kernel: &Kernel<'_>,
         x: &Products,
         index: usize,
-        reroute: bool,
-        scratch: &mut Scratch,
+        // For products made for the pair; none without them.
+        search: Option<(&mut Scratch, &Steps)>,
     ) -> Result<[f64; 2]> {
         let pair = self.frame[index];
         let (e, l) = (pair.i as usize, pair.l as usize);
@@ -663,13 +672,13 @@ impl Plan {
         let sup = self.supports();
         let (forward, backward) = (sup.case(e, l), sup.case(l, e));
         let mut made = None;
-        if reroute && forward >= 4 && backward >= 4 {
+        if let Some((scratch, steps)) = search.filter(|_| forward >= 4 && backward >= 4) {
             let (mut sum, mut count) = (0.0, 0.0);
             for (p, q) in [(e, l), (l, e)] {
                 let Some(other) = self.avoiding(x, q, p) else {
                     continue;
                 };
-                if let Some(square) = self.split_avoiding(x, scratch, p, q)? {
+                if let Some(square) = self.split_avoiding(x, (scratch, steps), p, q)? {
                     sum += square * x.value[q] * other;
                     count += 1.0;
                 }
@@ -721,7 +730,7 @@ impl Plan {
     fn split_avoiding(
         &self,
         x: &Products,
-        scratch: &mut Scratch,
+        (scratch, steps): (&mut Scratch, &Steps),
         e: usize,
         l: usize,
     ) -> Result<Option<f64>> {
@@ -735,7 +744,10 @@ impl Plan {
             (_, true) => 0,
         };
         let pair = (e as u32, l as u32);
-        let weights = scratch.reroute(&self.graph, pair, sup.get(kept, e), 2)?;
+        let most = most_rerouted(&self.options, [0, 1].map(|s| sup.get(s, e).len()));
+        let taken = sup.get(kept, e);
+        let (weights, visits) = scratch.reroute(&self.graph, pair, taken, (2, most))?;
+        steps.add(visits)?;
         #[cfg(test)]
         let weights = match &self.made {
             Some(made) => made.get(&pair).cloned(),

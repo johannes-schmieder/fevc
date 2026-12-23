@@ -21,7 +21,9 @@ use rayon::prelude::*;
 use super::entries::{leverage_batch, target_batch, zeroed, Carry, Leverage, Target, PROBE_BLOCK};
 use super::network::{Network, PanelUnits, NONE};
 use super::pairs::{exceptional_pairs, inverted, EdgePair, FrameSize, Sizes, Supports};
-use super::predictions::{fit_steps, predictions, too_much, PredictionOptions, Scratch, Steps};
+use super::predictions::{
+    most_rerouted, predictions, rerouted_steps, too_much, PredictionOptions, Scratch, Steps,
+};
 use super::replicates::{Groups, Without};
 use crate::error::{BackendError, ErrorCode, Result};
 use crate::split_inference::SplitPaths;
@@ -333,6 +335,8 @@ pub struct SplitPanel {
     exact: Vec<u32>,
     /// Solves spent on exact rows of the kernel.
     exact_solves: u64,
+    /// Steps of the plan, with those of the fits that an evaluation can ask for.
+    planned: u64,
     /// Path searches of the last outcome.
     searches: Mutex<Option<Arc<Searches>>>,
     /// By two-match worker, what the replicates take from the last report.
@@ -363,6 +367,8 @@ pub struct StayerRecord {
 #[derive(Debug)]
 struct Searches {
     outcome: u64,
+    /// The steps of the plan and the edges that these searches visited.
+    steps: Steps,
     shards: Vec<Mutex<HashMap<(u32, u32), Option<f64>>>>,
 }
 
@@ -375,25 +381,32 @@ impl Searches {
         })
     }
 
-    fn new(outcome: u64) -> Self {
+    fn new(outcome: u64, steps: Steps) -> Self {
         Self {
             outcome,
+            steps,
             shards: (0..Self::SHARDS).map(|_| Mutex::default()).collect(),
         }
     }
 
+    /// `search` gives the prediction and the number of edges visited for it. Two threads can search for the
+    /// same pair at once; the steps are counted for the one whose result is kept, so that their total,
+    /// and with it a refusal, does not depend on the threads.
     fn get(
         &self,
         (e, l): (u32, u32),
-        search: impl FnOnce() -> Result<Option<f64>>,
+        search: impl FnOnce() -> Result<(Option<f64>, u64)>,
     ) -> Result<Option<f64>> {
         let shard = &self.shards[(e ^ l.rotate_left(16)) as usize % Self::SHARDS];
         if let Some(found) = shard.lock().ok().and_then(|x| x.get(&(e, l)).copied()) {
             return Ok(found);
         }
-        let found = search()?;
-        if let Ok(mut shard) = shard.lock() {
-            shard.insert((e, l), found);
+        let (found, visits) = search()?;
+        let first = shard
+            .lock()
+            .is_ok_and(|mut shard| shard.insert((e, l), found).is_none());
+        if first {
+            self.steps.add(visits)?;
         }
         Ok(found)
     }
@@ -904,9 +917,8 @@ impl SplitPanel {
             ));
         }
         support_positions(paths.edges.each_ref().map(Vec::len))?;
-        // With the steps of the first predictions, those of the searches that the evaluation can
-        // ask for: at most one for every edge in the sets of an edge with two predictions, with a
-        // fit of about the size of the larger set.
+        // With the steps of the first predictions, those of the fits of further ones that the evaluation can
+        // ask for. The evaluation adds the edges that its searches visit.
         let steps = Steps::new(
             options.predictions.steps,
             edges,
@@ -916,11 +928,12 @@ impl SplitPanel {
         for e in 0..edges {
             let [first, second] = [0, 1].map(|s| paths.offsets[s][e + 1] - paths.offsets[s][e]);
             if options.reroute && second > 0 {
-                let fit = fit_steps(first.max(second));
-                searches = searches.saturating_add(fit.saturating_mul((first + second) as u64));
+                let fits = rerouted_steps(&options.predictions, [first, second]);
+                searches = searches.saturating_add(fits);
             }
         }
         steps.add(searches)?;
+        let planned = steps.spent();
         let contrasts = network.contrasts;
         let sup = |paths| Supports {
             paths,
@@ -1067,6 +1080,7 @@ impl SplitPanel {
             values,
             exact: Vec::new(),
             exact_solves: 0,
+            planned,
             searches: Mutex::default(),
             corrections: Mutex::default(),
             scale: [[0.0; 2]; 2],
@@ -2385,7 +2399,11 @@ impl SplitPanel {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let searches = match &*kept {
             Some(x) if x.outcome == outcome => Arc::clone(x),
-            _ => Arc::clone(kept.insert(Arc::new(Searches::new(outcome)))),
+            _ => {
+                let limit = self.options.predictions.steps;
+                let steps = Steps::new(limit, self.network.edges(), self.planned);
+                Arc::clone(kept.insert(Arc::new(Searches::new(outcome, steps))))
+            }
         };
         drop(kept);
         Evaluation {
@@ -3054,13 +3072,16 @@ impl Evaluation<'_> {
         let pair = (e as u32, l as u32);
         let prediction = self.searches.get(pair, || {
             let graph = &self.panel.network.graph;
-            let weights = scratch.reroute(graph, pair, sup.get(kept, e), 2)?;
-            Ok(weights.map(|weights| {
+            let sets = [0, 1].map(|s| sup.get(s, e).len());
+            let most = most_rerouted(&self.panel.options.predictions, sets);
+            let (weights, visits) = scratch.reroute(graph, pair, sup.get(kept, e), (2, most))?;
+            let prediction = weights.map(|weights| {
                 weights
                     .iter()
                     .map(|&(x, w)| w * self.products.value[x as usize])
                     .sum()
-            }))
+            });
+            Ok((prediction, visits))
         })?;
         Ok(prediction.map(|prediction| {
             self.products.residual[kept][e] * (self.products.value[e] - prediction)
@@ -4852,7 +4873,7 @@ mod tests {
                 ratio: Vec::new(),
                 overlap: Overlap::Compute,
                 scratch: Mutex::default(),
-                searches: Arc::new(Searches::new(0)),
+                searches: Arc::new(Searches::new(0, Steps::new([u64::MAX, 0], 0, 0))),
                 level: LEVEL,
                 metric: [1.0; TARGETS],
                 weights: None,

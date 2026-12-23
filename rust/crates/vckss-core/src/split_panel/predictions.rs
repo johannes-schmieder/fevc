@@ -52,7 +52,22 @@ pub(super) fn fit_steps(edges: usize) -> u64 {
     (edges as u64 + 1).saturating_pow(3) / 6
 }
 
+/// The most edges of a prediction that is made for a pair in place of one of the sets of an edge, given the
+/// numbers of edges of the two. A pair whose detour is longer gets none and takes the rule for pairs without
+/// one, which is valid as well. The limit follows from the design alone, and no path is cut to meet it.
+pub(super) fn most_rerouted(options: &PredictionOptions, sets: [usize; 2]) -> usize {
+    options.rerouted.max(sets[0]).max(sets[1])
+}
+
+/// The steps of the fits that an evaluation can ask for: at most one prediction for every edge in the sets of an
+/// edge with two of them.
+pub(super) fn rerouted_steps(options: &PredictionOptions, sets: [usize; 2]) -> u64 {
+    let fit = fit_steps(most_rerouted(options, sets));
+    fit.saturating_mul((sets[0] + sets[1]) as u64)
+}
+
 /// Edges visited and steps of the fits, over all threads.
+#[derive(Debug)]
 pub(super) struct Steps {
     limit: u64,
     spent: AtomicU64,
@@ -64,6 +79,10 @@ impl Steps {
             limit: fixed.saturating_add(by_edge.saturating_mul(edges as u64)),
             spent: AtomicU64::new(spent),
         }
+    }
+
+    pub fn spent(&self) -> u64 {
+        self.spent.load(Ordering::Relaxed)
     }
 
     /// Whether this fails anywhere depends on the total alone, not on the order of the threads.
@@ -89,6 +108,9 @@ pub struct PredictionOptions {
     pub parallel: usize,
     /// A set is not enlarged beyond this many edges.
     pub cap: usize,
+    /// A prediction made for a pair has at most this many edges, or as many as the larger set of its edge
+    /// (`most_rerouted`). On simulated panels of up to 215,000 workers none had more than 17.
+    pub rerouted: usize,
     /// Steps allowed, and those allowed besides for every edge of the network. A step takes about a
     /// nanosecond of one thread. Panels of the usual shape need 300 to 100,000 per edge, more
     /// on larger ones.
@@ -101,6 +123,7 @@ impl Default for PredictionOptions {
             paths: 6,
             parallel: 3,
             cap: 40,
+            rerouted: 24,
             steps: [100_000_000_000, 500_000],
         }
     }
@@ -290,15 +313,18 @@ impl Scratch {
     }
 
     /// Weights of a prediction of edge `e` from at most `paths` disjoint paths that use neither
-    /// edge `avoid` nor the edges `taken`.
+    /// edge `avoid` nor the edges `taken`, and the number of edges that the searches visited. None
+    /// without such a path, or where the paths have more than `most` edges together: their fit is not
+    /// begun.
     pub(super) fn reroute(
         &mut self,
         graph: &MoverGraph,
         (e, avoid): (u32, u32),
         taken: &[u32],
-        paths: usize,
-    ) -> Result<Option<Vec<(u32, f64)>>> {
+        (paths, most): (usize, usize),
+    ) -> Result<(Option<Vec<(u32, f64)>>, u64)> {
         self.focal += 1;
+        let before = self.steps;
         for &x in taken.iter().chain(&[e, avoid]) {
             self.ban(x);
         }
@@ -312,11 +338,16 @@ impl Scratch {
                 self.ban(x);
             }
             set.extend_from_slice(&found);
+            if set.len() > most {
+                break;
+            }
         }
-        if set.is_empty() {
-            return Ok(None);
+        let visits = self.steps - before;
+        if set.is_empty() || set.len() > most {
+            return Ok((None, visits));
         }
-        self.fit(graph, e as usize, &set).map(Some)
+        let weights = self.fit(graph, e as usize, &set)?;
+        Ok((Some(weights), visits))
     }
 
     /// The links from `node` to the root of the ball, with unused parallel edges in place of

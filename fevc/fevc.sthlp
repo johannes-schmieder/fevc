@@ -515,8 +515,8 @@ error and the reason says that the standard errors need more memory than
 {cmd:memory_gib()} allows. The same happens on a network whose moves have
 very long detours only, as on a ring of many hundred firms: planning the
 predictions would take too much work, and the reason says that the standard
-errors need more planning work than allowed. The limit depends on the
-network alone, and no prediction is shortened to stay within it.
+errors need more planning work than allowed. The limit does not depend on the
+outcomes, and no prediction is shortened to stay within it.
 
 {pstd}
 {it:The other requests.} {cmd:inference(model)} reports

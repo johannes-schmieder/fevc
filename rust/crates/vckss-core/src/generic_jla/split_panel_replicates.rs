@@ -186,7 +186,7 @@ impl Changed {
         if u < self.movers {
             return Some(u);
         }
-        if self.marked[u / 64] >> (u % 64) & 1 == 0 {
+        if (self.marked[u / 64] >> (u % 64)) & 1 == 0 {
             return None;
         }
         let found = self.kept.binary_search_by_key(&(u as u32), |x| x.unit);

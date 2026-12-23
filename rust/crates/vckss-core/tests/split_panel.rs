@@ -2086,6 +2086,120 @@ fn a_plan_beyond_its_steps_is_refused_and_no_path_is_cut() {
     assert!(error.message.contains("more than 2000 matches"));
 }
 
+/// The outside review's network, smaller: beside a direct link between two firms three detours of 12, 13 and 60
+/// moves, with 22 movers on every step but the first of the two short ones, which has one. The sets of the
+/// direct move have 40 matches at most, and each short detour's single mover uses it. A prediction that avoids that
+/// mover needs the long detour.
+fn long_detour(options: PanelOptions) -> Result<SplitPanel> {
+    let (mut ends, mut firms) = (vec![[0_u32, 1]], 2_u32);
+    for length in [12, 13, 60] {
+        let mut from = 0;
+        for step in 0..length {
+            let to = if step + 1 == length {
+                1
+            } else {
+                firms += 1;
+                firms - 1
+            };
+            let movers = if length < 20 && step == 0 { 1 } else { 22 };
+            ends.extend((0..movers).map(|_| [from, to]));
+            from = to;
+        }
+    }
+    let worker: Vec<u32> = (0..ends.len() as u32).flat_map(|w| [w, w]).collect();
+    let firm: Vec<u32> = ends.concat();
+    SplitPanel::plan(
+        PanelUnits {
+            worker: &worker,
+            firm: &firm,
+            mass: &vec![1.0; worker.len()],
+            outcome: &[],
+            movers: worker.len(),
+            workers: ends.len(),
+            firms: firms as usize,
+        },
+        options,
+    )
+}
+
+/// A prediction made for a pair has a limit on its size that follows from the network, and beyond it the pair
+/// takes the rule for pairs without one: paths along the detour are not fitted with the default limit of 24, or
+/// of the edge's own larger set. The plan counts the fits that the limit allows, and the
+/// evaluation the edges that its searches visit. None of it depends on the number of threads.
+#[test]
+fn predictions_made_for_a_pair_have_a_limit_of_their_own() {
+    let options = |rerouted: usize, steps: [u64; 2], threads: usize| PanelOptions {
+        predictions: PredictionOptions {
+            rerouted,
+            steps,
+            ..PredictionOptions::default()
+        },
+        threads,
+        ..PanelOptions::default()
+    };
+    let free = PredictionOptions::default().steps;
+    let plan = long_detour(options(24, free, 1)).unwrap();
+    let paths = plan.predictions();
+    let sets = |e: usize| [0, 1].map(|s| paths.offsets[s][e + 1] - paths.offsets[s][e]);
+    let edges = paths.rows();
+    assert!((0..edges).all(|e| sets(e).iter().all(|&x| x <= 40)));
+    // The steps of the plan: its searches and fits, and one fit of the largest size for every edge of a set.
+    let planned = |rerouted: usize| {
+        let fits = (0..edges).map(sets).filter(|x| x[1] > 0).map(|[a, b]| {
+            let most = rerouted.max(a).max(b) as u64;
+            (a + b) as u64 * ((most + 1).pow(3) / 6)
+        });
+        paths.telemetry.total_scanned + fits.sum::<u64>()
+    };
+    for rerouted in [24, 83] {
+        let steps = planned(rerouted);
+        assert!(long_detour(options(rerouted, [steps, 0], 3)).is_ok());
+        let error = long_detour(options(rerouted, [steps - 1, 0], 3)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ResourceLimit);
+    }
+    let mut rng = Uniform(16);
+    let units = 2 * edges;
+    let mut random = || -> Vec<f64> { (0..units).map(|_| rng.next() - 0.5).collect() };
+    let (outcome, load, ratio) = (random(), random(), random());
+    let (left_out, maker_inverse) = (random(), vec![2.0; units]);
+    let evaluate = |rerouted: usize, steps: [u64; 2], threads: usize| {
+        let mut panel = long_detour(options(rerouted, steps, threads)).unwrap();
+        panel.set_exact(|u, v| {
+            let x = 0.1 * (outcome[u] + outcome[v]);
+            [x, 0.5 * x, x * x, -0.3 * x]
+        });
+        let input = PanelOutcome {
+            outcome: &outcome,
+            load: [&load; 4],
+            ratio: [&ratio; 4],
+            left_out: &left_out,
+            maker_inverse: &maker_inverse,
+            records: units as f64,
+            controls: None,
+            blocks: None,
+            leading: None,
+        };
+        let terms = panel.evaluate(input, [0.0; 4]);
+        terms.map(|x| x.map(|x| [x.first(), x.pair].map(f64::to_bits)))
+    };
+    let limited = evaluate(24, free, 1).unwrap();
+    // The predictions that need the detour have 83 to 144 moves here, found by raising the limit one by one.
+    assert_eq!(evaluate(82, free, 1).unwrap(), limited);
+    assert_ne!(evaluate(83, free, 1).unwrap(), limited);
+    for threads in [3, 8] {
+        assert_eq!(evaluate(24, free, threads).unwrap(), limited);
+    }
+    // The searches count: they fail where the plan alone uses up the steps, whatever the threads.
+    let steps = planned(24);
+    for threads in [1, 3, 8] {
+        let error = evaluate(24, [steps, 0], threads).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ResourceLimit);
+        assert!(error.message.contains("planning the split-sample"));
+        let enough = [steps + 100_000_000, 0];
+        assert_eq!(evaluate(24, enough, threads).unwrap(), limited);
+    }
+}
+
 /// The list of pairs whose kernel entries the projections fill has a limit as well.
 #[test]
 fn a_list_of_pairs_beyond_its_limit_is_refused() {

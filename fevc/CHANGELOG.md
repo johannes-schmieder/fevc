@@ -270,6 +270,12 @@ plugins `inference(split)` returns point estimates and says why.
   error changes, no solve is added, and the memory it takes is below 3 MB. The help
   file says that the error does not hold the seed's effect on the weights of the
   correlation and the shares.
+- The limit on the planning work of split-sample standard errors now bounds the
+  predictions that are made for a pair of matches as well. Such a prediction
+  uses at most 24 matches, or as many as the match's own larger set; a pair with
+  longer detours only takes KSS's rule for pairs without such a prediction. The
+  searches for these predictions count toward the limit. On simulated panels of
+  up to 215,000 workers none had more than 17 matches, and no number changes.
 - `inference(split)` reports the standard errors that exist where another
   component has none. The covariance of the worker and firm effects has no
   sampling error where all workers are at the same firms, and the firm

@@ -219,6 +219,10 @@ Limit on the planning work. In `tests/split_panel.rs`,
 `a_plan_beyond_its_steps_is_refused_and_no_path_is_cut` plans rings of firms
 at the number of steps they take and one below it, with one and three
 threads, and checks that a detour of 149 matches is used whole;
+`predictions_made_for_a_pair_have_a_limit_of_their_own` checks on a network with
+one long detour that longer predictions for a pair are not fitted, that the plan
+counts what the limit allows and the evaluation its searches, and that
+1, 3 and 8 threads give the same bits and the same refusal;
 `a_list_of_pairs_beyond_its_limit_is_refused` does the same for the listed
 pairs. `test_split_memory.do` runs `inference(split)` on a ring that passes
 and on one that is refused and checks the point estimates and the reason.
