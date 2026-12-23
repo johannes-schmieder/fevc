@@ -262,8 +262,7 @@ impl RestrictionTest {
         }
         let kernel = match &joint {
             Some(joint) => {
-                let (own, low, itself) =
-                    joint.kernel(&model, &sample, &ratios.ratio, &ratios.inverse)?;
+                let (own, low, itself) = joint.kernel(&model, &ratios.ratio, &ratios.inverse)?;
                 (own, Some(low), itself)
             }
             None => (ratios.ratio.clone(), None, vec![0.0; model.edges()]),

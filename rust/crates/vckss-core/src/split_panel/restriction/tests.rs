@@ -350,9 +350,7 @@ fn with_controls_in_both_fits_every_term_equals_the_reference() {
         let test = f.test(&f.all(), f.options(), true);
         let joint = test.joint.as_ref().unwrap();
         let Ratios { ratio, inverse, .. } = &test.ratios;
-        let blocks = joint
-            .blocks(&test.model, &test.sample, ratio, inverse)
-            .unwrap();
+        let blocks = joint.blocks(&test.model, ratio, inverse).unwrap();
         let units = movers(&f, &test);
         for (g, &u) in units.iter().enumerate() {
             let n = f.mass[u];
@@ -909,6 +907,126 @@ fn the_rank_with_controls_is_that_of_the_joint_fits() {
     let dummy: Vec<f64> = unit.iter().map(own).collect();
     let error = run(&[&dummy]).unwrap_err();
     assert_eq!(error.code, ErrorCode::NonestimableDeletion);
+}
+
+/// A hub and `firms` firms, each with `movers` movers from the hub and four stayers with two early and two
+/// late records, and a control for early and late at every firm.
+fn stayers_design(firms: u32, movers: u32) -> (Rows, Vec<Vec<f64>>) {
+    let (mut worker, mut firm) = (Vec::new(), Vec::new());
+    let mut late = Vec::new();
+    for j in 0..firms {
+        for k in 0..movers + 4 {
+            let w = j * (movers + 4) + k;
+            if k < movers {
+                worker.extend([w; 2]);
+                firm.extend([0, j + 1]);
+                late.extend([(j, 0.0), (j, 1.0)]);
+            } else {
+                worker.extend([w; 4]);
+                firm.extend([j + 1; 4]);
+                late.extend([(j, 0.0), (j, 0.0), (j, 1.0), (j, 1.0)]);
+            }
+        }
+    }
+    let control = |j: u32| late.iter().map(move |x| if x.0 == j { x.1 } else { 0.0 });
+    let controls = (0..firms).map(|j| control(j).collect()).collect();
+    ((worker, firm), controls)
+}
+
+#[test]
+fn dependence_within_a_stayer_does_not_move_the_statistic() {
+    // The kernel between any two records of a stayer is zero, so the mean under the hypothesis is zero
+    // for any dependence. With a unit for every record the pairs of a phase would give 12 / 11 rho.
+    let (rows, controls) = stayers_design(3, 24);
+    let controls: Vec<&[f64]> = controls.iter().map(Vec::as_slice).collect();
+    let n = rows.0.len();
+    let input = TestInput {
+        worker: &rows.0,
+        firm: &rows.1,
+        code: &vec![0; n],
+        outcome: &[],
+        controls: &controls,
+    };
+    let options = TestOptions {
+        center: false,
+        ..TestOptions::new(Hypothesis::EqualWithin)
+    };
+    let test = RestrictionTest::new(input, options).unwrap();
+    assert_eq!((test.rank(), test.sample.stayer.len() - 1), (3, 12));
+    let theta = |on: &[usize]| {
+        let mut y = vec![0.0; n];
+        on.iter().for_each(|&i| y[i] = 1.0);
+        test.evaluate(&y).unwrap().theta
+    };
+    let own: Vec<usize> = (0..n).filter(|&i| rows.0[i] == 24).collect();
+    assert_eq!(own.len(), 4);
+    for &i in &own {
+        assert!(theta(&[i]).abs() < 1e-14);
+        for &j in own.iter().filter(|&&j| j > i) {
+            assert!(theta(&[i, j]).abs() < 1e-14, "{i} {j}");
+        }
+    }
+    // Between a mover and the stayer it is not.
+    assert!((theta(&[own[0], 0]) - theta(&[0])).abs() > 1e-6);
+
+    // The rejection rate under a correlation of 0.8 within early and within late, 41 per cent with a
+    // unit for every record.
+    let (rows, controls) = stayers_design(20, 24);
+    let controls: Vec<&[f64]> = controls.iter().map(Vec::as_slice).collect();
+    let code = vec![0; rows.0.len()];
+    let test = attempt(&rows, &code, Hypothesis::EqualWithin, &controls).unwrap();
+    let rejected: usize = (0..1_000_u64)
+        .into_par_iter()
+        .map(|seed| {
+            let rng = CounterRng::new(seed);
+            let normal = |i: usize| {
+                let u = |k| {
+                    let word = rng.word(ProbeDomain::Diagnostic, i as u64, k, 0) >> 12;
+                    (word as f64 + 0.5) / (1_u64 << 52) as f64
+                };
+                (-2.0 * u(0).ln()).sqrt() * (std::f64::consts::TAU * u(1)).cos()
+            };
+            let mut y: Vec<f64> = (0..rows.0.len()).map(normal).collect();
+            for w in test.sample.stayer.windows(2) {
+                for r in [w[0] + 1, w[0] + 3] {
+                    let (first, second) = (test.sample.order[r - 1], test.sample.order[r]);
+                    y[second] = 0.8 * y[first] + 0.6 * y[second];
+                }
+            }
+            usize::from(test.evaluate(&y).unwrap().z.unwrap() > 1.6449)
+        })
+        .sum();
+    println!("rejected {rejected} of 1,000");
+    assert!(rejected < 50, "{rejected}");
+}
+
+#[test]
+fn a_control_that_rests_on_one_stayer_is_refused() {
+    let (rows, _) = stayers_design(3, 24);
+    let n = rows.0.len();
+    let run = |x: &[f64]| attempt(&rows, &vec![0; n], Hypothesis::EqualWithin, &[x]);
+    let mut own = 0.0;
+    let mut one: Vec<f64> = rows
+        .0
+        .iter()
+        .map(|&w| {
+            own += f64::from(u8::from(w == 24));
+            if w == 24 {
+                own
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let error = run(&one).unwrap_err();
+    assert_eq!(error.code, ErrorCode::NonestimableDeletion);
+    assert!(
+        error.message.contains("one worker who never changes firm"),
+        "{error}"
+    );
+    // With some variation of the control elsewhere the worker can be left out.
+    (one[0], one[3], one[4]) = (1.0, 0.5, 2.0);
+    assert_eq!(run(&one).unwrap().rank(), 3);
 }
 
 #[test]

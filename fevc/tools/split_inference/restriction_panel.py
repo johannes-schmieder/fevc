@@ -27,7 +27,10 @@ a worker with three or more, K does not vanish on the worker effect, and the mat
 Controls enter both models (`restriction(design, controls=Z)`), and P_U, P_R, Q and M are those of
 the two joint fits on the records. The correction is by deletion unit, D_gg = (Q_gg / r) M_gg^{-1},
 so that K has zero blocks on the units and theta has mean zero under H0 for any coefficients of the
-controls. Partialling them out first does not have this property. The rank comes from the joint
+controls. All records of a stayer are one deletion unit. The worker's level belongs to this unit
+alone: M_gg is singular in the constant, on which Q_gg vanishes too, and its inverse is the one on the
+other directions. With one unit per record, K has entries between the records of a stayer with three
+or more, and dependence among them moves the mean of theta. Partialling them out first does not have this property. The rank comes from the joint
 fits: a control that the unrestricted firm levels absorb and the restricted ones do not takes the place
 of a restriction. The variance estimate treats the fitted coefficients in the predictions as known:
 a prediction that is unbiased with fitted controls uses every unit, and no pair would have an
@@ -341,7 +344,8 @@ class Controls:
     coefficient: np.ndarray       # (N, p): coefficients y'H of the unrestricted fit
     coefficient_restricted: np.ndarray
     unit: np.ndarray              # (N, n): scaled unit sums, y_unit = y @ unit
-    left_out: np.ndarray          # (N, N): residuals of each unit from the unrestricted fit without it
+    left_out: np.ndarray          # (N, N): residuals of each block from the unrestricted fit without it
+    block: np.ndarray             # (N,): deletion block of each record, a mover's match or a whole stayer
 
 
 @dataclass
@@ -425,19 +429,27 @@ def _joint_restriction(design: Design, controls) -> Restriction:
     Q, M = PU - PR, np.eye(len(Z)) - PU
     _check_trace(Q, rank)
     D, left_out = np.zeros_like(Q), np.zeros_like(Q)
-    for g in range(u.n):
-        i = np.flatnonzero(u.rec_unit == g)
-        block = M[np.ix_(i, i)]
-        if np.linalg.eigvalsh(block)[0] <= MARGIN:
-            raise ValueError("with the controls a match or record has no prediction from the others")
-        inverse = np.linalg.inv(block)
+    # A mover's match, or a whole stayer.
+    worker, mover = u.worker[u.rec_unit], u.mover[u.rec_unit]
+    members = np.where(mover, u.rec_unit, u.n + worker)
+    for g in np.unique(members):
+        i = np.flatnonzero(members == g)
+        values, vectors = np.linalg.eigh(M[np.ix_(i, i)])
+        if not mover[i[0]]:
+            # The level of a stayer: the smallest eigenvalue is zero, with the constant as its vector
+            # where it is the only one.
+            values, vectors = values[1:], vectors[:, 1:]
+        if values[0] <= MARGIN:
+            raise ValueError("with the controls a match has no prediction from the others" if mover[i[0]] else
+                             "a direction of the controls rests on one stayer")
+        inverse = (vectors / values) @ vectors.T
         D[np.ix_(i, i)] = Q[np.ix_(i, i)] @ inverse / rank
         left_out[i] = inverse @ M[i]
     DM = D @ M
     K = Q / rank - (DM + DM.T) / 2.0
     # Exact algebraically; removes rounding only.
-    K[u.rec_unit[:, None] == u.rec_unit[None, :]] = 0.0
-    return Restriction(PU, PR, Q, rank, D, K, design, True, Controls(Z, HU, HR, unit, left_out))
+    K[members[:, None] == members[None, :]] = 0.0
+    return Restriction(PU, PR, Q, rank, D, K, design, True, Controls(Z, HU, HR, unit, left_out, members))
 
 
 def statistic(Y, res: Restriction) -> dict:
@@ -712,7 +724,11 @@ def _edge_terms(Y, res: Restriction, network: Pass):
     load[:, :nc] = np.where(np.abs(other) > np.abs(load[:, :nc]), other, load[:, :nc])
     C = E @ c.unit.T @ res.K @ c.unit @ E.T
     np.fill_diagonal(C, 0.0)
-    stayers = np.sum((2.0 * loads * left)[:, ~network.units.mover] ** 2, axis=1)
+    # One square per stayer, of the sum over the records; each record is a unit of its own here.
+    still = ~network.units.mover
+    owner = network.units.worker[still]
+    by_stayer = (2.0 * loads * left)[:, still] @ (owner[:, None] == np.unique(owner)[None, :])
+    stayers = np.sum(by_stayer**2, axis=1)
     return units, load, within, C, left, stayers
 
 

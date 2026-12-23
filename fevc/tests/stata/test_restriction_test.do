@@ -72,10 +72,10 @@ assert "`r(withheld)'"=="" & "`r(cmd)'"=="fevc_test" & "`r(depvar)'"=="y"
 local theta = r(theta)
 local variance = r(variance)
 
-* Controls in both models bring the stayers in.
+* Controls in both models bring the stayers in, each as one block.
 fevc_test y, `id' equalgroups(g) controls(x i.t) generate(smp)
 assert r(r)==7 & r(N)==474 & r(N_workers)==150 & r(N_stayers)==30
-_near r(theta) -.0378118378152532
+_near r(theta) -.0377936085928949
 _near r(gain) .186417573171308
 assert "`r(controls)'"=="x i.t"
 quietly count if smp
@@ -87,7 +87,7 @@ assert r(r)==4 & r(N_classes)==4 & "`r(hypothesis)'"=="equalwithin" & "`r(pairru
 _near r(theta) .148579928305605
 _near r(largest_gain) .0557683264279 1e-8
 fevc_test y, `id' equalwithin(c) controls(x i.t)
-_near r(theta) .153233176268268
+_near r(theta) .153242809986868
 
 * The result does not depend on the order of the data, the threads, the type
 * of the identifiers or, on a panel of this size, the seed.
@@ -155,6 +155,10 @@ assert _rc==459
 * A control for one match of a mover: the other matches do not predict it.
 generate byte dummy = w==4 & t==1
 capture noisily fevc_test y, `id' equalgroups(g) controls(dummy)
+assert _rc==459
+* A control that varies within one stayer only.
+generate double alone = cond(w==130,t^2,0)
+capture noisily fevc_test y, `id' equalgroups(g) controls(alone)
 assert _rc==459
 
 * One worker for every pair of three firms and group: every prediction is the

@@ -485,12 +485,92 @@ def test_joint_statistic_is_centred_for_any_coefficients():
         assert abs(RP.statistic(mu, res)["theta"][0]) < 1e-12 * max(1.0, scale**2)
         # Load of the mean under H0: the correction only.
         np.testing.assert_allclose(res.K @ mu, -M @ (res.D.T @ mu) / 2, atol=1e-12 * max(1.0, scale))
-    # A record's leave-out residual is that of the joint fit without its unit.
+    # A record's leave-out residual is that of the joint fit without its block, for a stayer up to the
+    # level, which no other record identifies.
     y = rng.standard_normal(n)
-    for g in (0, int(np.argmax(u.mass)), u.n - 1):
-        own = u.rec_unit == g
+    assert len(np.unique(c.block)) == u.mover.sum() + len(np.unique(u.worker[~u.mover]))
+    for g in (c.block[0], c.block[np.argmax(u.mass[u.rec_unit])], c.block[-1]):
+        own = c.block == g
         beta = np.linalg.lstsq(X[0][~own], y[~own], rcond=None)[0]
-        np.testing.assert_allclose((c.left_out @ y)[own], y[own] - X[0][own] @ beta, atol=1e-9)
+        left = y[own] - X[0][own] @ beta
+        left -= 0.0 if g < u.n else left.mean()
+        np.testing.assert_allclose((c.left_out @ y)[own], left, atol=1e-9)
+
+
+def record_kernel(res, block):
+    """The kernel with a leave-out correction by `block`, a label per record, from the two joint fits."""
+    M, D = np.eye(len(block)) - res.PU, np.zeros_like(res.PU)
+    for g in np.unique(block):
+        i = np.ix_(*[np.flatnonzero(block == g)] * 2)
+        D[i] = res.Q[i] @ np.linalg.inv(M[i]) / res.rank
+    return res.Q / res.rank - (D @ M + M @ D.T) / 2
+
+
+def stayers_by_record(d):
+    u = d.units
+    return np.where(u.mover[u.rec_unit], u.rec_unit, u.n + np.arange(len(u.rec_unit)))
+
+
+def test_dependence_within_a_stayer_does_not_move_the_mean():
+    """A hub and three firms, each with 24 movers from the hub and four stayers with two early and two
+    late records, a control for early and late at every firm, and all firm effects equal. With a unit for
+    every record of a stayer a correlation rho of the errors within early and within late gives the
+    statistic the mean 12/11 rho."""
+    worker, firm, late = [], [], []
+    for j in range(3):
+        for k in range(28):
+            w = max(worker, default=-1) + 1
+            rows = [0, 1] if k < 24 else [0, 0, 1, 1]
+            worker, late = worker + [w] * len(rows), late + rows
+            firm += [0, j + 1] if k < 24 else [j + 1] * 4
+    worker, firm, late = map(np.array, (worker, firm, late))
+    d = RP.equal_within(worker, firm, 0 * firm)
+    Z = np.stack([late * (worker // 28 == j) for j in range(3)], axis=1)
+    res = RP.restriction(d, controls=Z)
+    owner, phase, still = worker[d.order], late[d.order], np.bincount(worker)[worker[d.order]] == 4
+    together = (owner[:, None] == owner[None, :]) & still[:, None]
+    paired = together & (phase[:, None] == phase[None, :]) & ~np.eye(len(owner), dtype=bool)
+    by_record = record_kernel(res, stayers_by_record(d))
+    assert np.isclose(np.sum(by_record[paired]), 12 / 11)
+    assert res.rank == 3 and np.abs(res.K[together]).max() == 0.0
+    # Zero without setting it to zero, for any covariance within the stayers.
+    M = np.eye(len(owner)) - res.PU
+    assert np.abs((res.Q / res.rank - (res.D @ M + M @ res.D.T) / 2)[together]).max() < 1e-14
+    # The leave-out residuals are those of the fit without the worker, up to the worker's level.
+    y = np.random.RandomState(1).standard_normal(len(owner))
+    own = owner == owner[still][0]
+    X = np.hstack([res.controls.unit @ d.matrix(), Z[d.order]])
+    beta = np.linalg.lstsq(X[~own], y[~own], rcond=None)[0]
+    left = y[own] - X[own] @ beta
+    np.testing.assert_allclose((res.controls.left_out @ y)[own], left - left.mean(), atol=1e-10)
+
+
+def test_one_block_per_stayer_changes_stayers_with_three_records_only():
+    rng = np.random.RandomState(2)
+    worker, firm = MF.panel(rng, 80, 6, 6)
+    still = np.bincount(np.unique(np.stack([worker, firm]), axis=1)[0])[worker] == 1
+    position = np.arange(len(worker)) - np.searchsorted(worker, worker)
+    controls = rng.standard_normal((len(worker), 2))
+    for most in (2, 6):
+        rows = ~still | (position < most)
+        d = RP.equal_within(worker[rows], firm[rows], 0 * firm[rows])
+        res = RP.restriction(d, controls=controls[rows])
+        gap = np.abs(res.K - record_kernel(res, stayers_by_record(d))).max() / np.abs(res.K).max()
+        assert gap < 1e-9 if most == 2 else gap > 1e-6
+
+
+def test_a_control_that_rests_on_one_stayer_is_refused():
+    d, _ = MF.design("groups_six_years", stayers=True)
+    u, n = d.units, len(d.keep)
+    size = np.bincount(u.worker[~u.mover])
+    one = np.zeros(n)
+    own = d.order[np.flatnonzero(u.worker[u.rec_unit] == np.argmax(size))]
+    one[own] = np.arange(len(own))
+    with pytest.raises(ValueError, match="rests on one stayer"):
+        RP.restriction(d, controls=one)
+    # The same control with some variation elsewhere.
+    one[d.order[:4]] = [1.0, -1.0, 0.5, 2.0]
+    assert RP.restriction(d, controls=one).rank == RP.restriction(d).rank
 
 
 def test_partialling_out_first_is_not_centred():

@@ -4,11 +4,16 @@
 //!
 //! With Z the controls and P_0 the fit without them a joint fit is P = P_0 + A A', where A spans
 //! Z - P_0 Z with orthonormal columns: one solve per control and model. A deletion unit g is a
-//! match of a mover, whose block of P_0 is a multiple of the matrix of ones, or one record of a
-//! stayer, on which P_0 is the mean of the worker. Q_gg and M_gg = I - P_gg therefore have low rank
-//! beside the identity, and the correction by blocks D_gg = (Q_gg / r) M_gg^{-1} needs no matrix over
-//! the records of a match. It gives the kernel K = Q / r - (D M + M D') / 2 zero blocks on the units,
-//! so the statistic has mean zero under the hypothesis whatever the coefficients of the controls.
+//! match of a mover, whose block of P_0 is a multiple of the matrix of ones, or a whole stayer, on whom
+//! P_0 is the mean. Q_gg and M_gg = I - P_gg therefore have low rank beside the identity, and the
+//! correction by blocks D_gg = (Q_gg / r) M_gg^{-1} needs no matrix over the records of a unit. It
+//! gives the kernel K = Q / r - (D M + M D') / 2 zero blocks on the units, so the statistic has mean zero
+//! under the hypothesis whatever the coefficients of the controls and whatever the dependence of the
+//! errors within a unit.
+//!
+//! No other unit says anything about the level of a stayer. It drops out of both fits: the block of M
+//! is I - J - A_g A_g' with J the mean, Q_gg vanishes on the constant, and the inverse is the one on the
+//! deviations from the mean.
 //!
 //! The variance takes the predictions of the network on the outcomes net of the fitted controls,
 //! whose coefficients count as known in it: a prediction that is unbiased with fitted controls uses
@@ -209,7 +214,7 @@ impl Joint {
             ));
         }
         let mut units = sample.start.clone();
-        units.extend(sample.stayer[0] + 1..=n);
+        units.extend_from_slice(&sample.stayer[1..]);
         Ok(Self {
             units,
             movers: sample.worker.len(),
@@ -252,7 +257,6 @@ impl Joint {
     pub(super) fn blocks(
         &self,
         model: &Model,
-        sample: &Sample,
         ratio: &[f64],
         inverse: &[f64],
     ) -> Result<Vec<Block>> {
@@ -269,11 +273,7 @@ impl Joint {
                 own[b as usize] = [1.0 - part[1] * part[1] * maker, part[1] * part[1] * gain];
             }
         }
-        for w in sample.stayer.windows(2) {
-            for r in w[0]..w[1] {
-                own[self.movers + r - sample.stayer[0]] = [1.0 / (w[1] - w[0]) as f64, 0.0];
-            }
-        }
+        // Those of the stayers stay at zero: their mean is no part of either block.
         let size = 1 + self.widths[0];
         own.into_par_iter()
             .enumerate()
@@ -303,10 +303,13 @@ impl Joint {
                         let rest = factor[i * size + j] - dot(a, b);
                         factor[i * size + j] = if i == j {
                             if rest.is_nan() || rest <= MARGIN {
-                                return Err(nonestimable(
-                                    "with the controls a match or record has no prediction from \
-                                     the others",
-                                ));
+                                return Err(nonestimable(if g < self.movers {
+                                    "with the controls a match has no prediction from the others"
+                                } else {
+                                    "a control, or a combination of the controls, rests on one \
+                                     worker who never changes firm, and cannot be estimated without \
+                                     that worker"
+                                }));
                             }
                             rest.sqrt()
                         } else {
@@ -323,8 +326,15 @@ impl Joint {
             .collect()
     }
 
-    /// M_gg^{-1} x = x + C (I - C'C)^{-1} C'x.
+    /// M_gg^{-1} x = x + C (I - C'C)^{-1} C'x, of the deviations of x from its mean for a stayer.
     pub(super) fn inverse(&self, block: &Block, from: usize, x: &[f64]) -> Vec<f64> {
+        let level = if from < self.units[self.movers] {
+            0.0
+        } else {
+            x.iter().sum::<f64>() / x.len() as f64
+        };
+        let x: Vec<f64> = x.iter().map(|x| x - level).collect();
+        let x = &x[..];
         let size = 1 + self.widths[0];
         let first = (block.leverage / x.len() as f64).sqrt();
         let mut c = vec![first * x.iter().sum::<f64>()];
@@ -370,11 +380,10 @@ impl Joint {
     pub(super) fn kernel(
         &self,
         model: &Model,
-        sample: &Sample,
         ratio: &[f64],
         inverse: &[f64],
     ) -> Result<(Vec<f64>, LowRank, Vec<f64>)> {
-        let blocks = self.blocks(model, sample, ratio, inverse)?;
+        let blocks = self.blocks(model, ratio, inverse)?;
         let rank = self.rank as f64;
         let [n, m] = self.widths;
         // Of a unit u: e'D e, the coordinates of e in A and A_R, and A'D'e, e its scaled ones.
@@ -429,17 +438,19 @@ impl Joint {
         Ok((own, low, itself))
     }
 
-    /// The largest entry of the joint Q on the diagonal, over the edges and the stayers' records.
+    /// The largest entry of the joint Q on the diagonal, over the edges and the stayers. A stayer counts
+    /// with the sum over the records, which is no less than the block's largest eigenvalue, up to one.
     pub(super) fn largest_gain(&self, model: &Model, low: &LowRank, gain: &[f64]) -> f64 {
         let [n, m] = self.widths;
         let square = |x: &[f64]| dot(x, x);
         let edges = (0..model.edges()).map(|e| {
             gain[e] + square(&low.free[e * n..(e + 1) * n]) - square(&low.tied[e * m..(e + 1) * m])
         });
-        let stayers = self.units[self.movers]..self.units[self.units.len() - 1];
-        edges
-            .chain(stayers.map(|r| square(self.row(0, r)) - square(self.row(1, r))))
-            .fold(0.0, f64::max)
+        let stayers = self.units[self.movers..].windows(2).map(|w| {
+            let own = (w[0]..w[1]).map(|r| square(self.row(0, r)) - square(self.row(1, r)));
+            own.sum::<f64>().min(1.0)
+        });
+        edges.chain(stayers).fold(0.0, f64::max)
     }
 
     /// Fits of the outcome in both models: the residuals of the joint unrestricted fit, Q y, and the
@@ -474,7 +485,7 @@ impl Joint {
         y: &[f64],
         [residual, gain, net]: &[Vec<f64>; 3],
     ) -> Result<(f64, Outcome)> {
-        let blocks = self.blocks(model, sample, ratio, inverse)?;
+        let blocks = self.blocks(model, ratio, inverse)?;
         let rank = self.rank as f64;
         let left = self.by_unit(|g, x| self.inverse(&blocks[g], x.start, &residual[x.clone()]));
         // D e and D'y.
@@ -496,7 +507,6 @@ impl Joint {
         let load: Vec<f64> = (0..y.len())
             .map(|r| (gain[r] - 0.5 * (corrected[r] + maker[r])) / rank)
             .collect();
-        let end = sample.start[self.movers];
         let [units, loads, lefts] = [net, &load, &left].map(|x| unit_sums(sample, x));
         // Loads times the deviations of the outcomes from the match means.
         let within: Vec<f64> = (0..self.movers)
@@ -531,8 +541,11 @@ impl Joint {
             out.left_out
                 .push(lefts[a] * model.root[e] / sample.mass[a].sqrt());
         }
-        [out.stayers] = sums(y.len() - end, |k| {
-            [(2.0 * load[end + k] * left[end + k]).powi(2)]
+        // One square per stayer.
+        let stayers = &self.units[self.movers..];
+        [out.stayers] = sums(stayers.len() - 1, |k| {
+            let own = stayers[k]..stayers[k + 1];
+            [(2.0 * dot(&load[own.clone()], &left[own])).powi(2)]
         });
         Ok((correction, out))
     }

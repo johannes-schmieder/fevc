@@ -407,7 +407,7 @@ pub(super) struct Outcome {
     pub within: Vec<f64>,
     /// Residual from the fit without the edge.
     pub left_out: Vec<f64>,
-    /// Sum of the squares of the stayers' records.
+    /// Sum of one square per stayer.
     pub stayers: f64,
 }
 

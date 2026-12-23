@@ -15,7 +15,8 @@ products with the group.
     with controls
     a. one line per record: unit, controls
     b. for every unit g with records in this order, f_g lines of f_g numbers: D_gg = (Q_gg/r) M_gg^{-1}
-       of the joint fits
+       of the joint fits. A stayer is one deletion block but a unit per record here: of the block only
+       the diagonal is written
     c. n(n+1)/2 lines, pairs u <= v: e_u'K e_v, e_u the unit sum of the records over sqrt(f_u)
  4. the network of the unrestricted model without controls:
     a. edges lines with the units of an edge (second -1 for one unit); contrasts come first
