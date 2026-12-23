@@ -334,6 +334,13 @@ plugins `inference(split)` returns point estimates and says why.
   failure on such networks, less often; no number that was reported before
   changes. Results that do fail a check have the status
   `INFERENCE_RESULT_REFUSED`, and the command says why in a sentence.
+- After `inference(split)` with stayers in the estimate
+  `e(inference_population)` is "movers and stayers", and `e(inference_deletion)`,
+  `e(inference_kss_scope)` and `e(inference_frequency)` say that a stayer is one
+  block, or one unit per observation under `stayernoise(independent)`. They named
+  the movers alone, or single observations in either case. The column `Num. err.` of
+  `estat inference` is described as what it holds, the numerical standard error of
+  the reported variance.
 - `stayernoise()` can change the kind of interval, though seldom, and the
   help file says so.
 - Split-sample standard errors are usually larger than repeat-measurement

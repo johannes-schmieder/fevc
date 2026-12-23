@@ -1116,8 +1116,9 @@ program define _fevc_display_split_details
     }
     di as txt "{hline 78}"
     di as txt "Reported: the variance of the estimate (squared normal-form standard error)."
-    di as txt "Num. err.: numerical error of the pair sum (its pseudo-noise draws, the"
-    di as txt "       sampled pairs of units and their projected entries)."
+    di as txt "Num. err.: numerical standard error of the reported variance (projected"
+    di as txt "       leave-out ratios, pseudo-noise draws, sampled pairs of units and"
+    di as txt "       their projected entries)."
     di as txt "Repl.: 0 the estimate; 1 not positive, replaced by its first term;"
     di as txt "       2 replaced by the bound 4 sum (load times leave-out residual)^2."
     capture confirm matrix e(combinations)
@@ -1174,7 +1175,7 @@ program define _fevc_display_split_details
         local assumed "matches are assumed independent, and the records of one worker at one firm may depend on each other"
     }
     if "`e(twomatch)'"=="symmetric" {
-        local assumed "`assumed'; for the worker variance and the sum the errors of workers with two matches are assumed to have zero third moments and tails at least as heavy as the normal distribution's"
+        local assumed "`assumed'; for the worker variance and the sum the errors of workers with two matches are assumed to have zero third moments and a fourth moment of at least three times the squared variance, as normal errors have"
     }
     di as txt "{p 0 2 2}The variance of each component is estimated without a "  ///
         "model of the error variances, as in KSS (2020); "                       ///

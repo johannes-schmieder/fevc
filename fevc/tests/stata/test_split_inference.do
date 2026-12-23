@@ -280,6 +280,16 @@ program define _split_note_absent
     file close `fh'
 end
 
+* The population and the units under match deletion, as the results name them.
+program define _split_units_named
+    args population units
+    foreach name in population population_requested population_selected {
+        assert "`e(inference_`name')'"=="`population'"
+    }
+    assert "`e(inference_deletion)'"=="match deletion; `units'"
+    assert "`e(inference_kss_scope)'"=="the KSS (2020) split-sample variance estimator; `units'"
+end
+
 if `native' {
     foreach controls in "" "i.year" {
         quietly fevc log_wage `controls', `common' inference(none)
@@ -337,6 +347,10 @@ if `native' {
         quietly fevc log_wage `controls', `common' inference(split) stayernoise(bound)
         assert "`e(stayernoise)'"=="bound"
         _split_same_check
+        * What the results say of the units and the population.
+        assert e(inference_stayer_units)>0
+        _split_units_named "movers and stayers" "one unit per mover match and one block per stayer"
+        assert "`e(inference_frequency)'"=="one unit per mover match and one block per stayer"
         tempname blocks records table_blocks table_records
         matrix `blocks' = e(split_panel)
         matrix `table_blocks' = e(inference_intervals)
@@ -345,6 +359,8 @@ if `native' {
         assert "`e(stayernoise)'"=="independent" & "`e(inference)'"=="split"
         assert "`e(twomatch)'"=="symmetric"
         assert strpos("`e(inference_independence)'","independence across deletion units")==1
+        _split_units_named "movers and stayers" "one unit per mover match and per stayer observation"
+        assert "`e(inference_frequency)'"=="one unit per mover match and per stayer observation"
         matrix `b' = e(b)
         assert mreldif(`b',`model')==0
         matrix `records' = e(split_panel)
@@ -365,6 +381,11 @@ if `native' {
         estat inference
         quietly log close _split_footer
         _split_note_shown `"`footer'"' "Stayers: records of one worker assumed independent (stayernoise(independent))." whole
+        _split_note_shown `"`footer'"' "Num. err.: numerical standard error of the reported variance (projected" whole
+        * Without stayers.
+        quietly fevc log_wage `controls', `common' inference(split) stayers(movers)
+        assert "`e(inference)'"=="split" & e(inference_stayer_units)==0
+        _split_units_named "movers" "one unit per mover match"
     }
     * Exact leave-out ratios and kernel entries, the default on a small panel:
     * the point estimate is that of inference(none) and moves with seed(), the
@@ -1073,6 +1094,7 @@ if `native' {
         assert e(inference_independent_units)==2000
         assert e(inference_offset_pass_solves)==cond("`controls'"=="",0,2*200)
         assert strpos("`e(inference_deletion)'","observation deletion")==1
+        assert strpos("`e(inference_deletion)'","but every stayer is one block")>0 & "`e(inference_population)'"=="both"
         quietly fevc_rust snapshot
         assert r(state)==0 & r(handle)==0
         * inference(auto) carries them too: the same numbers.

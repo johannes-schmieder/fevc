@@ -465,8 +465,24 @@ end
 program define _fevc_split_se_post, eclass
     version 15.0
     args draws deletion
-    local units_text "one unit per mover match and per stayer observation"
-    if "`deletion'"=="observation" local units_text "every observation is a unit; every mover match has one observation"
+    // The independent units and the population: with stayernoise(bound) a
+    // stayer is one block. Under observation deletion the population is
+    // posted from stayers(), as for every method.
+    local blocks = ("$VCKSS_SE_STAYERNOISE"=="bound")
+    local units_text "one unit per mover match"
+    if "`deletion'"=="observation" {
+        local units_text = "every observation is a unit" +         ///
+            cond(`blocks',", but every stayer is one block","") +  ///
+            "; every mover match has one observation"
+    }
+    else if e(inference_stayer_units)>0 & !missing(e(inference_stayer_units)) {
+        local units_text = "one unit per mover match and " +       ///
+            cond(`blocks',"one block per stayer","per stayer observation")
+        ereturn local inference_frequency "`units_text'"
+        foreach name in population population_requested population_selected {
+            ereturn local inference_`name' "movers and stayers"
+        }
+    }
     ereturn local inference "split"
     ereturn scalar inference_draws = `draws'
     ereturn scalar inference_simulations = 4*`draws'
@@ -551,7 +567,7 @@ program define _fevc_split_se_post, eclass
     }
     else {
         ereturn local inference_variance_warning                  ///
-            "`e(inference_variance_warning)'; the worker variance and the sum assume errors of two-match workers with zero third moments and tails at least as heavy as the normal distribution's"
+            "`e(inference_variance_warning)'; the worker variance and the sum assume errors of two-match workers with zero third moments and a fourth moment of at least three times the squared variance, as normal errors have"
     }
     // The flag is 0 exactly when the pass carried a control term.
     ereturn local inference_offset_warning = cond(e(inference_nuisance_omitted)==0, ///

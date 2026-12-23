@@ -449,7 +449,9 @@ def test_stata_front_end_routes_and_posts_split():
     # break between words.
     assert display.count("di as txt \"{p 0 2 2}`row_label': its variance estimate was not positive; ") == 3
     assert "replaced by a larger bound" not in display
-    assert "(its pseudo-noise draws, the" in display and "its probes" not in display
+    # The column holds the error of the reported variance, not of the pair sum alone.
+    assert "Num. err.: numerical standard error of the reported variance (projected" in display
+    assert "numerical error of the pair sum" not in display
     estat = read("fevc/fevc_estat.ado")
     assert 'inlist("`e(inference_variance_fit)\'","repeat_measurement","split_sample")' in estat
     # estat split calls a development tool that fevc.pkg does not ship.
