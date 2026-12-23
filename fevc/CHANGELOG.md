@@ -465,8 +465,18 @@ plugins `inference(split)` returns point estimates and says why.
   workers differ by constants only, `equalwithin()` that firm effects are
   equal within classes of firms. The sample is the leave-out set of `fevc`,
   for every group by itself. Controls enter both models and the correction
-  leaves out whole matches, so the statistic is centred also with controls that
-  differ between groups. `pairrule(kss)` takes the pair rules of KSS's
+  leaves out whole matches and whole stayers, so the statistic is centred also
+  with controls that differ between groups and with any dependence of the
+  errors within a match or a stayer. A control that rests on one match or one
+  stayer is refused, on larger panels whatever the seed. The variance takes the
+  fitted coefficients of the controls as known, which can make it too small
+  where a control rests on few movers: the output has the largest share of a
+  direction of the controls in one worker, and above 0.1 the variance is
+  divided by a ratio from simulations where that is below one. A match with one
+  prediction enters the variance with its own square, which keeps the estimate
+  near the truth with skewed errors. Where the statistic is rounding error, or
+  the variance cannot be corrected for the controls, there is no z and no
+  p-value and `r(withheld)` says why. `pairrule(kss)` takes the pair rules of KSS's
   supplement. On small panels nothing is random; on larger ones the output
   states the numerical error. The standard error depends on how workers and
   firms are numbered, on panels of any size, which the output does not show. The test rejects fewer true hypotheses than its nominal

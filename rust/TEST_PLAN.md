@@ -339,8 +339,8 @@ the C ABI; and `test_leading_variance_floor` in
 
 `split_panel/restriction/tests.rs` reads the panels that
 `make_restriction_fixtures.py` writes from the dense reference: groups on two
-and six years, classes, a thin network, and year dummies alone and by group as
-controls. With exact entries and the reference's predictions the sample, the
+and six years, classes, a thin network, year dummies alone and by group as
+controls, and controls that rest on four movers each. With exact entries and the reference's predictions the sample, the
 units, the rank, every entry of the two projections, the ratios, the loads,
 the leave-out residuals, the statistic and every term of both variances agree
 to 1e-8 of their scale; with controls also the correction by blocks and the
@@ -360,8 +360,25 @@ bit for bit. The refusals, the limit on the planning work, overlapping groups,
 a single class, the rank with controls that one model absorbs and the
 replacement of an estimate that is not positive have tests of their own.
 
+`dependence_within_a_stayer_does_not_move_the_statistic` evaluates the kernel
+between any two records of a stayer, which must be zero, and rejects at most 50
+of 1,000 draws of the outside review's design, where a unit for every record
+rejected 414. `a_control_that_rests_on_one_stayer_is_refused`,
+`projections_do_not_accept_a_deletion_that_the_controls_make_impossible` (eleven
+seeds, six of which passed before, and neighbours that can be estimated) and
+`a_deletion_is_refused_where_the_effects_alone_leave_little_of_the_match` (both
+solvers) cover the refusals. `rounding_is_not_a_test` runs five routes on
+outcomes with noise from 1 down to none: no draw with noise of a thousandth or
+more is withheld, every draw without noise is, and the rejections stay at the
+nominal level. `the_design_ratio_is_that_of_the_reference` compares the ratio
+for fitted controls, from 12,800 outcomes, with its exact value 45/68 from the
+reference, and checks what it does to the variance, its errors and the test.
+On the Python side `test_own_squares_are_enough_on_average_and_have_no_fourth_moments`
+enumerates all outcomes of rare shocks on a small panel under the hypothesis
+and under an alternative.
+
 The test crosses the plugin as mode 5 of `vckss_rust_split_inference_v3`
-(split schema 8), so the list of exported symbols does not change.
+(split schema 9, from which it returns more than 43 numbers), so the list of exported symbols does not change.
 `cshim_error_transport_test.c` checks the columns that cross, the names of the
 results and the refusals of the shim; `test_restriction_interface.py` that the
 Rust, C and Stata layers name the same results in the same order; and

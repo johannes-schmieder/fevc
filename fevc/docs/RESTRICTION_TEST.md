@@ -18,13 +18,14 @@ The two-period prototype `fevc_split` has an older form of the test, for first d
 ## The statistic
 
 Let P_U and P_R be the projections of the unrestricted and the restricted model, Q = P_U − P_R of rank r and
-M = I − P_U. With D_gg = (Q_gg / r) M_gg⁻¹ on the deletion units g (a mover's match with all its records, or a
-record of a stayer)
+M = I − P_U. With D_gg = (Q_gg / r) M_gg⁻¹ on the deletion units g (a mover's match with all its records, or,
+with controls, a whole stayer)
 
     θ = |Qy|² / r − Σ_g y_g' D_gg (My)_g = y'Ky,   K = Q/r − (DM + MD')/2.
 
 K has zero blocks on the units. Under the hypothesis Qμ = 0 for the mean μ of y, so θ has mean zero for any
-error variances and any dependence within a match; under an alternative its mean is |Qμ|² / r.
+error variances and any dependence within a mover's match and within a stayer; under an alternative its mean is
+|Qμ|² / r.
 
 Two hypotheses have a restricted model that is again a two-way model with fewer firm effects, and the first
 version has these two:
@@ -52,9 +53,24 @@ any coefficients of the controls. If the controls are partialled out of the outc
 the same data, it does not have mean zero: the outside review found a shift of 0.12 standard deviations for
 year-by-group dummies on two periods. That route is not offered.
 
+**Stayers** help to estimate the controls and enter with controls only. All records of a stayer are one unit. No
+other record says anything about the worker's level, which therefore drops out: M_gg⁻¹ is the inverse on the
+deviations from the worker's mean. An earlier version had a unit for every record. K then has entries between the
+records of a stayer with three or more, and their dependence moves the mean of θ, in a design of the outside review
+to a rejection rate of 60 per cent. With year, year-by-group or continuous controls on simulated panels the shift
+was at most 0.002 standard deviations, with a trend for every firm 0.044. Where no stayer has three records the
+statistic is the same either way.
+
+**Deletions that the controls make impossible.** A control can rest on one match, or a combination of the controls
+on one stayer. The rest of the sample does not identify it then, and the command stops with a message. On larger
+panels the shares that decide this come from random projections, whose error can hide that a block is singular.
+Where the controls take more than half of what the two-way effects leave to a match, its share is solved for exactly.
+With fewer than 200 projections the limit is lower. `r(exact_ratios)` counts these units, usually none.
+
 **Centring.** The mean of the sample is taken from the outcome first. For workers with two matches it drops out of
 K. For workers with more, K does not vanish on the worker effect, and the level of the outcome would add noise to
-the correction.
+the correction. The sample mean holds the errors of all units, which leaves a term of order 1/N in the mean of θ: at
+most 0.0002 of its standard deviations under the hypothesis on the panels tried.
 
 ## The variance
 
@@ -69,7 +85,11 @@ with e_1 and e_2 the residuals of the two predictions, g = Ky the loads and w th
 deviations within a match, which only controls bring. C̃ is the squared kernel with KSS's corrections, and π_el has
 the product of the two error variances as its mean.
 
-- A unit with one prediction enters with one squared residual, whose mean is at least its variance.
+- A unit with one prediction enters with one square whose mean is at least its variance. For a match this is the
+  square of its own outcome, net of the sample mean and the fitted controls; for a contrast it is that or the square of its
+  leave-out residual, by the rule of KSS's code for which is expected to be smaller. See "One prediction" below.
+- With controls a stayer enters with one square, of the sum over the records of the loads times the leave-out
+  residuals.
 - Some pairs of units use each other in their predictions and have no such product. `pairrule(made)`, the default,
   looks for other predictions for the pair. `pairrule(kss)` follows KSS's supplement: such a pair gives nothing
   where C̃ is positive and a product with centred squares where it is negative, so that the estimate is too large
@@ -79,12 +99,53 @@ the product of the two error variances as its mean.
 - An estimate that is not positive is replaced by its first term, as in KSS's replication code, and that by a bound
   with one square per unit if it is not positive either. `r(replaced)` and a note say so.
 
-The p-value is the upper tail of the standard normal distribution at θ/se. With a variance of zero there is no
-test, and `r(withheld)` says why.
+The p-value is the upper tail of the standard normal distribution at θ/se. There is a statistic but no test, and
+`r(withheld)` says why, where no estimate of the variance is positive, where the standard error is within rounding
+("Numerical work") and where the variance cannot be corrected for the fitted controls (next).
+
+**Fitted controls.** With known coefficients the estimate has at least the right mean. With fitted ones the loads and
+both residuals of a unit share the errors of the coefficients, and it can be too small, also with independent
+normal errors. In the outside review's design, one control for each firm that rests on four movers, its mean is 0.65
+times the variance and the test rejects 9.9 per cent. An estimate without this error would need predictions that
+leave out three units at a time. That takes a time cubic in the number of units, and in designs like this one there
+are too few movers for it.
+
+The command reports the largest share of one direction of the controls that the records of one worker hold,
+`r(control_share)`. The failing designs have 0.25 and 0.42. Above 0.1 the command simulates outcomes that are
+independent standard normal. Their coefficients are known to be zero, and the *design ratio* is the mean of the
+estimate with fitted coefficients over its mean with known ones. Where it is below one the variance is divided by
+it, and `r(se_unadjusted)` keeps the standard error without this. The design above then rejects 4.7 per cent (6,000
+draws), and one with twelve movers and five controls for each firm 3.5 per cent, where it was 4.8. In the second one
+the variance is still too small under alternatives, 0.7 to 0.8 of the truth. **The ratio is exact only for normal errors with
+one variance under the hypothesis.** With other errors it is a correction for the design, not a guarantee. A large
+share alone is no sign of a failure: on seven simulated panels with a trend for every firm, or with controls that
+rest on four or sixteen movers each, the ratio was between 1.00 and 1.33, and nothing is changed there.
+
+The simulation has a seed of its own. It starts with 16 outcomes and doubles their number until the ratio has a
+standard error of 0.02, up to 1,024 on small and 256 on large panels; `r(design_error)` and `r(design_draws)` hold
+what was reached. A ratio that is not above three of its standard errors leaves no test.
+
+**One prediction.** Let e be a unit with one prediction, z_e its scaled outcome with mean m_e and variance s_e, and
+g_e its load. K has zero blocks, so g_e does not depend on the error of e, and
+
+    E[g_e² z_e²] = E[g_e²] (s_e + m_e²) ≥ E[g_e²] s_e,
+
+which is the unit's part of the variance, up to the term of order 1/N from the sample mean. The hypothesis is not
+used, and with controls and dependence within the match the same holds for the sum over its records. The leave-out
+residual is z_e less a prediction, and the units that predict e are in g_e too. Its square is large enough on average
+as well, but it brings the fourth moments of their errors: with skewed errors the variance was 4 to 8 times the truth
+because of two per cent of the units. The own square is the larger one where the wage levels of workers differ by much
+more than the errors.
+
+The argument is about the mean of the estimate. It does not say how often θ exceeds a multiple of its square root: a
+smaller estimate rejects more, under the alternative and under the hypothesis. The size below is from simulations.
 
 ## What it assumes, and what is not offered
 
-Errors are independent across matches; within a match they may depend on each other in any way. The normal
+Errors are independent across workers and across the matches of a worker. Within a match of a mover, and within a
+stayer, they may depend on each other in any way. With controls the variance takes the fitted coefficients as known,
+an approximation that can fail where a control rests on few movers; the share, the ratio and the correction above are
+for this case. The normal
 distribution is an approximation for many restrictions, none of which rests on a few matches. The output has the
 largest entry Q_gg of a unit and the largest part of one unit in the quadratic part of the variance, and notes
 above 0.6 and 10 per cent, and below 10 restrictions. The limits are not derived; they are the edge of what was
@@ -94,7 +155,11 @@ The first term of the variance grows with |Qy|² and so with θ itself. The test
 less often than its nominal level in the simulations. **This is not a guarantee.** The outside review and its check
 found rejection rates of 5 to 38 per cent at a nominal 5 where a handful of rare shocks, all of one sign at a firm
 and of different signs across firms, carry almost all of the error variance. Neither r nor the largest Q_gg shows
-such a case. With a fifth of the error variance from ordinary noise the rates were again below 5 per cent.
+such a case. With a fifth of the error variance from ordinary noise the rates were again below 5 per cent. In a
+design of the third outside review, three movers to each of twelve firms of whom one has a far higher wage and larger
+errors, the test rejects 8.5 per cent although the variance estimate is 1.5 times the truth on average. There and
+on the panels below the normal tail itself is part of the reason: with the true variance in place of the estimate it
+rejects 5 to 7 per cent, so no estimate of the variance can guarantee 5.
 
 Not offered:
 
@@ -104,10 +169,11 @@ Not offered:
 - controls partialled out first;
 - weights, and general restrictions.
 
-## Development runs (December 22, 2026)
+## Development runs (December 23, 2026)
 
 Rejection rates in per cent at a nominal 5, with the native calculation. These are development runs without a frozen
-manifest; nothing was tuned after them. The eight panels are those of the check of the second outside review: two
+manifest. They repeat those of December 22, with the same draws, after the changes that followed the third outside
+review; the squares of the units with one prediction were chosen after runs on panels of this kind. The eight panels are those of the check of the second outside review: two
 groups or classes of firms, two to six years, firm sizes from a Pareto distribution. Each has 5,000 draws for each of
 seven laws of the matches' errors: normal, t with 5 degrees of freedom, lognormal(0.5) and (1), 2 per cent of the
 matches with seven times the standard deviation, and one-sided shocks to 2 and 0.5 per cent of the matches that hold
@@ -119,30 +185,48 @@ entries are the lowest and the highest rate over the seven laws; power is for no
 |---|---|---|---|---|---|---|---|
 | groups, 6 years | 493 | 11 | 1.5 to 2.6 | 1.1 to 1.7 | 14 to 18 | 10, 29, 69 | 9, 26, 66 |
 | groups, 6 years, equal variances | 639 | 31 | 3.3 to 3.9 | 2.1 to 3.1 | 9 to 24 | 17, 38, 81 | 12, 31, 76 |
-| groups, 6 years, one small | 1,028 | 31 | 3.1 to 5.0 | 2.6 to 3.3 | 19 to 31 | 17, 35, 73 | 14, 30, 68 |
-| groups, 6 years | 1,035 | 74 | 2.6 to 3.1 | 1.4 to 2.6 | 2 to 21 | 14, 36, 82 | 10, 30, 79 |
+| groups, 6 years, one small | 1,028 | 31 | 3.1 to 5.1 | 2.8 to 3.5 | 20 to 32 | 18, 37, 74 | 14, 31, 68 |
+| groups, 6 years | 1,035 | 74 | 2.6 to 3.3 | 1.5 to 2.7 | 2 to 21 | 14, 36, 82 | 10, 31, 79 |
 | groups, 3 years | 998 | 41 | 2.1 to 3.3 | 1.4 to 2.3 | 2 to 12 | 14, 40, 83 | 10, 34, 79 |
 | groups, 2 years | 1,033 | 41 | 1.9 to 2.6 | 0.8 to 1.3 | 1 to 9 | 12, 33, 77 | 8, 26, 72 |
 | classes, 6 years | 503 | 14 | 2.4 to 3.0 | 1.9 to 2.3 | 15 to 22 | 13, 30, 69 | 11, 27, 66 |
-| classes, 6 years | 755 | 59 | 3.2 to 4.5 | 2.4 to 3.0 | 13 to 28 | 18, 41, 82 | 12, 33, 78 |
+| classes, 6 years | 755 | 59 | 3.2 to 4.7 | 2.6 to 3.1 | 14 to 29 | 19, 42, 83 | 12, 33, 79 |
 
-- Over the 56 cells the rates are 1.5 to 5.0 with `pairrule(made)`, 3.0 on average, and 0.8 to 3.3 with
-  `pairrule(kss)`, 2.0 on average. The dense reference gave 1.1 to 4.4 and 0.6 to 2.6 on these panels, with other
+- Only the third, the fourth and the last panel have moved since the squares of the units with one prediction
+  changed: the rates by at most 0.4 points and the power by up to 2.
+- Over the 56 cells the rates are 1.5 to 5.1 with `pairrule(made)`, 3.0 on average, and 0.8 to 3.5 with
+  `pairrule(kss)`, 2.1 on average. In the cell with 5.1, normal errors on the third panel, 40,000 other draws give 4.2
+  (simulation error 0.1). The dense reference gave 1.1 to 4.4 and 0.6 to 2.6 on these panels, with other
   draws, predictions of its own and an estimate that is not positive counted as no rejection. The mean of θ is within
   0.04 standard deviations of zero in every cell.
-- With random projections in place of exact entries the rates are 2.2 to 4.2 and 1.3 to 3.1 (2,000 draws for each law on
+- On 18 thin random networks, two groups with 102 to 857 units of which 4 to 20 per cent have one prediction, the rates
+  over five of the laws are 0.9 to 4.5, and the power for normal errors at 2 standard deviations is 20 to 35 per cent
+  (5,000 draws each). With the leave-out squares they were 0.3 to 3.9 and 9 to 29.
+- On a panel of 10,028 matches, r = 538, and 200 projections: 2.5, 3.3 and 3.5 for normal, lognormal(1) and one-sided errors to
+  0.5 per cent of the matches (2,000 draws each, simulation error 0.4), and power at 1, 2 and 4 standard deviations of 15, 44
+  and 93, of 16, 42 and 87 and of 20, 45 and 85 per cent (600 draws). With the leave-out squares the rates were 1.9, 1.7 and
+  1.7, and the power 12, 39 and 91, 7, 27 and 74, and 8, 23 and 56. The variance estimate is 1.5, 1.6 and 1.7 times the
+  variance of the statistic, where it was 1.8, 8.0 and 7.4.
+- With random projections in place of exact entries the rates are 2.5 to 4.2 and 1.5 to 3.1 (2,000 draws for each law on
   the panels with 639 and 1,035 units, 25 draws for each set of projections).
 - With year dummies and their products with the group as controls, both with effects on the outcome, on a panel of 2,254
-  matches with r = 59: 2.6 for normal errors, 3.1 for lognormal(1) and 4.0 for one-sided shocks to 0.5 per cent of the
-  matches (3,000 draws each), with the mean of θ at −0.03, 0.00 and 0.01 standard deviations (simulation error 0.02).
-- On a panel of 102,911 matches of 42,604 workers at 5,936 firms, r = 5,277 and 200 projections: 1.3, 1.0 and 0 for
-  normal, lognormal(1) and one-sided errors to 0.5 per cent of the matches (300 draws each, one set of projections). The test
-  is more conservative there than on the small panels: the variance estimate is 1.7, 4.3 and 6.9 times the variance of
-  the statistic over the draws. The estimate is too large by design for units with one prediction (3 per cent here) and for
-  pairs without a product; their parts were not separated. On the panel with 1,035 units, where 2 per cent have one
-  prediction, the ratios are 1.6, 4.0 and 6.6, and those of the dense reference 1.6, 5.0 and 7.4. One test takes 2.3 seconds on 24
-  threads, 3.9 on 8 and 25 on one, and 0.7 GB; with ten controls 3.0 seconds and 2.7 GB. With ten times the workers and
-  firms (r = 52,680) it takes 29 seconds and 5.5 GB. The machine was shared, and the times without another heavy job.
+  matches with r = 59: 2.9 for normal errors, 3.3 for lognormal(1) and 4.2 for one-sided shocks to 0.5 per cent of the
+  matches (3,000 draws each), with the mean of θ at −0.03, −0.01 and 0.01 standard deviations (simulation error 0.02).
+  Before the changes they were 2.6, 3.1 and 4.0.
+- On a panel of 102,911 matches of 42,604 workers at 5,936 firms, r = 5,277 and 200 projections: 1.3, 3.3 and 2.3 for
+  normal, lognormal(1) and one-sided errors to 0.5 per cent of the matches (300 draws each, one set of projections,
+  simulation error 0.7 to 1.0), where they were 1.3, 1.0 and 0. The power at 2 standard deviations is 48 for normal and for
+  lognormal(1) errors, where it was 45 and 18 (100 draws, simulation error 5). The variance estimate is 1.5, 1.4 and 1.7 times the variance
+  of the statistic over the draws, where it was 1.7, 4.3 and 6.9. The part that is left comes from the units with one
+  prediction, 2 per cent here, and from the pairs without a product, about 0.25.
+- On the panel with 1,035 units 14 of the 20 units with one prediction are contrasts, for more than half of which KSS's rule
+  chooses the leave-out residual, and the variance estimate is 1.6, 3.5 and 5.4 times the variance
+  for the three laws, where it was 1.6, 4.0 and 6.6.
+- One test on the panel of 102,911 matches takes 2.3 seconds on 24 threads, 3.9 on 8 and 25 on one, and 0.7 GB; with ten
+  controls 3.0 seconds and 2.7 GB. With ten times the workers and firms (r = 52,680) it takes 29 seconds and 5.5 GB. These
+  are the measurements of December 22; with ten controls it took 3.1 seconds again. The design ratio adds 1.5 seconds
+  on 24 threads and 3 on 8. On panels of 500 to 1,000 units it takes less than a second with a few controls and 4 to 40
+  with 70 to 120 controls that rest on four movers each, on a machine under heavy load.
 
 ## Numerical work
 
@@ -167,10 +251,21 @@ kernel entries of the pairs of units that need one, and a product of two entries
 over all pairs comes from `inferencedraws()` draws of signs, at six solves each. For the 16 units with the largest
 products the rows of both projections are solved for.
 
+**Rounding.** Where the outcome is nearly a sum of worker and firm effects, the statistic and its standard error can
+both be rounding errors. The numerical error of the correction is at most the size of D'y times that of the error of
+the residuals, for which the command takes what a second fit still finds in them, or the tolerance of the solver
+where the network is solved iteratively, plus the last digit of the outcome (`r(rounding)`). A test needs a standard
+error of 1,000 times this, so that rounding moves z by a thousandth at most. In a design of the outside review with 220
+movers and firm effects of 0.1 to 1.1 the ratio is 9e5 and more with noise of 0.001, and no draw is withheld. Without
+noise every draw is, and the statistic itself is at most a third of `r(rounding)`. The limit costs tests where the
+noise is below about a millionth of the firm effects: half of the draws with noise of 1e-7 are withheld with factored
+fits, although the statistic would still be right there, and most of them with the iterative solver, whose errors are
+far smaller than its tolerance. The second fit is one more solve.
+
 **Numerical error.** `r(theta_error)` is the standard error of θ from the projected ratios, by a jackknife over eight
 groups of vectors. `r(variance_error)` joins the error of the draws, of the sampling of pairs, of the projected
 entries and of the ratios in the first term (`r(variance_errors)`). In the tests both are within 0.7 to 1.8 times the
-spread over 160 seeds. The error of the ratios in the pair term is not in it.
+spread over 160 seeds. The error of the ratios in the pair term is not in it, nor is that of the design ratio.
 
 **Limits.** The limit on the planning work of `inference(split)` applies, and a network beyond it is refused. The
 result does not depend on the number of threads or on the order of the rows. The native call does not react to
@@ -187,7 +282,7 @@ standard deviations over the numberings, of the standard error in per cent of it
 | Panel | Movers | Units | r | Numberings | Standard error | z |
 |---|---|---|---|---|---|---|
 | two years, 60 firms | 330 | 325 | 53 | 40 | 8 | 0.09 |
-| six years, 50 firms | 278 | 543 | 48 | 40 | 22 | 0.19 |
+| six years, 50 firms | 278 | 543 | 48 | 40 | 23 | 0.22 |
 | two years, 300 firms | 2,394 | 2,392 | 297 | 24 | 8 | 0.15 |
 | six years, 300 firms | 3,334 | 5,512 | 299 | 24 | 24 | 0.83 |
 

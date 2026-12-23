@@ -69,7 +69,8 @@ gain in fit, net of what estimation error contributes to it:
 theta = [ |Qy|^2 - sum_g y_g' Q_gg M_gg^-1 (My)_g ] / r,
 
 {pstd}
-where g runs over the matches of the movers. Its mean is zero under the
+where g runs over the matches of the movers and, with controls, over the
+stayers, each with all of their observations. Its mean is zero under the
 hypothesis and positive otherwise. The standard error comes from KSS's split
 samples: the variance of a match is estimated by a product of residuals whose
 predictions use different other matches. The p-value is the upper tail of the standard
@@ -81,6 +82,8 @@ by itself under {cmd:equalgroups()}. A firm in the sets of two groups or more
 carries restrictions; a firm in one set only keeps an effect of its own. Two
 connected parts of equal size are an error. Without controls, only workers
 with two matches or more enter; the others say nothing about the restrictions.
+With controls, workers with one match and two observations or more enter too
+(stayers), since they help to estimate the controls.
 
 {phang}
 {it:Number of restrictions.} It is counted from the firms and the connected parts of
@@ -89,12 +92,26 @@ common firms less one.
 
 {phang}
 {it:Controls} enter both models, and the correction above leaves out whole
-matches, controls included. The statistic then has mean zero under the hypothesis for any
+matches and whole stayers, controls included. The statistic then has mean zero under the hypothesis for any
 coefficients, also with controls that differ between the groups, as year effects by
 group. Removing the controls from the outcome first, with coefficients estimated on
-the same data, does not have this property. The variance takes the estimated coefficients
-as known. A control that the firm effects absorb in one model only takes the place of a restriction; where
-that cannot be decided, the command stops.
+the same data, does not have this property. A control that the firm effects absorb in one model only takes the place of a restriction; where
+that cannot be decided, the command stops. It also stops where a control rests on
+one match, or a combination of the controls on one stayer: the other
+observations do not identify it.
+
+{phang}
+{it:Estimated coefficients in the variance.} The variance takes the estimated
+coefficients of the controls as known. This is an approximation, and where a
+control rests on few movers the standard error can be too small. The output
+has the largest share of one direction of the controls in one worker. Year
+effects, year effects by group, age and occupations had shares below 0.1 in
+simulated panels. Above 0.1 the command simulates standard normal outcomes and
+compares the variance estimate with estimated and with known coefficients. Where
+the ratio is below one it divides the variance by it and says so. The ratio is
+exact only for normal errors of equal variance under the hypothesis; otherwise
+it is a rough correction, and a control that rests on a handful of movers is
+better left out or combined with others.
 
 {phang}
 {it:Pairs of units.} Some pairs of matches use each other in their
@@ -104,24 +121,51 @@ KSS's supplement, for comparison with published statistics; its variance is
 larger on average.
 
 {phang}
+{it:Units with one prediction.} Some matches can be predicted only once from
+other matches. They enter with a square that is too large on average: a match
+of a worker with three matches or more with that of its own outcome less the
+sample mean.
+
+{phang}
 {it:A variance estimate that is not positive} is replaced by its first term,
-which leaves out the products of pairs, as in KSS's replication code. The
-output says so.
+which leaves out the products of pairs, as in KSS's replication code. Where
+that is not positive either, a bound with one square for every unit replaces
+both. The output says so, and {cmd:r(replaced)} is 1 or 2.
+
+{phang}
+{it:No test.} The command reports the statistic but no z and p-value, with the
+reason in the output and in {cmd:r(withheld)}, where no estimate of the variance
+is positive; where the outcome is so nearly a sum of worker and firm effects
+that the statistic is rounding error; and where the variance cannot be corrected
+for the estimated controls.
 
 {title:What the test assumes}
 
 {pstd}
-Errors are independent across matches, and there are many restrictions, of
+Errors are independent across workers and across the matches of a worker.
+Within a match of a mover they may depend on each other in any way, and so may
+all errors of a stayer. There are many restrictions, of
 which no match carries a large part. The normal distribution is an approximation for large
-r, and the command says so for fewer than 10 restrictions.
+r, and the command says so for fewer than 10 restrictions. With controls the
+variance is an approximation as well (see {it:Estimated coefficients in the variance}).
 
 {pstd}
 In simulations on eight panels with 11 to 74 restrictions and seven error
-distributions the test at 5 percent rejected a true hypothesis in 1.5 to 5
-percent of the draws, 3 percent on average. This is not a general property. When a handful of rare shocks of one sign
+distributions the test at 5 percent rejected a true hypothesis in 1.5 to 5.1
+percent of the draws, 3 percent on average. This is not a general property.
+The size of the test is not guaranteed. The normal distribution itself is an approximation: in designs
+of three movers per firm, one of them with a far higher wage and larger errors, a true
+hypothesis was rejected in 8.5 percent of the draws, although the variance was
+too large on average; on the simulated panels the rate with the true variance in
+place of the estimate is 5 to 7 percent. When a handful of rare shocks of one sign
 carry almost all of the error variance, and their sign differs from firm to
 firm, a true hypothesis can be rejected far too often, and neither r nor the
 diagnostics of the output show it.
+
+{pstd}
+The outcome is taken net of the sample mean, which holds the errors of all
+units. This leaves a term of order 1/N in the mean of theta, at most 0.0002 of
+its standard deviations on simulated panels.
 
 {pstd}
 Not offered: a p-value from the chi-square distribution or with a variance
@@ -133,9 +177,11 @@ or have no power; general restrictions; and weights.
 {pstd}
 On a panel with at most 2,000 firm levels and workers with three matches or more, and at most
 10,000 units, nothing is random (unless more than two million pairs of units need a correction, of
-which a sample is then drawn). On a larger one the leave-out corrections and parts of
+which a sample is then drawn; the simulations for estimated controls have a fixed seed of their own, and the output
+states their numerical standard error). On a larger one the leave-out corrections and parts of
 the variance come from {cmd:probes()} random projections and
-{cmd:inferencedraws()} draws, and the output states the numerical standard error of the statistic and of its
+{cmd:inferencedraws()} draws. Units of which the controls take much are solved for
+exactly, so that a deletion that a control makes impossible is refused with every seed. The output states the numerical standard error of the statistic and of its
 standard error. Repeating a test with another {cmd:seed()} moves the result by about as much. The
 result does not depend on the number of threads or on the order of the observations.
 

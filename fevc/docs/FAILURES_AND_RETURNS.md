@@ -985,8 +985,13 @@ observation-mode counts still use original one-firm histories.
 estimate, 1 when that was not positive and its first term replaced it, and 2
 when a bound with one square per unit replaced both. `r(withheld)` is empty,
 or says why `r(z)` and `r(p)` are missing: no estimate of the variance is
-positive, or the standard error is below 1,000 times the rounding error of the
-statistic, `r(rounding)`. A refusal has no results, a message and one of these return codes:
+positive, the standard error is below 1,000 times the rounding error of the
+statistic, `r(rounding)`, or the variance cannot be corrected for the fitted
+controls because `r(design_ratio)` is not above three times `r(design_error)`.
+With controls `r(control_share)`, `r(se_unadjusted)`, `r(design_ratio)`,
+`r(design_error)` and `r(design_draws)` are stored; the ratio is missing and
+the draws are zero where no worker holds more than a tenth of a direction of
+the controls. A refusal has no results, a message and one of these return codes:
 
 | Code | Reason |
 |---|---|
@@ -994,7 +999,7 @@ statistic, `r(rounding)`. A refusal has no results, a message and one of these r
 | 110 | `generate()` names a variable that exists |
 | 198 | none or both of `equalgroups()` and `equalwithin()`; `pairrule()`, `probes()`, `inferencedraws()`, `seed()` or `nativethreads()` outside its range |
 | 199 | no native plugin, or one that predates this version of the test (split schema below 9) |
-| 459 | the group is not constant within worker or takes one value, or the class is not constant within firm; a group, or the sample, has no movers in a leave-out connected set; two connected parts tie for the largest; the hypothesis restricts nothing, also once the controls are in both models; the rank with controls is not determined; with the controls a match or record has no prediction from the others |
+| 459 | the group is not constant within worker or takes one value, or the class is not constant within firm; a group, or the sample, has no movers in a leave-out connected set; two connected parts tie for the largest; the hypothesis restricts nothing, also once the controls are in both models; the rank with controls is not determined; with the controls a match has no prediction from the others, or a combination of the controls rests on one stayer |
 | 498 | planning the predictions takes too much work on this network, or the native calculation failed: a solve above its residual limit, or a trace of the two fits that is not the rank |
 | 2000 | no observations |
 
