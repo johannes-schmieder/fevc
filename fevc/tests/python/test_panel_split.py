@@ -525,8 +525,8 @@ def test_the_outside_reviews_three_workers_get_the_loads_of_their_estimate():
 @pytest.mark.parametrize("center", [True, False])
 def test_the_variance_of_a_score_is_that_of_the_fits_without_each_unit(center):
     # Controls that vary across the records of a match. By unit g: the weights of the score times the
-    # outcomes net of the controls at the coefficients of the fit without g, and the weights times the
-    # residuals of that fit, from least squares.
+    # outcomes net of the controls, less their means, at the coefficients of the fit without g, and the
+    # weights times the residuals of that fit, from least squares.
     w = np.repeat(np.arange(9), [5, 4, 6, 4, 5, 4, 4, 3, 2])
     f = np.array([0, 0, 0, 1, 1, 1, 1, 2, 2, 0, 0, 0, 0, 2, 2, 0, 0, 1, 1, 1, 1, 2, 2, 2,
                   0, 0, 2, 2, 0, 1, 1, 1, 1, 1, 1, 2, 2])
@@ -537,20 +537,27 @@ def test_the_variance_of_a_score_is_that_of_the_fits_without_each_unit(center):
     rec = PS.record_design(w, f, units, Z, targets, "joint", center=center)
     y = 1.0 + Z @ [0.5, -1.0] + 0.3 * rng.standard_normal(len(w))
     direction = rng.standard_normal(units.n)
+    # Like a leading direction, whose records' weights sum to zero.
+    root = np.sqrt(units.mass)
+    direction -= root * (root @ direction) / units.mass.sum()
     P, Q = PS.score_products(rec, units, direction, center)
     X = np.hstack([np.eye(9)[w], np.eye(3)[f], Z])
     delta = np.linalg.pinv(X)[-2:]                              # the coefficients as forms in y
     score = rec.E @ direction - delta.T @ (Z.T @ (rec.E @ direction))
-    mean = (y - Z @ (delta @ y)).mean() if center else 0.0
+    mean, centred = y.mean() if center else 0.0, Z - Z.mean(axis=0)
     for g in range(units.n):
         own = units.rec_unit == g
         beta = np.linalg.pinv(X[~own]) @ y[~own]
-        assert np.isclose(P[g] @ y, score[own] @ (y[own] - Z[own] @ beta[-2:] - mean), rtol=1e-9, atol=1e-11)
+        assert np.isclose(P[g] @ y, score[own] @ (y[own] - centred[own] @ beta[-2:] - mean), rtol=1e-9, atol=1e-11)
         assert np.isclose(Q[g] @ y, score[own] @ (y[own] - X[own] @ beta), rtol=1e-9, atol=1e-11)
     # The remainder's kernel gives the estimate less the recentred square.
     C = PS.score_remainder_kernel(rec.kernels["firm"], rec, units, direction, 0.7, (P, Q))
     want = y @ rec.kernels["firm"] @ y - 0.7 * ((score @ y) ** 2 - np.sum((P @ y) * (Q @ y)))
     assert np.abs(C - C.T).max() < 1e-12 and np.isclose(y @ C @ y, want, rtol=1e-10)
+    # Another origin of the controls changes nothing.
+    moved = PS.record_design(w, f, units, Z + [30.0, -4.0], targets, "joint", center=center)
+    for a, b in zip((P, Q), PS.score_products(moved, units, direction, center)):
+        assert np.abs(a - b).max() < 1e-8
 
 
 @pytest.mark.parametrize("k, count, before, after", [(32, 1, 4.958333, 5.042105), (32, 48, 3.0, 9.0),

@@ -159,13 +159,14 @@ pub(super) fn remainder_target_rhs(
 /// `plan` lists the stored rows of every inferential unit. Mover units weight
 /// a stored row by its frequency; a physical stayer copy has weight one.
 /// Without a plan every stored row of unit frequency is a unit, and its
-/// within-unit products vanish.
+/// within-unit products vanish. `means` holds what the unit sums of the controls
+/// take from every record: zeros, or in the split pass the means over the records.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn control_adjustment(
     problem: &CompressedProblem,
     plan: Option<&MatchPlan>,
     mover_units: usize,
-    controls: &[Vec<f64>],
+    (controls, means): (&[Vec<f64>], &[f64]),
     geometry: &ControlGeometry,
     weights: &[f64],
     row_order: &[usize],
@@ -177,6 +178,7 @@ pub(super) fn control_adjustment(
     let rows = problem.outcome.len();
     let units = plan.map_or(rows, |plan| plan.rows.len());
     if q == 0
+        || means.len() != q
         || geometry.controls != q
         || geometry.residualized.len() != checked_matrix_length(rows, q, "residualized controls")?
         || working_y.len() != rows
@@ -226,10 +228,11 @@ pub(super) fn control_adjustment(
         }
         let outcome_mean = outcome.finish() / mass;
         for control in 0..q {
+            let value = |row: usize| controls[control][row] - means[control];
             let mut raw = StableAccumulator::default();
             let mut partial = StableAccumulator::default();
             for &row in unit_rows {
-                raw.add(weight(row) * controls[control][row]);
+                raw.add(weight(row) * value(row));
                 partial.add(weight(row) * geometry.residualized[control * rows + row]);
             }
             let raw = raw.finish();
@@ -237,9 +240,7 @@ pub(super) fn control_adjustment(
             let mut product = StableAccumulator::default();
             for &row in unit_rows {
                 product.add(
-                    weight(row)
-                        * (controls[control][row] - control_mean)
-                        * (working_y[row] - outcome_mean),
+                    weight(row) * (value(row) - control_mean) * (working_y[row] - outcome_mean),
                 );
             }
             let index = control * units + unit;

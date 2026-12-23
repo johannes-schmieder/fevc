@@ -148,6 +148,14 @@ remainder's loads to the symmetric differences of the engine's own remainder.
 variance 5. The dense reference has the same comparison and the exact means
 on that design (`fevc/tests/python/test_panel_split.py`).
 
+Origin of a control. `a_controls_origin_changes_nothing`
+(`generic_jla/split_panel_loads_tests.rs`) adds a constant to a control and
+compares every number the pass reports, under each pair of centring and nuisance
+rule but the uncentred fixed-offset estimate, which itself depends on the
+level: to 1e-8 with exact geometry and 1e-7 with projections.
+`test_split_inference.do` does the same through the command with a
+calendar year.
+
 Numerical error of the split-sample estimate. In
 `tests/split_panel_attachment.rs`,
 `the_numerical_error_is_the_spread_over_the_seeds` compares the mean reported

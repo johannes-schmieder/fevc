@@ -225,6 +225,15 @@ plugins `inference(split)` returns point estimates and says why.
   `e(split_panel_design)`); the plugin interface moves to
   `component_split_api` 9. Standard errors, intervals without controls and
   everything under `nuisance(fixedoffset)` are unchanged.
+- Adding a constant to a control no longer changes anything that
+  `inference(split)` reports. The variance of the leading score, and with it the q = 1
+  intervals and the choice of the interval, depended on where a control has
+  its zero: entering the calendar year in place of the year from 1 made
+  intervals up to 52 per cent longer on a simulated panel of 816 records. Under
+  `centering(none)` with controls all standard errors depended on it.
+  The pass now takes the controls less their means. With
+  `centering(none) nuisance(fixedoffset)` the estimate itself depends on the level
+  of the controls, for every kind of standard error, and the help file says so.
 - The leading directions of split-sample standard errors beside controls are
   those of the estimate with the controls' coefficients fitted. For the firm
   variance and the covariance they are those from before on simulated panels; for

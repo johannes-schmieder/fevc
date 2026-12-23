@@ -301,7 +301,9 @@ controls. Centering adds only the calculation of one mean.
 {phang}
 {cmd:centering(none)} uses the uncentered estimator of the published KSS
 article. Because the KSS Matlab package centers the outcome, {cmd:none} does
-not reproduce that package.
+not reproduce that package. With {cmd:nuisance(fixedoffset)} and controls
+this estimate depends on the level of the controls: a calendar year and the
+year counted from one give different numbers.
 
 {phang}
 {cmd:centering(corrected)} keeps the centering and adds an adjustment for

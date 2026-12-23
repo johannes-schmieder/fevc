@@ -1411,6 +1411,72 @@ sum and every number under `stayernoise(independent)` are the same bit for bit. 
 before the fix), and together with `twomatch(bound)` in place of `symmetric` in 128 and 113 (173 and 144); never for the
 firm variance.
 
+### Third outside review (December 22, 2026)
+
+The same reviewer read commit 6ee69558. It again recommended that `inference(split)` stay an option. Three independent checks
+reproduced every counterexample and measured each on simulated panels calibrated to the application; the request, the answer and
+the checks are in the worktree's `.local/review3-20261222/`. This section records what was changed for it, by the reviewer's
+numbers.
+
+**Finding 2: the origin of a control.** Adding a constant to a control, as when a calendar year stands in place of the year
+from one, changes no fit. Two things in the split pass moved with it.
+
+- *The leading score, under every `centering()`.* The leave-out variance of finding 6 of the second review took the first factor
+  a_g'(y_g − Z_g δ_(−g)) with Z at its own origin, while the wage was net of its mean. As a_g'y_g is measured from the mean, the term
+  Z_g'(δ − δ_(−g)) has to be as well. In the reviewer's design with 440 workers the mean of the variance over the truth
+  was 0.998 with the control at zero and 0.375 at a distant origin.
+- *All variances, under `centering(none)` with jointly fitted controls.* With R = I − Z (Z'M_0 Z)^-1 Z'M_0 the joint estimate is a
+  form in the wage y that does not depend on the origin. The pass writes it as the two-way estimate of u = y − Zδ plus what the fit of δ
+  adds, and estimates the variance of a unit by products u_g × (its leave-out residual). Moving Z by c moves u by −c'δ in every
+  record. The estimate and its loads do not notice, because the second part takes back what the first gains. The products do: their
+  mean stays right, since a leave-out residual has mean zero, but every one of them gains the noise
+  c'δ times a residual. With the default centring the mean of u is taken out and nothing is left.
+
+Both are gone when the pass takes Z − Z̄ in place of Z everywhere, Z̄ the means over the records: the result is then a function of
+Z − Z̄ alone. The level of u under `centering(none)` is that of the wage, as without controls. The formula of the score becomes
+p_g = a_g'[u_g + (Z_g − Z̄)(δ − δ_(−g))], and its counterpart at a stayer's centre follows. No solve is added.
+
+One dependence remains and is not a defect of the standard errors. With `centering(none) nuisance(fixedoffset)` the point estimate is
+itself the uncentred estimate of y − Zδ, which changes with the level of Zδ, for every kind of standard error and
+without any. The pass keeps Z at its own origin there, because its loads must be those of that estimate.
+
+*Checks.* With exact ratios every reported number agrees to 1e-8 between a control and the same control moved by about a thousand of its
+standard deviations, under the five other pairs of `centering()` and `nuisance()`; with projections to 1e-7. The new numbers at any
+origin are the old ones with centred controls. `fevc_test` did not depend on the origin and does not.
+
+The exact mean of the score's variance over the truth, for the worker variance, the firm variance, the covariance and the sum, before and
+after (dense reference; panels of about 800 to 2,700 records, seed 1; a year entered as 2010 and up where the row says so):
+
+| Panel, controls | Before | After |
+|---|---|---|
+| the reviewer's design, 440 workers | 0.375, 1.000, 1.348, 0.375 | 0.998, 1.002, 1.002, 0.998 |
+| the same, 20 workers | -14.6, 0.178, 10.2, -14.6 | 0.950, 1.049, 1.049, 0.950 |
+| six years, 816 records, calendar year | 2.578, 2.485, 2.544, 0.900 | 1.003, 1.003, 1.003, 1.002 |
+| six years, calendar year | 1.067, 1.076, 1.072, 1.028 | 1.001, 1.001, 1.001, 1.000 |
+| sparse six years, calendar year | 0.859, 0.864, 0.860, 0.920 | 1.001, 1.001, 1.001, 1.000 |
+| two periods, calendar year | 0.998, 1.001, 0.999, 1.001 | 1.001, 1.001, 1.001, 1.001 |
+| sparse two periods, calendar year | 0.980, 1.001, 0.991, 1.000 | 1.001, 1.001, 1.001, 1.000 |
+| these five, year dummies | 1.000 to 1.009 | 1.000 to 1.008 |
+| the same five, year dummies and age squared | 0.998 to 1.020 | 1.000 to 1.016 |
+| the same five, 23 occupation-by-year dummies | 1.012 to 1.078 | 1.012 to 1.078 |
+| the same five, 50 occupation-by-year dummies | 1.024 to 1.242 | 1.024 to 1.243 |
+
+*Development runs.* Coverage of the q = 1 interval taken in every draw, in per cent, for the four components (native pass, exact
+ratios, 600 draws of normal errors on each fixed panel, the same draws before and after; a coverage of 95 has a
+standard error of 0.9). The last columns are the draws in which the worker variance gets this interval by the lead-share rule.
+
+| Panel, controls | Options | Before | After | Worker, before | After |
+|---|---|---|---|---|---|
+| six years, 816 records, calendar year | `independent`, `symmetric` | 99.2, 96.5, 98.2, 96.5 | 98.3, 95.3, 96.2, 96.5 | 79 | 50 |
+| the same | defaults | 100, 96.3, 100, 100 | 100, 95.3, 99.8, 100 | 79 | 51 |
+| the same, second seed | `independent`, `symmetric` | 99.3, 96.2, 98.3, 98.5 | 98.8, 96.5, 97.5, 98.5 | 42 | 13 |
+| six years, 816 records, age squared, two seeds | `independent`, `symmetric` | 94.2 to 99.8 | the same | 48, 10 | 48, 10 |
+| two periods, 800 records, calendar year | `independent`, `symmetric` | 98.2, 94.7, 97.8, 98.0 | 98.0, 94.7, 97.7, 98.0 | 77 | 74 |
+| the same | defaults | 100, 94.7, 98.8, 100 | the same | 77 | 74 |
+
+On the first panel the intervals were 25, 46 and 52 per cent longer than now for the first three components. The origin cost length and
+moved the kind of interval, not coverage.
+
 ### The differences from KSS's replication code on the leave-two-out samples, traced (December 21 and 22, 2026)
 
 On the two leave-two-out Veneto samples of KSS's Table IV the standard error of the firm variance from

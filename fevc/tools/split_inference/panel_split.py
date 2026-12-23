@@ -1544,10 +1544,11 @@ def score_products(rec: Records, units: Units, w, center: bool = True):
 
     w holds the direction's weights by unit. The score is a'y with a = R'w, R = I - Z H'. Its variance
     is the sum over the units g of a_g'Omega_g a_g, and the fit without the unit gives
-        V = sum_g [a_g'(y_g - Z_g delta_(-g))] [a_g'r_g],
+        V = sum_g [a_g'(y_g - (Z_g - mean Z) delta_(-g))] [a_g'r_g],
     r_g the residuals of the unit from the joint fit without it, delta_(-g) the control coefficients
-    of that fit, delta_hat - (Z'M_0 Z)^{-1} (M_0 Z)_g'r_g. The outcomes are net of their mean with
-    center (the correction outcome of the point estimate). Raw outcomes in the first factor would
+    of that fit, delta_hat - (Z'M_0 Z)^{-1} (M_0 Z)_g'r_g. The controls stand less their means over the
+    records, so V does not change when a constant is added to one. The outcomes are net of their mean
+    with center (the correction outcome of the point estimate). Raw outcomes in the first factor would
     make V unbiased, with the level of the controls' part as noise; net of the controls both
     factors hold an error of the fit without the unit, and V has a mean slightly off the variance.
     Returns (P, Q), units by records, with V = sum_g (P y)_g (Q y)_g.
@@ -1556,10 +1557,12 @@ def score_products(rec: Records, units: Units, w, center: bool = True):
     member = (rec.E != 0).astype(float)
     R = np.eye(N) - rec.Z @ rec.H.T
     a = R.T @ (rec.E @ w)
-    net = R - R.mean(axis=0) if center else R
+    Z = rec.Z - rec.Z.mean(axis=0)
+    net = np.eye(N) - Z @ rec.H.T
+    net = net - net.mean(axis=0) if center else net
     Q = member.T @ (a[:, None] * rec.R)
     # sum over the unit's records of a_r Z_r (Z'M_0 Z)^{-1} times (M_0 Z)_g'r_g.
-    left = (member.T @ (a[:, None] * rec.Z)) @ np.linalg.inv(rec.ZMZ)
+    left = (member.T @ (a[:, None] * Z)) @ np.linalg.inv(rec.ZMZ)
     MZ = rec.H @ rec.ZMZ
     P = member.T @ (a[:, None] * net)
     for j in range(p):

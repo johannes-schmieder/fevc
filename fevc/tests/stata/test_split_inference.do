@@ -533,6 +533,43 @@ if `native' {
             }
         }
     }
+    * A calendar year in place of the year from one changes no number, with exact
+    * ratios and with projections. Without centring the estimate under
+    * nuisance(fixedoffset) depends on the level of the outcomes net of the
+    * controls, which is not tested.
+    tempname A
+    generate int calendar = 2009+year
+    foreach design in "mean joint" "none joint" "corrected joint" "mean fixedoffset" "corrected fixedoffset" {
+        tokenize `design'
+        foreach treatment in "" "exact_limit(2)" "stayernoise(independent) twomatch(symmetric)" {
+            local asked worker(worker_id) firm(firm_id) nodisplay algorithm(jla) inference(split) ///
+                centering(`1') nuisance(`2') `treatment' combinations(1 -1 0 \ correlation) sensitivity
+            foreach origin in year calendar {
+                quietly fevc log_wage x `origin', `asked'
+                assert "`e(inference)'"=="split" & el(e(split_panel_design),1,23)==("`treatment'"!="exact_limit(2)")
+                * Estimates, standard errors, intervals and kinds of interval,
+                * and then the lead shares and the diagnostics.
+                foreach name in b component_inference ends split_panel combinations inference_intervals sensitivity {
+                    if "`name'"=="ends" {
+                        matrix `A' = e(inference_intervals)
+                        matrix `A' = `A'[1..4,1..9]
+                    }
+                    else matrix `A' = e(`name')
+                    local tolerance = cond("`treatment'"=="exact_limit(2)",1e-6, ///
+                        cond(inlist("`name'","inference_intervals","sensitivity"),1e-7,1e-8))
+                    if "`origin'"=="year" matrix same_`name' = `A'
+                    else {
+                        * The largest change of an entry relative to itself.
+                        mata: st_local("missing",strofreal((st_matrix("`A'"):>=.)==(st_matrix("same_`name'"):>=.)))
+                        mata: st_local("gap",strofreal(max(editmissing( ///
+                            abs(st_matrix("`A'"):/st_matrix("same_`name'"):-1),0)),"%21.0g"))
+                        assert `missing'==1 & `gap'<`tolerance'
+                    }
+                }
+            }
+        }
+    }
+    drop calendar
     * Above exact_limit() algorithm(auto) is algorithm(jla).
     quietly fevc log_wage, worker(worker_id) firm(firm_id) nodisplay inference(split) exact_limit(100)
     assert "`e(algorithm)'"=="jla" & el(e(split_panel_design),1,23)==0

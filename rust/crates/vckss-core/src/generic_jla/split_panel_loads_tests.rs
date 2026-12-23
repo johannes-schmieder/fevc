@@ -558,8 +558,15 @@ fn the_variance_of_a_score_is_that_of_the_fits_without_each_unit() {
             (inverse, beta)
         };
         let (full, beta) = fit(&[]);
-        let index = |r: usize, beta: &[f64]| -> f64 { dot(&row(r)[first..], &beta[first..]) };
         let total: f64 = (0..y.len()).map(weight).sum();
+        // The controls stand less their means, so that no constant added to one of them matters.
+        let level = [0, 1].map(|k| {
+            let of = |r: usize| weight(r) * problem.controls[k][r];
+            (0..y.len()).map(of).sum::<f64>() / total
+        });
+        let index = |r: usize, beta: &[f64]| -> f64 {
+            dot(&row(r)[first..], &beta[first..]) - dot(&level, &beta[first..])
+        };
         let net = (0..y.len()).map(|r| weight(r) * (y[r] - index(r, &beta)));
         let mean = match centering {
             Centering::None => 0.0,
@@ -574,7 +581,8 @@ fn the_variance_of_a_score_is_that_of_the_fits_without_each_unit() {
                     plain[r] = mode * weight(r) / mass.sqrt();
                 }
             }
-            let slope = [0, 1].map(|k| dot(&plain, &problem.controls[k]));
+            let slope = [0, 1]
+                .map(|k| dot(&plain, &problem.controls[k]) - level[k] * plain.iter().sum::<f64>());
             let own: Vec<f64> = (0..y.len())
                 .map(|r| {
                     let x = row(r);
@@ -606,6 +614,86 @@ fn the_variance_of_a_score_is_that_of_the_fits_without_each_unit() {
                 );
             }
             assert_eq!(q1[t].leading_variance_correction, taken.score[0][t]);
+        }
+    }
+}
+
+/// Every reported number of the split pass, by name.
+fn reported(result: GenericJlaResult) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, x: &[f64]| {
+        for (k, x) in x.iter().enumerate() {
+            out.push((format!("{name} {k}"), *x));
+        }
+    };
+    let x = &result.corrected;
+    add("point", &[x.worker, x.firm, x.covariance, x.total]);
+    let x = result.component_inference.unwrap();
+    let panel = x.split_panel.unwrap();
+    add("covariance", &panel.covariance);
+    add("replaced", &panel.replaced.map(f64::from));
+    add("share variance", &panel.share_variance);
+    add("share score", &panel.share_score);
+    add("numerical error", &panel.numerical_error);
+    add("concentration", &panel.concentration);
+    add("control share", &[panel.control_share]);
+    let leading = x.split_leading.unwrap();
+    for (q1, spectrum) in leading.q1.iter().zip(&leading.spectrum) {
+        add("eigenvalue", &[spectrum.leading_eigenvalue]);
+        let score = [q1.leading_variance_correction, q1.leading_variance];
+        add("score's variance", &score);
+        add("remainder's variance", &[q1.remainder_variance]);
+        add("status", &[f64::from(q1.status as u8)]);
+        add("interval", &[q1.confidence_lower, q1.confidence_upper]);
+    }
+    for x in &x.split_combinations {
+        add("combination", &[x.estimate, x.variance]);
+    }
+    let sensitivity = x.split_sensitivity.unwrap();
+    add("sensitivity", &sensitivity.variance.map(|x| x.variance));
+    add("sensitivity", &sensitivity.by_record.map(|x| x.estimate));
+    out
+}
+
+/// A constant added to a control, such as a calendar year in place of the year from one, leaves every
+/// reported number as it is. The one exception is not tested: without centring the estimate with
+/// `nuisance(fixedoffset)` is itself a function of the level of the outcomes net of the controls.
+#[test]
+fn a_controls_origin_changes_nothing() {
+    use Centering::{Corrected, Mean, None};
+    use NuisanceMode::{FixedOffset, Joint};
+    let mut hybrid = panel(false);
+    let mut moved = panel(false);
+    // Levels of the outcomes as those of log wages, which matter without centring.
+    for problem in [&mut hybrid.problem, &mut moved.problem] {
+        problem.outcome.iter_mut().for_each(|y| *y += 3.0);
+    }
+    // In standard deviations of the control about as far from zero as a calendar year.
+    for x in &mut moved.problem.controls[0] {
+        *x += 300.0;
+    }
+    let y = hybrid.problem.outcome.clone();
+    for (centering, nuisance) in [
+        (Mean, Joint),
+        (None, Joint),
+        (Corrected, Joint),
+        (Mean, FixedOffset),
+        (Corrected, FixedOffset),
+    ] {
+        for (limit, tolerance) in [(usize::MAX, 1e-8), (0, 1e-7)] {
+            let of = |hybrid| reported(engine_with(hybrid, &y, (centering, nuisance), limit, 1));
+            let (found, other) = (of(&hybrid), of(&moved));
+            assert_eq!(found.len(), other.len());
+            let mut worst = 0.0_f64;
+            for ((name, a), (_, b)) in found.iter().zip(&other) {
+                let gap = if a == b { 0.0 } else { (a - b).abs() / a.abs() };
+                worst = worst.max(gap);
+                assert!(
+                    gap < tolerance || (a.is_nan() && b.is_nan()),
+                    "{centering:?} {nuisance:?} limit {limit} {name}: {a:e} against {b:e}"
+                );
+            }
+            eprintln!("{centering:?} {nuisance:?} limit {limit}: {worst:e}");
         }
     }
 }

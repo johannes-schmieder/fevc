@@ -785,11 +785,12 @@ that entry as well, and the unbiased leave-out estimate is kept here.
 With controls fitted jointly the score is $\hat b=v'Ry=a'y$ with $a=R'v$ on the records, and
 $\Var(\hat b)=\sum_ia_i'\Omega_ia_i$. Its leave-out estimate is
 \[
- \widehat{\Var}(\hat b)=\sum_i\bigl[a_i'(\mathbf y_i-Z_i\hat\delta_{-i})\bigr]\bigl[a_i'\hat{\mathbf r}_i\bigr],\qquad
+ \widehat{\Var}(\hat b)=\sum_i\bigl[a_i'(\mathbf y_i-\tilde Z_i\hat\delta_{-i})\bigr]\bigl[a_i'\hat{\mathbf r}_i\bigr],\qquad
  \hat{\mathbf r}_i=(M^{\rm f}_{ii})^{-1}\hat e_i,\quad
  \hat\delta_{-i}=\hat\delta-(Z'MZ)^{-1}(MZ)_i'\hat{\mathbf r}_i ,
 \]
-the residuals and the coefficients of the controls from the joint fit without unit $i$, and
+the residuals and the coefficients of the controls from the joint fit without unit $i$, $\tilde Z$ the controls less their
+means over the records (at another origin their level would enter as noise), and
 $\hat\theta_2=\hat\theta-\lambda(\hat b^2-\widehat{\Var}(\hat b))$ is the remainder. With the raw $\mathbf y_i$ in the first
 factor the estimate is unbiased, with the level of $Z_i\delta$ as noise. Net of the controls both factors hold the error of
 the fit without $i$, and the mean is the variance plus
@@ -798,7 +799,7 @@ of that fit: 0.1 to 6.4 per cent more on simulated panels with up to 51 controls
 factors in place of $M^{\rm f}_{ii}$ give 0.1 to 5.5 per cent less there. The loads of $\hat\theta_2$ are those
 of $\hat\theta$ less $\lambda\hat b\,a$ plus $\lambda$ times half the derivative of
 $\widehat{\Var}(\hat b)$. With $q_i=a_i'\hat{\mathbf r}_i$, $p_i$ the first factor and
-$h_i=(MZ)_i(Z'MZ)^{-1}Z_i'a_i$ that half is
+$h_i=(MZ)_i(Z'MZ)^{-1}\tilde Z_i'a_i$ that half is
 \[
  \tfrac12R'\kappa(aq)+\tfrac12M^{\rm f}T(ap+hq),\qquad T=\operatorname{diag}\bigl((M^{\rm f}_{ii})^{-1}\bigr),
 \]

@@ -1846,10 +1846,11 @@ fn a_stayers_square_with_controls_is_the_change_of_the_reported_estimate() {
             eprintln!("{label}: leading {found:?} literal {literal:?}");
             let scale = [literal[0], (literal[0] * literal[2]).sqrt(), literal[2]];
             // The outcome's centre moves with the stayer, and the score with it as far as the
-            // direction, found to 1e-7, is not orthogonal to a constant.
+            // direction, found to 1e-7, is not orthogonal to a constant: by its weights' sum times the
+            // change of the mean outcome, which the pass leaves out.
             for k in 0..3 {
                 assert!(
-                    (found[k] - literal[k]).abs() <= tolerance * scale[k],
+                    (found[k] - literal[k]).abs() <= 1e-7 * scale[k],
                     "{label} entry {k}: {found:?} against {literal:?}"
                 );
             }

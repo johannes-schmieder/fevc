@@ -2169,6 +2169,24 @@ fn run_generic_jla_with_execution_interrupt(
         .is_some()
         .then(|| working_fit.coefficients.clone());
     let offset_pass = offset_pass_requested(component_inference, options, controls);
+    // The split pass takes the controls less their means over the records. The fits do not change
+    // when a constant is added to a control, but outcomes net of the controls at their own origin
+    // have a level that depends on it, and that level is noise in every leave-out product. Only the
+    // uncentred fixed-offset estimate is itself a function of this level, and keeps it.
+    let split_controls = component_inference.is_some_and(|prepared| prepared.split_sample)
+        && (offset_pass || options.centering != crate::types::Centering::None);
+    let control_means: Vec<f64> = canonical
+        .columns
+        .iter()
+        .map(|column| {
+            if !split_controls {
+                return Ok(0.0);
+            }
+            let (frequency, total) = (&problem.frequency, problem.physical_total);
+            let mode = crate::types::Centering::Mean;
+            crate::centering::mean(mode, column, frequency, total, interrupt)
+        })
+        .collect::<Result<_>>()?;
     // The outcome net of the fitted control index, centred as a fixed-offset
     // run centres it. Its worker-firm fit and residuals are the joint ones.
     let offset_y = if offset_pass {
@@ -2177,9 +2195,10 @@ fn run_generic_jla_with_execution_interrupt(
             checkpoint_chunk(interrupt, row, "generic_jla_offset_pass")?;
             let mut sum = StableAccumulator::default();
             sum.add(*value);
-            for control in 0..controls {
+            for (control, mean) in control_means.iter().enumerate() {
                 sum.add(
-                    -canonical.columns[control][row] * working_fit.coefficients.control[control],
+                    -(canonical.columns[control][row] - mean)
+                        * working_fit.coefficients.control[control],
                 );
             }
             *value = sum.finish();
@@ -2990,7 +3009,7 @@ fn run_generic_jla_with_execution_interrupt(
                 record_plan
                     .as_ref()
                     .map_or(rows, |record| record.mover_units),
-                &canonical.columns,
+                (&canonical.columns, &control_means),
                 &geometry,
                 &weights,
                 &row_order,
@@ -3019,7 +3038,7 @@ fn run_generic_jla_with_execution_interrupt(
                 problem,
                 Some(plan),
                 mover_units,
-                &canonical.columns,
+                (&canonical.columns, &control_means),
                 &geometry,
                 &weights,
                 &row_order,
