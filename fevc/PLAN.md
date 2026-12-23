@@ -238,11 +238,44 @@ Status (December 21, after the second outside review; development measurements, 
   six-year panel designs only `inference(split)` with its defaults runs, the two comparison arms stay
   on the two-period designs; one of four control designs is dropped; a null-signal design, a design
   with two comparable leading directions and observation deletion on the two-period samples are added.
-- **Next, in this order.** The speed work (in work). The fixes in `fevc` (control origin, the two-firm
-  failure, the warning's unit, the two-match square beside controls, a certificate for the leading
-  direction on small panels, the tighter two-match rule, the planning limit, `e(V)`, the help texts);
-  the fixes in `fevc_test`; averaging over prediction sets. Then a fourth review of the changes and a
-  newly registered campaign, before any decision on the default.
+- **Done since, eleventh part** (d36624ce, d5e80319, 86a5185f, df435bb1, 8805e9fb). First fixes after
+  the third outside review. The split pass takes the controls less their means, so a constant added to
+  a control changes no standard error or interval (before, the variance of the leading score could be
+  off by a factor of 2.6 on a six-year panel with a calendar year, and negative on a small one); with
+  `centering(none) nuisance(fixedoffset)` the point estimate itself depends on the level, and the help
+  says so. The sum has the normal interval again with controls: by the criterion written beforehand
+  (32 cells, 600 draws each) the normal interval covers at least 94.3 per cent and misses at most 3.5
+  on one side, so the q = 1 rule only lengthened intervals; the panels that had motivated the rule,
+  with a part along age squared added to the true effects, were not among the criterion's and are
+  being remeasured on the present code. Components without a variance are withheld one by one, and
+  the others keep their standard errors. `max_weight_sq` is taken over independent units (a mover's
+  match, a whole stayer under `bound`). `inference(split)` posts no `e(V)`; joint status 4, and
+  `combinations()` gives the standard errors of combinations.
+- **Checked on the eleventh part** (development). Two simulated panels (1,500 and 20,000 workers, six
+  years) with a linear year and age squared against the calendar year, and against the calendar year
+  with age squared plus 300: split-sample intervals differed by 3 to 5 per cent between the origins
+  before and agree to 5e-8 with exact ratios and 3e-12 with projections now; under `centering(none)`
+  the split-sample standard errors differed by a factor of 5 to 10 and agree to 3e-9 now. Against
+  605b4196 on 46 calls, the default method and `inference(none)` return the same bits but timings;
+  `inference(split)` without controls returns the same bits but `e(V)` and its status; with year
+  dummies and age squared its standard errors are the same bits, the q = 1 interval ends move by at
+  most 1e-5 and no kind of interval changes.
+- **Found, open.** (1) The default method has the same dependence on a control's origin under
+  `centering(none)` with controls: on the 20,000-worker panel its standard error of the worker
+  variance is 0.00084 with the year from one and 0.0493 with the calendar year (58 times; the firm
+  variance 2.8 times), with equal point estimates (the released 0.6.1 as well; the default
+  `centering(mean)` agrees to 1e-12). (2) On the 1,500-worker panel the calendar year
+  together with age squared plus 300 is refused with `AMBIGUOUS_CONTROL_BASIS` (return code 498) for
+  every `inference()`, before and after; centring the controls before the basis is certified would
+  change bits of every estimate and is not part of this work. (3) `engine(compressed)` still ends with
+  return code 498 on the panel whose movers' wages do not change, and with projected ratios a
+  covariance that is zero by design is reported with a standard error that is noise of the projections.
+- **Next, in this order.** The remaining fixes in `fevc` under `inference(split)` (the tighter
+  two-match rule, the two-match square beside controls, the pair term beside joint loads under exact
+  geometry, the stayers in the numerical error, the planning limit for rerouted fits, a certificate
+  for the leading direction on small panels); the default method under `centering(none)`, the stored
+  labels and the help texts; the fixes in `fevc_test`; averaging over prediction sets. Then a fourth
+  review of the changes and a newly registered campaign, before any decision on the default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
   prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
   cent and the gap of 17 per cent sits in the pair term, that is in the prediction sets and the rule for
@@ -261,11 +294,11 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 605b4196.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (725 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
+- **Checks at 8805e9fb.** 1,376 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (727 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path, of `fevc_test` and of the exact route pass on a
   development plugin built from the commit. Not run by me: the rest of the Stata suite (its author ran
-  it), an MSVC build, a Linux build.
+  eight further tests of it), an MSVC build, a Linux build.
 
 Status (December 21, after the outside review; the owner's statements of December 21 are in
 [docs/DECISIONS.md](docs/DECISIONS.md)):
