@@ -409,6 +409,8 @@ pub(super) struct Outcome {
     pub left_out: Vec<f64>,
     /// Sum of one square per stayer.
     pub stayers: f64,
+    /// |D'y|, which carries an error of the residuals into the correction of the statistic.
+    pub shifted: f64,
 }
 
 /// Residuals of the predictions.

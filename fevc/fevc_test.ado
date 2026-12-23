@@ -88,19 +88,21 @@ program define fevc_test, rclass sortpreserve
         error_first theta_error largest_gain largest_share trace_error exact units   ///
         contrasts one_prediction records matches workers stayers firms firms_shared  ///
         firms_single groups pairs solves seconds_plan seconds_geometry seconds_evaluate ///
-        exact_ratios
+        exact_ratios withheld rounding
     foreach name of local names {
         tempname `name'
         scalar ``name'' = scalar(__fevc_test_`name')
         scalar drop __fevc_test_`name'
     }
     quietly count if `keep'==1
-    if missing(`theta') | missing(`variance') | r(N)!=`records' | `rank'<1 {
+    if missing(`theta') | missing(`variance') | r(N)!=`records' | `rank'<1 |          ///
+        missing(`z')!=(`withheld'!=0) {
         di as error "the native plugin returned an inconsistent test result"
         exit 498
     }
-    local withheld
-    if missing(`z') local withheld "no estimate of the variance is positive"
+    local reason
+    if `withheld' local reason "no estimate of the variance is positive"
+    if `withheld'==2 local reason "the standard error is within the rounding error of the statistic"
     tempname se
     scalar `se' = sqrt(cond(`variance'>0,`variance',.))
     // The plugin's normal tail has seven digits.
@@ -137,7 +139,9 @@ program define fevc_test, rclass sortpreserve
         as result %4.2f 100*`theta_error'/`se' as text "% of the"                      ///
         _n "standard error in the statistic, " as result %4.2f                       ///
         50*`variance_error'/`variance' as text "% in the standard error."
-    if "`withheld'"!="" di as text "Note: `withheld'; no test is reported."
+    if `withheld' di as text "Note: `reason';" _n "      no test is reported."
+    if `withheld'==2 di as text "      The outcome is nearly a sum of worker and firm effects"      ///
+        cond(`width'," and controls","") "."
     if `replaced'==1 di as text "Note: the variance estimate is not positive;"         ///
         _n "      its first term, which is larger, replaces it."
     if `replaced'==2 di as text "Note: the variance estimate and its first term are"   ///
@@ -175,6 +179,7 @@ program define fevc_test, rclass sortpreserve
     return scalar replaced = `replaced'
     return scalar theta_error = `theta_error'
     return scalar variance_error = `variance_error'
+    return scalar rounding = `rounding'
     return scalar one_prediction = `one_prediction'/`units'
     return scalar largest_gain = `largest_gain'
     return scalar largest_share = `largest_share'
@@ -202,7 +207,7 @@ program define fevc_test, rclass sortpreserve
     return scalar seconds = `seconds_plan'+`seconds_geometry'+`seconds_evaluate'
     return matrix variance_terms = `terms'
     return matrix variance_errors = `error'
-    return local withheld "`withheld'"
+    return local withheld "`reason'"
     return local pairrule "`pairrule'"
     return local controls `"`controls'"'
     return local code "`code'"

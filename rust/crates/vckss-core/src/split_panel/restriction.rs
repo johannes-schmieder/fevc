@@ -41,6 +41,9 @@ use crate::split_inference::SplitPaths;
 const EXACT_ROWS: usize = 16;
 /// The projected trace of Q may differ from the rank by this many of its standard deviations.
 const TRACE_LIMIT: f64 = 6.0;
+/// A test needs a standard error of this many times the numerical error of the statistic, which then
+/// moves z by a thousandth at most.
+const ROUNDING_LIMIT: f64 = 1_000.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Hypothesis {
@@ -109,6 +112,15 @@ impl TestOptions {
     }
 }
 
+/// Why there is a statistic but no test. The numbers are those that the native call returns.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoTest {
+    /// No estimate of the variance is positive.
+    NoVariance = 1,
+    /// The standard error is not large against the numerical error of the statistic.
+    Rounding = 2,
+}
+
 /// What the test reports.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TestResult {
@@ -128,8 +140,11 @@ pub struct TestResult {
     pub separable: f64,
     pub dependence: f64,
     pub pair_correction: f64,
-    /// The statistic over its standard error; none where the variance is not positive.
+    /// The statistic over its standard error; none where the test is withheld.
     pub z: Option<f64>,
+    pub withheld: Option<NoTest>,
+    /// The size of the numerical error of the statistic from rounding and the solver.
+    pub rounding: f64,
     /// Numerical standard error of the variance and its parts: draws of the separable sum,
     /// sampling of pairs, projected entries, and projected ratios in the first term.
     pub variance_error: f64,
@@ -394,6 +409,14 @@ impl RestrictionTest {
                 "the statistic or its variance is not finite",
             ));
         }
+        let rounding = self.rounding(outcome, &y, &fits, own.shifted)?;
+        let withheld = if variance <= 0.0 {
+            Some(NoTest::NoVariance)
+        } else if variance.sqrt() < ROUNDING_LIMIT * rounding {
+            Some(NoTest::Rounding)
+        } else {
+            None
+        };
         let exact_solves = 2 * exact.rows.len() as u64;
         let draws = if model.is_exact() {
             0
@@ -412,7 +435,9 @@ impl RestrictionTest {
             separable,
             dependence,
             pair_correction,
-            z: (variance > 0.0).then(|| theta / variance.sqrt()),
+            z: withheld.is_none().then(|| theta / variance.sqrt()),
+            withheld,
+            rounding,
             variance_error: parts.iter().map(|x| x * x).sum::<f64>().sqrt(),
             error_parts: parts,
             theta_error: jackknife(0),
@@ -465,8 +490,35 @@ impl RestrictionTest {
                 within: vec![0.0; value.len()],
                 left_out: residual.iter().zip(inverse).map(|(e, m)| e * m).collect(),
                 stayers: 0.0,
+                shifted: joint::norm(&shifted),
             },
         ))
+    }
+
+    /// The size of the numerical error of the statistic for this outcome, with `shifted` the size of D'y.
+    ///
+    /// The correction y'D'M y holds D'y times the residuals M y. The error of the residuals is what a second
+    /// fit still finds in them, or the tolerance of the iterative solver, which cannot fit a rounding error,
+    /// and the last digit of the outcome as it came, with its level.
+    fn rounding(
+        &self,
+        outcome: &[f64],
+        y: &[f64],
+        fits: &[Vec<f64>; 3],
+        shifted: f64,
+    ) -> Result<f64> {
+        let [residual, _, value] = fits;
+        let raw: f64 = self.sample.order.iter().map(|&i| outcome[i].powi(2)).sum();
+        let error = if self.model.is_iterative() {
+            self.options.tolerance * joint::norm(if self.joint.is_some() { y } else { value })
+        } else if let Some(joint) = &self.joint {
+            let [again, _, _] = joint.fits(&self.model, &self.sample, residual)?;
+            let found: Vec<f64> = residual.iter().zip(&again).map(|(x, y)| x - y).collect();
+            joint::norm(&found)
+        } else {
+            joint::norm(&self.model.unrestricted(core::slice::from_ref(residual))?[0])
+        };
+        Ok(shifted * (error + f64::EPSILON * raw.sqrt()))
     }
 
     /// The kernel on the listed pairs of units, with these exact rows.

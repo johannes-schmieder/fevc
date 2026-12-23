@@ -25,7 +25,7 @@ int32_t vckss_rust_engine_centering_v1(uint64_t generation, uint32_t mode);
  * VCKSS_TEST_OUTPUT_LEN outputs are filled: 43 of them in split schema 8,
  * the others from schema 9. */
 #define VCKSS_SPLIT_MODE_RESTRICTION_TEST 5u
-#define VCKSS_TEST_OUTPUT_LEN 44u
+#define VCKSS_TEST_OUTPUT_LEN 46u
 #define VCKSS_SPLIT_SCHEMA 9u
 int32_t vckss_rust_match_bounds_v1(
     uint64_t rows, const uint32_t *firm1, const uint32_t *firm2, const double *y1,

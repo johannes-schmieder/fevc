@@ -209,6 +209,8 @@ fn restriction_test(
         test.seconds[1],
         start.elapsed().as_secs_f64(),
         count(x.exact_ratios),
+        x.withheld.map_or(0.0, |reason| f64::from(reason as u8)),
+        x.rounding,
     ];
     out[..values.len()].copy_from_slice(&values);
     Ok(test.keep().to_vec())

@@ -183,10 +183,28 @@ foreach rule in made kss {
     matrix V = r(variance_terms)
     _near V[1,9] .0547790030190724
 }
-* No noise at all: no variance and no test.
+* No noise at all: what is left is rounding, and there is no test.
 generate double flat = f
 fevc_test flat, worker(w) firm(f) equalgroups(g)
 assert abs(r(theta))<1e-14
+assert missing(r(z)) & missing(r(p)) & r(se)<1000*r(rounding)
+assert "`r(withheld)'"=="the standard error is within the rounding error of the statistic"
+* The same at any level, and with a control.
+quietly replace flat = f/3+1e7/7
+fevc_test flat, worker(w) firm(f) equalgroups(g)
+assert missing(r(z)) & missing(r(p)) & "`r(withheld)'"!=""
+quietly replace flat = f/3+mod(_n,2)/7
+generate byte odd = mod(_n,2)
+fevc_test flat, worker(w) firm(f) equalgroups(g) controls(odd)
+assert missing(r(z)) & missing(r(p)) & "`r(withheld)'"!=""
+* A constant has no variance at all.
+quietly replace flat = 1
+fevc_test flat, worker(w) firm(f) equalgroups(g)
+assert missing(r(z)) & "`r(withheld)'"=="no estimate of the variance is positive"
+* And noise of a thousandth of the firm effects is enough for a test.
+quietly replace flat = f+.001*y
+fevc_test flat, worker(w) firm(f) equalgroups(g)
+assert r(z)<. & r(p)<. & "`r(withheld)'"=="" & r(se)>1e6*r(rounding)
 
 * A ring of 2,100 firms with one mover between neighbours: the only prediction
 * of a move is the rest of the ring, which is more than the plan allows.

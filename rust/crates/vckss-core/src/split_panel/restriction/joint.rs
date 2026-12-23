@@ -66,6 +66,10 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+pub(super) fn norm(a: &[f64]) -> f64 {
+    dot(a, a).sqrt()
+}
+
 fn nonestimable(message: &str) -> BackendError {
     BackendError::new(
         ErrorCode::NonestimableDeletion,
@@ -569,6 +573,7 @@ impl Joint {
             .collect();
         let mut out = Outcome {
             value: model.edge_values(&units),
+            shifted: norm(&shifted) / rank,
             ..Outcome::default()
         };
         for (e, &[a, b]) in model.network.edge_units.iter().enumerate() {

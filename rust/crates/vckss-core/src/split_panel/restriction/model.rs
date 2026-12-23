@@ -383,6 +383,11 @@ impl Model {
         self.root.len()
     }
 
+    /// The unrestricted fit comes from the iterative solver.
+    pub(super) fn is_iterative(&self) -> bool {
+        matches!(self.fits[0].solver, Solver::Iterative(_))
+    }
+
     pub(super) fn is_exact(&self) -> bool {
         self.exact.is_some()
     }

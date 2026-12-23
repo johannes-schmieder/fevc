@@ -173,6 +173,7 @@ random and repeat it, and report all of the results.
 {synopt:{cmd:r(gain)}, {cmd:r(correction)}}theta = gain / r - correction{p_end}
 {synopt:{cmd:r(theta_error)}}numerical standard error of the statistic{p_end}
 {synopt:{cmd:r(variance_error)}}numerical standard error of the variance{p_end}
+{synopt:{cmd:r(rounding)}}size of the rounding error of the statistic; no test where {cmd:r(se)} is below 1,000 times this{p_end}
 {synopt:{cmd:r(one_prediction)}}share of units with one prediction, whose variance is bounded{p_end}
 {synopt:{cmd:r(largest_gain)}}largest diagonal entry of Q{p_end}
 {synopt:{cmd:r(largest_share)}}largest part of one unit in the quadratic part of the variance{p_end}

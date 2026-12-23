@@ -985,7 +985,8 @@ observation-mode counts still use original one-firm histories.
 estimate, 1 when that was not positive and its first term replaced it, and 2
 when a bound with one square per unit replaced both. `r(withheld)` is empty,
 or says why `r(z)` and `r(p)` are missing: no estimate of the variance is
-positive. A refusal has no results, a message and one of these return codes:
+positive, or the standard error is below 1,000 times the rounding error of the
+statistic, `r(rounding)`. A refusal has no results, a message and one of these return codes:
 
 | Code | Reason |
 |---|---|

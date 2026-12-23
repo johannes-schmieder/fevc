@@ -1119,6 +1119,102 @@ fn a_deletion_is_refused_where_the_effects_alone_leave_little_of_the_match() {
     }
 }
 
+/// Two groups on `firms` firms, `copies` movers for every pair of firms and group.
+fn complete(firms: u32, copies: usize) -> (Rows, Vec<u32>) {
+    let mut moves = Vec::new();
+    let mut group = Vec::new();
+    for g in 0..2 {
+        for a in 0..firms {
+            for b in a + 1..firms {
+                moves.extend(std::iter::repeat_n((a, b), copies));
+                group.extend(std::iter::repeat_n(g, 2 * copies));
+            }
+        }
+    }
+    (pairs(&moves), group)
+}
+
+fn noise(seed: u64, i: usize) -> f64 {
+    let u = |k| {
+        let word = CounterRng::new(seed).word(ProbeDomain::Diagnostic, 1, i as u64, k);
+        ((word >> 12) as f64 + 0.5) / (1_u64 << 52) as f64
+    };
+    (-2.0 * u(0).ln()).sqrt() * (std::f64::consts::TAU * u(1)).cos()
+}
+
+#[test]
+fn rounding_is_not_a_test() {
+    // Firm effects that are the same in both groups and a little noise, which the rounding of the wages
+    // and of the fits overtakes at 1e-8: 262 of 500 rejections there without the limit.
+    let (rows, group) = complete(11, 2);
+    let n = rows.0.len();
+    // Not the noise of one of the draws, which would then be fitted exactly.
+    let controls: Vec<f64> = (0..n).map(|i| noise(1_000, i)).collect();
+    let input = |controls| TestInput {
+        worker: &rows.0,
+        firm: &rows.1,
+        code: &group,
+        outcome: &[],
+        controls,
+    };
+    let with: [&[f64]; 1] = [&controls];
+    for (what, exact, direct, controls) in [
+        ("exact", [2_000, 10_000], 1_000, &with[..0]),
+        ("projected", [0, 0], 1_000, &with[..0]),
+        ("iterative", [0, 0], 0, &with[..0]),
+        ("exact with a control", [2_000, 10_000], 1_000, &with[..]),
+        ("iterative with a control", [0, 0], 0, &with[..]),
+    ] {
+        let options = TestOptions {
+            exact,
+            direct,
+            ..TestOptions::new(Hypothesis::EqualGroups)
+        };
+        let test = RestrictionTest::new(input(controls), options).unwrap();
+        for (size, level) in [
+            (1.0, 0.0),
+            (1e-2, 0.0),
+            (1e-3, 0.0),
+            (1e-6, 0.0),
+            (1e-7, 0.0),
+            (1e-8, 0.0),
+            (1e-9, 0.0),
+            (0.0, 0.0),
+            (0.0, 1e8 / 3.0),
+        ] {
+            let draws = if options.exact[0] > 0 { 300 } else { 30 };
+            let found: Vec<TestResult> = (0..draws)
+                .into_par_iter()
+                .map(|seed| {
+                    let own = |i: usize| level + 0.1 * f64::from(rows.1[i]) + size * noise(seed, i);
+                    test.evaluate(&(0..n).map(own).collect::<Vec<f64>>())
+                        .unwrap()
+                })
+                .collect();
+            let count = |of: &dyn Fn(&TestResult) -> bool| found.iter().filter(|x| of(x)).count();
+            let ratio = |x: &TestResult| x.variance.max(0.0).sqrt() / x.rounding;
+            let least = found.iter().map(ratio).fold(f64::INFINITY, f64::min);
+            // The error of the statistic itself, where the truth is zero.
+            let error = found.iter().map(|x| x.theta.abs() / x.rounding);
+            let error = error.fold(0.0, f64::max);
+            let rejected = count(&|x| x.z.is_some_and(|z| z > 1.6449));
+            let withheld = count(&|x| x.withheld.is_some());
+            println!(
+                "{what} noise {size:e} level {level:e}: se / rounding from {least:.1e}, withheld \
+                 {withheld} rejected {rejected} of {draws}; largest statistic / rounding {error:.1e}"
+            );
+            assert!(found.iter().all(|x| x.z.is_some() == x.withheld.is_none()));
+            assert!(rejected as f64 <= 0.05 * draws as f64 + 1.0);
+            if size >= 1e-3 {
+                assert_eq!(withheld, 0, "{what} {size}");
+            } else if size == 0.0 {
+                assert_eq!(withheld as u64, draws, "{what}");
+                assert!(error <= 10.0, "{what}: {error}");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_estimate_that_is_not_positive_is_replaced_by_its_first_term() {
     let f = Fixture::read("groups_six_years");

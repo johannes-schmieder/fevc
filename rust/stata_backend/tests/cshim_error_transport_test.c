@@ -1424,7 +1424,7 @@ int main(void)
         assert(scalar_calls == (int)VCKSS_TEST_OUTPUT_LEN);
         assert(test_data[0][5] == 1 && test_data[1][5] == 0 && test_data[2][5] == 9 && test_data[3][5] == 1);
         assert(strcmp(vckss_test_names[42], "seconds_evaluate") == 0);
-        assert(strcmp(vckss_test_names[VCKSS_TEST_OUTPUT_LEN - 1], "exact_ratios") == 0);
+        assert(strcmp(vckss_test_names[VCKSS_TEST_OUTPUT_LEN - 1], "rounding") == 0);
         for (size_t k = 0; k < VCKSS_TEST_OUTPUT_LEN; ++k)
             assert(vckss_test_names[k] != NULL && strlen(vckss_test_names[k]) <= 20);
         test_status = 30;
