@@ -1548,31 +1548,43 @@ if `native' {
             matrix `point' = e(b)
             assert mreldif(`point',`b')<1e-10 & "`e(status)'"!="WITHHELD"
         }
-        set linesize 120
-        quietly log using `"`notes'"', text replace name(_split_notes)
-        fevc log_wage, worker(worker_id) firm(firm_id) backend(rust) algorithm(jla) ///
-            inference(split) combinations(0 0 1 \ 1 -1 0) sensitivity
-        quietly log close _split_notes
-        set linesize `caller_linesize'
-        assert "`e(inference)'"=="split" & `"`e(inference_auto_reason)'"'==""
+        * The compressed engine returns the estimates of both panels. It takes
+        * movers alone, a fixed batch width and the diagonal preconditioner, and
+        * refuses every other request on any panel.
+        quietly fevc log_wage, worker(worker_id) firm(firm_id) backend(rust) algorithm(jla) ///
+            inference(none) nodisplay engine(compressed) stayers(movers) preconditioner(diagonal) batch(3)
         matrix `point' = e(b)
-        assert mreldif(`point',`b')<1e-10 & e(inference_joint_posted)==0
-        assert e(inference_computed_targets)==4-`: word count `withheld''
-        matrix `ci' = e(component_inference)
-        matrix `table' = e(inference_intervals)
-        matrix `variances' = e(split_panel)
-        matrix `combined' = e(combinations)
-        forvalues t = 1/4 {
-            local none : list t in withheld
-            assert missing(`ci'[`t',2])==`none' & missing(`table'[`t',7])==`none'
-            assert (`variances'[`t',1]==0 & `table'[`t',16]==1)==`none'
+        assert "`e(backend_selected)'"=="rust" & !missing(`point'[1,1])
+        * With exact ratios, and with projected ones, whose noise the kernel of the
+        * covariance holds on the first panel: it is no variance of the estimate.
+        foreach ratios in "" "exact_limit(2)" {
+            set linesize 120
+            quietly log using `"`notes'"', text replace name(_split_notes)
+            fevc log_wage, worker(worker_id) firm(firm_id) backend(rust) algorithm(jla) ///
+                inference(split) combinations(0 0 1 \ 1 -1 0) sensitivity `ratios'
+            quietly log close _split_notes
+            set linesize `caller_linesize'
+            assert "`e(inference)'"=="split" & `"`e(inference_auto_reason)'"'==""
+            matrix `point' = e(b)
+            assert mreldif(`point',`b')<1e-10 & e(inference_joint_posted)==0
+            assert e(inference_computed_targets)==4-`: word count `withheld''
+            assert el(e(split_panel_design),1,23)==("`ratios'"=="")
+            matrix `ci' = e(component_inference)
+            matrix `table' = e(inference_intervals)
+            matrix `variances' = e(split_panel)
+            matrix `combined' = e(combinations)
+            forvalues t = 1/4 {
+                local none : list t in withheld
+                assert missing(`ci'[`t',2])==`none' & missing(`table'[`t',7])==`none'
+                assert (`variances'[`t',1]==0 & `table'[`t',16]==1)==`none'
+            }
+            assert !missing(`combined'[1,4]) & missing(`combined'[1,5]) & `combined'[2,5]>0
+            local reason "no standard error; in this network or with these outcomes"
+            _split_note_shown `"`notes'"' "Worker-firm cov.: `reason'"
+            if "`panel'"=="still" _split_note_shown `"`notes'"' "Firm variance: `reason'"
+            else _split_note_absent `"`notes'"' "Firm variance: `reason'"
+            estat inference
         }
-        assert !missing(`combined'[1,4]) & missing(`combined'[1,5]) & `combined'[2,5]>0
-        local reason "no standard error; in this network or with these outcomes"
-        _split_note_shown `"`notes'"' "Worker-firm cov.: `reason'"
-        if "`panel'"=="still" _split_note_shown `"`notes'"' "Firm variance: `reason'"
-        else _split_note_absent `"`notes'"' "Firm variance: `reason'"
-        estat inference
         restore
     }
     * The largest squared weight of an independent unit in the leading direction

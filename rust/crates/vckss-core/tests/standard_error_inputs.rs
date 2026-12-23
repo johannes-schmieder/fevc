@@ -525,8 +525,8 @@ fn a_balanced_network_keeps_the_standard_errors_that_exist() {
                 let label = format!("{firms} firms, seed {seed}, {source:?}");
                 let result = run(&movers, &[], 0.0, source, reference)
                     .unwrap_or_else(|error| panic!("{label}: {error}"));
-                // The projected ratios leave noise in the covariance's kernel, and it a variance.
-                let want = [true, true, source != Source::Exact, true];
+                // Also where the projected ratios leave noise in the covariance's kernel.
+                let want = [true, true, false, true];
                 assert_eq!(reported(&result, &label), want, "{label}");
                 let report = result.split_panel.as_ref().unwrap();
                 assert_eq!(report.exact, source == Source::Exact);

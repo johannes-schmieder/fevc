@@ -149,11 +149,13 @@ impl Loads {
     }
 }
 
-/// The quantities of a request with their variances.
+/// The quantities of a request with their variances. `null` marks the components that the network makes
+/// zero: a combination of these alone has no variance.
 pub(super) fn results(
     quantities: &[SplitCombination],
     batches: &[Batch],
     report: &PanelReport,
+    null: [bool; PRIMITIVE_TARGETS],
 ) -> Result<Vec<SplitCombination>> {
     let mut evaluated = batches.iter().flat_map(|batch| {
         (0..TARGETS).map(move |t| {
@@ -194,7 +196,9 @@ pub(super) fn results(
             }
             // A variance of zero says that there is no standard error.
             let size = weights.iter().map(|x| x.abs()).sum();
-            let (variance, replaced, numerical_error) = if report.no_variance(variance, size) {
+            let of_null = weights.iter().zip(null).all(|(&x, null)| null || x == 0.0);
+            let none = of_null || report.no_variance(variance, size);
+            let (variance, replaced, numerical_error) = if none {
                 (0.0, 0, 0.0)
             } else {
                 (variance, replaced, numerical_error)

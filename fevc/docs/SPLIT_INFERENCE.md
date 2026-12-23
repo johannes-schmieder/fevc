@@ -1665,8 +1665,15 @@ the covariance of the worker and firm effects is estimated without error: its ke
 left in the right-hand side of its kernel image. The solver looked for the solution of a vector without a direction and found none, and
 the whole pass stopped. A right-hand side whose every entry is within the derived rounding of its construction is now taken as zero,
 in the split pass. It is looked for only among targets whose image of the fitted coefficients is zero, so other panels
-do no more work and keep their numbers. With projections the noise of the ratios gives such a covariance a variance; the solves
-for exact rows of the kernel, which failed there, are found as well.
+do no more work and keep their numbers. The solves for exact rows of the kernel beside projected ratios, which failed there, are found as well.
+
+With projected ratios the kernel of such a covariance is not zero: it holds the noise of the projections. On 50 workers with `exact_limit(2)` the
+variance estimate was 4.0e-6 (a standard error of 0.0020) with a numerical error of 4.5e-6, status 0 and a normal interval; with ten times the
+projections it was 4.3e-7, a tenth, as noise of the projections falls. Neither the numerical error of the variance (0.4 to 1.1 of it in three runs) nor
+the numerical MCSE of the estimate (0.35 to 0.45 of the standard error) tells this case from a small sample with few projections. The network does:
+the search for the leading direction finds no image of the covariance but rounding and gives the eigenvalue zero, whatever the
+ratios. A component with that eigenvalue is now withheld with projected ratios as with exact ones, and so is a combination of such components alone. The estimate
+keeps its projections and is zero only up to its numerical MCSE. No number of another network moves.
 
 A component whose variance estimate is at most 1e-24 of the largest of the four (a standard error of 1e-12 of the largest) has none, and
 this is said: `e(component_inference)` and `e(inference_intervals)` hold missing values, `q1_status` is 1, its row of

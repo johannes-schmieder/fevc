@@ -172,8 +172,9 @@ networks of two and three firms with exact geometry and with projections, and
 `components_without_a_variance_estimate_do_not_stop_the_others` a panel of movers whose
 wages do not change. `cshim_error_transport_test.c` checks that a leading variance of
 zero passes with status 1 alone, and `test_split_inference.do` runs both panels
-through the command with `inference(none)`, `inference(model)` and
-`inference(split)`.
+through the command with `inference(none)`, also on the compressed engine,
+`inference(model)` and `inference(split)`, the last with exact ratios and with
+projected ones, where the covariance of a balanced network has none either.
 
 Numerical error of the split-sample estimate. In
 `tests/split_panel_attachment.rs`,

@@ -2417,12 +2417,22 @@ pub(super) fn run(
     // estimate a standard error from, and a zero, or what rounding leaves of it, must not be
     // reported as one. The component is withheld, and the others are reported. A negative
     // bound is a failure of the pass, not of the data.
-    let without = report.without_variance();
+    let mut without = report.without_variance();
     if (0..TARGETS).any(|t| without[t] && report.terms[t].fallback < 0.0) {
         return Err(BackendError::invariant(
             "split_sample_variance",
             "the last-resort bound of a split-sample variance is negative",
         ));
+    }
+    // A component that the network makes zero, for which the search finds no image but rounding and
+    // gives the eigenvalue zero, has no variance either. Projected ratios leave their own noise in its
+    // kernel, which looks like one.
+    let null: [bool; PRIMITIVE_TARGETS] = core::array::from_fn(|t| {
+        let found = leading.as_ref().map(|state| state.direction[t].eigenvalue);
+        found == Some(0.0)
+    });
+    for (without, null) in without.iter_mut().zip(null) {
+        *without |= null;
     }
     if without == [true; TARGETS] {
         return Err(BackendError::new(
@@ -2476,7 +2486,7 @@ pub(super) fn run(
             found.add_first_term_error(error);
         }
     }
-    let split_combinations = combinations::results(&quantities, &batches, &report)?;
+    let split_combinations = combinations::results(&quantities, &batches, &report, null)?;
     drop(batches);
     let split_sensitivity = match prepared.combinations.sensitivity {
         0 => None,
