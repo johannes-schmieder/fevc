@@ -222,7 +222,11 @@ Status (December 21, after the second outside review; development measurements, 
   gives the standard errors of combinations. This replaces the December 21 choice to repair and keep
   the matrix. The grounds: under the default options it was posted in 0 to 36 per cent of draws, the
   signs of its off-diagonal entries often disagreed with the truth, and on calibrated panels it gave no
-  test that `combinations()` does not give at least as well.
+  test that `combinations()` does not give at least as well. The next registered campaign is planned at
+  about 3,500 slot-hours (campaign 6: about 1,870): every judged cell keeps its 200 or 800 draws; on the
+  six-year panel designs only `inference(split)` with its defaults runs, the two comparison arms stay
+  on the two-period designs; one of four control designs is dropped; a null-signal design, a design
+  with two comparable leading directions and observation deletion on the two-period samples are added.
 - **Next, in this order.** The speed work (in work). The fixes in `fevc` (control origin, the two-firm
   failure, the warning's unit, the two-match square beside controls, a certificate for the leading
   direction on small panels, the tighter two-match rule, the planning limit, `e(V)`, the help texts);
