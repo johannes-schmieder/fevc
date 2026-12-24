@@ -373,19 +373,57 @@ Status (December 21, after the second outside review; development measurements, 
   the power at two standard deviations 10, 14 and 18 per cent against 21, 4 and 0.2; under lognormal
   errors the estimate is 37, 31 and 23 times the truth against 4.8, 7.9 and 16.2. The batch's panels
   have worker effects of 0.3 and less.
-- **Open after the fourteenth part.** (1) The rule for a match with one prediction is to be
-  replaced. Any residual of the match that is free of its own error has a square that is large
-  enough on average; the deviation of the match from the worker's other matches takes the worker
-  effect out, as KSS's first differences do, and is to be measured against the two rules above at
-  small and large levels. (2) A contrast with one prediction keeps KSS's choice of square and still
-  brings fourth moments: 3.5 and 5.4 times the truth on the 1,035-unit panel with skewed errors.
-  (3) The limits of this part (a share of 0.1, one half of what the effects leave, 1,000 times the
-  rounding, three standard errors of the ratio) rest on development runs. (4) The size run with
-  controls on 102,911 matches was not finished. Points (1), (2), (3) and (5) of the thirteenth part
-  stand.
-- **Next, in this order.** The rule for a match with one prediction in `fevc_test`; averaging over
-  prediction sets. Then a fourth review of the changes and a newly registered campaign, before any
-  decision on the default.
+- **Done since, fifteenth part** (1d00caed). The square of a match with one prediction in
+  `fevc_test`, repairing 21611add. Such a match, of a worker with three matches or more, enters the
+  variance with the square of its leave-out residual, or with that of its deviation from the mean of
+  the worker's other records where that is expected to be smaller. It is the rule that the contrasts
+  of workers with two matches already have, applied to the outcome without the worker effect. What
+  is expected is estimated from the matches with two predictions whose predictions and deviations do
+  not use the match, so the choice does not depend on the match's own error; given all other units
+  the mean of either square is at least the match's part of the variance, under the hypothesis and
+  under the alternative. No constant is tuned. The reference has the three squares side by side
+  (`own_match`), the native code agrees with it, and three fixtures were regenerated.
+- **Checked on the fifteenth part** (development). The gates ran on the tree of the commit's code;
+  after them one document changed, and on the commit the Python tests and the assembly check pass
+  again. Against fcc97aee on the same 46 calls: `inference(none)` and the default method return the
+  same bits, `inference(split)` the same but timings. `fevc_test` on the 20,000-worker panel, which
+  has no unit with one prediction: the same statistic and standard error to every printed digit,
+  and 1.4 to 1.8 s without and 3.3 to 3.4 s with six controls before and after, on a loaded machine.
+  On the thin network of the fourteenth part's check (857 units, 175 of them with one prediction;
+  2,000 draws; the production code, built apart from the batch's programs), with worker effects of
+  standard deviation 0.3, 0.6 and 1.0: the variance estimate is 2.5, 2.5 and 2.4 times the truth
+  (5.2, 4.9 and 4.3 with the leave-out square, 3.2, 6.7 and 15.7 with the own square), the power at
+  two standard deviations 27, 28 and 28 per cent (10, 14 and 18; 21, 4 and 0.2), and the rejection
+  rates under the hypothesis 1.3 to 3.3 per cent over six laws of the errors. In the batch's runs:
+  at most 4.98 per cent (simulation error 0.31) over 330 cells under the hypothesis, with worker
+  effects up to 1.0 and errors by match and by record; with firm effects of standard deviation 0.6
+  the rule takes the leave-out residual and has its power (20 per cent, where the deviation alone
+  has 1); against the leave-out residual with normal errors 2 of 160 cells lose just under one
+  point, both on networks of 20 firms; with skewed errors and worker effects near zero it keeps 43
+  per cent of the power that the own square had gained, and all of it from 0.3 on. On 10,028
+  matches with worker effects of 0.8 and errors by record the variance estimate is 1.6, 1.9 and 2.1
+  times the truth for normal, lognormal and rare one-sided errors. One run of the batch's simulation
+  program overflowed a thread stack. That program enters a thread pool of its own for every
+  evaluation from a worker of another pool, which takes further draws onto its stack while it
+  waits; the command does not (the plugin is called from Stata's thread, and the nested loops of the
+  design ratio run in one pool). On stacks of 64 KiB, a thirty-second of the default, 2,000 draws
+  on the 10,028-match panel overflow in the program's arrangement and complete with the loops in
+  one pool.
+- **Open after the fifteenth part.** (1) Units with one prediction still cost power on thin
+  networks: in the batch's runs the variance estimate is 1.8 to 3.7 times the variance of the
+  statistic with normal errors and up to 32 times with the most skewed ones. (2) The rule was chosen
+  after runs on panels of this kind, so these runs do not confirm it; the registered campaign has
+  to, with thin networks that have large worker effects, large firm effects and errors by record
+  among its cells. (3) A contrast with one prediction keeps KSS's choice of square and still brings
+  fourth moments: 3.8 and 6.1 times the truth on the 1,035-unit panel with skewed errors. (4) The
+  statistic and the loads of workers with three matches or more still hold the worker effects, as
+  KSS's leave-out estimator does, so its variance grows with them; not changed. (5) The limits of
+  the fourteenth part (a share of 0.1, one half of what the effects leave, 1,000 times the rounding,
+  three standard errors of the ratio) rest on development runs. (6) The size run with controls on
+  102,911 matches was not finished, and the times and the memory in the record of `fevc_test` are
+  those of December 22. Points (1), (2), (3) and (5) of the thirteenth part stand.
+- **Next, in this order.** Averaging over prediction sets. Then a fourth review of the changes and
+  a newly registered campaign, before any decision on the default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
   prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
   cent and the gap of 17 per cent sits in the pair term, that is in the prediction sets and the rule for
@@ -404,10 +442,11 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at fcc97aee.** 1,388 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (744 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
+- **Checks at 1d00caed.** 1,390 Python tests and the CMG assembly check pass on the commit. On the tree
+  of its code, from which the commit differs in one document: the Rust core suite passes
+  (745 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path, of `fevc_test` and of the exact route pass on a
-  development plugin built from the commit, and thirteen further Stata tests (display, default
+  development plugin built from that tree, and thirteen further Stata tests (display, default
   inference, help examples, replay, split memory, memory policy, stayer options, failures; the
   repeat-measurement standard errors, component centring on the exact and the native route, centring
   options, centring at the mean). Not run: the rest of the Stata suite, an MSVC build, a Linux build.
