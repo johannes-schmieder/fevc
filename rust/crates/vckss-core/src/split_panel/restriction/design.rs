@@ -9,15 +9,17 @@
 //! standard normal outcomes the coefficients are known, they are zero, and the mean of the estimate with
 //! fitted ones over that with known ones is the ratio found here by simulation. The variance is divided
 //! by it where it is below one. This is exact for errors that are normal with one variance, under the
-//! hypothesis, and a correction of the right size otherwise.
+//! hypothesis, and a correction of the right size otherwise. With several choices of the predictions it
+//! is the ratio of the estimate averaged over them.
 
 use rayon::prelude::*;
 
 use super::joint::Joint;
-use super::variance::{ExactRows, Products};
-use super::RestrictionTest;
+use super::variance::{ExactRows, FirstTerm, PairTerms, Products};
+use super::{mean, mixed, RestrictionTest};
 use crate::error::Result;
 use crate::rng::{CounterRng, ProbeDomain};
+use crate::split_panel::choices::mixing;
 
 /// Largest share of a direction of the controls in one worker without a look at the ratio.
 pub(super) const SHARE_LIMIT: f64 = 0.1;
@@ -96,10 +98,12 @@ impl RestrictionTest {
         let mut found: Vec<[f64; 2]> = Vec::new();
         loop {
             let from = found.len();
-            let room = (PRODUCTS / (2 * Products::BYTES * self.model.edges())).max(BATCH);
-            let next = from.max(BATCH).min(room).min(most - from);
-            // First term less the separable part of the pair term, with fitted and with known coefficients.
-            let drawn: Vec<([Products; 2], [f64; 2])> = (from..from + next)
+            let choices = 1 + self.further.len();
+            let room = PRODUCTS / (2 * choices * Products::BYTES * self.model.edges());
+            let next = from.max(BATCH).min(room.max(BATCH)).min(most - from);
+            // First term less the separable part of the pair term, with fitted and with known coefficients,
+            // on average over the choices of the predictions.
+            let drawn: Vec<([Vec<Products>; 2], [f64; 2])> = (from..from + next)
                 .into_par_iter()
                 .map(|draw| {
                     let mut y: Vec<f64> = (0..n).map(|i| normal(draw, i)).collect();
@@ -109,32 +113,46 @@ impl RestrictionTest {
                     }
                     let [residual, gain, net] = joint.fits(&self.model, &self.sample, &y)?;
                     let signs = CounterRng::new(SEED + 1 + draw as u64);
-                    let of = |net: Vec<f64>| -> Result<(Products, f64)> {
+                    let weights = mixing(SIGNS, choices, SEED + 1 + draw as u64);
+                    let of = |net: Vec<f64>| -> Result<(Vec<Products>, f64)> {
                         let fits = [residual.clone(), gain.clone(), net];
                         let (_, own) =
                             joint.outcome(&self.model, &self.sample, &blocks, &y, &fits)?;
-                        let products = self.plan.products(&own.value, &self.ratios.inverse);
-                        let mut pairs = -self.itself(&products.first);
-                        for k in 0..SIGNS {
-                            let (sum, _) = self.signed(&kernel, &products.first, signs, k)?;
-                            pairs += sum / SIGNS as f64;
+                        let products = self.products(&own.value, &self.ratios.inverse);
+                        let a: Vec<&[f64]> = products.iter().map(|x| &x.first[..]).collect();
+                        let mut pairs = -mean(a.iter().map(|a| self.itself(a)));
+                        // Every draw of signs for a mixture of the choices (`mixing`).
+                        for (k, weights) in weights.iter().enumerate() {
+                            let a = mixed(&a, weights);
+                            let (sum, _) = self.signed(&kernel, &[&a], &a, signs, k)?;
+                            pairs += sum[0] / SIGNS as f64;
                         }
-                        let first = self.plan.first_term(&products, &own).total();
+                        let first = FirstTerm::mean(&self.first_terms(&products, &own)).total();
                         Ok((products, first - 2.0 * pairs))
                     };
                     let ((a, x), (b, z)) = (of(net)?, of(y.clone())?);
                     Ok(([a, b], [x, z]))
                 })
                 .collect::<Result<_>>()?;
-            let (products, parts): (Vec<_>, Vec<_>) = drawn.into_iter().unzip();
-            let products: Vec<Products> = products.into_iter().flatten().collect();
-            let pairs = self
-                .plan
-                .pair_terms(&kernel, &products, !self.options.kss_pairs)?;
-            for (part, pairs) in parts.iter().zip(pairs.chunks(2)) {
-                found.push(
-                    [0, 1].map(|k| part[k] - 2.0 * (pairs[k].dependence + pairs[k].correction)),
-                );
+            let mut parts = Vec::with_capacity(next);
+            let mut products: Vec<Vec<Products>> = (0..choices).map(|_| Vec::new()).collect();
+            for (own, part) in drawn {
+                parts.push(part);
+                for own in own {
+                    for (products, own) in products.iter_mut().zip(own) {
+                        products.push(own);
+                    }
+                }
+            }
+            let pairs = self.pair_terms(&kernel, &products)?;
+            for (draw, part) in parts.iter().enumerate() {
+                found.push([0, 1].map(|k| {
+                    let own = |x: &Vec<PairTerms>| {
+                        let x = &x[2 * draw + k];
+                        x.dependence + x.correction
+                    };
+                    part[k] - 2.0 * mean(pairs.iter().map(own))
+                }));
             }
             let out = DesignRatio::new(&found);
             if out.error <= enough || found.len() >= most {

@@ -113,6 +113,67 @@ def test_estimates_that_are_not_positive_are_replaced(panel):
     assert (first[t["replaced"] == 2] <= 0).all()
 
 
+def test_the_average_over_choices_of_the_predictions(panel):
+    """One choice, or equal ones, are kss_variance; the terms of several are means, and what replaces an
+    estimate that is not positive is decided once, on the means."""
+    res, net, d = panel["res"], panel["nets"][0], panel["d"]
+    Y = panel["mu"] + np.random.RandomState(2).standard_normal((800, d.units.n)) ** 3
+    nets = RP.choice_networks(res, 3, seed=5)
+    assert np.array_equal(nets[0].P1, net.P1)
+    assert not np.array_equal(nets[1].P1, net.P1) and not np.array_equal(nets[1].P1, nets[2].P1)
+    one = RP.kss_variance(Y, res, net)
+    for outs in ([one], [one, one]):
+        same = RP.average_variance(outs)
+        assert set(same) == set(one) and all(np.array_equal(same[k], one[k]) for k in one)
+    outs = [RP.kss_variance(Y, res, x) for x in nets]
+    mean = RP.average_variance(outs)
+    np.testing.assert_allclose(mean["estimate"], np.mean([x["estimate"] for x in outs], axis=0))
+    first = mean["first_contrast"] + mean["first_split"] + mean["first_single"]
+    np.testing.assert_allclose(mean["estimate"], first - mean["pair"], atol=1e-12)
+    low = mean["estimate"] <= 0
+    assert low.any() and (mean["variance"] > 0).all()
+    np.testing.assert_allclose(mean["variance"][low & (first > 0)], first[low & (first > 0)])
+    # Fewer estimates are replaced than with one choice.
+    assert low.mean() <= max((x["estimate"] <= 0).mean() for x in outs)
+
+
+@pytest.mark.parametrize("skewed", [False, True], ids=["even", "skewed"])
+def test_the_average_over_choices_is_large_enough(skewed):
+    """All outcomes of the two-point errors of test_exact_expectations: the mean of the averaged estimate is
+    that of the estimates and not below the variance."""
+    d = tiny(2)
+    res = RP.restriction(d)
+    nets = RP.choice_networks(res, 4, seed=3)
+    n, m, rng = d.units.n, len(nets[0].edges), np.random.RandomState(1)
+    share = 0.2 if skewed else 0.5
+    points = np.array([np.sqrt((1 - share) / share), -np.sqrt(share / (1 - share))])
+    draws = np.array(list(product((0, 1), repeat=m)))
+    weight = np.prod(np.where(draws == 0, share, 1 - share), axis=1)
+    sd = 0.2 * np.exp(0.3 * rng.standard_normal(m))
+    Y = MF.null_mean(d, rng) + (points[draws] * sd) @ nets[0].edges
+    true = weight @ RP.statistic(Y, res)["theta"] ** 2
+    outs = [RP.kss_variance(Y, res, net) for net in nets]
+    each = [weight @ out["estimate"] / true for out in outs]
+    mean = RP.average_variance(outs)
+    assert n > m and np.isclose(weight @ mean["estimate"] / true, np.mean(each)) and min(each) >= 1.0 - 1e-10
+    assert weight @ mean["variance"] / true >= 1.0
+    assert weight @ (mean["replaced"] > 0) <= max(weight @ (out["replaced"] > 0) for out in outs)
+
+
+def test_the_design_ratio_is_that_of_the_average():
+    """The ratio of one choice does not serve for the average: it differs between the choices."""
+    _, _, _, res = MF.concentrated(firms=3)
+    nets = RP.choice_networks(res, 3, seed=1)
+    each = [RP.design_ratio(res, net) for net in nets]
+    assert np.isclose(RP.design_ratio(res, [nets[0], nets[0]]), each[0]) and max(each) - min(each) > 0.05
+    Y = np.random.RandomState(4).standard_normal((60000, len(res.PU)))
+    known = RP.dataclasses.replace(res, controls=RP.dataclasses.replace(
+        res.controls, coefficient=np.zeros_like(res.controls.coefficient)))
+    mean = [np.mean([RP.kss_variance(Y, r, net, own_contrast=False)["estimate"].mean() for net in nets])
+            for r in (res, known)]
+    assert abs(mean[0] / mean[1] - RP.design_ratio(res, nets)) < 0.02
+
+
 def test_restricted_predictions_hold_under_the_null_only(panel):
     d, (free, tied), mu = panel["d"], panel["nets"], panel["mu"]
     z = tied.edges @ mu

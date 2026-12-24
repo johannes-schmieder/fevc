@@ -5030,14 +5030,14 @@ static const char *const vckss_test_names[VCKSS_TEST_OUTPUT_LEN] = {
     "workers", "stayers", "firms", "firms_shared", "firms_single", "groups", "pairs", "solves",
     "seconds_plan", "seconds_geometry", "seconds_evaluate", "exact_ratios",
     "withheld", "rounding", "control_share", "design_ratio", "design_error", "design_draws",
-    "unadjusted"
+    "unadjusted", "prediction_sets", "prediction_seed", "choice_spread"
 };
 
 /* Test of many linear restrictions: touse worker firm code y keep [controls]. */
 static int vckss_restriction_test(int argc, char *argv[])
 {
-    uint32_t classes, draws, probes, threads, rule, flags, width, j;
-    uint64_t seed, rows = 0, k;
+    uint32_t classes, draws, probes, threads, rule, flags, width, sets, j;
+    uint64_t seed, sets_seed, rows = 0, k;
     double value, out[VCKSS_SPLIT_OUTPUT_LEN];
     ST_int observation;
     uint32_t *id[3] = {NULL, NULL, NULL};
@@ -5046,12 +5046,14 @@ static int vckss_restriction_test(int argc, char *argv[])
     int status = 0;
     char name[64];
 
-    if (argc != 9 || vckss_parse_u32(argv[1], &classes) != 0 || classes > 1 ||
+    if (argc != 11 || vckss_parse_u32(argv[1], &classes) != 0 || classes > 1 ||
         vckss_parse_u32(argv[2], &draws) != 0 || vckss_parse_u32(argv[3], &probes) != 0 ||
         vckss_parse_u64(argv[4], &seed) != 0 || vckss_parse_u32(argv[5], &threads) != 0 ||
         vckss_parse_u32(argv[6], &rule) != 0 || rule > 1 ||
         vckss_parse_u32(argv[7], &flags) != 0 || flags > 1 ||
-        vckss_parse_u32(argv[8], &width) != 0)
+        vckss_parse_u32(argv[8], &width) != 0 ||
+        /* Number of choices of the prediction sets, 0 for the automatic one, and their seed. */
+        vckss_parse_u32(argv[9], &sets) != 0 || vckss_parse_u64(argv[10], &sets_seed) != 0)
         return vckss_usage("invalid restriction-test request");
     if (width > 32000 || SF_nvars() != (ST_int)(6 + width))
         return vckss_usage("restrictiontestv1 expects touse worker firm code y keep and the controls");
@@ -5099,8 +5101,8 @@ static int vckss_restriction_test(int argc, char *argv[])
         ++k;
     }
     status = vckss_rust_split_inference_v3(VCKSS_SPLIT_MODE_RESTRICTION_TEST, rows, id[0], id[1], y,
-                                           NULL, 0, rows, NULL, id[2], controls, width, classes,
-                                           draws, seed, threads, 0.05, rule, probes, 0, flags, out,
+                                           NULL, sets_seed, rows, NULL, id[2], controls, width, classes,
+                                           draws, seed, threads, 0.05, rule, probes, sets, flags, out,
                                            VCKSS_SPLIT_OUTPUT_LEN, keep);
     if (status != 0) {
         status = vckss_rust_failure_with_message(status, vckss_rust_last_error());

@@ -11,7 +11,8 @@ program define fevc_test, rclass sortpreserve
         [EQUALGroups(varname) EQUALWithin(varname)                       ///
          CONTROLs(varlist numeric fv) PAIRrule(string)                   ///
          PROBES(integer 200) INFERENCEDraws(integer 64)                  ///
-         SEED(integer 8675309) NATIVEThreads(string) GENerate(name)]
+         SEED(integer 8675309) NATIVEThreads(string) GENerate(name)      ///
+         PREDICTIONSETS(string) PREDICTIONSEED(integer 1)]
     local y `varlist'
     if ("`equalgroups'"!="")+("`equalwithin'"!="")!=1 {
         di as error "specify one of equalgroups() and equalwithin()"
@@ -32,6 +33,22 @@ program define fevc_test, rclass sortpreserve
     }
     if !inrange(`seed',1,2147483629) {
         di as error "seed() must be an integer from 1 through 2147483629"
+        exit 198
+    }
+    // One choice without the option: with several the test rejects more often in designs where it
+    // rejects too often already (docs/RESTRICTION_TEST.md). For the rule of inference(split), which
+    // goes by the size of the network, the plugin takes zero.
+    if `"`predictionsets'"'=="" local predictionsets 1
+    else {
+        capture confirm integer number `predictionsets'
+        if _rc local predictionsets 0
+        if !inrange(`predictionsets',1,16) {
+            di as error "predictionsets() must be an integer from 1 through 16"
+            exit 198
+        }
+    }
+    if !inrange(`predictionseed',0,2147483647) {
+        di as error "predictionseed() must be an integer from 0 through 2147483647"
         exit 198
     }
     if "`generate'"!="" confirm new variable `generate'
@@ -74,7 +91,8 @@ program define fevc_test, rclass sortpreserve
     local kss = "`pairrule'"=="kss"
     // Without its own output: the plugin writes its code before the message.
     capture plugin call `plugin' `touse' `w' `f' `g' `y' `keep' `columns', ///
-        restrictiontestv1 `classes' `inferencedraws' `probes' `seed' `threads' `kss' 0 `width'
+        restrictiontestv1 `classes' `inferencedraws' `probes' `seed' `threads' `kss' 0 `width' ///
+        `predictionsets' `predictionseed'
     local rc = _rc
     if `rc'==1 exit 1
     if `rc' {
@@ -89,7 +107,7 @@ program define fevc_test, rclass sortpreserve
         contrasts one_prediction records matches workers stayers firms firms_shared  ///
         firms_single groups pairs solves seconds_plan seconds_geometry seconds_evaluate ///
         exact_ratios withheld rounding control_share design_ratio design_error       ///
-        design_draws unadjusted
+        design_draws unadjusted prediction_sets prediction_seed choice_spread
     foreach name of local names {
         tempname `name'
         scalar ``name'' = scalar(__fevc_test_`name')
@@ -97,7 +115,9 @@ program define fevc_test, rclass sortpreserve
     }
     quietly count if `keep'==1
     if missing(`theta') | missing(`variance') | r(N)!=`records' | `rank'<1 |          ///
-        missing(`z')!=(`withheld'!=0) {
+        missing(`z')!=(`withheld'!=0) | missing(`choice_spread') |                    ///
+        !inrange(`prediction_sets',1,16) | `prediction_seed'!=`predictionseed' |      ///
+        (`predictionsets' & `prediction_sets'!=`predictionsets') {
         di as error "the native plugin returned an inconsistent test result"
         exit 498
     }
@@ -142,6 +162,10 @@ program define fevc_test, rclass sortpreserve
         as result %4.2f 100*`theta_error'/`se' as text "% of the"                      ///
         _n "standard error in the statistic, " as result %4.2f                       ///
         50*`variance_error'/`variance' as text "% in the standard error."
+    if `prediction_sets'>1 di as text "Variance averaged over "                      ///
+        as result `prediction_sets' as text " choices of the prediction sets;"       ///
+        _n "one choice alone moves the standard error by about "                      ///
+        as result %3.1f 50*`choice_spread'/`variance' as text "%."
     if `withheld' di as text "Note: `reason';" _n "      no test is reported."
     if `withheld'==2 di as text "      The outcome is nearly a sum of worker and firm effects"      ///
         cond(`width'," and controls","") "."
@@ -222,6 +246,9 @@ program define fevc_test, rclass sortpreserve
     return scalar probes = `probes'
     return scalar draws = `inferencedraws'
     return scalar seed = `seed'
+    return scalar prediction_sets = `prediction_sets'
+    return scalar prediction_seed = `prediction_seed'
+    return scalar choice_spread = `choice_spread'
     return scalar native_threads = `threads'
     return scalar pairs = `pairs'
     return scalar solves = `solves'
@@ -262,7 +289,7 @@ program define _fevc_test_plugin, rclass
         capture local schema = scalar(__fevc_split_schema)
         capture scalar drop __fevc_split_schema
     }
-    if `schema'<9 {
+    if `schema'<10 {
         capture program drop fevc__test_native
         di as error "the installed native plugin of fevc predates fevc_test; update fevc and restart Stata"
         exit 199

@@ -402,8 +402,16 @@ check on the reference, and
 `test_squares_with_controls_take_the_records_of_the_match` adds a match's
 square up record by record.
 
+The average over choices of the prediction sets: `the_average_over_choices_equals_the_reference` takes three choices of
+the reference on four panels (`fixtures/restriction/choices.txt`) and compares every averaged term under both pair
+rules, what replaces the estimate, the spread and the design ratio, which is that of the average and not that of
+the first choice; `choices_of_the_planner_are_averaged` checks that one choice returns the numbers without the option,
+that threads and seeds change nothing with exact entries, and over 400 seeds the draws, the reported error
+and the spread with projections. `test_restriction_panel.py` has the average itself, exact expectations over two-point
+errors, and that the design ratio differs between choices.
+
 The test crosses the plugin as mode 5 of `vckss_rust_split_inference_v3`
-(split schema 9, from which it returns more than 43 numbers), so the list of exported symbols does not change.
+(split schema 10, from which it takes the choices of the prediction sets and returns 54 numbers), so the list of exported symbols does not change.
 `cshim_error_transport_test.c` checks the columns that cross, the names of the
 results and the refusals of the shim; `test_restriction_interface.py` that the
 Rust, C and Stata layers name the same results in the same order; and

@@ -1007,14 +1007,21 @@ controls because `r(design_ratio)` is not above three times `r(design_error)`.
 With controls `r(control_share)`, `r(se_unadjusted)`, `r(design_ratio)`,
 `r(design_error)` and `r(design_draws)` are stored; the ratio is missing and
 the draws are zero where no worker holds more than a tenth of a direction of
-the controls. A refusal has no results, a message and one of these return codes:
+the controls. `r(prediction_sets)` is the number of choices of the prediction
+sets over which the variance is averaged, `r(prediction_seed)` the seed of those after
+the first and `r(choice_spread)` the standard deviation of the estimate over them, zero
+for one choice. The terms in `r(variance_terms)`, the bound, `r(largest_share)` and the
+design ratio are those of the mean over the choices, `r(replaced)` and `r(withheld)` are
+decided once, on it, and `r(pairs)` counts the pairs of all choices. The statistic,
+`r(rounding)`, `r(control_share)` and `r(one_prediction)` do not depend on the
+choices. A refusal has no results, a message and one of these return codes:
 
 | Code | Reason |
 |---|---|
 | 101 | weights |
 | 110 | `generate()` names a variable that exists |
-| 198 | none or both of `equalgroups()` and `equalwithin()`; `pairrule()`, `probes()`, `inferencedraws()`, `seed()` or `nativethreads()` outside its range |
-| 199 | no native plugin, or one that predates this version of the test (split schema below 9) |
+| 198 | none or both of `equalgroups()` and `equalwithin()`; `pairrule()`, `probes()`, `inferencedraws()`, `seed()`, `nativethreads()`, `predictionsets()` or `predictionseed()` outside its range |
+| 199 | no native plugin, or one that predates this version of the test (split schema below 10) |
 | 459 | the group is not constant within worker or takes one value, or the class is not constant within firm; a group, or the sample, has no movers in a leave-out connected set; two connected parts tie for the largest; the hypothesis restricts nothing, also once the controls are in both models; the rank with controls is not determined; with the controls a match has no prediction from the others, or a combination of the controls rests on one stayer |
 | 498 | planning the predictions takes too much work on this network, or the native calculation failed: a solve above its residual limit, or a trace of the two fits that is not the rank |
 | 2000 | no observations |

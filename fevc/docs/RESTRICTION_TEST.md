@@ -174,7 +174,7 @@ found rejection rates of 5 to 38 per cent at a nominal 5 where a handful of rare
 and of different signs across firms, carry almost all of the error variance. Neither r nor the largest Q_gg shows
 such a case. With a fifth of the error variance from ordinary noise the rates were again below 5 per cent. In a
 design of the third outside review, three movers to each of twelve firms of whom one has a far higher wage and larger
-errors, the test rejects 8.5 per cent although the variance estimate is 1.5 times the truth on average. There and
+errors, the test rejects 8.0 per cent (60,000 draws) although the variance estimate is 1.5 times the truth on average. There and
 on the panels below the normal tail itself is part of the reason: with the true variance in place of the estimate it
 rejects 5 to 7 per cent, so no estimate of the variance can guarantee 5.
 
@@ -197,6 +197,44 @@ matches with seven times the standard deviation, and one-sided shocks to 2 and 0
 80 per cent of the variance. The simulation error of a rate is at most 0.3 points. Every draw gave a test. The
 entries are the lowest and the highest rate over the seven laws; power is for normal errors, at a mean of θ of 1, 2 and
 4 of its standard deviations under the hypothesis.
+
+*With the variance averaged over eight choices of the prediction sets* (`predictionsets(8)`):
+
+| Panel | Units | r | `made` | `kss` | First term in place of the estimate, `made` | Power, `made` | Power, `kss` |
+|---|---|---|---|---|---|---|---|
+| groups, 6 years | 493 | 11 | 1.2 to 1.9 | 0.8 to 1.5 | 12 to 16 | 10, 29, 70 | 8, 25, 67 |
+| groups, 6 years, equal variances | 639 | 31 | 3.3 to 4.0 | 1.7 to 2.6 | 7 to 22 | 17, 37, 81 | 12, 30, 76 |
+| groups, 6 years, one small | 1,028 | 31 | 3.4 to 4.6 | 2.3 to 3.0 | 13 to 27 | 18, 36, 74 | 13, 29, 68 |
+| groups, 6 years | 1,035 | 74 | 1.9 to 3.2 | 1.1 to 2.7 | 1 to 16 | 13, 34, 82 | 10, 29, 79 |
+| groups, 3 years | 998 | 41 | 2.0 to 3.2 | 1.1 to 2.1 | 1 to 10 | 14, 40, 83 | 10, 33, 79 |
+| groups, 2 years | 1,033 | 41 | 1.6 to 2.5 | 0.7 to 1.3 | 1 to 7 | 12, 33, 77 | 8, 26, 72 |
+| classes, 6 years | 503 | 14 | 2.2 to 2.5 | 1.5 to 1.8 | 12 to 20 | 12, 29, 69 | 10, 26, 65 |
+| classes, 6 years | 755 | 59 | 3.1 to 4.2 | 1.7 to 2.9 | 8 to 25 | 18, 42, 85 | 11, 32, 79 |
+
+The draws are those of the runs with one choice below, so the two can be compared cell by cell. Over all 320 cells under
+the hypothesis for which both exist (these panels with exact and with projected entries, and the thin networks) the mean rate is 2.25
+per cent and was 2.43; the rate fell in 234 cells and rose in 77, and the highest is 4.6, where it was 5.0. The power is within two points
+of what it was in every cell of this table. On the thin networks the rates are 0.7 to 4.2 (1.0 to 4.1 with one choice), and the power at 2 standard
+deviations is 26, 26 and 28 per cent on average for worker effects of 0.05, 0.3 and 1.0, where it was 26, 27 and 26. With projected entries (two choices)
+the rates are 2.8 to 4.2 and 1.9 to 2.8 on the two panels tried, and with ten controls on the panel of 2,254 matches 2.2, 2.6 and 3.7 for the
+three laws, where they were 2.7, 3.1 and 4.1.
+
+In the outside review's design with a control that rests on four movers at each firm the test rejects 4.1 per cent of true hypotheses with
+eight choices and 4.6 with one (6,000 draws), and with the four movers in the other order 3.5 and 2.2.
+
+**The average is not the default, because it raises the rejection rate in designs where it is too high already.** Three movers go to each
+of twelve firms after two common ones, 36 workers in all (r = 11), and the errors are normal. The rates are in per cent for the same 60,000 draws, with a
+simulation error of 0.1:
+
+| Design | 1 choice | 2 | 4 | 8 | Variance estimate over the variance, 1 and 8 choices |
+|---|---|---|---|---|---|
+| one mover of each firm with a far higher wage and larger errors | 8.0 | 8.0 | 8.4 | 8.7 | 1.52, 1.53 |
+| equal errors, worker effects of eight times their size | 6.9 | 7.5 | 8.2 | 8.7 | 2.81, 2.17 |
+
+In the second design the average is less often replaced by its larger first term. The mean of the variance is far above the truth with
+either, so what is wrong there is not its mean but how the statistic and its standard error move together.
+
+*With one choice*, the default:
 
 | Panel | Units | r | `made` | `kss` | First term in place of the estimate, `made` | Power, `made` | Power, `kss` |
 |---|---|---|---|---|---|---|---|
@@ -298,8 +336,35 @@ Break, and `memory_gib()` of `fevc` has no counterpart here.
 **The numbering of workers and firms.** The variance of the statistic does depend on the identifiers, whose order
 decides between predictions of equal length, also on a small panel, where nothing depends on a seed. The statistic
 depends on them only through the projections, and with exact entries not at all. Every numbering gives a valid estimate; the
-difference is noise of the estimator from one arbitrary choice of the prediction sets, as in KSS's, and neither
-`r(variance_error)` nor any other output contains it. Development runs with exact entries, one draw of normal errors
+difference is noise of the estimator from one arbitrary choice of the prediction sets, as in KSS's, and
+`r(variance_error)` does not contain it.
+
+`predictionsets(#)` averages the variance over several choices, by the rule of `inference(split)`
+([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), "Averages over choices of the prediction sets"), with the seed `predictionseed()`. Unlike there the default is
+one choice on every panel, for the reason given in the record above. Each choice gives a
+complete estimate, with its own products, pairs and squares of the units with one prediction. The estimate, its terms and the bound are
+averaged, and what replaces an estimate that is not positive, the comparison with the rounding error and whether there is a test
+are decided once, on the averages. The design ratio for controls is that of the averaged estimate, simulated as a whole: it differs between the choices (45/68 and
+16/17 for two orders of the movers in the outside review's design), so the ratio of one would not serve. The statistic, the stayers' squares, the exact ratios and which units have one
+prediction are the same for every choice. `r(choice_spread)` is the standard deviation of the variance over the choices.
+One choice is that of the identifiers.
+
+Development runs of December 24, 2026, with exact entries, one draw of normal errors on each simulated panel, two groups of
+workers, and workers and firms renumbered at random 40 times. The last columns are the standard deviation of the standard error over the
+numberings in per cent of its mean, the smallest and the largest z, and the median seconds of the native call on 8 threads.
+
+| Panel | Units | r | Choices | Standard error | z | Seconds |
+|---|---|---|---|---|---|---|
+| two years, 60 firms | 302 | 54 | 1 | 13 | 0.29 to 0.60 | 0.1 |
+| | | | 8 | 3.8 | 0.33 to 0.38 | 0.2 |
+| six years, 50 firms | 474 | 45 | 1 | 11 | 0.04 to 0.06 | 0.1 |
+| | | | 8 | 4.6 | 0.05 to 0.06 | 0.2 |
+| two years, 300 firms | 2,488 | 291 | 1 | 6.4 | −0.90 to −0.71 | 0.5 |
+| | | | 8 | 2.4 | −0.83 to −0.77 | 1.0 |
+| six years, 300 firms | 5,079 | 299 | 1 | 9.9 | −0.55 to −0.33 | 1.7 |
+| | | | 8 | 3.7 | −0.43 to −0.37 | 2.4 |
+
+Earlier runs with one choice on four other panels of these shapes, again with exact entries, one draw of normal errors
 on each simulated panel, two groups of workers (odd and even), workers and firms renumbered at random. The last two columns are
 standard deviations over the numberings, of the standard error in per cent of its mean and of z.
 

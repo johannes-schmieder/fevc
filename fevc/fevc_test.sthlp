@@ -31,6 +31,9 @@ of a two-way fixed-effect model
     {cmd:seed(}{it:#}{cmd:)}{col 34}seed of both; default 8675309
     {cmdab:nativet:hreads(}{it:#}{cmd:)}{col 34}native concurrency cap; default c(processors)
     {cmdab:gen:erate(}{it:newvar}{cmd:)}{col 34}marks the observations of the test
+    {cmd:predictionsets(}{it:#}{cmd:)}{col 34}choices of the prediction sets averaged,
+{col 36}1 to 16; default 1
+    {cmd:predictionseed(}{it:#}{cmd:)}{col 34}seed of these choices; default 1
     {hline 70}
 
 {pstd}
@@ -153,11 +156,11 @@ variance is an approximation as well (see {it:Estimated coefficients in the vari
 
 {pstd}
 In simulations on eight panels with 11 to 74 restrictions and seven error
-distributions the test at 5 percent rejected a true hypothesis in 1.5 to 5.1
+distributions the test at 5 percent rejected a true hypothesis in 1.5 to 5.0
 percent of the draws, 3 percent on average. This is not a general property.
 The size of the test is not guaranteed. The normal distribution itself is an approximation: in designs
 of three movers per firm, one of them with a far higher wage and larger errors, a true
-hypothesis was rejected in 8.5 percent of the draws, although the variance was
+hypothesis was rejected in 8 percent of the draws, although the variance was
 too large on average; on the simulated panels the rate with the true variance in
 place of the estimate is 5 to 7 percent. When a handful of rare shocks of one sign
 carry almost all of the error variance, and their sign differs from firm to
@@ -191,11 +194,19 @@ result does not depend on the number of threads or on the order of the observati
 The standard error, and with it z and p, does depend on the values of {cmd:worker()} and {cmd:firm()}, also
 where nothing is random. Each unit is predicted twice from other units along short paths, and the order of
 the identifiers decides between paths of equal length. Every numbering gives a valid variance estimate, but not
-the same one, and the numerical standard error does not contain the difference. On four
-simulated panels with 280 to 3,300 movers and workers and firms numbered at random, the standard error had a
-standard deviation over the numberings of 8 to 24 percent of its mean, on the larger panels as on the small ones;
+the same one, and the numerical standard error does not contain the difference. On eight
+simulated panels with 300 to 5,500 units and workers and firms numbered at random, the standard error had a
+standard deviation over the numberings of 6 to 24 percent of its mean, on the larger panels as on the small ones;
 the statistic itself did not change. When p is close to the level of the test, renumber the workers and firms at
 random and repeat it, and report all of the results.
+
+{pstd}
+{opt predictionsets(#)} averages the variance over {it:#} choices of these paths, from 1 (the default) to 16: that of
+the identifiers and further ones after random renumberings of workers and firms with the seed
+{opt predictionseed(#)}. With eight choices the standard deviation above was 2 to 5 percent on four panels where it is 6 to 13 with one, and the output
+states how much one choice alone moves the standard error. The test then rejected slightly fewer true hypotheses on most simulated
+panels, but more in designs where it rejects too many already: with three movers per firm, 8.7 percent instead of
+8.0 in the design named above and 8.7 instead of 6.9 in one with large worker effects. The average is therefore not the default.
 
 {title:Examples}
 
@@ -240,6 +251,8 @@ random and repeat it, and report all of the results.
 {synopt:{cmd:r(firms_only)}}firms in the set of one group only{p_end}
 {synopt:{cmd:r(exact)}}1 without random projections{p_end}
 {synopt:{cmd:r(exact_ratios)}}with projections: units whose leave-out correction is exact, because the controls take much of it{p_end}
+{synopt:{cmd:r(prediction_sets)}, {cmd:r(prediction_seed)}}choices of the prediction sets over which the variance is averaged, and their seed{p_end}
+{synopt:{cmd:r(choice_spread)}}standard deviation of the variance estimate over these choices; not in {cmd:r(variance_error)}{p_end}
 {synopt:{cmd:r(probes)}, {cmd:r(draws)}, {cmd:r(seed)}}settings{p_end}
 {synopt:{cmd:r(native_threads)}, {cmd:r(pairs)}, {cmd:r(solves)}, {cmd:r(seconds)}}work of the native backend{p_end}
 

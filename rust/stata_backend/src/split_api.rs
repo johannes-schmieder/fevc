@@ -17,6 +17,7 @@ use vckss_core::split_inference::inference::normal_upper;
 use vckss_core::split_inference::{
     BulkMode, GroupOptions, PairRule, SketchOptions, SplitResult, Withheld,
 };
+use vckss_core::split_panel::choices::{ChoiceOptions, MOST_CHOICES};
 use vckss_core::split_panel::restriction::{Hypothesis, RestrictionTest, TestInput, TestOptions};
 
 pub const SPLIT_OUTPUT_LEN: usize = 96;
@@ -28,7 +29,9 @@ pub const SPLIT_OUTPUT_LEN: usize = 96;
 /// Schema 7: the match-bound entry returns 72 slots, 63-67 the worker-level max bound.
 /// Schema 8: mode 5, the test of many restrictions on a general panel (`restriction_test`).
 /// Schema 9: mode 5 returns more than 43 slots, those after `seconds_evaluate`.
-pub const SPLIT_SCHEMA_V1: u32 = 9;
+/// Schema 10: mode 5 averages over choices of the prediction sets: `entry_probes` is their number and
+/// `n_firms` their seed, and the slots after `unadjusted` hold what was used.
+pub const SPLIT_SCHEMA_V1: u32 = 10;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -216,6 +219,9 @@ fn restriction_test(
         x.design.map_or(f64::NAN, |design| design.error),
         x.design.map_or(0.0, |design| count(design.draws)),
         x.unadjusted,
+        count(x.choices),
+        x.choice_seed as f64,
+        x.choice_spread,
     ];
     out[..values.len()].copy_from_slice(&values);
     Ok(test.keep().to_vec())
@@ -239,9 +245,9 @@ fn restriction_test(
 /// Mode 5 is the test of many linear restrictions on a general panel, with one row per record and
 /// its own reading of the arguments: `firm1` holds the workers, `firm2` the firms, `dy` the outcomes,
 /// `r_firm` the groups of workers or classes of firms and `r_weight` the `r_rows` controls, one after
-/// the other; `r_count` is `rows`, and `group`, `r_row`, `n_firms`, `alpha` and `entry_probes` are not
-/// read. `bulk` is 0 for groups of workers and 1 for classes of firms, `rule` 1 for KSS's pair rules,
-/// `flags` bit 0 leaves the outcome as it is instead of net of its mean.
+/// the other; `r_count` is `rows`, `entry_probes` the number of choices of the prediction sets, zero for
+/// the automatic one, and `n_firms` their seed; `group`, `r_row` and `alpha` are not read. `bulk` is 0
+/// for groups of workers and 1 for classes of firms, `rule` 1 for KSS's pair rules, `flags` bit 0 leaves the outcome as it is instead of net of its mean.
 ///
 /// # Safety
 /// As for `vckss_rust_split_inference_v1`.
@@ -457,7 +463,8 @@ unsafe fn split_inference_impl(
         if mode == 5 {
             let width = r_rows as usize;
             let read = r_firm.is_null() || (width > 0 && r_weight.is_null());
-            if read || r_count != rows || bulk > 1 || rule > 1 || flags > 1 {
+            let sets = entry_probes as usize;
+            if read || r_count != rows || bulk > 1 || rule > 1 || flags > 1 || sets > MOST_CHOICES {
                 return Err(BackendError::invalid(
                     "split_ffi",
                     "invalid restriction-test request",
@@ -481,6 +488,11 @@ unsafe fn split_inference_impl(
                 seed,
                 threads: threads as usize,
                 center: flags & 1 == 0,
+                choices: ChoiceOptions {
+                    count: sets,
+                    seed: n_firms,
+                    ..ChoiceOptions::default()
+                },
                 ..TestOptions::new(hypothesis)
             };
             let input = TestInput {

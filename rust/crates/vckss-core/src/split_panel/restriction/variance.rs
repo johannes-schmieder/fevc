@@ -23,6 +23,7 @@ use rayon::prelude::*;
 use super::model::{Model, Projections};
 use crate::error::{BackendError, ErrorCode, Result};
 use crate::split_inference::{MoverGraph, SplitPaths};
+use crate::split_panel::choices::{seed_of, Renumbered};
 use crate::split_panel::entries::zeroed;
 use crate::split_panel::pairs::{
     exceptional_pairs, inverted, EdgePair, FrameSize, Sizes, Supports,
@@ -48,8 +49,13 @@ pub(super) struct Plan {
     listed: usize,
     /// Edges with two predictions that use an edge: (edge, position and side).
     users: (Vec<usize>, Vec<(u32, u32)>),
+    /// Projected entries of the kernel by slot, none where they are exact.
+    pub entries: Vec<[[f32; 2]; 2]>,
+    /// The network with other numbers that a further choice of the predictions is from.
+    renumbered: Option<Renumbered>,
     options: PredictionOptions,
-    /// Steps of the plan, with those of the fits that the sum over pairs can ask for.
+    /// Steps of the plan and of those of earlier choices, with those of the fits that the sums over pairs
+    /// can ask for.
     planned: u64,
     /// The reference's predictions of one unit that avoid another, in place of a search.
     #[cfg(test)]
@@ -65,6 +71,8 @@ pub(super) struct PlanOptions {
     pub seed: u64,
     /// Products made for pairs (rule B).
     pub reroute: bool,
+    /// Steps and listed pairs of the choices before this one, which count towards the limits.
+    pub spent: [u64; 2],
 }
 
 impl Plan {
@@ -98,7 +106,10 @@ impl Plan {
         let steps = Steps::new(
             options.predictions.steps,
             edges,
-            paths.telemetry.total_scanned,
+            paths
+                .telemetry
+                .total_scanned
+                .saturating_add(options.spent[0]),
         );
         let mut searches = 0_u64;
         for e in 0..edges {
@@ -131,6 +142,8 @@ impl Plan {
             frame_slot: Vec::new(),
             listed: 0,
             users: Default::default(),
+            entries: Vec::new(),
+            renumbered: None,
             options: options.predictions,
             planned,
             #[cfg(test)]
@@ -158,7 +171,8 @@ impl Plan {
         }
         let [fixed, by_edge] = options.listed;
         let most = fixed.saturating_add(by_edge.saturating_mul(edges as u64));
-        if at as u64 > most.min(u64::from(u32::MAX) - 1) {
+        let most = most.min(u64::from(u32::MAX) - 1);
+        if (at as u64).saturating_add(options.spent[1]) > most {
             return Err(too_much(&format!(
                 "lists more than {most} pairs of units on this network"
             )));
@@ -166,6 +180,35 @@ impl Plan {
         (plan.frame_slot, plan.listed) = (slots, at);
         plan.users = plan.find_users();
         Ok(plan)
+    }
+
+    /// Further choice `choice` of the predictions, after those of `spent`: the planner's on the same
+    /// network with other numbers (`choices`), with a sample of pairs of its own.
+    pub(super) fn further(
+        model: &Model,
+        value: &[f64],
+        options: PlanOptions,
+        (choice, seed): (usize, u64),
+    ) -> Result<Self> {
+        let renumbered = Renumbered::new(&model.network, seed, choice)?;
+        let paths = renumbered.predictions(options.predictions, options.spent[0])?;
+        let options = PlanOptions {
+            seed: seed_of(options.seed, choice),
+            ..options
+        };
+        let mut plan = Self::new(model, Some(paths), value, options)?;
+        plan.renumbered = Some(renumbered);
+        Ok(plan)
+    }
+
+    /// Steps so far, with those of the choices before, and the listed pairs of this one.
+    pub(super) fn spent(&self) -> [u64; 2] {
+        [self.planned, self.listed as u64]
+    }
+
+    /// Steps of the searches that the evaluation makes for pairs, for all choices together.
+    pub(super) fn steps(&self) -> Steps {
+        Steps::new(self.options.steps, self.edges(), self.planned)
     }
 
     pub(super) fn edges(&self) -> usize {
@@ -197,7 +240,13 @@ impl Plan {
             })
             .iter()
             .sum();
-        lists + of(&self.frame) + of(&self.frame_slot) + of(&self.users.0) + of(&self.users.1)
+        lists
+            + of(&self.frame)
+            + of(&self.frame_slot)
+            + of(&self.users.0)
+            + of(&self.users.1)
+            + of(&self.entries)
+            + self.renumbered.as_ref().map_or(0, Renumbered::bytes)
     }
 
     /// Size of the leave-out products of every edge: |z| |residual| plus the squared residual.
@@ -334,7 +383,8 @@ impl LowRank {
     }
 }
 
-/// The kernel on the listed pairs.
+/// The kernel on the listed pairs of one choice of the predictions.
+#[derive(Clone, Copy)]
 pub(super) struct Kernel<'a> {
     pub model: &'a Model,
     pub entries: &'a [[[f32; 2]; 2]],
@@ -442,6 +492,19 @@ pub struct FirstTerm {
 impl FirstTerm {
     pub fn total(&self) -> f64 {
         self.contrast + self.split + self.single + self.stayers
+    }
+
+    /// The mean over the choices of the predictions.
+    pub(super) fn mean(own: &[Self]) -> Self {
+        let of = |part: fn(&Self) -> f64| super::mean(own.iter().map(part));
+        Self {
+            split: of(|x| x.split),
+            single: of(|x| x.single),
+            contrast: of(|x| x.contrast),
+            // Common to all choices.
+            stayers: own[0].stayers,
+            bound: of(|x| x.bound),
+        }
     }
 }
 
@@ -613,6 +676,7 @@ impl Plan {
         kernel: &Kernel<'_>,
         outcomes: &[Products],
         reroute: bool,
+        steps: &Steps,
     ) -> Result<Vec<PairTerms>> {
         const BLOCK: usize = 1_024;
         let mut out = vec![PairTerms::default(); outcomes.len()];
@@ -650,7 +714,6 @@ impl Plan {
             }
         }
         // Every pair is searched for once, so the total does not depend on the threads.
-        let steps = Steps::new(self.options.steps, self.edges(), self.planned);
         let spare: Mutex<Vec<Scratch>> = Mutex::default();
         let blocks: Vec<Vec<[f64; 3]>> = (0..self.frame.len().div_ceil(BLOCK))
             .into_par_iter()
@@ -660,7 +723,7 @@ impl Plan {
                     .unwrap_or_else(|| Scratch::new(self.graph.n_firms(), self.graph.n_edges()));
                 let mut sums = vec![[0.0; 3]; outcomes.len()];
                 for k in block * BLOCK..((block + 1) * BLOCK).min(self.frame.len()) {
-                    let search = reroute.then_some((&mut scratch, &steps));
+                    let search = reroute.then_some((&mut scratch, steps));
                     let missed = f64::from(self.frame[k].missed);
                     self.correction(kernel, outcomes, k, search, |j, [value, noise]| {
                         sums[j][0] += value;
@@ -832,7 +895,10 @@ impl Plan {
         let pair = (e as u32, l as u32);
         let most = most_rerouted(&self.options, [0, 1].map(|s| sup.get(s, e).len()));
         let taken = sup.get(kept, e);
-        let (weights, visits) = scratch.reroute(&self.graph, pair, taken, (2, most))?;
+        let (weights, visits) = match &self.renumbered {
+            Some(of) => of.reroute(scratch, pair, taken, (2, most))?,
+            None => scratch.reroute(&self.graph, pair, taken, (2, most))?,
+        };
         steps.add(visits)?;
         #[cfg(test)]
         let weights = match &self.made {

@@ -176,6 +176,15 @@ impl Fixture {
 
     /// The test on the records in the order `order`, and the record behind every input row.
     fn test(&self, order: &[usize], options: TestOptions, given: bool) -> RestrictionTest {
+        self.test_with(order, options, given.then(|| vec![self.paths()]))
+    }
+
+    fn test_with(
+        &self,
+        order: &[usize],
+        options: TestOptions,
+        paths: Option<Vec<SplitPaths>>,
+    ) -> RestrictionTest {
         let unit = self.record_unit();
         let pick = |x: &[u32]| order.iter().map(|&i| x[unit[i]]).collect::<Vec<u32>>();
         let controls: Vec<Vec<f64>> = self
@@ -195,7 +204,7 @@ impl Fixture {
                 controls: &controls,
             },
             options,
-            given.then(|| self.paths()),
+            paths,
         )
         .unwrap()
     }
@@ -337,6 +346,174 @@ fn compare_terms(f: &Fixture, name: &str) {
             }
             assert!(found.exact && found.variance_error == 0.0 && found.theta_error == 0.0);
         }
+    }
+}
+
+/// Three choices of the predictions, those of the reference: every term is the mean of the three, what replaces
+/// the estimate is decided on the means, and the design ratio is that of the averaged estimate, which
+/// is not that of its first choice.
+#[test]
+fn the_average_over_choices_equals_the_reference() {
+    const CHOICES: usize = 3;
+    let path = format!(
+        "{}/tests/fixtures/restriction/choices.txt",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().map(|line| -> Vec<f64> {
+        let numbers = line.split_whitespace();
+        numbers.map(|x| x.parse().unwrap()).collect()
+    });
+    let row = |x: Vec<f64>| -> Vec<(u32, f64)> {
+        assert_eq!(x.len(), 1 + 2 * x[0] as usize);
+        x[1..].chunks(2).map(|z| (z[0] as u32, z[1])).collect()
+    };
+    for name in [
+        "groups_six_years",
+        "thin",
+        "year_dummies",
+        "few_movers_per_control",
+    ] {
+        let f = Fixture::read(name);
+        let edges = f.edges.len();
+        let (mut paths, mut made) = (vec![f.paths()], vec![f.reference_predictions()]);
+        for _ in 1..CHOICES {
+            let mut next = || row(lines.next().unwrap());
+            let rows = (0..edges).map(|_| [next(), next()]).collect();
+            paths.push(SplitPaths::from_weighted_rows(rows, edges).unwrap());
+            let mut own = std::collections::HashMap::new();
+            for _ in 0..lines.next().unwrap()[0] as usize {
+                for _ in 0..lines.next().unwrap()[2] as usize {
+                    let pair = lines.next().unwrap();
+                    let found = row(lines.next().unwrap());
+                    if !found.is_empty() {
+                        own.insert((pair[0] as u32, pair[1] as u32), found);
+                    }
+                }
+            }
+            made.push(own);
+        }
+        let build = |kss_pairs: bool| {
+            let options = TestOptions {
+                kss_pairs,
+                ..f.options()
+            };
+            let mut test = f.test_with(&f.all(), options, Some(paths.clone()));
+            assert_eq!(test.further.len(), CHOICES - 1);
+            test.plan.made = Some(made[0].clone());
+            for (plan, made) in test.further.iter_mut().zip(&made[1..]) {
+                plan.made = Some(made.clone());
+            }
+            // The fixtures hold the estimate before it is divided by the design ratio.
+            test.design = None;
+            test
+        };
+        let tests = [true, false].map(build);
+        for draw in &f.draws {
+            for test in &tests {
+                let found = test.evaluate(&f.outcome(draw)).unwrap();
+                let want = lines.next().unwrap();
+                let scale = found.first.bound;
+                for (k, (x, y)) in terms(&found).iter().zip(&want).enumerate() {
+                    close(*x, *y, scale, &format!("{name}, term {k}"));
+                }
+                close(found.choice_spread, want[12], scale, "spread");
+                assert!(found.choice_spread > 1e-3 * scale && found.choices == CHOICES);
+                close(found.theta, draw.theta, draw.gain / f.rank as f64, name);
+            }
+        }
+        if name == "few_movers_per_control" {
+            let want = lines.next().unwrap()[0];
+            let joint = tests[1].joint.as_ref().unwrap();
+            let found = tests[1].design_ratio(joint, 0.0, 12_800).unwrap();
+            println!("design ratio of the average {found:?}, the reference {want}");
+            assert!((found.ratio - want).abs() < 4.0 * found.error && found.error < 0.008);
+            assert!((found.ratio - 45.0 / 68.0).abs() > 4.0 * found.error);
+        }
+    }
+    assert!(lines.next().is_none());
+}
+
+/// The planner's own choices: more of them change the variance and nothing else, their number and seed are
+/// reported, one has no spread, and neither the threads nor the seed of the test change them. With
+/// projections the draws of signs are as many for all choices as for one, and the mean over seeds is
+/// that of exact entries.
+#[test]
+fn choices_of_the_planner_are_averaged() {
+    let f = Fixture::read("groups_six_years");
+    let y = f.outcome(&f.draws[0]);
+    let of = |options: TestOptions| {
+        let mut x = f.test(&f.all(), options, false).evaluate(&y).unwrap();
+        x.solves = 0;
+        x
+    };
+    let with = |count: usize, seed: u64| TestOptions {
+        choices: ChoiceOptions {
+            count,
+            seed,
+            exact: false,
+        },
+        ..f.options()
+    };
+    let (one, four) = (of(with(1, 1)), of(with(4, 1)));
+    assert_eq!(one, of(f.options()));
+    assert_eq!((one.choices, one.choice_spread), (1, 0.0));
+    assert_eq!((four.choices, four.choice_seed), (4, 1));
+    assert!(four.choice_spread > 0.0 && four.variance != one.variance);
+    assert!(four.pairs > 3 * one.pairs);
+    let common = |x: &TestResult| (x.theta, x.first.stayers, x.units, x.rounding, x.exact);
+    assert_eq!(common(&one), common(&four));
+    let threads = |threads: usize| TestOptions {
+        threads,
+        ..with(4, 1)
+    };
+    assert_eq!(of(threads(1)), four);
+    assert_eq!(of(threads(7)), four);
+    assert_ne!(of(with(4, 2)).variance, four.variance);
+    // Zero is the automatic number: this panel has exact entries.
+    assert_eq!(of(with(0, 1)).choices, 8);
+
+    let projected = |count: usize, seed: u64| TestOptions {
+        exact: [0, 0],
+        seed,
+        draws: 32,
+        ..with(count, 1)
+    };
+    let solves = |count: usize| {
+        let test = f.test(&f.all(), projected(count, 1), false);
+        test.evaluate(&y).unwrap().solves
+    };
+    assert_eq!(solves(1), solves(4));
+    for (count, exact) in [(1, &one), (4, &four)] {
+        let runs: Vec<TestResult> = (0..400_u64)
+            .into_par_iter()
+            .map(|seed| of(projected(count, seed)))
+            .collect();
+        let of = |x: &dyn Fn(&TestResult) -> f64| {
+            let mean = runs.iter().map(x).sum::<f64>() / 400.0;
+            let square = runs.iter().map(|r| (x(r) - mean).powi(2)).sum::<f64>() / 399.0;
+            [mean, square.sqrt()]
+        };
+        let [mean, spread] = of(&|x| x.separable);
+        let [reported, _] = of(&|x| 0.5 * x.error_parts[0]);
+        println!(
+            "{count} choices: separable sum {mean} against {}, spread {spread}, reported {reported}",
+            exact.separable
+        );
+        assert!((mean - exact.separable).abs() < 0.05 * exact.separable.abs().max(spread));
+        let [estimate, spread] = of(&|x| x.estimate);
+        let error = of(&|x| x.variance_error)[0] / spread;
+        println!(
+            "estimate {estimate} against {}, error {error} of the spread",
+            exact.estimate
+        );
+        assert!((0.6..1.7).contains(&error), "{error}");
+        let [choices, _] = of(&|x| x.choice_spread);
+        println!(
+            "spread over the choices {choices} against {}",
+            exact.choice_spread
+        );
+        assert!((choices - exact.choice_spread).abs() <= 0.25 * exact.choice_spread);
     }
 }
 
@@ -682,7 +859,7 @@ fn the_trace_shows_a_wrong_restricted_model() {
             ..f.options()
         };
         let test = f.test(&f.all(), options, true);
-        assert!(geometry(&test.model, &test.plan, &options).is_ok());
+        assert!(geometry(&test.model, &options).is_ok());
         // Two firms that the hypothesis keeps apart are one in the restricted fit.
         let mut wrong = test.sample;
         let rank = test.model.rank;
@@ -693,7 +870,7 @@ fn the_trace_shows_a_wrong_restricted_model() {
         let mut model = Model::new(&wrong, 1e-11, options.exact, options.direct).unwrap();
         assert!(model.rank > rank);
         model.rank = rank;
-        let error = geometry(&model, &test.plan, &options).unwrap_err();
+        let error = geometry(&model, &options).unwrap_err();
         assert_eq!(error.code, ErrorCode::AccountingIdentityFailed, "{error}");
     }
 }

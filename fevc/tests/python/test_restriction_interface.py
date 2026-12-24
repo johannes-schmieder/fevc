@@ -30,10 +30,11 @@ def test_results_have_the_same_names_and_order_in_all_layers():
         renamed = {"p": "normal", "stayers": "", "draws": "error", "sampling": "error", "entries": "error",
                    "first": "error", "contrasts": "units", "prediction": "units", "shared": "firms",
                    "single": "", "plan": "seconds", "geometry": "seconds", "evaluate": "start",
-                   "ratios": "exact"}
+                   "ratios": "exact", "sets": "choices", "seed": "choice"}
         word = word if name.startswith("design_") else renamed.get(word, word)
         assert word in " ".join(fields), (name, value)
     assert max(len("__fevc_test_" + name) for name in names) <= 32
+    assert names[-3:] == ["prediction_sets", "prediction_seed", "choice_spread"]
 
 
 def test_request_and_schema_agree():
@@ -41,7 +42,8 @@ def test_request_and_schema_agree():
     assert f"#define VCKSS_SPLIT_SCHEMA {schema}u" in HEADER
     assert f"if `schema'<{schema} {{" in ADO and schema >= 9
     assert "#define VCKSS_SPLIT_MODE_RESTRICTION_TEST 5u" in HEADER and "if mode == 5 {" in API
-    assert "restrictiontestv1 `classes' `inferencedraws' `probes' `seed' `threads' `kss' 0 `width'" in ADO
+    assert "restrictiontestv1 `classes' `inferencedraws' `probes' `seed' `threads' `kss' 0 `width' ///" in ADO
+    assert "        `predictionsets' `predictionseed'\n" in ADO and "argc != 11" in SHIM
     assert 'strcmp(argv[0], "restrictiontestv1") == 0' in SHIM
     # The older commands ask for a schema that this plugin still has.
     for path in ("fevc/fevc_split.ado", "fevc/fevc_match.ado"):
@@ -56,7 +58,8 @@ def test_the_command_is_installed_documented_and_apart_from_fevc():
     for name in re.findall(r"return (?:scalar|local|matrix) (\w+)", ADO):
         if name not in ("rc", "plugin"):
             assert f"r({name})" in help_text, name
-    for option in ("equalgroups", "equalwithin", "pairrule", "probes", "inferencedraws", "nativethreads", "generate"):
+    for option in ("equalgroups", "equalwithin", "pairrule", "probes", "inferencedraws", "nativethreads", "generate",
+                   "predictionsets", "predictionseed"):
         assert option in re.sub(r"[{}:]|cmdab", "", help_text)
     suite = read("fevc/tests/stata/run_all.do")
     assert suite.count("test_restriction_test.do") == 1

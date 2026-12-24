@@ -30,6 +30,12 @@ products with the group. `few_movers_per_control` has movers only and controls t
     for A and then for B: first_split first_single first_contrast first_stayer separable dependence
     correction pair estimate variance bound replaced
 
+choices.txt holds the variance averaged over CHOICES choices of the predictions for the panels in
+CHOICE_PANELS, one after the other: for every choice after the first the predictions and the products
+made for pairs, as in 4b and 4d; for each of the two draws the terms of A and of B, all averaged and then
+what replaces the estimate decided, with the standard deviation of the estimates over the choices after
+them; and for few_movers_per_control the design ratio of the averaged estimate B.
+
     ./.venv/bin/python fevc/tools/split_inference/make_restriction_fixtures.py [directory]
 """
 import sys
@@ -50,6 +56,7 @@ PANELS = {"groups_two_years": ("groups", 2, 1, 95, 6, 0), "groups_six_years": ("
           CONTROLS: ("groups", 6, 5, 60, 6, 0), BY_GROUP: ("groups", 3, 6, 80, 6, 0)}
 # Four movers from a hub to each of ten firms and a control for every firm, which rests on them alone.
 CONCENTRATED = "few_movers_per_control"
+CHOICES, CHOICE_PANELS = 3, ("groups_six_years", "thin", CONTROLS, CONCENTRATED)
 FIRST = ("split", "single", "contrast", "stayer")
 TERMS = tuple("first_" + k for k in FIRST) + (
     "separable", "dependence", "correction", "pair", "estimate", "variance", "bound", "replaced")
@@ -134,17 +141,24 @@ def row_line(row, scale, own):
 
 
 def network_lines(net):
-    scale = net.scale
     lines = []
     for e in range(len(net.edges)):
         own = np.flatnonzero(net.edges[e])
         # a contrast is the first unit less the second
         own = own[np.argsort(-net.edges[e][own])]
         lines.append(" ".join(map(str, [*own, -1][:2])))
-    for e in range(len(net.edges)):
-        lines += [row_line(P[e], scale, scale[e]) for P in (net.P1, net.P2)]
+    lines += prediction_lines(net)
     lines.append(" ".join(str(int(x)) for x in net.two))
-    lines.append(str(len(net.options)))
+    return lines + made_lines(net)
+
+
+def prediction_lines(net):
+    scale = net.scale
+    return [row_line(P[e], scale, scale[e]) for e in range(len(net.edges)) for P in (net.P1, net.P2)]
+
+
+def made_lines(net):
+    scale, lines = net.scale, [str(len(net.options))]
     for (e, l), found in net.options.items():
         lines.append(f"{e} {l} {len(found)}")
         for p, q, _, second, _ in found:
@@ -160,7 +174,25 @@ def pairs(*matrices):
     return [numbers([x[i, j] for x in matrices]) for i in range(n) for j in range(i, n)]
 
 
-def fixture(name):
+def choice_lines(name, draws, res):
+    """The rows of one panel in choices.txt."""
+    nets, lines = RP.choice_networks(res, CHOICES, seed=1), []
+    for net in nets[1:]:
+        assert np.array_equal(net.two, nets[0].two) and not np.array_equal(net.P1, nets[0].P1)
+        lines += prediction_lines(net) + made_lines(net)
+    for y in draws:
+        for made in (False, True):
+            outs = [RP.kss_variance(y, res, net, pair_products=made) for net in nets]
+            mean, own = RP.average_variance(outs), [out["estimate"][0] for out in outs]
+            lines.append(numbers([mean[k][0] for k in TERMS] + [np.std(own, ddof=1)]))
+    if name == CONCENTRATED:
+        lines.append(numbers([RP.design_ratio(res, nets)]))
+    return lines
+
+
+def fixture(name, draws=None):
+    """The lines of a panel's file, the design, the restriction and the network; the outcomes are added to the
+    list `draws`."""
     Z = None
     if name == CONCENTRATED:
         d, rng, Z, res = concentrated()
@@ -193,6 +225,8 @@ def fixture(name):
     for y in mu + 0.2 * (rng.exponential(1.0, (2, len(mu))) - 1.0) * noise:
         stat = RP.statistic(y, res)
         lines.append(numbers(y))
+        if draws is not None:
+            draws.append(y)
         if Z is None:
             left_out = net.left_out
         else:
@@ -208,12 +242,18 @@ def fixture(name):
 
 def main(out=OUT):
     out.mkdir(parents=True, exist_ok=True)
+    choices = {}
     for name in (*PANELS, CONCENTRATED):
-        lines, d, res, net = fixture(name)
+        draws = []
+        lines, d, res, net = fixture(name, draws)
         (out / f"{name}.txt").write_text("\n".join(lines) + "\n")
+        if name in CHOICE_PANELS:
+            choices[name] = choice_lines(name, draws, res)
         print(name, "units", d.units.n, "rank", res.rank, "contrasts", net.contrasts, "one prediction",
               int((~net.two).sum()), "pairs without a product", int(np.triu(net.case >= 4, 1).sum()), "made",
               len(net.options))
+    rows = [line for name in CHOICE_PANELS for line in choices[name]]
+    (out / "choices.txt").write_text("\n".join(rows) + "\n")
 
 
 if __name__ == "__main__":

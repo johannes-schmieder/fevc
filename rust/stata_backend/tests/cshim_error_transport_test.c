@@ -931,9 +931,11 @@ int32_t vckss_rust_split_inference_v3(
     double *out, uint64_t out_len, uint8_t *keep)
 {
     uint64_t k;
-    (void)group; (void)n_firms; (void)r_row; (void)alpha; (void)entry_probes;
+    (void)group; (void)r_row; (void)alpha;
     ++test_calls;
     if (test_status != 0) return test_status;
+    /* The number of choices of the prediction sets, and their seed. */
+    assert(entry_probes == 4u && n_firms == 12345678901u);
     assert(mode == VCKSS_SPLIT_MODE_RESTRICTION_TEST && rows == 3 && r_count == 3 && r_rows == 2);
     assert(firm1[0] == 7u && firm1[2] == UINT32_MAX && firm2[1] == 4u && r_firm[2] == 2u);
     assert(dy[0] == 0.5 && dy[2] == 3.5);
@@ -1431,36 +1433,40 @@ int main(void)
      * column, and the sample and all named results come back. */
     reset_transport();
     {
-        char *request[] = {"restrictiontestv1", "1", "64", "200", "5", "3", "1", "0", "2"};
+        char *request[] = {"restrictiontestv1", "1", "64", "200", "5", "3", "1", "0", "2", "4", "12345678901"};
         plugin.vdata = plugin.safevdata = mock_data;
         plugin.store = plugin.safestore = mock_store;
         plugin.selobs = mock_selected;
         plugin.nobs1 = mock_first;
         plugin.nobs2 = mock_last;
         plugin.nvars = mock_variable_count;
-        assert(vckss_restriction_test(9, request) == 0 && test_calls == 1);
+        assert(vckss_restriction_test(11, request) == 0 && test_calls == 1);
         assert(scalar_calls == (int)VCKSS_TEST_OUTPUT_LEN);
         assert(test_data[0][5] == 1 && test_data[1][5] == 0 && test_data[2][5] == 9 && test_data[3][5] == 1);
         assert(strcmp(vckss_test_names[42], "seconds_evaluate") == 0);
-        assert(strcmp(vckss_test_names[VCKSS_TEST_OUTPUT_LEN - 1], "unadjusted") == 0);
+        assert(strcmp(vckss_test_names[50], "unadjusted") == 0);
+        assert(strcmp(vckss_test_names[VCKSS_TEST_OUTPUT_LEN - 1], "choice_spread") == 0);
         for (size_t k = 0; k < VCKSS_TEST_OUTPUT_LEN; ++k)
             assert(vckss_test_names[k] != NULL && strlen(vckss_test_names[k]) <= 20);
         test_status = 30;
         selftest_error = "GRAPH_EMPTY [restriction_sample]: group 2 has no movers";
-        assert(vckss_restriction_test(9, request) == 2000 && vckss_last_native_code == 30);
+        assert(vckss_restriction_test(11, request) == 2000 && vckss_last_native_code == 30);
         assert(strcmp(vckss_last_native_status, "GRAPH_EMPTY") == 0);
         test_status = 0;
         test_data[3][1] = 1.5;
-        assert(vckss_restriction_test(9, request) == 198);
+        assert(vckss_restriction_test(11, request) == 198);
         test_data[3][1] = 4294967296.0;
-        assert(vckss_restriction_test(9, request) == 198);
+        assert(vckss_restriction_test(11, request) == 198);
         test_data[3][1] = 2.0;
         mock_variables = 7;
-        assert(vckss_restriction_test(9, request) == 198);
+        assert(vckss_restriction_test(11, request) == 198);
         mock_variables = 8;
-        assert(vckss_restriction_test(8, request) == 198);
+        assert(vckss_restriction_test(9, request) == 198);
+        request[9] = "-1";
+        assert(vckss_restriction_test(11, request) == 198);
+        request[9] = "4";
         request[6] = "2";
-        assert(vckss_restriction_test(9, request) == 198 && test_calls == 2);
+        assert(vckss_restriction_test(11, request) == 198 && test_calls == 2);
     }
     /* And a result that holds an impossible number is refused. */
     {

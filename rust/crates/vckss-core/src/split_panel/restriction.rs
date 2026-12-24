@@ -31,7 +31,10 @@ use self::joint::Joint;
 use self::model::{sign, Model, Projections, Ratios};
 use self::sample::Sample;
 pub use self::variance::FirstTerm;
-use self::variance::{sums, ExactRows, Kernel, LowRank, Outcome, PairTerms, Plan, PlanOptions};
+use self::variance::{
+    sums, ExactRows, Kernel, LowRank, Outcome, PairTerms, Plan, PlanOptions, Products,
+};
+use super::choices::ChoiceOptions;
 use super::predictions::PredictionOptions;
 use super::PanelOptions;
 use crate::error::{BackendError, ErrorCode, Result};
@@ -91,6 +94,9 @@ pub struct TestOptions {
     pub predictions: PredictionOptions,
     pub pairs: usize,
     pub listed: [u64; 2],
+    /// Number and seed of the choices of the prediction sets over which the variance is averaged; `exact`
+    /// is not read, the size of the sample decides.
+    pub choices: ChoiceOptions,
 }
 
 impl TestOptions {
@@ -110,6 +116,7 @@ impl TestOptions {
             predictions: panel.predictions,
             pairs: panel.pairs,
             listed: panel.listed,
+            choices: panel.choices,
         }
     }
 }
@@ -144,7 +151,8 @@ pub struct TestResult {
     pub design: Option<DesignRatio>,
     /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the bound.
     pub replaced: u8,
-    /// First term less pair term.
+    /// First term less pair term. This, its terms and the bound are means over the choices of the
+    /// prediction sets, and what replaces the estimate is decided on them once.
     pub estimate: f64,
     pub first: FirstTerm,
     /// The sum over ordered pairs in its three parts; the pair term is twice their sum.
@@ -160,6 +168,11 @@ pub struct TestResult {
     /// sampling of pairs, projected entries, and projected ratios in the first term.
     pub variance_error: f64,
     pub error_parts: [f64; 4],
+    /// Number and seed of the choices of the prediction sets, and the standard deviation over them of the
+    /// estimate on the scale of `variance`: how much one choice moves it, not an error of the mean.
+    pub choices: usize,
+    pub choice_seed: u64,
+    pub choice_spread: f64,
     /// Numerical standard error of the statistic, from the projected ratios.
     pub theta_error: f64,
     /// The largest entry Q_gg of a unit, and the largest share of one unit in the quadratic part of the
@@ -181,6 +194,7 @@ pub struct TestResult {
     /// Firms, those in more than one group's sample, and those in one only.
     pub firms: [usize; 3],
     pub groups: usize,
+    /// Pairs of units with a product of their own, of all choices together.
     pub pairs: u64,
     pub solves: u64,
 }
@@ -192,19 +206,37 @@ pub struct RestrictionTest {
     sample: Sample,
     model: Model,
     joint: Option<Joint>,
+    /// The predictions, and the further choices of them.
     plan: Plan,
+    further: Vec<Plan>,
     ratios: Ratios,
     /// Edges with exact ratios among projected ones, because the controls take much of them.
     exact_ratios: usize,
     /// Ratios of the edges in the kernel, what the controls add, and the entry of an edge with itself.
     kernel: (Vec<f64>, Option<LowRank>, Vec<f64>),
-    entries: Vec<[[f32; 2]; 2]>,
     control_share: f64,
     design: Option<DesignRatio>,
     pool: Option<Arc<rayon::ThreadPool>>,
     solves: u64,
     /// Seconds for the sample and the plan, and for the geometry.
     pub seconds: [f64; 2],
+}
+
+/// The mean over the choices of the prediction sets.
+fn mean(own: impl Iterator<Item = f64>) -> f64 {
+    let (sum, count) = own.fold((0.0, 0.0), |(sum, count), x| (sum + x, count + 1.0));
+    sum / count
+}
+
+/// sum_k c_k a_k.
+fn mixed(a: &[&[f64]], c: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; a[0].len()];
+    for (a, c) in a.iter().zip(c).filter(|x| *x.1 != 0.0) {
+        for (out, a) in out.iter_mut().zip(*a) {
+            *out += c * a;
+        }
+    }
+    out
 }
 
 fn within<T: Send>(pool: &Option<Arc<rayon::ThreadPool>>, f: impl FnOnce() -> T + Send) -> T {
@@ -219,12 +251,12 @@ impl RestrictionTest {
         Self::with_predictions(input, options, None)
     }
 
-    /// With given predictions of the units, the edges of the network, for comparisons with the
-    /// reference.
+    /// With given choices of the predictions of the units, the edges of the network, for comparisons with
+    /// the reference.
     pub fn with_predictions(
         input: TestInput<'_>,
         options: TestOptions,
-        paths: Option<SplitPaths>,
+        paths: Option<Vec<SplitPaths>>,
     ) -> Result<Self> {
         if options.probes < 4 || options.draws < 2 {
             return Err(BackendError::invalid(
@@ -249,7 +281,7 @@ impl RestrictionTest {
     fn build(
         input: TestInput<'_>,
         options: TestOptions,
-        paths: Option<SplitPaths>,
+        paths: Option<Vec<SplitPaths>>,
     ) -> Result<Self> {
         let start = Instant::now();
         if !input.outcome.is_empty() {
@@ -275,21 +307,15 @@ impl RestrictionTest {
             let y = ordered(&sample, input.outcome, options.center);
             model.edge_values(&joint::unit_sums(&sample, &y))
         };
-        let plan = Plan::new(
-            &model,
-            paths,
-            &value,
-            PlanOptions {
-                predictions: options.predictions,
-                pairs: options.pairs,
-                listed: options.listed,
-                seed: options.seed,
-                reroute: !options.kss_pairs,
-            },
-        )?;
+        let (mut plan, mut further) = plans(&model, paths, &value, &options)?;
         let planned = start.elapsed().as_secs_f64();
         let mut solves = 2 * input.controls.len() as u64;
-        let (mut ratios, entries) = geometry(&model, &plan, &options)?;
+        let (mut ratios, found) = geometry(&model, &options)?;
+        if let Some(found) = found {
+            for plan in core::iter::once(&mut plan).chain(&mut further) {
+                plan.entries = plan.entries(&found)?;
+            }
+        }
         let mut exact_ratios = 0;
         if !model.is_exact() {
             if let Some(joint) = &joint {
@@ -310,10 +336,10 @@ impl RestrictionTest {
             model,
             joint,
             plan,
+            further,
             ratios,
             exact_ratios,
             kernel,
-            entries,
             control_share: 0.0,
             design: None,
             pool: None,
@@ -344,9 +370,14 @@ impl RestrictionTest {
         self.joint.as_ref().map_or(self.model.rank, |x| x.rank)
     }
 
-    /// Bytes on the heap of the plan and the entries.
+    /// Bytes on the heap of the plans and the entries.
     pub fn bytes(&self) -> u64 {
-        self.plan.bytes() + size_of_val(&self.entries[..]) as u64
+        self.plans().map(Plan::bytes).sum()
+    }
+
+    /// The choices of the predictions.
+    fn plans(&self) -> impl Iterator<Item = &Plan> {
+        core::iter::once(&self.plan).chain(&self.further)
     }
 
     /// The test of an outcome with one value per input record.
@@ -372,8 +403,9 @@ impl RestrictionTest {
         let [gain] = sums(fits[1].len(), |k| [fits[1][k] * fits[1][k]]);
         let at = |ratio: &[f64], inverse: &[f64]| self.outcome((ratio, inverse), &y, &fits);
         let (correction, own) = at(&self.ratios.ratio, &self.ratios.inverse)?;
-        let products = plan.products(&own.value, &self.ratios.inverse);
-        let first = plan.first_term(&products, &own);
+        let products = self.products(&own.value, &self.ratios.inverse);
+        let firsts = self.first_terms(&products, &own);
+        let first = FirstTerm::mean(&firsts);
 
         // The same without each group of projections: a jackknife for the noise of the ratios.
         let replicates: Vec<[f64; 2]> = self
@@ -382,8 +414,8 @@ impl RestrictionTest {
             .par_iter()
             .map(|[ratio, inverse]| {
                 let (correction, own) = at(ratio, inverse)?;
-                let products = plan.products(&own.value, inverse);
-                Ok([correction, plan.first_term(&products, &own).total()])
+                let firsts = self.first_terms(&self.products(&own.value, inverse), &own);
+                Ok([correction, FirstTerm::mean(&firsts).total()])
             })
             .collect::<Result<_>>()?;
         let jackknife = |k: usize| {
@@ -398,20 +430,37 @@ impl RestrictionTest {
         };
 
         let diagonal = self.diagonal();
-        let a = &products.first;
-        let exact = self.exact_rows(a, &diagonal[1])?;
+        // The edges with exact rows are common to all choices: those of the first one's products.
+        let a: Vec<&[f64]> = products.iter().map(|x| &x.first[..]).collect();
+        let exact = self.exact_rows(a[0], &diagonal[1])?;
         let kernel = self.on_pairs(&exact, &diagonal);
-        let (separable, separable_error, share) = self.separable(&kernel, a)?;
-        let PairTerms {
-            dependence,
-            correction: pair_correction,
-            sampling,
-            entries,
-        } = plan.pair_terms(
-            &kernel,
-            core::slice::from_ref(&products),
-            !self.options.kss_pairs,
-        )?[0];
+        let separable_sum = self.separable(&kernel, &a)?;
+        let products: Vec<_> = products.into_iter().map(|x| vec![x]).collect();
+        let pairs = self.pair_terms(&kernel, &products)?;
+        let of = |part: fn(&PairTerms) -> f64| mean(pairs.iter().map(|x| part(&x[0])));
+        let (dependence, pair_correction) = (of(|x| x.dependence), of(|x| x.correction));
+        // Every choice has a sample of pairs of its own; the projections are common to all.
+        let sampling = of(|x| x.sampling) / pairs.len() as f64;
+        let entries = of(|x| x.entries.sqrt());
+        let Separable {
+            mean: separable,
+            error: separable_error,
+            share,
+            ref by_choice,
+        } = separable_sum;
+        let choice_spread = {
+            let own: Vec<f64> = firsts
+                .iter()
+                .zip(&pairs)
+                .zip(by_choice)
+                .map(|((first, x), s)| {
+                    first.total() - 2.0 * (s + x[0].dependence + x[0].correction)
+                })
+                .collect();
+            let center = mean(own.iter().copied());
+            let square: f64 = own.iter().map(|x| (x - center).powi(2)).sum();
+            (square / (own.len() as f64 - 1.0).max(1.0)).sqrt()
+        };
 
         let estimate = first.total() - 2.0 * (separable + dependence + pair_correction);
         let (unadjusted, replaced) = if estimate > 0.0 {
@@ -430,7 +479,7 @@ impl RestrictionTest {
         let parts = [
             pairs * separable_error,
             pairs * sampling.sqrt(),
-            pairs * entries.sqrt(),
+            pairs * entries,
             scale * jackknife(1),
         ];
         let theta = gain / rank - correction;
@@ -459,7 +508,7 @@ impl RestrictionTest {
         let draws = if model.is_exact() {
             0
         } else {
-            6 * self.options.draws as u64
+            6 * self.draws() as u64
         };
         Ok(TestResult {
             theta,
@@ -481,6 +530,9 @@ impl RestrictionTest {
             rounding,
             variance_error: parts.iter().map(|x| x * x).sum::<f64>().sqrt(),
             error_parts: parts,
+            choices: 1 + self.further.len(),
+            choice_seed: self.options.choices.seed,
+            choice_spread: scale * choice_spread,
             theta_error: jackknife(0),
             largest_gain,
             largest_share: share,
@@ -497,9 +549,47 @@ impl RestrictionTest {
             workers: [self.sample.workers, self.sample.stayer.len() - 1],
             firms: self.sample.firms,
             groups: self.sample.groups,
-            pairs: plan.frame_size.sampled_direct + plan.frame_size.sampled_shared,
+            pairs: self
+                .plans()
+                .map(|x| x.frame_size.sampled_direct + x.frame_size.sampled_shared)
+                .sum(),
             solves: self.solves + 3 + replicates.len() as u64 + exact_solves + draws,
         })
+    }
+
+    /// The leave-out products of every choice of the predictions.
+    fn products(&self, value: &[f64], inverse: &[f64]) -> Vec<Products> {
+        self.plans().map(|x| x.products(value, inverse)).collect()
+    }
+
+    fn first_terms(&self, products: &[Products], own: &Outcome) -> Vec<FirstTerm> {
+        self.plans()
+            .zip(products)
+            .map(|(plan, x)| plan.first_term(x, own))
+            .collect()
+    }
+
+    /// The pair terms of every choice for its products of several outcomes.
+    fn pair_terms(
+        &self,
+        kernel: &Kernel<'_>,
+        products: &[Vec<Products>],
+    ) -> Result<Vec<Vec<PairTerms>>> {
+        // The last plan has the steps of all.
+        let steps = self.further.last().unwrap_or(&self.plan).steps();
+        self.plans()
+            .zip(products)
+            .map(|(plan, x)| {
+                let entries = &plan.entries;
+                let kernel = Kernel { entries, ..*kernel };
+                plan.pair_terms(&kernel, x, !self.options.kss_pairs, &steps)
+            })
+            .collect()
+    }
+
+    /// Draws of signs for the sum over pairs: at least two for every choice of the predictions.
+    fn draws(&self) -> usize {
+        self.options.draws.max(2 * (1 + self.further.len()))
     }
 
     /// The correction of the statistic, with the loads and leave-out residuals of the edges, at these
@@ -563,11 +653,11 @@ impl RestrictionTest {
         Ok(shifted * (error + f64::EPSILON * raw.sqrt()))
     }
 
-    /// The kernel on the listed pairs of units, with these exact rows.
+    /// The kernel on the listed pairs of units of the first choice, with these exact rows.
     fn on_pairs<'a>(&'a self, exact: &'a ExactRows, diagonal: &'a [Vec<f64>; 2]) -> Kernel<'a> {
         Kernel {
             model: &self.model,
-            entries: &self.entries,
+            entries: &self.plan.entries,
             exact,
             ratio: &self.kernel.0,
             rank: self.rank() as f64,
@@ -618,20 +708,25 @@ impl RestrictionTest {
         })
     }
 
-    /// sum_{e != l} C_el^2 a_e a_l, its numerical standard error, and the largest share of one edge in
-    /// the sum of C_el^2 |a_e a_l|, as either of the two.
+    /// S(a, a) = sum_{e != l} C_el^2 a_e a_l for the products a of every choice of the predictions.
     ///
     /// With v = sqrt(a+) s or sqrt(a-) s for random signs s the mean of sum_e a_e (C v)_e^2 is the part of
     /// the positive or of the negative a_l, the entries of an edge with itself included. These are what
     /// the projected ratios and, with controls, the two matches of a worker leave.
-    fn separable(&self, kernel: &Kernel<'_>, a: &[f64]) -> Result<(f64, f64, f64)> {
-        let edges = a.len();
+    ///
+    /// The draws are dealt to the choices in turn, so that they are no more than for one.
+    fn separable(&self, kernel: &Kernel<'_>, products: &[&[f64]]) -> Result<Separable> {
+        let (edges, choices) = (products[0].len(), products.len());
+        // By edge the mean size of its products.
+        let size: Vec<f64> = (0..edges)
+            .map(|e| mean(products.iter().map(|a| a[e].abs())))
+            .collect();
         let largest = |row: &[f64]| {
-            let total: f64 = row.iter().zip(a).map(|(x, a)| x * a.abs()).sum();
+            let total: f64 = row.iter().zip(&size).map(|(x, a)| x * a).sum();
             let most = row
                 .iter()
-                .zip(a)
-                .map(|(x, a)| x * a.abs())
+                .zip(&size)
+                .map(|(x, a)| x * a)
                 .fold(0.0, f64::max);
             if total > 0.0 {
                 2.0 * most / total
@@ -640,66 +735,102 @@ impl RestrictionTest {
             }
         };
         if self.model.is_exact() {
-            let rows: Vec<[f64; 2]> = (0..edges)
+            let rows: Vec<(Vec<f64>, f64)> = (0..edges)
                 .into_par_iter()
                 .map(|e| {
-                    let mut sum = [0.0; 2];
+                    let (mut sum, mut row) = (vec![0.0; choices], 0.0);
                     for l in (0..edges).filter(|&l| l != e) {
                         let c = kernel.exact_entry(e, l).unwrap_or(f64::NAN);
-                        sum = [sum[0] + c * c * a[l], sum[1] + c * c * a[l].abs()];
+                        for (sum, a) in sum.iter_mut().zip(products) {
+                            *sum += c * c * a[l];
+                        }
+                        row += c * c * size[l];
                     }
-                    sum
+                    (sum, row)
                 })
                 .collect();
-            let total = rows.iter().zip(a).map(|(x, a)| x[0] * a).sum();
-            let row: Vec<f64> = rows.iter().map(|x| x[1]).collect();
-            return Ok((total, 0.0, largest(&row)));
+            let of = |(k, a): (usize, &&[f64])| rows.iter().zip(*a).map(|(x, a)| x.0[k] * a).sum();
+            let by_choice: Vec<f64> = products.iter().enumerate().map(of).collect();
+            let row: Vec<f64> = rows.iter().map(|x| x.1).collect();
+            return Ok(Separable {
+                mean: mean(by_choice.iter().copied()),
+                by_choice,
+                error: 0.0,
+                share: largest(&row),
+            });
         }
         // The edges with exact rows: their pairs in full. The others: by draws.
         let place = &kernel.exact.place;
-        let mut total = 0.0;
+        let mut totals = vec![0.0; choices];
         let mut row = vec![0.0; edges];
         for e in (0..edges).filter(|&e| place[e] > 0) {
             for l in (0..edges).filter(|&l| l != e) {
                 let c = kernel.exact_entry(e, l).unwrap_or(f64::NAN);
-                total += c * c * a[e] * a[l] * if place[l] > 0 { 1.0 } else { 2.0 };
-                row[e] += c * c * a[l].abs();
+                for (total, a) in totals.iter_mut().zip(products) {
+                    *total += c * c * a[e] * a[l] * if place[l] > 0 { 1.0 } else { 2.0 };
+                }
+                row[e] += c * c * size[l];
                 if place[l] == 0 {
-                    row[l] += c * c * a[e].abs();
+                    row[l] += c * c * size[e];
                 }
             }
         }
-        let rest: Vec<f64> = (0..edges)
-            .map(|e| if place[e] > 0 { 0.0 } else { a[e] })
+        let rests: Vec<Vec<f64>> = products
+            .iter()
+            .map(|a| {
+                let of = |(e, &a): (usize, &f64)| if place[e] > 0 { 0.0 } else { a };
+                a.iter().enumerate().map(of).collect()
+            })
             .collect();
+        let rest: Vec<&[f64]> = rests.iter().map(Vec::as_slice).collect();
         let rng = CounterRng::new(self.options.seed ^ 0x5245_5354_5249_4354);
-        let draws: Vec<(f64, Vec<f64>)> = (0..self.options.draws)
+        let draws: Vec<(Vec<f64>, Vec<f64>)> = (0..self.draws())
             .into_par_iter()
-            .map(|k| self.signed(kernel, &rest, rng, k))
+            .map(|k| self.signed(kernel, &rest, rest[k % choices], rng, k))
             .collect::<Result<_>>()?;
-        let n = draws.len() as f64;
-        let mean = draws.iter().map(|x| x.0).sum::<f64>() / n;
-        let spread: f64 = draws.iter().map(|x| (x.0 - mean).powi(2)).sum();
         for (_, square) in &draws {
             for (e, x) in square.iter().enumerate().filter(|x| place[x.0] == 0) {
-                row[e] += x / n;
+                row[e] += x / draws.len() as f64;
             }
         }
-        Ok((
-            total + mean - self.itself(&rest),
-            (spread / (n * (n - 1.0))).sqrt(),
-            largest(&row),
-        ))
+        // The mean and its variance from the draws of every choice.
+        let (mut drawn, mut variance) = (0.0, 0.0);
+        for k in 0..choices {
+            let own = || draws.iter().skip(k).step_by(choices).map(|x| x.0[k]);
+            let n = own().count() as f64;
+            let center = mean(own());
+            let spread: f64 = own().map(|x| (x - center).powi(2)).sum();
+            drawn += center;
+            variance += spread / (n * (n - 1.0));
+        }
+        let count = choices as f64;
+        let itself: Vec<f64> = rest.iter().map(|a| self.itself(a)).collect();
+        let total = mean(totals.iter().copied()) + drawn / count - mean(itself.iter().copied());
+        // For the spread over the choices: S(a_k, a_k) is 2 S(a_k, b) - S(b, b) but for the square of a_k - b,
+        // with b the mean of the products in the draws. The draws are common to all, so that their noise is not
+        // taken for a difference between the choices.
+        let against: Vec<f64> = (0..choices)
+            .map(|k| totals[k] + 2.0 * mean(draws.iter().map(|x| x.0[k])) - itself[k])
+            .collect();
+        let center = mean(against.iter().copied());
+        Ok(Separable {
+            mean: total,
+            by_choice: against.iter().map(|x| total + x - center).collect(),
+            error: variance.sqrt() / count,
+            share: largest(&row),
+        })
     }
 
-    /// Draw `k` of sum_{e, l} C_el^2 a_e a_l, with six solves, and by edge that of sum_l C_el^2 |a_l|.
+    /// Draw `k` of sum_{e, l} C_el^2 w_e a_l for every w of `weights`, with six solves, and by edge that of
+    /// sum_l C_el^2 |a_l|.
     fn signed(
         &self,
         kernel: &Kernel<'_>,
+        weights: &[&[f64]],
         a: &[f64],
         rng: CounterRng,
         k: usize,
-    ) -> Result<(f64, Vec<f64>)> {
+    ) -> Result<(Vec<f64>, Vec<f64>)> {
         let [plus, minus] = [1.0, -1.0].map(|side| -> Vec<f64> {
             (0..a.len())
                 .map(|e| {
@@ -709,11 +840,13 @@ impl RestrictionTest {
                 .collect()
         });
         let [plus, minus] = [self.apply(kernel, &plus)?, self.apply(kernel, &minus)?];
-        let [value] = sums(a.len(), |e| {
-            [a[e] * (plus[e] * plus[e] - minus[e] * minus[e])]
+        let values = weights.iter().map(|w| {
+            sums(a.len(), |e| {
+                [w[e] * (plus[e] * plus[e] - minus[e] * minus[e])]
+            })[0]
         });
         let square = plus.iter().zip(&minus).map(|(x, y)| x * x + y * y);
-        Ok((value, square.collect()))
+        Ok((values.collect(), square.collect()))
     }
 
     /// The part of an edge with itself in these draws, whose entry is known with controls, and the error of
@@ -768,20 +901,77 @@ impl RestrictionTest {
     }
 }
 
-/// The ratios and leave-out factors of the fits without controls and the entries of the listed pairs,
-/// none where they are exact.
-#[allow(clippy::type_complexity)]
-fn geometry(
+/// The separable part of the sum over pairs.
+struct Separable {
+    /// The mean over the choices of the predictions, and its numerical standard error.
+    mean: f64,
+    error: f64,
+    /// The sum for every choice; with draws but for the square of the differences between their products.
+    by_choice: Vec<f64>,
+    /// The largest share of one edge, as either of the two, in the sum of the sizes of its terms.
+    share: f64,
+}
+
+/// The choices of the predictions: the given ones, or the planner's.
+fn plans(
     model: &Model,
-    plan: &Plan,
+    given: Option<Vec<SplitPaths>>,
+    value: &[f64],
     options: &TestOptions,
-) -> Result<(Ratios, Vec<[[f32; 2]; 2]>)> {
-    let (ratios, entries) = match Ratios::exact(model) {
-        Some(ratios) => (ratios, Vec::new()),
+) -> Result<(Plan, Vec<Plan>)> {
+    let own = PlanOptions {
+        predictions: options.predictions,
+        pairs: options.pairs,
+        listed: options.listed,
+        seed: options.seed,
+        reroute: !options.kss_pairs,
+        spent: [0; 2],
+    };
+    if let Some(given) = given {
+        let mut plans = given
+            .into_iter()
+            .map(|paths| Plan::new(model, Some(paths), value, own))
+            .collect::<Result<Vec<_>>>()?;
+        if plans.is_empty() {
+            return Err(BackendError::invalid("restriction_plan", "no predictions"));
+        }
+        let first = plans.remove(0);
+        return Ok((first, plans));
+    }
+    let first = Plan::new(model, None, value, own)?;
+    let edges = first.edges();
+    let limits = [options.predictions.steps, options.listed]
+        .map(|[fixed, by_edge]| fixed.saturating_add(by_edge.saturating_mul(edges as u64)));
+    let mut spent = first.spent();
+    let wanted = ChoiceOptions {
+        exact: model.is_exact(),
+        ..options.choices
+    };
+    let mut further: Vec<Plan> = Vec::new();
+    for choice in 1..wanted.number(edges, spent, limits) {
+        let own = PlanOptions { spent, ..own };
+        let plan = Plan::further(model, value, own, (choice, wanted.seed))?;
+        if (0..edges).any(|e| plan.one(e) != first.one(e)) {
+            return Err(BackendError::invariant(
+                "restriction_plan",
+                "two choices of the predictions disagree on the units with one",
+            ));
+        }
+        let [steps, listed] = plan.spent();
+        spent = [steps, spent[1] + listed];
+        further.push(plan);
+    }
+    Ok((first, further))
+}
+
+/// The ratios and leave-out factors of the fits without controls and, where they are not exact, the
+/// projections for the entries of pairs.
+fn geometry(model: &Model, options: &TestOptions) -> Result<(Ratios, Option<Projections>)> {
+    let (ratios, found) = match Ratios::exact(model) {
+        Some(ratios) => (ratios, None),
         None => {
             let found = Projections::new(model, options.probes, options.seed)?;
-            let entries = plan.entries(&found)?;
-            (Ratios::projected(&found), entries)
+            (Ratios::projected(&found), Some(found))
         }
     };
     // The trace of a projection of rank r from p sign vectors has a variance of at most 2 r / p.
@@ -802,7 +992,7 @@ fn geometry(
             ),
         ));
     }
-    Ok((ratios, entries))
+    Ok((ratios, found))
 }
 
 fn check_outcome(outcome: &[f64], records: usize) -> Result<()> {

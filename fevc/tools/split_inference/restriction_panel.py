@@ -55,8 +55,8 @@ from .reference import ctilde, hollow_kernel, pinv_sym
 
 __all__ = ["Design", "select_production", "equal_groups", "equal_within", "rank_by_counting", "partition_matrix",
            "sparse_restriction", "schur_projection", "Restriction", "restriction", "statistic",
-           "Pass", "network_of", "kss_variance", "control_share", "design_ratio", "expected_variance", "p_value",
-           "projected_ratios"]
+           "Pass", "network_of", "choice_networks", "average_variance", "kss_variance", "control_share",
+           "design_ratio", "expected_variance", "p_value", "projected_ratios"]
 
 NOISE = 1e-12             # least-squares weights below this are rounding, not support
 # Eigenvalues of restrictions scaled to unit standard errors, and of the shares of the controls' variation
@@ -511,15 +511,16 @@ def projected_ratios(res: Restriction, Z) -> tuple[np.ndarray, float]:
 # Predictions and leave-out products
 # --------------------------------------------------------------------------------------------
 
-def _single_paths(units: PS.Units, X, plan: PS.Plan):
+def _single_paths(units: PS.Units, X, plan: PS.Plan, order=None):
     """One-prediction contrasts predicted from one shortest path, as in the native pass.
 
     build_plan predicts them by the fit on every other unit. That prediction uses many more units,
-    so many more pairs lack an unbiased product.
+    so many more pairs lack an unbiased product. `order` of the units decides between paths of one length.
     """
     J = int(units.firm.max()) + 1
     adj = [[] for _ in range(J + int(units.worker.max()) + 1)]
-    for u in np.flatnonzero(units.mover):
+    order = np.arange(units.n) if order is None else np.asarray(order)
+    for u in order[units.mover[order]]:
         f, w = int(units.firm[u]), J + int(units.worker[u])
         adj[f].append((w, int(u), 1))
         adj[w].append((f, int(u), -1))
@@ -552,9 +553,9 @@ class Pass:
     other movers: rows of `edges`, orthonormal in the scaled units.
     """
 
-    def __init__(self, units: PS.Units, X, P) -> None:
-        plan = PS.build_plan(units, X, P)
-        self.plan = plan = _single_paths(units, X, plan)
+    def __init__(self, units: PS.Units, X, P, order=None) -> None:
+        plan = PS.build_plan(units, X, P, order=order)
+        self.plan = plan = _single_paths(units, X, plan, order)
         self.units, self.X = units, X
         self.cells = np.flatnonzero(units.mover[plan.cell_a])
         self.rest = np.flatnonzero(units.mover & (plan.kind != "D"))
@@ -730,11 +731,33 @@ def _by_class(values, network: Pass):
             "single": values[:, nc:][:, ~two].sum(axis=1)}
 
 
-def network_of(res: Restriction) -> Pass:
+def network_of(res: Restriction, order=None) -> Pass:
     """The leave-out products of the unrestricted model, without the controls."""
     X = res.design.matrix()
     P = res.PU if res.controls is None else X @ pinv_sym(X.T @ X) @ X.T
-    return Pass(res.design.units, X, P)
+    return Pass(res.design.units, X, P, order)
+
+
+def choice_networks(res: Restriction, count: int, seed: int = 0) -> list[Pass]:
+    """`count` choices of the predictions: those of network_of, and then those with the units in random
+    orders. They depend on the design and on `seed` alone."""
+    rng = np.random.RandomState(seed)
+    return [network_of(res, None if k == 0 else rng.permutation(res.design.units.n)) for k in range(count)]
+
+
+def average_variance(outs) -> dict:
+    """The mean of complete estimates of `kss_variance`, one for every choice of the predictions.
+
+    Each has a mean of at least the variance in the cases where one of them has, and so has their mean, with
+    any weights that do not depend on the outcomes. What replaces an estimate that is not positive is
+    decided once, on the means: the mean of the first terms, or that of the bounds.
+    """
+    keys = [k for k in outs[0] if k not in ("replaced", "variance")]
+    mean = {k: sum(out[k] for out in outs) / len(outs) for k in keys}
+    first = sum(mean["first_" + k] for k in ("contrast", "split", "single", "stayer"))
+    mean["replaced"] = np.where(mean["estimate"] > 0, 0, np.where(first > 0, 1, 2))
+    mean["variance"] = np.choose(mean["replaced"], [mean["estimate"], first, mean["bound"]])
+    return mean
 
 
 def _edge_terms(Y, res: Restriction, network: Pass):
@@ -816,21 +839,23 @@ def control_share(res: Restriction) -> float:
     return max(float(np.linalg.eigvalsh(added[np.ix_(owner == w, owner == w)])[-1]) for w in np.unique(owner))
 
 
-def design_ratio(res: Restriction, network: Pass, pair_products: bool = True) -> float:
+def design_ratio(res: Restriction, networks, pair_products: bool = True) -> float:
     """Mean of the variance estimate with fitted over that with known coefficients of the controls, for
-    independent standard normal outcomes and no sample mean taken out: exact, for few records.
+    independent standard normal outcomes and no sample mean taken out: exact, for few records. `networks`
+    is one choice of the predictions or a list of them; for a list it is the ratio of the averaged estimate.
 
     The estimate without a choice of squares is a form of degree four in the outcomes. The mean of such a form f
     of n standard normal variables is (4 - n) sum f(e_i) + sum_{i<j} [f(e_i + e_j) + f(e_i - e_j)] / 2:
     the rule is right for the monomials x_i^4, x_i^2 x_j^2 and those with an odd power.
     """
     n = len(res.PU)
+    networks = networks if isinstance(networks, list) else [networks]
     known = dataclasses.replace(res, controls=dataclasses.replace(
         res.controls, coefficient=np.zeros_like(res.controls.coefficient)))
     one, (i, j) = np.eye(n), np.triu_indices(n, 1)
     points = [(one, 4.0 - n)] + [(one[i] + sign * one[j], 0.5) for sign in (1.0, -1.0)]
     mean = [sum(weight * kss_variance(x, r, network, pair_products, False, "leave_out")["estimate"].sum()
-                for x, weight in points) for r in (res, known)]
+                for x, weight in points for network in networks) for r in (res, known)]
     return float(mean[0] / mean[1])
 
 

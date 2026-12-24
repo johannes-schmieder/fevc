@@ -230,9 +230,14 @@ generate double y = .2*w+.3*sin(17*_n)
 forvalues j = 1/10 {
     generate double z`j' = (k==`j' & t==2)*cond(mod(w-1,4)<2,1,-1)
 }
+* The ratio depends on the choice of the predictions: it is that of the average.
+fevc_test y, worker(w) firm(f) equalwithin(one) controls(z1-z10) predictionsets(8)
+assert r(prediction_sets)==8 & r(design_ratio)<.95 & r(design_error)<.05
+scalar average = r(design_ratio)
 fevc_test y, worker(w) firm(f) equalwithin(one) controls(z1-z10)
 assert r(r)==10 & abs(r(control_share)-.25)<1e-9
 assert r(design_ratio)<.8 & r(design_ratio)>.3 & r(design_error)<.05
+assert r(prediction_sets)==1 & average>r(design_ratio)+.05
 assert inrange(r(design_draws),16,1024) & "`r(withheld)'"==""
 _near r(se) r(se_unadjusted)/sqrt(r(design_ratio)) 1e-12
 _near r(z) r(theta)/r(se) 1e-12
@@ -252,6 +257,32 @@ generate byte c = mod(f,20)
 generate double y = sin(17*_n)
 capture noisily fevc_test y, worker(w) firm(f) equalwithin(c)
 assert _rc==498
+
+* predictionsets() averages the variance over choices of the prediction sets;
+* without it there is one. The statistic does not depend on them, the threads
+* and the seed of the test do not change them, and one choice does not depend
+* on the seed of the others.
+fevc, simulate_data(ex2) clear
+generate byte g = mod(worker_id,2)
+local id worker(worker_id) firm(firm_id)
+fevc_test log_wage, `id' equalgroups(g)
+assert r(prediction_sets)==1 & r(choice_spread)==0
+scalar one = r(variance)
+fevc_test log_wage, `id' equalgroups(g) predictionsets(8)
+assert r(exact)==1 & r(prediction_sets)==8 & r(prediction_seed)==1 & r(choice_spread)>0
+scalar theta = r(theta)
+scalar variance = r(variance)
+fevc_test log_wage, `id' equalgroups(g) predictionsets(8) seed(3) nativethreads(1)
+assert r(theta)==theta & r(variance)==variance
+fevc_test log_wage, `id' equalgroups(g) predictionsets(8) predictionseed(2)
+assert r(theta)==theta & r(variance)!=variance & r(prediction_seed)==2
+assert variance!=one
+fevc_test log_wage, `id' equalgroups(g) predictionsets(1) predictionseed(9)
+assert r(variance)==one
+foreach bad in predictionsets(0) predictionsets(17) predictionsets(1.5) predictionsets(x) predictionseed(-1) {
+    capture fevc_test log_wage, `id' equalgroups(g) `bad'
+    assert _rc==198
+}
 
 * A larger panel, with projections. Two seeds differ by about the error that
 * the command reports, and e() stays.
