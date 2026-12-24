@@ -343,7 +343,47 @@ Status (December 21, after the second outside review; development measurements, 
   stayers in the estimate. (5) The designs with noise in two matches for each control were not run
   through the native code: the projected route refuses them (one record for each match) and the
   exact one is slow there; the dense reference stands for them.
-- **Next, in this order.** The fixes in `fevc_test`, with the label of point (4); averaging over
+- **Done since, fourteenth part** (b6cdcc7b, 88647f2a, 9c8396ff, 21611add, 8d6a74f2, 0f7df200,
+  fcc97aee). `fevc_test` after the third outside review. A whole stayer is one deletion block, so
+  dependence within it no longer moves the mean (in the batch's runs the review's design rejects 0.4
+  per cent where it rejected 41). A deletion that the controls make impossible is refused with every
+  seed: where the controls take more than half of what the effects leave to a match, its share is
+  solved for exactly (`r(exact_ratios)`). A statistic within rounding has no z and no p-value
+  (`r(withheld)`, `r(rounding)`). A match with one prediction, of a worker with three matches or
+  more, enters the variance with the square of its own outcome less the sample mean. With controls
+  the largest share of one control direction in one worker is reported; above 0.1 a design ratio
+  from simulated normal outcomes divides the variance where it is below one (the review's design
+  rejects 4.7 per cent where it rejected 9.9), which is exact for equal normal errors under the
+  hypothesis only. Mode 5 returns 51 numbers, the split schema is 9 and `fevc_test` asks for it; the
+  exported symbols are the same 160. The default standard errors name "movers and stayers" as their
+  population under match deletion on the native backend, which closes point (4) above; the Mata
+  backend posts no population.
+- **Checked on the fourteenth part** (development). Against b98d6b24 on the same 46 calls:
+  `inference(none)` returns the same bits, the default method the same but the three population
+  results, `inference(split)` the same but timings; the split call takes 3.8 s and 6.1 s as before.
+  `fevc_test` on the 20,000-worker panel, medians of nine interleaved runs: without controls the
+  statistic and its standard error agree to every printed digit and the call takes 1.3 to 1.5 s
+  before and after; with six controls the statistic moves by 1e-5 of its standard error (the
+  stayers' blocks) and the call takes 3.0 to 3.3 s where it took 4.7 to 4.9. The rule for a match
+  with one prediction does not hold up where the levels of the workers differ by much more than the
+  errors, as they do in wage data. On the batch's thin network (857 units, 175 of them with one
+  prediction; errors with a standard deviation near 0.2; 2,000 draws), with worker effects of
+  standard deviation 0.3, 0.6 and 1.0: the variance estimate is 5.2, 4.9 and 4.3 times the truth
+  with the leave-out square and 3.2, 6.7 and 15.7 times with the own square under normal errors, and
+  the power at two standard deviations 10, 14 and 18 per cent against 21, 4 and 0.2; under lognormal
+  errors the estimate is 37, 31 and 23 times the truth against 4.8, 7.9 and 16.2. The batch's panels
+  have worker effects of 0.3 and less.
+- **Open after the fourteenth part.** (1) The rule for a match with one prediction is to be
+  replaced. Any residual of the match that is free of its own error has a square that is large
+  enough on average; the deviation of the match from the worker's other matches takes the worker
+  effect out, as KSS's first differences do, and is to be measured against the two rules above at
+  small and large levels. (2) A contrast with one prediction keeps KSS's choice of square and still
+  brings fourth moments: 3.5 and 5.4 times the truth on the 1,035-unit panel with skewed errors.
+  (3) The limits of this part (a share of 0.1, one half of what the effects leave, 1,000 times the
+  rounding, three standard errors of the ratio) rest on development runs. (4) The size run with
+  controls on 102,911 matches was not finished. Points (1), (2), (3) and (5) of the thirteenth part
+  stand.
+- **Next, in this order.** The rule for a match with one prediction in `fevc_test`; averaging over
   prediction sets. Then a fourth review of the changes and a newly registered campaign, before any
   decision on the default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
@@ -364,8 +404,8 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at b98d6b24.** 1,381 Python tests and the CMG assembly check pass; the Rust core suite passes
-  (738 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
+- **Checks at fcc97aee.** 1,388 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (744 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path, of `fevc_test` and of the exact route pass on a
   development plugin built from the commit, and thirteen further Stata tests (display, default
   inference, help examples, replay, split memory, memory policy, stayer options, failures; the
