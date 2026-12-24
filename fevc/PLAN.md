@@ -469,9 +469,41 @@ Status (December 21, after the second outside review; development measurements, 
   between the choices. (5) The campaign needs cells for the average. (6) Found on the way and older
   than this part: the plugin in Stata needs thread stacks of at least 512 KiB, a quarter of the
   default.
-- **Next, in this order.** The order of averaging and replacing in `fevc_test` and the test's
-  default number of choices. Then a fourth review of the changes and a newly registered campaign,
-  before any decision on the default.
+- **Done since, seventeenth part** (a5476f7d). The order of averaging and replacing in `fevc_test`,
+  which settles open point (1) of the sixteenth part by conditions fixed before the runs. With
+  `predictionsets()` above one every choice now replaces its own estimate where it is not positive,
+  and the variance is the mean of what the choices report (`r(replaced_sets)` counts them); the
+  design ratio for controls stays that of the mean of the estimates before any replacement. One
+  choice stays the default and returns the same numbers as before. The split schema is 11 and the
+  test returns 55 numbers. `inference(split)` keeps its rule.
+- **Checked on the seventeenth part** (development). All gates pass on the commit; against b88033ae
+  the 46 calls with the defaults differ in timings only, `fevc_test` on the 20,000-worker panel
+  prints the same digits in the same time, and the thirteen further Stata tests pass. In the
+  batch's runs, with one choice 162 calls of `fevc_test` return every stored result of b88033ae
+  (39 with a replaced estimate, 9 with projections). The two designs of three movers per firm,
+  60,000 draws: the rejection rate under the hypothesis is 8.0 and 6.9 per cent with one choice;
+  averaged first and replaced once it rises to 8.7 in both with eight choices; replaced within each
+  choice it falls to 5.0 and 3.4. Over the 320 cells of the record the mean rate with eight choices
+  is 0.95 per cent against 2.43 with one, and the highest 2.9 against 5.0. The condition on power
+  failed: with eight choices up to 4 points are lost on the eight panels and 4 to 6 on average on
+  the thin networks (9 on one), because a draw in which any one choice is replaced gets a larger
+  variance. The standard error of the test moves with the numbering by 5 to 15 per cent with one
+  choice on panels of 300 to 10,000 units or matches and by 2.4 per cent on 102,911 matches, and by
+  1.5 to 6 and 1.0 per cent with eight, for 0.04 to 0.5 s more on the smaller panels and 4.0 s and
+  2.7 times the memory on the largest. The estimate of `fevc` was replaced in at most 1.9 per cent
+  of the draws of the sixteenth part's four panels with one choice and in at most 1.0 with the
+  default number.
+- **Open after the seventeenth part.** (1) `fevc_test` has no default that takes the numbering out:
+  averaging first raises the rate where it is too high already, replacing first costs power, and
+  with one choice the standard error moves by 5 to 15 per cent on small and medium panels. A device
+  with neither cost is a question for the review. (2) With one choice the test rejects 8.0 and 6.9
+  per cent in the two designs of three movers per firm (36 workers, 11 restrictions); the record
+  states this as a limit of the test on very small panels. (3) With projected entries the estimate
+  of one choice uses all draws and is off by a term that is quadratic in the differences between
+  the choices; the estimates are shifted so that their mean is the unbiased one, and a replacement
+  only raises the variance. Points (2) to (6) of the sixteenth part stand.
+- **Next, in this order.** A fourth review of the changes since the third; then a newly registered
+  campaign, before any decision on the default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
   prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
   cent and the gap of 17 per cent sits in the pair term, that is in the prediction sets and the rule for
@@ -490,7 +522,7 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at b88033ae.** 1,402 Python tests and the CMG assembly check pass; the Rust core suite passes
+- **Checks at a5476f7d.** 1,402 Python tests and the CMG assembly check pass; the Rust core suite passes
   (753 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path, of `fevc_test` and of the exact route pass on a
   development plugin built from the commit, and thirteen further Stata tests (display, default
