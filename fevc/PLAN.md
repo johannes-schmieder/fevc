@@ -422,8 +422,56 @@ Status (December 21, after the second outside review; development measurements, 
   three standard errors of the ratio) rest on development runs. (6) The size run with controls on
   102,911 matches was not finished, and the times and the memory in the record of `fevc_test` are
   those of December 22. Points (1), (2), (3) and (5) of the thirteenth part stand.
-- **Next, in this order.** Averaging over prediction sets. Then a fourth review of the changes and
-  a newly registered campaign, before any decision on the default.
+- **Done since, sixteenth part** (797d0c8c, 70adbb19, b88033ae). `inference(split)` averages complete
+  variance estimates over K choices of the prediction sets: the one of the identifiers, and the same
+  planner after random renumberings of workers and firms with a seed of their own, which no outcome,
+  other seed or thread count affects (`predictionsets()`, `predictionseed()`). Every choice has its
+  own products, corrections and sample of pairs; the estimate, its first term and the bound are
+  averaged and a replacement is decided once, on the averages; for a q = 1 interval the matrices and
+  the share's variance are averaged and the kind of interval is decided once. No solve is added: the
+  draws of the pair sum are dealt to the choices. K is 8 where the leave-out ratios are exact, 2 on
+  other networks up to 5,000 moves and 1 above, and less where the plans together would take more
+  than a tenth of a planning limit. The spread over the choices is stored beside the numerical error
+  (`choice_spread`), with `e(prediction_sets)` and `e(prediction_seed)`. `fevc_test` has the two
+  options and keeps one choice as its default. The plugin's `component_split_api` is 15, the split
+  schema 10 (the test returns 54 numbers).
+- **Checked on the sixteenth part** (development). With `predictionsets(1)` on the split calls the 46
+  calls return the bits of 1d00caed; only timings, the stored command line and the new results
+  differ. With the defaults `inference(none)` and the default method return the same bits on both
+  panels, and `inference(split)` on the 20,000-worker panel (14,047 moves) the same but timings, in
+  3.7 s and 5.8 s before and after; on the 1,500-worker panel, which has exact ratios and so eight
+  choices, the standard errors move by up to 7 per cent and the memory forecast counts all plans.
+  `fevc_test` on the 20,000-worker panel prints the same digits in the same time. Renumbering workers
+  and firms of the 1,500-worker panel at random 16 times at fixed outcomes moves the standard errors
+  of the worker variance, the firm variance, the covariance and the sum by 1.0, 6.7, 3.7 and 0.3 per
+  cent (standard deviations) with one choice and by 0.2, 2.3, 1.1 and 0.15 with the default. In the
+  batch's runs: the native numbers agree with the dense reference to 1e-8 on three panels with three
+  choices; the standard deviation of the firm variance's standard error over numberings falls from
+  27 and 10 per cent to 7 and 2 with eight choices (300 and 1,500 workers) and from 5 and 3 to 4 and
+  2 with two (2,400 and 5,000 workers), for calls that take 5 to 10 per cent longer with two and 20
+  to 40 with eight; on four panels with 200 outcomes and 8 numberings each the mean of the variance
+  estimate over the truth and the coverage do not move (firm variance 1.02, 1.09, 1.06 and 0.98 of
+  the truth, covering 90, 93, 95 and 95 per cent), and two numberings disagree on the kind of
+  interval in 1.5 to 2.6 per cent of the cases on the small panels where they did in 5.8 to 8.6; the
+  reported numerical error is 0.96 to 1.41 times the spread over 60 seeds.
+- **Open after the sixteenth part.** (1) `fevc_test` keeps one choice, and its standard error then
+  moves with the numbering by 6 to 13 per cent, on large panels as on small ones. With the average
+  replaced once the rejection rate fell in 234 of 320 cells of the record (2.25 per cent on average
+  against 2.43) but rose in two designs of three movers per firm, where the test rejects too often
+  already: from 8.0 and 6.9 to 8.7 per cent with eight choices. There the mean of several estimates,
+  some of them negative, is a small positive number that nothing replaces. Replacing within each
+  choice and then averaging is to be measured. (2) The dependence on the numbering falls like one
+  over the root of K and stays; panels above 5,000 moves keep one choice (2.7 per cent for the firm
+  variance at 14,047 moves in the batch's run). (3) In `fevc` an average is less often replaced by
+  its larger first term than one estimate, so the reported variances are slightly smaller on
+  average; whether that costs coverage on very small panels is for the campaign and the review.
+  (4) With projected ratios `choice_spread` leaves out a part that is quadratic in the differences
+  between the choices. (5) The campaign needs cells for the average. (6) Found on the way and older
+  than this part: the plugin in Stata needs thread stacks of at least 512 KiB, a quarter of the
+  default.
+- **Next, in this order.** The order of averaging and replacing in `fevc_test` and the test's
+  default number of choices. Then a fourth review of the changes and a newly registered campaign,
+  before any decision on the default.
 - **Tracing against KSS's code.** On the older leave-two-out sample our arithmetic with KSS's stored
   prediction weights and pair rule gives 0.983 of their standard error; the first terms differ by 0.4 per
   cent and the gap of 17 per cent sits in the pair term, that is in the prediction sets and the rule for
@@ -442,11 +490,10 @@ Status (December 21, after the second outside review; development measurements, 
   4th percentile of the simulated ratios. For the worker variance, the covariance and the sum the standard
   errors are 2.2, 1.4 and 6.1 times the standard deviation of the estimates in this design, which gives the
   stayers no noise, so the bounds guard against noise that is absent there.
-- **Checks at 1d00caed.** 1,390 Python tests and the CMG assembly check pass on the commit. On the tree
-  of its code, from which the commit differs in one document: the Rust core suite passes
-  (745 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
+- **Checks at b88033ae.** 1,402 Python tests and the CMG assembly check pass; the Rust core suite passes
+  (753 tests) and the plugin crate's (132), with `cargo fmt` and `clippy` clean, and the C shim's own
   three checks; the Stata tests of the split path, of `fevc_test` and of the exact route pass on a
-  development plugin built from that tree, and thirteen further Stata tests (display, default
+  development plugin built from the commit, and thirteen further Stata tests (display, default
   inference, help examples, replay, split memory, memory policy, stayer options, failures; the
   repeat-measurement standard errors, component centring on the exact and the native route, centring
   options, centring at the mean). Not run: the rest of the Stata suite, an MSVC build, a Linux build.
