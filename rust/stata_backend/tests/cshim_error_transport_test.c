@@ -1352,9 +1352,9 @@ int main(void)
     assert(vckss_probe() == 0 && saved_component_repeat_api == 0 && saved_component_residual_api == 1);
 
     /* Split-sample standard errors have their own core bit as well; the
-     * transport reports the fourteenth version of the report. */
+     * transport reports the fifteenth version of the report. */
     reset_transport();
-    assert(vckss_probe() == 0 && saved_component_split_api == 14 && saved_component_repeat_api == 1);
+    assert(vckss_probe() == 0 && saved_component_split_api == 15 && saved_component_repeat_api == 1);
     reset_transport();
     mock_component_split_ready = 0;
     assert(vckss_probe() == 0 && saved_component_split_api == 0 && saved_component_repeat_api == 1);
@@ -1364,50 +1364,68 @@ int main(void)
      * before the core sees it. */
     reset_transport();
     {
-        char *request[] = {"splitcombinations", "705", "2", "R"};
+        char *request[] = {"splitcombinations", "705", "2", "0", "0", "R"};
         plugin.safematel = mock_matrix_element;
         plugin.matel = mock_matrix_element;
         plugin.ismissing = mock_is_missing;
         matrix_rows = 2;
         matrix_columns = 3;
-        assert(vckss_split_combinations(4, request) == 0 && split_request_calls == 1);
-        assert(split_request.struct_size == 112u && split_request.schema_version == 4u);
+        assert(vckss_split_combinations(6, request) == 0 && split_request_calls == 1);
+        assert(split_request.struct_size == 128u && split_request.schema_version == 5u);
         assert(split_request.count == 2u && split_request.quantities == 2u);
         assert(split_request.weights[0][0] == 11.0 && split_request.weights[0][2] == -13.0);
         assert(split_request.weights[1][1] == 22.0 && split_request.weights[2][0] == 0.0);
+        assert(split_request.prediction_sets == 0u && split_request.prediction_seed == 0u);
         /* The correlation and the shares without a combination. */
         request[2] = "3";
-        assert(vckss_split_combinations(3, request) == 0 && split_request_calls == 2);
+        assert(vckss_split_combinations(5, request) == 0 && split_request_calls == 2);
         assert(split_request.count == 0u && split_request.quantities == 3u);
         /* The sensitivity diagnostics alone. */
         request[2] = "4";
-        assert(vckss_split_combinations(3, request) == 0 && split_request_calls == 3);
+        assert(vckss_split_combinations(5, request) == 0 && split_request_calls == 3);
         assert(split_request.count == 0u && split_request.quantities == 4u);
         /* A named exact_limit() alone, and a number that means nothing. */
         request[2] = "8";
-        assert(vckss_split_combinations(3, request) == 0 && split_request_calls == 4);
+        assert(vckss_split_combinations(5, request) == 0 && split_request_calls == 4);
         assert(split_request.count == 0u && split_request.quantities == 8u);
+        request[2] = "32";
+        assert(vckss_split_combinations(5, request) == 198 && split_request_calls == 4);
+        /* The number of choices of the prediction sets and their seed alone; more
+         * than sixteen, and either without the flag that announces them. */
         request[2] = "16";
-        assert(vckss_split_combinations(3, request) == 198 && split_request_calls == 4);
+        request[3] = "8";
+        request[4] = "12345678901";
+        assert(vckss_split_combinations(5, request) == 0 && split_request_calls == 5);
+        assert(split_request.prediction_sets == 8u && split_request.quantities == 16u);
+        assert(split_request.prediction_seed == 12345678901u);
+        request[3] = "17";
+        assert(vckss_split_combinations(5, request) == 198);
         request[2] = "15";
+        request[3] = "8";
+        request[4] = "0";
+        assert(vckss_split_combinations(6, request) == 198);
+        request[3] = "0";
+        request[4] = "3";
+        assert(vckss_split_combinations(6, request) == 198 && split_request_calls == 5);
+        request[4] = "0";
         matrix_columns = 4;
-        assert(vckss_split_combinations(4, request) == 198);
+        assert(vckss_split_combinations(6, request) == 198);
         matrix_columns = 3;
         matrix_rows = 5;
-        assert(vckss_split_combinations(4, request) == 198);
+        assert(vckss_split_combinations(6, request) == 198);
         matrix_rows = 0;
-        assert(vckss_split_combinations(4, request) == 198);
+        assert(vckss_split_combinations(6, request) == 198);
         matrix_rows = 1;
         missing_element = 1;
-        assert(vckss_split_combinations(4, request) == 198);
+        assert(vckss_split_combinations(6, request) == 198);
         missing_element = 0;
-        assert(vckss_split_combinations(2, request) == 198);
-        request[2] = "16";
         assert(vckss_split_combinations(4, request) == 198);
+        request[2] = "32";
+        assert(vckss_split_combinations(6, request) == 198);
         request[2] = "0";
-        assert(vckss_split_combinations(3, request) == 198);
+        assert(vckss_split_combinations(5, request) == 198);
         request[1] = "0";
-        assert(vckss_split_combinations(4, request) == 198 && split_request_calls == 4);
+        assert(vckss_split_combinations(6, request) == 198 && split_request_calls == 5);
     }
     /* The restriction test: every used observation crosses, controls column by
      * column, and the sample and all named results come back. */

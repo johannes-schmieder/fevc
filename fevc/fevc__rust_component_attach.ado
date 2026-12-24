@@ -78,7 +78,8 @@ program define fevc__rust_component_attach, rclass
     matrix `receiptout' = `receipt'
     // combinations(): the weights go to the attached request, one row each,
     // with the number that names the correlation, the shares, the
-    // diagnostics of the option sensitivity and a given exact_limit().
+    // diagnostics of the option sensitivity, a given exact_limit() and given
+    // choices of the prediction sets, whose number and seed go with it.
     if "`model'"=="split_sample" & ("$VCKSS_SE_COMBINATIONS"!="" | "$VCKSS_SE_QUANTITIES">"0") {
         tempname weights
         local rows 0
@@ -94,7 +95,8 @@ program define fevc__rust_component_attach, rclass
         }
         local weights_option = cond(`rows'>0,"weights(`weights')","")
         capture noisily fevc__rust_public_call splitcombinations `handle', ///
-            quantities($VCKSS_SE_QUANTITIES) `weights_option'
+            quantities($VCKSS_SE_QUANTITIES)                          ///
+            prediction($VCKSS_SE_PREDICTION) `weights_option'
         if _rc {
             local failure_rc = _rc
             capture noisily fevc__rust_abort, rc(`failure_rc') handle(`handle') ///

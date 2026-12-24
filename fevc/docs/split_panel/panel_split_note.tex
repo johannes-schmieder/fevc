@@ -196,6 +196,25 @@ gave a non-positive $\hat V$ in 6 and 11 per cent of draws for the firm variance
 covariance and coverage of 0.89 and 0.84; sets of about 13 units gave 0 and 1 per cent and
 coverage of 0.96 and 0.93.
 
+\paragraph{Several choices of the sets.} Where several paths are equally short the design does not
+say which to take, and the program goes by the order of the identifiers. Every choice gives a valid
+estimate. Let $k=1,\dots,K$ be choices that depend on the design and on random numbers of their own,
+but not on $y$, and let $\hat V_k$, $F_k$ and $B_k$ be the estimate for the movers' units, its first
+term and the bound with one square for every unit, each computed completely from the predictions,
+products and corrections of choice $k$. Then
+\[
+ \bar V=\frac1K\sum_k\hat V_k,\qquad \E\,\bar V=\frac1K\sum_k\E\,\hat V_k\ \ge\ V
+\]
+whenever each $\E\,\hat V_k\ge V$, and its variance is at most the average of the variances of the
+$\hat V_k$. The predictions themselves are never averaged: the average of two disjoint pairs of
+predictions is not a disjoint pair. A nonpositive estimate is replaced once: $\bar V$ if positive,
+otherwise $\bar F$ if positive, otherwise $\bar B$, and the stayers' squares are added to the result.
+For the $q=1$ interval the direction and its sign are common to all $k$; the three entries of the
+covariance of the score and the remainder, of its bound, and the variance behind the lead share are
+averaged, and admissibility, the lead share and the kind of interval are decided once. The average
+takes out the part of the noise that comes from the choice of the sets, whose standard deviation falls
+like $1/\sqrt K$; the noise of the outcomes stays.
+
 \section{Two-unit workers}\label{sec:two}
 
 Let worker $w$ have units $a$ and $b$ with masses $f_a,f_b$, and let

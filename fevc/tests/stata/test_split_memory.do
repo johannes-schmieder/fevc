@@ -19,7 +19,7 @@ if _rc {
     di as txt "SKIP test_split_memory.do: no loadable plugin"
     exit
 }
-if r(component_split_api)!=14 {
+if r(component_split_api)!=15 {
     di as txt "SKIP test_split_memory.do: plugin predates split-sample standard errors"
     exit
 }

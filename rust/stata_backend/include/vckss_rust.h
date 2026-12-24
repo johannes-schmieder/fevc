@@ -1098,7 +1098,8 @@ typedef struct VckssRepeatMeasurementLeadingV1 {
  * share_replaced and share_score: the reported variance, what replaced it
  * and the variance of the leading score with independent records of the
  * stayers and the contrast rule for two matches, from which the lead share
- * is formed. */
+ * is formed. choice_spread: the standard deviation of the variance estimates
+ * over the choices of the prediction sets, 0 for one. */
 typedef struct VckssSplitPanelTargetV1 {
     double variance;
     double first_split;
@@ -1113,6 +1114,7 @@ typedef struct VckssSplitPanelTargetV1 {
     double share_variance;
     double share_score;
     double pair_error;
+    double choice_spread;
 } VckssSplitPanelTargetV1;
 
 /* Report of split-sample standard errors for worker variance, firm
@@ -1137,7 +1139,10 @@ typedef struct VckssSplitPanelTargetV1 {
  * 1 when the leave-out ratios and kernel entries are exact, on a small
  * panel, 0 when they come from the projections. score_solves: solves for the
  * remainders' loads beside controls that are fitted jointly, one for each
- * leading direction, 0 or 4. */
+ * leading direction, 0 or 4. prediction_sets: the number of choices of the
+ * prediction sets, 1 to 16, over which the estimates are means and the
+ * numbers of pairs totals; prediction_seed: the seed of those after the
+ * first. */
 typedef struct VckssSplitPanelReportV1 {
     uint32_t struct_size;
     uint32_t schema_version;
@@ -1159,7 +1164,8 @@ typedef struct VckssSplitPanelReportV1 {
     uint32_t replicate_solves;
     uint32_t exact_geometry;
     uint32_t score_solves;
-    uint32_t reserved;
+    uint32_t prediction_sets;
+    uint64_t prediction_seed;
 } VckssSplitPanelReportV1;
 
 /* Solves of the split-sample pass. exact_units: units whose rows of the
@@ -1188,15 +1194,21 @@ typedef struct VckssSplitPanelSolvesV1 {
  * sensitivity diagnostics plus 8 where the user named the limit of the exact
  * point estimate: an exact_estimator_limit of 500, the default, then holds for
  * the exact leave-out ratios behind the standard errors too, which are
- * otherwise taken up to 2,000 coefficients (any other limit holds for both).
- * A request names at least one of all these. It comes between the attachment
- * of the standard errors and the solve. */
+ * otherwise taken up to 2,000 coefficients (any other limit holds for both);
+ * plus 16 where prediction_sets and prediction_seed hold the number of
+ * choices of the prediction sets, 1 to 16 or 0 for the package's rule, and
+ * their seed, which are zero otherwise. A request names at least one of all
+ * these. It comes between the attachment of the standard errors and the
+ * solve. */
 typedef struct VckssSplitCombinationsRequestV1 {
     uint32_t struct_size;
     uint32_t schema_version;
     uint32_t count;
     uint32_t quantities;
     double weights[4][3];
+    uint32_t prediction_sets;
+    uint32_t reserved;
+    uint64_t prediction_seed;
 } VckssSplitCombinationsRequestV1;
 
 /* One of them. kind: 0 a combination, 1 the correlation, 2 to 4 the shares of

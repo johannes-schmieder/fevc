@@ -53,8 +53,8 @@ the pair sum of runs whose first chunk is cut short after four units with the
 dense kernels. `cargo test -p vckss-plugin --test engine_ffi` reads the
 48-byte `VckssSplitPanelSolvesV1` export; `abi_header_compat_test.c` pins its
 size and offsets and `cshim_error_transport_test.c` the capability
-`component_split_api` 14. `fevc/tests/stata/test_split_inference.do` checks
-the 24 columns of `e(split_panel_design)`.
+`component_split_api` 15. `fevc/tests/stata/test_split_inference.do` checks
+the 26 columns of `e(split_panel_design)`.
 
 Solver calls of the pass. In `model_full_cmg.rs`,
 `groups_of_a_call_are_refined_as_calls_of_their_own` puts right-hand sides of
@@ -186,6 +186,23 @@ outside review's panel of two movers and one stayer. The sums by group of
 projections have a unit test in `split_panel/replicates.rs`. The tests of
 thread counts, batch widths and solver capacity compare the whole report and
 so the new number.
+
+Several choices of the prediction sets. In `split_panel/choices.rs`,
+`a_choice_is_the_panel_with_other_identifiers` renumbers a panel's workers and firms literally and
+requires the sets, the weights and every variance of a choice to be those of the renumbered panel, and the
+estimate over four choices to be the mean of the four; `the_choices_depend_on_their_seed_alone_and_count_towards_the_limits`
+covers threads, seeds, the limits on the planning work and the automatic number near them; and
+`the_mixtures_of_the_choices_estimate_the_mean_of_their_squares` the weights of the pseudo-noise.
+`several_choices_reproduce_the_average_of_the_dense_reference` (`tests/split_panel.rs`) takes three choices of the
+dense reference (`fixtures/split_panel/choices.txt`), each with its products, pairs and flags, and compares the
+averaged terms, what is reported and what replaced it, the spread, the matrix behind the q = 1 interval and four
+combinations to 1e-8. The reference makes its choices itself, by random orders of the units in its own searches;
+`test_panel_split.py` checks that one choice, or equal ones, change nothing, and enumerates two-point errors for the
+mean of the average. In `tests/split_panel_attachment.rs`,
+`several_choices_of_the_prediction_sets_are_averaged_through_the_engine` compares the engine with dense kernels and
+checks threads and seeds, `the_mean_separable_pair_sum_of_several_choices_matches_the_dense_kernels` the draws with
+as many solves as for one choice, and the tests of the numerical error over seeds and of thread counts and batch
+widths run with two to eight choices as well.
 
 Exact geometry on a small panel. In `tests/split_panel_attachment.rs`,
 `exact_geometry_reproduces_the_dense_calculation` compares the report with one

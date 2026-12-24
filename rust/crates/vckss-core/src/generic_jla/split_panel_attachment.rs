@@ -7,6 +7,7 @@
 //! pairs, so the pass adds only the solves of the shared attachment: the influence of the
 //! outcome, and the separable pair sum by signed pseudo-noise.
 
+use std::borrow::Cow;
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -32,10 +33,11 @@ use crate::model_solver::ModelBatchSolve;
 use crate::residual_noise::{
     center_units, ControlAdjustment, Diagnostic, NoiseMoments, RepeatControl, ResidualCovariance,
 };
+use crate::split_panel::choices::{mixing, ChoiceOptions};
 use crate::split_panel::estimator::PanelSolves;
 use crate::split_panel::{
-    combine, ControlOutcome, ImputedVariance, Leading, PanelOptions, PanelOutcome, PanelUnits,
-    SensitivityStatus, StayerBlocks, StayerRecord, Weights, FIRM, REPORTED, TARGETS,
+    combine, ControlOutcome, ImputedVariance, Leading, OwnControls, PanelOptions, PanelOutcome,
+    PanelUnits, SensitivityStatus, StayerBlocks, StayerRecord, Weights, FIRM, REPORTED, TARGETS,
 };
 
 /// Units whose prediction residuals the fitted controls can shrink by more than this share of
@@ -211,6 +213,8 @@ pub(super) fn plan(
             sum / mass.sqrt()
         })
         .collect();
+    let exact = split_panel_exact::applies(problem, prepared);
+    let wanted = prepared.combinations.prediction_sets;
     let mut panel = SplitPanel::plan(
         PanelUnits {
             worker: &worker,
@@ -224,12 +228,17 @@ pub(super) fn plan(
         PanelOptions {
             seed: prepared.options.seed,
             two_match_squares: prepared.two_match_squares,
+            choices: ChoiceOptions {
+                count: wanted.count,
+                seed: wanted.seed,
+                exact,
+            },
             threads,
             ..PanelOptions::default()
         },
     )?;
     interrupt.checkpoint("split_panel_plan")?;
-    if !split_panel_exact::applies(problem, prepared) {
+    if !exact {
         panel.keep_records(noisy_stayers(problem, plan, &panel, outcome))?;
     }
     Ok(panel)
@@ -1301,14 +1310,14 @@ pub(super) fn precision_factor(precision: &[f64], q: usize) -> Result<Vec<f64>> 
     Ok(factor)
 }
 
-/// Units whose products the fitted controls influence too much.
+/// Units whose products the fitted controls influence too much, for every choice of the prediction sets.
 fn flagged_units(
     panel: &SplitPanel,
     control: &ControlAdjustment,
     factor: &[f64],
     left_out: &LeftOut,
     units: usize,
-) -> Vec<bool> {
+) -> Vec<Vec<bool>> {
     let q = control.controls;
     let orthonormal: Vec<Vec<f64>> = (0..q)
         .map(|j| {
@@ -1322,7 +1331,7 @@ fn flagged_units(
             x
         })
         .collect();
-    panel.control_leverage(&orthonormal, &left_out.deviations, CONTROL_LEVERAGE_LIMIT)
+    panel.flags_of_choices(&orthonormal, &left_out.deviations, CONTROL_LEVERAGE_LIMIT)
 }
 
 /// The three primitive vectors and their combination for the variance of the sum.
@@ -1530,7 +1539,8 @@ pub(super) fn run(
     // Target and vector of the four kernel images of a draw.
     const IMAGES: [(usize, usize); 4] = [(0, 0), (1, 0), (2, 0), (FIRM, 1)];
     let vector_of = |target: usize| usize::from(target == FIRM);
-    let mut product = panel.leave_out_products(working_y);
+    // Those of every choice of the prediction sets.
+    let mut products = panel.products_of_choices(working_y);
     let all_loads = with_sum(&influence);
     let all_ratios = with_sum(ratios);
     // Further combinations of the components, beside the four targets.
@@ -1561,11 +1571,20 @@ pub(super) fn run(
     };
     let mut flagged_solves = 0;
     let mut flagged_own = None;
+    let mut further_flags: Vec<Vec<bool>> = Vec::new();
     let controls = match (control, &left_out, &factor) {
         (Some(control), Some(left_out), Some(factor)) => {
             let outcomes = left_out.residuals();
             let mut loads = control_loads(control, outcomes, slices(&all_loads), joint.as_ref())?;
-            let flagged = flagged_units(&panel, control, factor, left_out, rows);
+            let mut of_choices = flagged_units(&panel, control, factor, left_out, rows);
+            // Of every choice of the prediction sets. The bounds of all units that one of them flags are
+            // made ready; a choice reads those of its own.
+            let mut flagged = of_choices[0].clone();
+            for own in &of_choices[1..] {
+                for (any, own) in flagged.iter_mut().zip(own) {
+                    *any |= own;
+                }
+            }
             if let (Some(fit), true) = (&left_out.joint, centered && flagged.contains(&true)) {
                 let mass = panel.mass();
                 let ones = joint_ones(fit, mass);
@@ -1590,6 +1609,8 @@ pub(super) fn run(
                 TAKEN.with_borrow_mut(|x| x.own.clone_from(&own));
                 flagged_own = Some(own);
             }
+            let flagged = of_choices.remove(0);
+            further_flags = of_choices;
             #[cfg(test)]
             TAKEN.with_borrow_mut(|x| x.flagged.clone_from(&flagged));
             Some((loads, flagged))
@@ -1626,18 +1647,31 @@ pub(super) fn run(
                 (residual, maker_inverse),
             )?;
             let columns: Vec<&[f64]> = control.collapsed.chunks(rows).collect();
-            Some(panel.own_squares(working_y, &columns, maker_inverse, &moved)?)
+            let mut own = panel.squares_of_choices(working_y, &columns, maker_inverse, &moved)?;
+            let first = own.remove(0);
+            Some((first, own))
         }
         _ => None,
     };
     // A flagged unit enters with its bound alone: none of its products is in the pair sums.
     if let Some((_, flagged)) = &controls {
-        for (u, _) in flagged.iter().enumerate().filter(|x| *x.1) {
-            for product in &mut product {
-                product[u] = 0.0;
+        let flags = core::iter::once(flagged).chain(&further_flags);
+        for (product, flagged) in products.iter_mut().zip(flags) {
+            for (u, _) in flagged.iter().enumerate().filter(|x| *x.1) {
+                for product in &mut *product {
+                    product[u] = 0.0;
+                }
             }
         }
     }
+    let own_square = own_square.map(|(first, further)| {
+        let own = further_flags.into_iter().zip(further);
+        panel.set_choice_controls(own.map(|(flagged, square)| OwnControls {
+            flagged,
+            own_square: Some(square),
+        }));
+        first
+    });
     // Stayers as blocks: their records enter through the change of the estimate at the centre of
     // each stayer. With controls the centre comes from the fit without the stayer, and the
     // change takes the kernel of the reported estimate.
@@ -1725,13 +1759,22 @@ pub(super) fn run(
     // the sums: those of two stayers' records here, those of a mover's unit and a stayer's
     // record from the kernel images of the movers' pseudo-noise and from the exact rows.
     let stayers = deviation.map(|_| {
-        let pairs = panel.stayer_pairs(&input, &product);
-        let own = product.each_mut().map(|x| {
-            let own = x[movers..].to_vec();
+        // They are the same for every choice of the prediction sets.
+        let pairs = panel.stayer_pairs(&input, &products[0]);
+        let mut own = [Vec::new(), Vec::new()];
+        for (k, x) in products.iter_mut().flat_map(|x| x.iter_mut().enumerate()) {
+            own[k] = x[movers..].to_vec();
             x[movers..].fill(0.0);
-            own
-        });
+        }
         (own, pairs)
+    });
+    let choices = products.len();
+    // The mean over the choices, where there are several.
+    let of_all = (choices > 1).then(|| {
+        [0, 1].map(|which| -> Vec<f64> {
+            let sum = |u: usize| products.iter().map(|x| x[which][u]).sum::<f64>();
+            (0..rows).map(|u| sum(u) / choices as f64).collect()
+        })
     });
     let mut beside = [0.0_f64; TARGETS];
     // Rows of the kernel by solves: for the entries with most of the noise of the projections, and
@@ -1739,7 +1782,8 @@ pub(super) fn run(
     // are summed from their rows and left out of the draws.
     let mut wanted = panel.heavy_units(input)?;
     if exact.is_none() {
-        for unit in extreme_units(&product, ratios, leverage, movers) {
+        let product = of_all.as_ref().unwrap_or(&products[0]);
+        for unit in extreme_units(product, ratios, leverage, movers) {
             if !wanted.contains(&unit) {
                 wanted.push(unit);
             }
@@ -1771,30 +1815,45 @@ pub(super) fn run(
     let rng = CounterRng::new(prepared.options.seed);
     // The products of the units that stay in the draws, those without exact rows.
     let left_in_draws = |chosen: &[u32]| {
-        product.each_ref().map(|product| {
-            if exact.is_some() {
-                return vec![0.0; product.len()];
-            }
-            let mut product = product.clone();
-            for &unit in chosen {
-                product[unit as usize] = 0.0;
-            }
-            product
-        })
+        let left = |product: &[Vec<f64>; 2]| {
+            product.each_ref().map(|product| {
+                if exact.is_some() {
+                    return vec![0.0; product.len()];
+                }
+                let mut product = product.clone();
+                for &unit in chosen {
+                    product[unit as usize] = 0.0;
+                }
+                product
+            })
+        };
+        let of = if exact.is_some() { 1 } else { choices };
+        let own = products[..of].iter().map(left).collect();
+        Drawn::new(own, draws / 2, prepared.options.seed)
     };
     // The vectors v of `width` draws from the first on, one after the other.
-    let pseudo_noise = |drawn: &[Vec<f64>; 2],
+    let pseudo_noise = |drawn: &Drawn,
                         (first, width): (usize, usize),
                         interrupt: &mut dyn InterruptCheck|
      -> Result<Vec<f64>> {
-        let part = drawn.each_ref().map(|product| {
-            [1.0, -1.0].map(|sign: f64| -> Vec<f64> {
-                product
-                    .iter()
-                    .map(|&a| (sign * a).max(0.0).sqrt())
-                    .collect()
+        // One set of roots serves all draws of one choice of the prediction sets.
+        let sets = if drawn.own.len() == 1 {
+            1
+        } else {
+            (first + width).div_ceil(2) - first / 2
+        };
+        let parts: Vec<_> = (0..sets)
+            .map(|set| {
+                drawn.vector(first / 2 + set).each_ref().map(|product| {
+                    [1.0, -1.0].map(|sign: f64| -> Vec<f64> {
+                        product
+                            .iter()
+                            .map(|&a| (sign * a).max(0.0).sqrt())
+                            .collect()
+                    })
+                })
             })
-        });
+            .collect();
         let mut outcome = vec![0.0; rows * width * VECTORS];
         side_by_side(
             solver,
@@ -1802,6 +1861,7 @@ pub(super) fn run(
             "split_panel_noise",
             |column, outcome, interrupt| {
                 let (draw, vector) = (first + column / VECTORS, column % VECTORS);
+                let part = &parts[(draw / 2 - first / 2) % sets];
                 for (row, value) in outcome.iter_mut().enumerate() {
                     checkpoint_chunk(interrupt, row, "split_panel_noise")?;
                     let sign = rng.rademacher(
@@ -1987,8 +2047,9 @@ pub(super) fn run(
         }
         _ => None,
     };
-    // For the four targets, and then for every batch of further combinations.
-    let mut solved_part = vec![[[0.0_f64; TARGETS]; 2]; 1 + batches.len()];
+    // For the four targets, and then for every batch of further combinations, of every choice of the
+    // prediction sets in turn.
+    let mut solved_part = vec![[[0.0_f64; TARGETS]; 2]; choices * (1 + batches.len())];
     // These rows are a refinement. The matches that need them most bridge weakly joined parts of
     // the network, and the solution for such a unit vector is large against its right-hand side:
     // the residual can then stay above the solver's gate, or the iteration can fail to reach its
@@ -2020,7 +2081,7 @@ pub(super) fn run(
     let mut chosen: Vec<u32> = Vec::with_capacity(wanted.len());
     let mut solved_rows = Vec::with_capacity(wanted.len());
     let kernels = Kernels {
-        product: product.each_ref().map(Vec::as_slice),
+        products: &products,
         ratios: &all_ratios,
         leading: leading.as_ref(),
         stayers: stayers.as_ref().map(|x| &x.0),
@@ -2078,8 +2139,11 @@ pub(super) fn run(
                 *total += sum;
             }
         }
-        for (total, sum) in beside.iter_mut().zip(&rows[0].stayers) {
-            *total += sum;
+        // Linear in the products of the movers' units: the mean over the choices.
+        for row in rows.iter().step_by(1 + batches.len()) {
+            for (total, sum) in beside.iter_mut().zip(&row.stayers) {
+                *total += sum / choices as f64;
+            }
         }
     }
     // With exact geometry every pair is summed from the kernels. The draws below have nothing left
@@ -2148,8 +2212,29 @@ pub(super) fn run(
         let geometry = (problem, plan, exact, &panel);
         let kernels = (Kernels { joint, ..kernels }, &batches[..]);
         let sums = exact_sums(geometry, kernels, centered.then_some(mass), interrupt)?;
-        beside = sums[0].1;
+        beside = [0.0; TARGETS];
+        for own in sums.iter().step_by(1 + batches.len()) {
+            for (total, sum) in beside.iter_mut().zip(&own.1) {
+                *total += sum / choices as f64;
+            }
+        }
         solved_part = sums.into_iter().map(|x| x.0).collect();
+    }
+    // The means over the choices of the prediction sets, and the four targets for every choice.
+    let solved_by: Vec<[f64; TARGETS]> = solved_part
+        .iter()
+        .step_by(1 + batches.len())
+        .map(|x| x[0])
+        .collect();
+    if choices > 1 {
+        let mut mean = vec![[[0.0_f64; TARGETS]; 2]; 1 + batches.len()];
+        for own in solved_part.chunks(mean.len()) {
+            let terms = own.iter().flatten().flatten();
+            for (mean, x) in mean.iter_mut().flatten().flatten().zip(terms) {
+                *mean += x / choices as f64;
+            }
+        }
+        solved_part = mean;
     }
     drop(all_kernels);
     drop(center);
@@ -2178,6 +2263,10 @@ pub(super) fn run(
     };
     let drawn = left_in_draws(&chosen);
     let mut separable = vec![[0.0_f64; TARGETS]; draws / 2];
+    // With several choices of the prediction sets: the sums that show the noise of the draws, and by
+    // choice the mean over the pairs of draws of sum_{u,v} C_uv^2 a_ku b_v.
+    let mut steady = vec![[0.0_f64; TARGETS]; if choices > 1 { draws / 2 } else { 0 }];
+    let mut drawn_by = vec![[0.0_f64; TARGETS]; choices];
     let mut remainder = [0.0_f64; TARGETS];
     for first in (0..draws).step_by(width_limit) {
         crate::progress::advance(crate::progress::INFERENCE, first, draws);
@@ -2251,15 +2340,13 @@ pub(super) fn run(
             }
             None => None,
         };
-        // Of the kernels, of the remainder kernels, and of the kernels over the stayers' records.
-        // And of the kernels of every batch of further combinations.
-        let mut sums = vec![([[0.0; TARGETS]; 3], vec![[0.0; TARGETS]; batches.len()]); width];
+        let mut sums = vec![DrawSums::new(batches.len()); width];
         admitted_work(
             solver,
             admitted,
             sums.iter_mut(),
             "split_panel_kernel_images",
-            |local, (sums, combined), interrupt| {
+            |local, sums, interrupt| {
                 let mut prediction = vec![0.0; rows];
                 let mut residual = [0, 1].map(|_| Vec::new());
                 for (which, residual) in residual.iter_mut().enumerate() {
@@ -2282,35 +2369,39 @@ pub(super) fn run(
                         interrupt,
                     )?;
                 }
-                let mut sum = [StableAccumulator::default(); TARGETS];
-                for row in 0..rows {
-                    let [w, f, c, own] = image.each_ref().map(|image| image[row]);
-                    let [a, b] = drawn.each_ref().map(|product| product[row]);
-                    sum[0].add(a * w * w);
-                    sum[FIRM].add(b * own * own);
-                    sum[2].add(a * c * c);
-                    let total = w + f + 2.0 * c;
-                    sum[3].add(a * total * total);
-                }
-                sums[0] = sum.map(|x| x.finish());
-                for (batch, sum) in batches.iter().zip(combined.iter_mut()) {
-                    *sum = batch.squares([&image[0], &image[1], &image[2]], &drawn[0]);
-                }
-                if let Some((stayer, _)) = &stayers {
+                // sum_u a_u (C v)_u^2 with the products a of the rows from `first` on.
+                let squares = |products: &[Vec<f64>; 2], first: usize| {
                     let mut sum = [StableAccumulator::default(); TARGETS];
-                    for row in movers..rows {
+                    for row in first..rows {
                         let [w, f, c, own] = image.each_ref().map(|image| image[row]);
-                        let [a, b] = stayer.each_ref().map(|product| product[row - movers]);
+                        let [a, b] = products.each_ref().map(|product| product[row - first]);
                         sum[0].add(a * w * w);
                         sum[FIRM].add(b * own * own);
                         sum[2].add(a * c * c);
                         let total = w + f + 2.0 * c;
                         sum[3].add(a * total * total);
                     }
-                    sums[2] = sum.map(|x| x.finish());
+                    sum.map(|x| x.finish())
+                };
+                let pair = (first + local) / 2;
+                let drawn_for = drawn.vector(pair);
+                let three = [&image[0][..], &image[1][..], &image[2][..]];
+                sums.of[0] = squares(&drawn_for, 0);
+                for (batch, sum) in batches.iter().zip(sums.combined[0].iter_mut()) {
+                    *sum = batch.squares(three, &drawn_for[0]);
+                }
+                if let Some(steady) = drawn.steady(pair) {
+                    sums.steady = squares(&steady, 0);
+                    for (batch, sum) in batches.iter().zip(sums.combined[1].iter_mut()) {
+                        *sum = batch.squares(three, &steady[0]);
+                    }
+                    sums.by_choice = drawn.own.iter().map(|own| squares(own, 0)).collect();
+                }
+                if let Some((stayer, _)) = &stayers {
+                    sums.of[2] = squares(stayer, movers);
                 }
                 if let (Some(state), Some(images)) = (&leading, &remainder_images) {
-                    for (target, sum) in sums[1].iter_mut().enumerate() {
+                    for (target, sum) in sums.of[1].iter_mut().enumerate() {
                         let which = vector_of(target);
                         let outcome = vector(local, which).0;
                         let image = &images.solution[local * TARGETS + target].coefficients;
@@ -2336,7 +2427,7 @@ pub(super) fn run(
                             center_units(&mut value, mass, interrupt)?;
                         }
                         let mut total = StableAccumulator::default();
-                        for (a, value) in drawn[which].iter().zip(&value) {
+                        for (a, value) in drawn_for[which].iter().zip(&value) {
                             total.add(a * value * value);
                         }
                         *sum = total.finish();
@@ -2372,15 +2463,36 @@ pub(super) fn run(
                 }
             }
             let sign = if draw % 2 == 0 { 1.0 } else { -1.0 };
-            let (sums, combined) = &sums[local];
+            let DrawSums {
+                of: sums,
+                combined,
+                steady: of_steady,
+                by_choice,
+            } = &sums[local];
             for target in 0..TARGETS {
                 separable[draw / 2][target] += sign * sums[0][target];
                 remainder[target] += sign * sums[1][target];
                 beside[target] += sign * sums[2][target] / (draws / 2) as f64;
             }
-            for (batch, sums) in batches.iter_mut().zip(combined) {
+            for (batch, sums) in batches.iter_mut().zip(&combined[0]) {
                 for (total, sum) in batch.separable[draw / 2].iter_mut().zip(sums) {
                     *total += sign * sum;
+                }
+            }
+            if choices > 1 {
+                for (total, sum) in steady[draw / 2].iter_mut().zip(of_steady) {
+                    *total += sign * sum;
+                }
+                for (batch, sums) in batches.iter_mut().zip(&combined[1]) {
+                    batch.steady.resize(draws / 2, [0.0; TARGETS]);
+                    for (total, sum) in batch.steady[draw / 2].iter_mut().zip(sums) {
+                        *total += sign * sum;
+                    }
+                }
+                for (total, sums) in drawn_by.iter_mut().zip(by_choice) {
+                    for (total, sum) in total.iter_mut().zip(sums) {
+                        *total += sign * sum / (draws / 2) as f64;
+                    }
                 }
             }
         }
@@ -2388,18 +2500,32 @@ pub(super) fn run(
     crate::progress::advance(crate::progress::INFERENCE, draws, draws);
     let pairs = separable.len() as f64;
     // The mean of a separable sum over the pairs of draws with its solved part, and the standard error
-    // of the mean.
-    let summed = |separable: &[[f64; TARGETS]], solved: &[f64; TARGETS]| {
-        let mean: [f64; TARGETS] =
-            core::array::from_fn(|t| separable.iter().map(|x| x[t]).sum::<f64>() / pairs);
-        let error: [f64; TARGETS] = core::array::from_fn(|t| {
-            let square: f64 = separable.iter().map(|x| (x[t] - mean[t]).powi(2)).sum();
-            (square / (pairs - 1.0).max(1.0) / pairs).sqrt()
-        });
-        let mean: [f64; TARGETS] = core::array::from_fn(|t| mean[t] + solved[t]);
-        (mean, error)
-    };
-    let (mean, error) = summed(&separable, &solved_part[0][0]);
+    // of the mean, from the sums that are `steady` where a pair of draws belongs to a choice.
+    let summed =
+        |separable: &[[f64; TARGETS]], steady: &[[f64; TARGETS]], solved: &[f64; TARGETS]| {
+            let mean_of = |sums: &[[f64; TARGETS]]| -> [f64; TARGETS] {
+                core::array::from_fn(|t| sums.iter().map(|x| x[t]).sum::<f64>() / pairs)
+            };
+            let mean = mean_of(separable);
+            let sums = if choices > 1 { steady } else { separable };
+            let center = mean_of(sums);
+            let error: [f64; TARGETS] = core::array::from_fn(|t| {
+                let square: f64 = sums.iter().map(|x| (x[t] - center[t]).powi(2)).sum();
+                (square / (pairs - 1.0).max(1.0) / pairs).sqrt()
+            });
+            let mean: [f64; TARGETS] = core::array::from_fn(|t| mean[t] + solved[t]);
+            (mean, error)
+        };
+    let (mean, error) = summed(&separable, &steady, &solved_part[0][0]);
+    // By choice: from the draws S(a_k, a), twice, in place of S(a_k, a_k), up to the squares of the differences.
+    let by_choice: Vec<[f64; TARGETS]> = (0..choices)
+        .map(|k| {
+            core::array::from_fn(|t| {
+                let of_all = drawn_by.iter().map(|x| x[t]).sum::<f64>() / choices as f64;
+                mean[t] + 2.0 * (drawn_by[k][t] - of_all) + (solved_by[k][t] - solved_part[0][0][t])
+            })
+        })
+        .collect();
     let remainder: [f64; TARGETS] =
         core::array::from_fn(|t| remainder[t] / pairs + solved_part[0][1][t]);
     // Either order of a mover's unit and a stayer's record.
@@ -2411,7 +2537,8 @@ pub(super) fn run(
     }
     let solves = started.elapsed().as_secs_f64();
     interrupt.checkpoint("split_panel_evaluate")?;
-    let mut report = panel.report(input, mean, error)?;
+    let by_choice = if choices > 1 { &by_choice[..] } else { &[] };
+    let mut report = panel.report_of_choices(input, mean, error, by_choice)?;
     // The last replacement is a sum of squares over the units, so a variance that is still
     // not positive is zero: every leave-out product vanishes. There is then nothing to
     // estimate a standard error from, and a zero, or what rounding leaves of it, must not be
@@ -2449,7 +2576,7 @@ pub(super) fn run(
     for (batch, solved) in batches.iter_mut().zip(&solved_part[1..]) {
         interrupt.checkpoint("split_panel_combinations")?;
         let loads = batch.loads(&influence, of_controls, batch.joint.as_ref())?;
-        let (mean, error) = summed(&batch.separable, &solved[0]);
+        let (mean, error) = summed(&batch.separable, &batch.steady, &solved[0]);
         let inputs = loads.input(batch, &batch.ratio, input);
         let found = panel.combined(batch.weights, inputs, mean, error)?;
         batch.found = Some(found);
@@ -2734,6 +2861,76 @@ fn extreme_units(
     order.into_iter().map(|x| x.1).collect()
 }
 
+/// The leave-out products of the units in the draws, which estimate the mean over the choices of the
+/// prediction sets of the separable pair sums S(a_k, a_k), S(a, b) = sum_{u,v} C_uv^2 a_u b_v, from the
+/// solves for one choice: see `mixing`.
+struct Drawn {
+    /// Of every choice k: a_k, for the levels and for the firm variance.
+    own: Vec<[Vec<f64>; 2]>,
+    /// By pair of draws the weights of the choices in the vector b that is drawn for it.
+    weight: Vec<Vec<f64>>,
+}
+
+/// What one draw adds to the separable sums.
+#[derive(Clone)]
+struct DrawSums {
+    /// Of the kernels, of the remainder kernels, and of the kernels over the stayers' records.
+    of: [[f64; TARGETS]; 3],
+    /// Of the kernels of every batch of further combinations, and the same with `Drawn::steady`.
+    combined: [Vec<[f64; TARGETS]>; 2],
+    steady: [f64; TARGETS],
+    /// With the products of every choice in place of the vector that is drawn.
+    by_choice: Vec<[f64; TARGETS]>,
+}
+
+impl DrawSums {
+    fn new(batches: usize) -> Self {
+        Self {
+            of: [[0.0; TARGETS]; 3],
+            combined: [0, 1].map(|_| vec![[0.0; TARGETS]; batches]),
+            steady: [0.0; TARGETS],
+            by_choice: Vec::new(),
+        }
+    }
+}
+
+impl Drawn {
+    fn new(own: Vec<[Vec<f64>; 2]>, pairs: usize, seed: u64) -> Self {
+        let weight = mixing(pairs, own.len(), seed);
+        Self { own, weight }
+    }
+
+    fn sum(&self, weight: impl Fn(usize) -> f64) -> [Vec<f64>; 2] {
+        [0, 1].map(|which| {
+            let mut out = vec![0.0; self.own[0][which].len()];
+            for (k, own) in self.own.iter().enumerate() {
+                let weight = weight(k);
+                for (out, a) in out.iter_mut().zip(&own[which]) {
+                    *out += weight * a;
+                }
+            }
+            out
+        })
+    }
+
+    /// The vector b of a pair of draws.
+    fn vector(&self, pair: usize) -> Cow<'_, [Vec<f64>; 2]> {
+        match &self.own[..] {
+            [only] => Cow::Borrowed(only),
+            _ => Cow::Owned(self.sum(|k| self.weight[pair][k])),
+        }
+    }
+
+    /// The products w for which the draws of all pairs estimate the same number but for the squares of the
+    /// differences between the choices: 2 a - b with a the mean of the a_k. With d = b - a the mean of a draw
+    /// is S(a, a) - S(d, d), where that with b itself has 2 S(a, d) besides, so the spread
+    /// over the pairs shows the noise of the draws and not the choice that a pair has.
+    fn steady(&self, pair: usize) -> Option<[Vec<f64>; 2]> {
+        let share = 2.0 / self.own.len() as f64;
+        (self.own.len() > 1).then(|| self.sum(|k| share - self.weight[pair][k]))
+    }
+}
+
 /// What the centering of the outcomes adds to a row of the kernel. With s the roots of the masses,
 /// N their squared length and J = I - s s' / N, the estimate is a form in J y, so its kernel is
 /// J C J, and J C J e_h = J (C e_h - (s_h / N) C s). The targets are centered, so B s = 0, and
@@ -2950,6 +3147,7 @@ pub(super) fn solve_certified(
 /// The terms C_hv^2 a_h a_v of the row of unit h, for the four targets and for their remainder
 /// kernels: twice their sum over the units v not in `wanted`, and each term of a unit of `wanted`,
 /// in its order.
+#[derive(Clone)]
 struct ExactRow {
     /// The terms of the four targets with the stayers' records, where these are in blocks.
     stayers: [f64; TARGETS],
@@ -2961,11 +3159,11 @@ struct ExactRow {
 /// squares are summed with.
 #[derive(Clone, Copy)]
 struct Kernels<'a> {
-    /// The products of the firm variance are the second.
-    product: [&'a [f64]; 2],
+    /// For every choice of the prediction sets: those of the levels and those of the firm variance.
+    products: &'a [[Vec<f64>; 2]],
     ratios: &'a [Vec<f64>; TARGETS],
     leading: Option<&'a LeadingState>,
-    /// Leave-out products of the stayers' records, the last units, that `product` leaves out.
+    /// Leave-out products of the stayers' records, the last units, that `products` leave out.
     stayers: Option<&'a [Vec<f64>; 2]>,
     center: Option<&'a Center>,
     /// The targets as combinations of the primitive ones, and the place of the batch that they are,
@@ -2990,7 +3188,7 @@ impl<'a> Kernels<'a> {
     /// directions, and with the products of wage levels alone.
     fn with(self, batches: &'a [Batch]) -> Vec<Self> {
         let combined = batches.iter().enumerate().map(|(k, batch)| Self {
-            product: [self.product[0]; 2],
+            products: self.products,
             ratios: &batch.ratio,
             leading: None,
             stayers: None,
@@ -3062,40 +3260,58 @@ impl<'a> Kernels<'a> {
         Some([own, remainder])
     }
 
-    /// The row of unit `h`, with `value(v)` P and the entries of B for h and v.
+    /// The products a of choice `choice` that go with target `t`.
+    fn product(&self, choice: usize, t: usize) -> &[f64] {
+        &self.products[choice][usize::from(t == FIRM && self.batch.is_none())]
+    }
+
+    /// The row of unit `h` for the products of every choice, with `value(v)` P and the entries of B for h
+    /// and v.
     fn row(
         &self,
         panel: &SplitPanel,
         h: usize,
         value: &(dyn Fn(usize) -> [f64; 4] + Sync),
         wanted: &[u32],
-    ) -> ExactRow {
+    ) -> Vec<ExactRow> {
+        type Terms = [[f64; TARGETS]; 2];
+        const NO_TERMS: Terms = [[0.0; TARGETS]; 2];
         const BLOCK: usize = 1 << 14;
-        let (product, center) = (self.product, self.center);
-        let rows = product[0].len();
+        let (choices, center) = (self.products.len(), self.center);
+        let rows = self.products[0][0].len();
         let blocks = rows.div_ceil(BLOCK);
-        let add = |mut a: [[f64; TARGETS]; 2], b: [[f64; TARGETS]; 2]| {
+        let add = |a: &mut Terms, b: &Terms| {
             for (a, b) in a.iter_mut().flatten().zip(b.iter().flatten()) {
                 *a += b;
             }
-            a
         };
         let kernel = |v: usize| self.entry(h, v, value(v));
-        let over = |term: &(dyn Fn(usize) -> [[f64; TARGETS]; 2] + Sync)| {
-            let parts: Vec<_> = panel.install(|| {
+        // Sums over the units v of `width` sets of terms, which `term` adds for v.
+        let over = |width: usize, term: &(dyn Fn(usize, &mut [Terms]) + Sync)| -> Vec<Terms> {
+            let parts: Vec<Vec<Terms>> = panel.install(|| {
                 (0..blocks)
                     .into_par_iter()
                     .map(|block| {
-                        (block * BLOCK..((block + 1) * BLOCK).min(rows))
-                            .fold([[0.0; TARGETS]; 2], |sum, v| add(sum, term(v)))
+                        let mut sums = vec![NO_TERMS; width];
+                        for v in block * BLOCK..((block + 1) * BLOCK).min(rows) {
+                            term(v, &mut sums);
+                        }
+                        sums
                     })
                     .collect()
             });
-            parts.into_iter().fold([[0.0; TARGETS]; 2], add)
+            let mut sums = vec![NO_TERMS; width];
+            for part in &parts {
+                sums.iter_mut().zip(part).for_each(|(sum, x)| add(sum, x));
+            }
+            sums
         };
         // J on the left: the row less its mean along s.
         let shift = center.map(|center| {
-            over(&|v| kernel(v).map(|c| c.map(|c| c * center.root[v] / center.total)))
+            let mean = |c: [f64; TARGETS], v: usize| c.map(|c| c * center.root[v] / center.total);
+            over(1, &|v, sums| {
+                add(&mut sums[0], &kernel(v).map(|c| mean(c, v)));
+            })[0]
         });
         let centered = |v: usize| {
             let mut c = kernel(v);
@@ -3105,46 +3321,63 @@ impl<'a> Kernels<'a> {
                 }
             }
             if let Some(joint) = self.joint(h, v) {
-                c = add(c, joint);
+                add(&mut c, &joint);
             }
             c
         };
-        let term = |v: usize, times: f64| {
-            centered(v).map(|c| {
-                core::array::from_fn(|t| {
-                    let a = &product[usize::from(t == FIRM)];
-                    times * a[h] * a[v] * c[t] * c[t]
-                })
-            })
+        let own: Vec<[&[f64]; TARGETS]> = (0..choices)
+            .map(|k| core::array::from_fn(|t| self.product(k, t)))
+            .collect();
+        let add_terms = |v: usize, times: f64, sums: &mut [Terms]| {
+            let c = centered(v);
+            for (sums, own) in sums.iter_mut().zip(&own) {
+                for (sums, c) in sums.iter_mut().zip(&c) {
+                    for t in 0..TARGETS {
+                        let a = own[t];
+                        sums[t] += times * a[h] * a[v] * c[t] * c[t];
+                    }
+                }
+            }
         };
         let elsewhere = |v: usize| f64::from(!wanted.contains(&(v as u32))) * 2.0;
-        let rest = over(&|v| {
+        let rest = over(choices, &|v, sums| {
             // A unit without products, as a stayer's record in a block, adds zeros.
-            if product.iter().all(|a| a[v] == 0.0) {
-                return [[0.0; TARGETS]; 2];
+            if own.iter().any(|a| a[0][v] != 0.0 || a[FIRM][v] != 0.0) {
+                add_terms(v, elsewhere(v), sums);
             }
-            term(v, elsewhere(v))
         });
-        let beside = self.stayers.map_or([0.0; TARGETS], |own| {
-            let first = rows - own[0].len();
-            let sums = over(&|v| {
+        let beside = self.stayers.map(|stayers| {
+            let first = rows - stayers[0].len();
+            over(choices, &|v, sums| {
                 if v < first {
-                    return [[0.0; TARGETS]; 2];
+                    return;
                 }
                 let c = centered(v)[0];
-                let square = core::array::from_fn(|t| {
-                    let which = usize::from(t == FIRM);
-                    product[which][h] * own[which][v - first] * c[t] * c[t]
-                });
-                [square, [0.0; TARGETS]]
-            });
-            sums[0]
+                for (sums, own) in sums.iter_mut().zip(&own) {
+                    for t in 0..TARGETS {
+                        let stayer = stayers[usize::from(t == FIRM)][v - first];
+                        sums[0][t] += own[t][h] * stayer * c[t] * c[t];
+                    }
+                }
+            })
         });
-        ExactRow {
-            stayers: beside,
-            rest,
-            wanted: wanted.iter().map(|&v| term(v as usize, 1.0)).collect(),
+        let mut out: Vec<ExactRow> = rest
+            .into_iter()
+            .enumerate()
+            .map(|(k, rest)| ExactRow {
+                stayers: beside.as_ref().map_or([0.0; TARGETS], |x| x[k][0]),
+                rest,
+                wanted: Vec::with_capacity(wanted.len()),
+            })
+            .collect();
+        for &v in wanted {
+            let mut terms = vec![NO_TERMS; choices];
+            add_terms(v as usize, 1.0, &mut terms);
+            for (row, terms) in out.iter_mut().zip(terms) {
+                row.wanted.push(terms);
+            }
         }
+        out
     }
 }
 
@@ -3192,40 +3425,51 @@ fn exact_sums(
             Center::from_images(panel, (root, total), kernels.leading, batches, of)
         })
         .transpose()?;
-    let kernels = Kernels {
-        center: center.as_ref(),
-        ..kernels
-    };
     // Without wanted units a row holds twice its terms, for either order of its two units.
     const CHUNK: usize = 1_024;
     let of_kernels = |kernels: Kernels<'_>, interrupt: &mut dyn InterruptCheck| -> Result<_> {
-        let mut sums = [[0.0; TARGETS]; 2];
-        let mut beside = [0.0; TARGETS];
+        let mut sums = vec![([[0.0; TARGETS]; 2], [0.0; TARGETS]); kernels.products.len()];
         for first in (0..rows).step_by(CHUNK) {
             interrupt.checkpoint("split_panel_exact_sum")?;
-            let found: Vec<ExactRow> = panel.install(|| {
+            let found: Vec<Vec<ExactRow>> = panel.install(|| {
                 (first..(first + CHUNK).min(rows))
                     .into_par_iter()
                     // A stayer's record in a block, or a flagged unit, has no product.
-                    .filter(|&h| kernels.product.iter().any(|x| x[h] != 0.0))
+                    .filter(|&h| {
+                        let any = |x: &[Vec<f64>; 2]| {
+                            x[0][h] != 0.0 || (kernels.batch.is_none() && x[1][h] != 0.0)
+                        };
+                        kernels.products.iter().any(any)
+                    })
                     .map(|h| kernels.row(panel, h, &|v| exact.pair(problem, plan, h, v), &[]))
                     .collect()
             });
             for row in &found {
-                for (sum, x) in sums.iter_mut().flatten().zip(row.rest.iter().flatten()) {
-                    *sum += 0.5 * x;
-                }
-                for (sum, x) in beside.iter_mut().zip(&row.stayers) {
-                    *sum += x;
+                for ((sums, beside), row) in sums.iter_mut().zip(row) {
+                    for (sum, x) in sums.iter_mut().flatten().zip(row.rest.iter().flatten()) {
+                        *sum += 0.5 * x;
+                    }
+                    for (sum, x) in beside.iter_mut().zip(&row.stayers) {
+                        *sum += x;
+                    }
                 }
             }
         }
-        Ok((sums, beside))
+        Ok(sums)
     };
-    kernels
+    let center = center.as_ref();
+    let found: Vec<Vec<_>> = Kernels { center, ..kernels }
         .with(batches)
         .into_iter()
         .map(|kernels| of_kernels(kernels, interrupt))
+        .collect::<Result<_>>()?;
+    Ok(by_choice(&found))
+}
+
+/// The numbers of every choice in turn, given those of every kernel for each choice.
+fn by_choice<T: Clone>(found: &[Vec<T>]) -> Vec<T> {
+    (0..found[0].len())
+        .flat_map(|k| found.iter().map(move |of_kernel| of_kernel[k].clone()))
         .collect()
 }
 
@@ -3273,7 +3517,7 @@ fn exact_rows(
         // A label of its own: `split_panel_exact` marks the solver calls for these rows.
         interrupt.checkpoint("split_panel_exact_sum")?;
         let row = |kernels: &Kernels<'_>| kernels.row(panel, h as usize, &|v| value(k, v), wanted);
-        out.push(kernels.iter().map(row).collect());
+        out.push(by_choice(&kernels.iter().map(row).collect::<Vec<_>>()));
     }
     Ok((done, out))
 }

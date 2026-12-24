@@ -730,13 +730,23 @@ impl Plan<'_> {
 /// Predictions of every edge of the network, as weights on other edges. The steps they took are
 /// `total_scanned` of the telemetry.
 pub fn predictions(graph: &MoverGraph, options: PredictionOptions) -> Result<SplitPaths> {
+    predictions_after(graph, options, 0)
+}
+
+/// The same with the `spent` steps of other plans counted towards the limit. The telemetry has the steps of
+/// this one.
+pub(super) fn predictions_after(
+    graph: &MoverGraph,
+    options: PredictionOptions,
+    spent: u64,
+) -> Result<SplitPaths> {
     let n = graph.n_edges();
     let plan = Plan {
         graph,
         parallel: Parallel::new(graph),
         class: cut_pair_classes(graph, 0x5EED_CAFE_F00D),
         options,
-        steps: Steps::new(options.steps, n, 0),
+        steps: Steps::new(options.steps, n, spent),
     };
     // Focal edges are handled together at their end with more edges.
     let degree = |x: u32| graph.neighbours(x as usize).len();
@@ -779,7 +789,7 @@ pub fn predictions(graph: &MoverGraph, options: PredictionOptions) -> Result<Spl
         })
         .collect();
     let mut paths = assemble(found?, n)?;
-    paths.telemetry.total_scanned = plan.steps.spent.into_inner();
+    paths.telemetry.total_scanned = plan.steps.spent.into_inner() - spent;
     Ok(paths)
 }
 

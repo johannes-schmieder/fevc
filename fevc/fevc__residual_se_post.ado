@@ -594,6 +594,9 @@ program define _fevc_split_se_post, eclass
             ereturn scalar inference_stayer_units = ///
                 e(inference_independent_units)-__fevc_split_design[1,6]
         }
+        // The choices of the prediction sets that the variances are means over.
+        ereturn scalar prediction_sets = __fevc_split_design[1,25]
+        ereturn scalar prediction_seed = __fevc_split_design[1,26]
         ereturn matrix split_panel_design = __fevc_split_design
     }
     // combinations(): one row per combination.

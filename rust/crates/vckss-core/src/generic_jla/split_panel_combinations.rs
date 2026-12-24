@@ -34,6 +34,8 @@ pub(super) struct Batch {
     pub(super) blocks: Option<[Vec<f64>; TARGETS]>,
     /// Their separable pair sums by pair of draws.
     pub(super) separable: Vec<[f64; TARGETS]>,
+    /// With several choices of the prediction sets, the sums that show the noise of the draws.
+    pub(super) steady: Vec<[f64; TARGETS]>,
     pub(super) found: Option<Combined>,
 }
 
@@ -65,6 +67,7 @@ pub(super) fn batches(
                 own: None,
                 blocks: None,
                 separable: vec![[0.0; TARGETS]; pairs_of_draws],
+                steady: Vec::new(),
                 found: None,
             }
         })

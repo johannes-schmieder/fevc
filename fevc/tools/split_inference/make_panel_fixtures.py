@@ -39,6 +39,16 @@ first term of the two-match workers, the pair term and the estimate.
 
 sensitivity.txt holds the sensitivity diagnostics on the same draws, panel by panel (diagnostics below).
 
+choices.txt holds the estimates averaged over CHOICES choices of the prediction sets on the same draws of the
+panels in CHOICE_PANELS, one after the other (averages below): the predictions of the choices after the first,
+as above, and with controls the flags of these choices; and per draw and component, with twomatch "bound" and
+the stayers as blocks, the separable pair sum of every choice, and of the average the estimate, the three
+first terms with the stayers' squares, the bound on every unit, the reported variance and what replaced the
+movers' part, and the standard deviation of the estimates over the choices; without controls also the
+separable pair sums of the remainder and the averaged entries 11, 12 and 22 of the leading covariance and
+of its bound; and for every one of COMBINATIONS the separable pair sums, the estimate, the bound on every
+unit, the reported variance and what replaced the movers' part.
+
 one_prediction.txt is a panel of four two-match workers (firms AB, BC, AC, AC with 1, 1, 3 and 1
 records per match) whose contrasts AB and BC have one prediction: the design, the exact entries
 of the firm variance, its kernel, the four equiprobable outcomes of the case and the reference's
@@ -70,6 +80,7 @@ SHARES = {"pairs": [0.35, 0.62, 0.02, 0.01]}
 VENETO = PD.MATCH_SHARES
 # Weights on the worker variance, the firm variance and the covariance.
 COMBINATIONS = [(1.0, -1.0, 0.0), (0.0, 1.0, -2.0), (0.5, 2.0, -3.0), (0.0, 1.0, 0.0)]
+CHOICES, CHOICE_PANELS = 3, ("medium", "sparse", "controls")
 
 
 def edges_of(units):
@@ -113,9 +124,103 @@ def year_and_tenure(w, f, year):
     return np.column_stack([Z, year - began[key]])
 
 
+def cleaned(plan):
+    """The one-path contrasts of the reference are dense leave-worker-out fits whose zero weights are
+    rounding noise. Remove the noise, which the pair cases would count as support."""
+    for c in np.flatnonzero(~plan.cell_two):
+        row = np.where(np.abs(plan.PI1[c]) > 1e-10, plan.PI1[c], 0.0)
+        a, b = plan.cell_a[c], plan.cell_b[c]
+        plan.PI1[c] = plan.PI2[c] = row
+        for u, v, ku, kv in ((a, b, plan.ka[c], plan.kb[c]), (b, a, plan.kb[c], plan.ka[c])):
+            plan.P1[u] = row / ku
+            plan.P1[u, v] = -kv / ku
+    plan.case, plan.use2 = PS.pair_cases_fast(plan.P1 != 0, plan.P2 != 0)
+    return plan
+
+
+def prediction_rows(units, plan, edges):
+    """The two predictions of every edge of the native network as weights on other edges."""
+    root, n = np.sqrt(units.mass), units.n
+    cell = {(int(a), int(b)): c for c, (a, b) in enumerate(zip(plan.cell_a, plan.cell_b))}
+    lines = []
+    for e in edges:
+        if len(e) == 2:
+            c = cell[e]
+            scale = root[e[0]] * root[e[1]] / np.sqrt(units.mass[e[0]] + units.mass[e[1]])
+            rows = [plan.PI1[c] / scale, plan.PI2[c] / scale if plan.cell_two[c] else np.zeros(n)]
+        else:
+            rows = [plan.P1[e[0]] / root[e[0]], plan.P2[e[0]] / root[e[0]]]
+        for row in rows:
+            value = row * root
+            support = [(k, value[x[0]]) for k, x in enumerate(edges) if abs(value[x[0]]) > 1e-12]
+            for k, x in enumerate(edges):
+                if len(x) == 2:
+                    assert abs(value[x[0]] + value[x[1]]) < 1e-9
+            lines.append(" ".join([str(len(support))] + [f"{k} {v:.17g}" for k, v in support]))
+    return lines
+
+
+def flagged_units(plan, n, shift=0):
+    """Flagged units of the panel with controls: some two-unit cells (both units), some units of workers with
+    three or more matches and some records of stayers."""
+    flag = np.zeros(n, bool)
+    for c in range(len(plan.cell_a)):
+        if c % 5 == 1 + shift:
+            flag[[plan.cell_a[c], plan.cell_b[c]]] = True
+    others = np.flatnonzero(plan.cls != "S2")
+    others = others[~np.isin(others, np.concatenate([plan.cell_a, plan.cell_b]))]
+    flag[others[3 + shift::7]] = True
+    return flag
+
+
+def averages(units, y, P, kernels, terms, directions, plans, flagged, varies, deviation):
+    """The rows of one draw in choices.txt: every estimate is made for each plan, with the leave-out products,
+    the pairs and the flags of that plan, and the estimates are averaged (average_estimates)."""
+    n, maker, zero = units.n, 1.0 - np.diag(P), np.zeros(units.n)
+    left_out, rows = (((y - P @ y) / maker)[None], maker), []
+
+    def estimates(C, load, within, firm, **options):
+        """The separable pair sum of the movers for every plan, and the average of the estimates."""
+        sums, outs = [], []
+        for plan, flag in zip(plans, flagged):
+            changes = PS.Changes(C, plan, units) if firm else None
+            first = changes.first_products(y) if firm else y * PS.residuals(y, plan)[0]
+            first = first * units.mover
+            own = {}
+            if flag is not None:
+                first = np.where(flag, 0.0, first)
+                own = dict(flagged=flag, bound=(load * left_out[0][0] + within)[None])
+            sums.append(float(first @ (C * C) @ first))
+            outs.append(PS.estimate(y, C, plan, zero, units.mass, shift=(load - C @ y)[None], within=within[None],
+                                    changes=changes, left_out=left_out, blocks=deviation, twomatch="bound",
+                                    varies=varies, **own, **options))
+        return sums, outs, PS.average_estimates(outs)
+
+    def reported(mean):
+        return [float(x[0]) for x in PS.reported_variance(mean)]
+
+    for k in ("worker", "firm", "sorting", "sum"):
+        sums, outs, mean = estimates(kernels[k], *terms[k], k == "firm")
+        first = sum(float(mean[x][0]) for x in ("first_E", "first_N", "first_D", "stayers"))
+        rows.append(sums + [float(mean["estimate"][0]), first, float(mean["conservative"][0]), *reported(mean),
+                            float(np.std([out["estimate"][0] for out in outs], ddof=1))])
+        if flagged[0] is None:
+            C = directions[k][2]
+            sums, _, mean = estimates(C, C @ y, zero, k == "firm", lead=directions[k][1])
+            rows.append(sums + [float(mean[x][0]) for x in ("s11", "s12", "estimate", "f11", "f12", "f22")])
+    for weights in COMBINATIONS:
+        primitive = ("worker", "firm", "sorting")
+        C = sum(w * kernels[k] for w, k in zip(weights, primitive))
+        load, within = (sum(w * terms[k][part] for w, k in zip(weights, primitive)) for part in (0, 1))
+        sums, _, mean = estimates(C, load, within, False)
+        rows.append(sums + [float(mean["estimate"][0]), float(mean["conservative"][0]), *reported(mean)])
+    return rows
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     sensitivity = {name: [] for name, *_ in PANELS}
+    choices = {name: [] for name in CHOICE_PANELS}
     for name, seed, workers, firms in PANELS:
         with_controls = name == "controls"
         PD.MATCH_SHARES = SHARES.get(name, VENETO)
@@ -126,22 +231,11 @@ def main():
         PD.MATCH_SHARES = VENETO
         units = PS.collapse(w, f)
         X, targets, kernels, P = PS.design(w, f, units)
-        plan = PS.build_plan(units, X, P)
-        # The one-path contrasts of the reference are dense leave-worker-out fits whose zero weights
-        # are rounding noise. Remove the noise, which the pair cases would count as support.
-        for c in np.flatnonzero(~plan.cell_two):
-            row = np.where(np.abs(plan.PI1[c]) > 1e-10, plan.PI1[c], 0.0)
-            a, b = plan.cell_a[c], plan.cell_b[c]
-            plan.PI1[c] = plan.PI2[c] = row
-            for u, v, ku, kv in ((a, b, plan.ka[c], plan.kb[c]), (b, a, plan.kb[c], plan.ka[c])):
-                plan.P1[u] = row / ku
-                plan.P1[u, v] = -kv / ku
-        plan.case, plan.use2 = PS.pair_cases_fast(plan.P1 != 0, plan.P2 != 0)
+        plan = cleaned(PS.build_plan(units, X, P))
         n, m = units.n, int(units.mover.sum())
         assert units.mover[:m].all() and not units.mover[m:].any()
         root = np.sqrt(units.mass)
         edges = edges_of(units)
-        cell = {(int(a), int(b)): c for c, (a, b) in enumerate(zip(plan.cell_a, plan.cell_b))}
         sinv = pinv_sym(X.T @ X)
         primitive = ("worker", "firm", "sorting")
         B = {k: X @ sinv @ targets[k] @ sinv @ X.T for k in primitive}
@@ -153,20 +247,7 @@ def main():
             varies = PS.varying_units(units, Z)
         for u in range(n):
             lines.append(f"{units.worker[u]} {units.firm[u]} {units.mass[u]:.17g} {int(varies[u])}")
-        for e in edges:
-            if len(e) == 2:
-                c = cell[e]
-                scale = root[e[0]] * root[e[1]] / np.sqrt(units.mass[e[0]] + units.mass[e[1]])
-                rows = [plan.PI1[c] / scale, plan.PI2[c] / scale if plan.cell_two[c] else np.zeros(n)]
-            else:
-                rows = [plan.P1[e[0]] / root[e[0]], plan.P2[e[0]] / root[e[0]]]
-            for row in rows:
-                value = row * root
-                support = [(k, value[x[0]]) for k, x in enumerate(edges) if abs(value[x[0]]) > 1e-12]
-                for k, x in enumerate(edges):
-                    if len(x) == 2:
-                        assert abs(value[x[0]] + value[x[1]]) < 1e-9
-                lines.append(" ".join([str(len(support))] + [f"{k} {v:.17g}" for k, v in support]))
+        lines += prediction_rows(units, plan, edges)
         for u in range(m):
             for v in range(u, m):
                 lines.append(" ".join(f"{x:.17g}" for x in (P[u, v], *(B[k][u, v] for k in primitive))))
@@ -207,15 +288,16 @@ def main():
                 lines.append(f"{directions[k][0]:.17g}")
                 for vector in (lead.w, directions[k][3]):
                     lines.append(" ".join(f"{x:.17g}" for x in vector))
-        # Flagged units of the panel with controls: some two-unit cells (both units), some units of
-        # workers with three or more matches and some records of stayers.
-        flag = np.zeros(n, bool)
-        for c in range(len(plan.cell_a)):
-            if c % 5 == 1:
-                flag[[plan.cell_a[c], plan.cell_b[c]]] = True
-        others = np.flatnonzero(plan.cls != "S2")
-        others = others[~np.isin(others, np.concatenate([plan.cell_a, plan.cell_b]))]
-        flag[others[3::7]] = True
+        flag = flagged_units(plan, n)
+        plans, own_flags = [plan], [flag if with_controls else None]
+        if name in choices:
+            plans += [cleaned(x) for x in PS.choice_plans(units, X, P, CHOICES, seed=1)[1:]]
+            assert all(np.array_equal(x.cell_two, plan.cell_two) for x in plans)
+            own_flags = [flagged_units(x, n, k) if with_controls else None for k, x in enumerate(plans)]
+            for x, own in zip(plans[1:], own_flags[1:]):
+                choices[name] += prediction_rows(units, x, edges)
+                if with_controls:
+                    choices[name].append(" ".join(str(int(x)) for x in own))
         for y, terms in draws:
             lines.append(" ".join(f"{x:.17g}" for x in y))
             left_out = (y - P @ y) / maker
@@ -321,6 +403,9 @@ def main():
                             "first_D", "pair", "estimate")])
             for row in block_rows + single_rows + combined_rows + joint_rows:
                 lines.append(" ".join(f"{x:.17g}" for x in row))
+            if name in choices:
+                found = averages(units, y, P, kernels, terms, directions, plans, own_flags, varies, deviation)
+                choices[name] += [" ".join(f"{x:.17g}" for x in row) for row in found]
             squares, forms = None, None
             if with_controls:
                 groups = [np.array([np.flatnonzero(units.rec_unit == u)[0] for u in g]) for g in PS.stayer_groups(units)]
@@ -334,6 +419,7 @@ def main():
         print(name, "units", n, "movers", m, {c: int((plan.cls == c).sum()) for c in ("SR", "S2", "M2y", "M2n", "M3y", "M3n")})
     rows = [row for draws in sensitivity.values() for draw in draws for row in draw]
     (OUT / "sensitivity.txt").write_text("\n".join(" ".join(f"{x:.17g}" for x in row) for row in rows) + "\n")
+    (OUT / "choices.txt").write_text("\n".join(row for rows in choices.values() for row in rows) + "\n")
 
 
 def diagnostics(units, plan, y, kernels, terms, left_out, squares, forms, flags):

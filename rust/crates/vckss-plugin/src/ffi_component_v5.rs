@@ -2,7 +2,9 @@
 
 //! Additive individual-result transport. Legacy result ABIs remain strict.
 use super::*;
-use vckss_core::component_inference::{ComponentJointStatus, ComponentQ0Status, SplitCombinations};
+use vckss_core::component_inference::{
+    ComponentJointStatus, ComponentQ0Status, PredictionSets, SplitCombinations,
+};
 use vckss_core::split_panel::{Sensitivity, LEAST_DONORS};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -629,7 +631,8 @@ pub extern "C" fn vckss_rust_engine_repeat_measurement_leading_v1(
 /// `share_score` are the reported variance, what replaced it and the variance
 /// of the leading score with independent records of the stayers and the contrast
 /// rule for two-match workers: the lead share is formed from them, so it does
-/// not depend on either choice.
+/// not depend on either choice. `choice_spread` is the standard deviation of the
+/// variance estimates over the choices of the prediction sets, 0 for one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelTargetV1 {
@@ -646,6 +649,7 @@ pub struct VckssSplitPanelTargetV1 {
     pub share_variance: f64,
     pub share_score: f64,
     pub pair_error: f64,
+    pub choice_spread: f64,
 }
 
 /// Report of split-sample standard errors (KSS 2020) for the four reported
@@ -672,6 +676,8 @@ pub struct VckssSplitPanelTargetV1 {
 /// `exact_geometry` is 1 when the leave-out ratios and kernel entries are exact, on a small
 /// panel, and 0 when they come from the projections. `score_solves` counts the solves for the
 /// remainders' loads beside controls that are fitted jointly, one for each leading direction, 0 or 4.
+/// `prediction_sets` is the number of choices of the prediction sets, 1 to 16, and `prediction_seed` the seed
+/// of those after the first. The estimates are the means over the choices, the numbers of pairs totals.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct VckssSplitPanelReportV1 {
@@ -695,11 +701,12 @@ pub struct VckssSplitPanelReportV1 {
     pub replicate_solves: u32,
     pub exact_geometry: u32,
     pub score_solves: u32,
-    pub reserved: u32,
+    pub prediction_sets: u32,
+    pub prediction_seed: u64,
 }
 
-const _: [(); 96] = [(); size_of::<VckssSplitPanelTargetV1>()];
-const _: [(); 688] = [(); size_of::<VckssSplitPanelReportV1>()];
+const _: [(); 104] = [(); size_of::<VckssSplitPanelTargetV1>()];
+const _: [(); 728] = [(); size_of::<VckssSplitPanelReportV1>()];
 
 #[no_mangle]
 pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
@@ -739,7 +746,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
             output,
             VckssSplitPanelReportV1 {
                 struct_size: struct_size_u32::<VckssSplitPanelReportV1>()?,
-                schema_version: 7,
+                schema_version: 8,
                 generation,
                 listed_pairs: report.listed_pairs,
                 frame_direct: report.frame.direct,
@@ -771,6 +778,7 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
                         share_variance: report.share_variance[index],
                         share_score: report.share_score[index],
                         pair_error: report.pair_error[index],
+                        choice_spread: report.choice_spread[index],
                     }
                 }),
                 stayer_blocks: u32::from(report.stayer_blocks),
@@ -781,7 +789,8 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
                 replicate_solves: report.replicate_solves,
                 exact_geometry: u32::from(report.exact),
                 score_solves: report.score_solves,
-                reserved: 0,
+                prediction_sets: report.choices,
+                prediction_seed: report.choice_seed,
             },
         );
         Ok(())
@@ -795,7 +804,9 @@ pub extern "C" fn vckss_rust_engine_split_panel_report_v1(
 /// variance and twice the covariance in their sum, 4 for the sensitivity diagnostics, and 8 where
 /// the user named the limit of the exact point estimate: the default of 500 in the solve request then
 /// holds for the exact leave-out ratios behind the standard errors too, which are otherwise taken up to
-/// 2,000 coefficients (any other limit holds for both); a request names at least one of all these. It
+/// 2,000 coefficients (any other limit holds for both); and 16 where `prediction_sets` and
+/// `prediction_seed` hold the number of choices of the prediction sets, 1 to 16 or 0 for the package's
+/// rule, and their seed, which are zero otherwise. A request names at least one of all these. It
 /// comes between the attachment of the standard errors and the solve, and replaces an earlier one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
@@ -805,6 +816,9 @@ pub struct VckssSplitCombinationsRequestV1 {
     pub count: u32,
     pub quantities: u32,
     pub weights: [[f64; 3]; 4],
+    pub prediction_sets: u32,
+    pub reserved: u32,
+    pub prediction_seed: u64,
 }
 
 /// One of them. `kind` is 0 for a combination, 1 for the correlation and 2, 3 and 4 for the shares of
@@ -954,7 +968,7 @@ pub struct VckssSplitCombinationsV1 {
     pub sensitivity: VckssSplitSensitivityV1,
 }
 
-const _: [(); 112] = [(); size_of::<VckssSplitCombinationsRequestV1>()];
+const _: [(); 128] = [(); size_of::<VckssSplitCombinationsRequestV1>()];
 const _: [(); 56] = [(); size_of::<VckssSplitCombinationV1>()];
 const _: [(); 32] = [(); size_of::<VckssSplitSensitivityRowV1>()];
 const _: [(); 40] = [(); size_of::<VckssSplitLengthV1>()];
@@ -969,10 +983,14 @@ pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
     ffi_status(|| {
         const PHASE: &str = "engine_split_combinations_request";
         let request = copy_sized_struct(request, "split-sample combinations request")?;
-        if request.schema_version != 4
+        let choices = request.quantities & 16 != 0;
+        if request.schema_version != 5
             || request.count > 4
-            || request.quantities > 15
+            || request.quantities > 31
             || request.count + request.quantities == 0
+            || request.prediction_sets > 16
+            || request.reserved != 0
+            || (!choices && (request.prediction_sets != 0 || request.prediction_seed != 0))
         {
             return Err(BackendError::invalid(
                 PHASE,
@@ -987,6 +1005,14 @@ pub extern "C" fn vckss_rust_engine_split_combinations_request_v1(
                 LEAST_DONORS
             } else {
                 0
+            },
+            prediction_sets: if choices {
+                PredictionSets {
+                    count: request.prediction_sets as usize,
+                    seed: request.prediction_seed,
+                }
+            } else {
+                PredictionSets::AUTOMATIC
             },
         };
         combinations.validate()?;

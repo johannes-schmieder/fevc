@@ -22,6 +22,7 @@ use vckss_core::interrupt::{InterruptCheck, NeverInterrupt};
 use vckss_core::model_solver::ModelSolverRoute;
 use vckss_core::problem::{CanonicalInput, CompressedProblem};
 use vckss_core::split_inference::driver::bridges;
+use vckss_core::split_panel::choices::ChoiceOptions;
 use vckss_core::split_panel::{
     PanelOptions, PanelOutcome, PanelReport, PanelUnits, SensitivityStatus, SplitPanel,
     TargetVariance,
@@ -833,17 +834,21 @@ fn the_units_with_exact_rows_do_not_depend_on_the_width_of_the_calls() {
 fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
     for control in [false, true] {
         let hybrid = prepare_with(&panel(20_261_217), control);
-        // The last two take every match of a two-match worker with its own square.
-        for (q1, direct, blocks, squares) in [
-            (false, false, false, false),
-            (true, false, false, false),
-            (true, true, false, false),
-            (true, false, true, false),
-            (true, false, false, true),
-            (true, false, true, true),
+        // From the fifth on every match of a two-match worker has its own square, and the last two have
+        // several choices of the prediction sets.
+        for (q1, direct, blocks, squares, sets) in [
+            (false, false, false, false, 1),
+            (true, false, false, false, 1),
+            (true, true, false, false, 1),
+            (true, false, true, false, 1),
+            (true, false, false, true, 1),
+            (true, false, true, true, 1),
+            (true, false, true, true, 4),
+            (true, false, true, true, 3),
         ] {
             let label = format!(
-                "control {control} q1 {q1} direct {direct} blocks {blocks} squares {squares}"
+                "control {control} q1 {q1} direct {direct} blocks {blocks} squares {squares} \
+                 sets {sets}"
             );
             let mut widths = Vec::new();
             let mut found: Vec<String> = Vec::new();
@@ -887,6 +892,7 @@ fn the_report_does_not_depend_on_the_threads_or_the_batch_widths() {
                             .unwrap();
                     component.stayer_blocks = blocks;
                     component.two_match_squares = squares;
+                    component.combinations.prediction_sets.count = sets;
                     let (problem, plan) = (&hybrid.problem, Some(&hybrid.plan));
                     if direct {
                         execution.routing.route = ModelSolverRoute::Cmg;
@@ -1211,7 +1217,17 @@ fn the_report_does_not_depend_on_the_solver_capacity() {
 
 #[test]
 fn separable_pair_sum_matches_the_dense_kernels() {
-    separable_pair_sum_against_the_dense_kernels(None);
+    separable_pair_sum_against_the_dense_kernels(None, 1);
+}
+
+/// With several choices of the prediction sets the draws estimate the mean of the sums with the products of
+/// every choice, with as many solves as for one: the 2,048 pairs of draws are dealt to four choices in
+/// turn, and for three they are drawn for random mixtures.
+#[test]
+fn the_mean_separable_pair_sum_of_several_choices_matches_the_dense_kernels() {
+    for sets in [4, 3] {
+        separable_pair_sum_against_the_dense_kernels(None, sets);
+    }
 }
 
 /// A solve for exact rows that fails within a chunk leaves the units solved before it with
@@ -1222,10 +1238,10 @@ fn separable_pair_sum_of_a_chunk_cut_short_matches_the_dense_kernels() {
     // Checkpoint 4 opens the call for all images, checkpoint 9 the one for those of the fifth unit
     // (failed_solves_for_exact_rows_leave_projected_entries), and checkpoint 10 the solve of
     // its first image alone.
-    separable_pair_sum_against_the_dense_kernels(Some((&[4, 9, 10], 4)));
+    separable_pair_sum_against_the_dense_kernels(Some((&[4, 9, 10], 4)), 1);
 }
 
-fn separable_pair_sum_against_the_dense_kernels(cut: Option<(&[usize], u64)>) {
+fn separable_pair_sum_against_the_dense_kernels(cut: Option<(&[usize], u64)>, sets: usize) {
     let started = std::time::Instant::now();
     let p = panel(20_261_217);
     let hybrid = prepare(&p);
@@ -1238,6 +1254,17 @@ fn separable_pair_sum_against_the_dense_kernels(cut: Option<(&[usize], u64)>) {
     for k in 0..SEEDS {
         let seed = 1_000 + k;
         let x = match cut {
+            None if sets > 1 => {
+                let set = |component: &mut PreparedComponentInference| {
+                    component.combinations.prediction_sets.count = sets;
+                };
+                let estimate = (NuisanceMode::Joint, Centering::Mean);
+                let (plan, seeds) = (Some(&hybrid.plan), (8_675_309, seed));
+                engine_set(&hybrid.problem, plan, seeds, (DRAWS, 200), estimate, &set)
+                    .unwrap()
+                    .component_inference
+                    .unwrap()
+            }
             None => run(&hybrid, seed),
             Some((call, units)) => {
                 let mut fail = FailAt::at(ErrorCode::PcgMaxIterations, call, None);
@@ -1301,18 +1328,31 @@ fn separable_pair_sum_against_the_dense_kernels(cut: Option<(&[usize], u64)>) {
             PanelOptions {
                 seed,
                 threads: THREADS,
+                choices: ChoiceOptions {
+                    count: sets,
+                    ..ChoiceOptions::default()
+                },
                 ..PanelOptions::default()
             },
         )
         .unwrap();
-        let product = panel.leave_out_products(&d.y);
-        reference = Some(core::array::from_fn(|t| {
-            let a = &product[usize::from(t == 1)];
+        assert_eq!((report.choices, panel.choices()), (sets as u32, sets));
+        let products = panel.products_of_choices(&d.y);
+        let of = |t: usize, a: &[f64]| {
             let c = &kernels[t];
             (0..n)
                 .map(|u| (0..n).map(|v| c[u][v] * c[u][v] * a[u] * a[v]).sum::<f64>())
-                .sum()
+                .sum::<f64>()
+        };
+        reference = Some(core::array::from_fn(|t| {
+            let sums = products.iter().map(|x| of(t, &x[usize::from(t == 1)]));
+            sums.sum::<f64>() / sets as f64
         }));
+        // The sum differs between the choices by more than the test resolves, where it can.
+        if sets > 1 {
+            let (first, mean) = (of(1, &products[0][1]), reference.unwrap()[1]);
+            assert!((first / mean - 1.0).abs() > 0.02, "{first} {mean}");
+        }
     }
     // The runs differ only in the seed of the pseudo-noise, so their spread is the Monte Carlo
     // error of the draws; the pairs of the units solved for are exact in every run. The panel
@@ -1400,7 +1440,7 @@ fn network(ring: bool) -> Panel {
 fn the_memory_forecast_holds_the_plan_of_the_pass() {
     use vckss_core::error::ErrorCode;
     use vckss_core::memory::{MemoryBudget, MemoryCheck};
-    let run = |hybrid: &PreparedExactStayerHybrid, budget: MemoryBudget| {
+    let run_sets = |hybrid: &PreparedExactStayerHybrid, budget: MemoryBudget, sets: usize| {
         let execution = GenericJlaExecutionOptions {
             estimator: GenericJlaOptions {
                 centering: Centering::Mean,
@@ -1422,8 +1462,9 @@ fn the_memory_forecast_holds_the_plan_of_the_pass() {
             ..ComponentInferenceOptions::default()
         };
         let never = &mut NeverInterrupt;
-        let component =
+        let mut component =
             prepare_split_sample_with_interrupt(&hybrid.problem, options, never).unwrap();
+        component.combinations.prediction_sets.count = sets;
         run_generic_jla_with_resolved_execution_interrupt(
             &hybrid.problem,
             execution,
@@ -1435,6 +1476,8 @@ fn the_memory_forecast_holds_the_plan_of_the_pass() {
             never,
         )
     };
+    let run =
+        |hybrid: &PreparedExactStayerHybrid, budget: MemoryBudget| run_sets(hybrid, budget, 1);
     let hard = |bytes: u64| MemoryBudget::Explicit {
         bytes,
         check: MemoryCheck::Error,
@@ -1476,6 +1519,19 @@ fn the_memory_forecast_holds_the_plan_of_the_pass() {
     assert_eq!(pairs_a > pairs_b, pass_a > pass_b);
     // The entries of every listed pair, 32 bytes, are in the forecast.
     assert!(pass_a > 32 * pairs_a && pass_b > 32 * pairs_b);
+    // Every further choice of the prediction sets adds its own, and a budget for one is not enough
+    // for four.
+    let four = run_sets(&complete, MemoryBudget::Unspecified, 4).unwrap();
+    let pass = four.receipt.execution.memory.component_inference_peak_bytes;
+    let pairs = four
+        .component_inference
+        .unwrap()
+        .split_panel
+        .unwrap()
+        .listed_pairs;
+    assert!(pairs > 3 * pairs_b && pass >= pass_b + 32 * (pairs - pairs_b));
+    let refused = run_sets(&complete, hard(peak_b), 4).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ResourceLimit);
     let (small, large, hybrid) = if peak_a < peak_b {
         (found[0], found[1], &complete)
     } else {
@@ -2397,7 +2453,7 @@ fn the_correlation_and_the_shares_are_combinations_at_the_estimates() {
                     weights: weights.to_vec(),
                     correlation: others,
                     shares: others,
-                    sensitivity: 0,
+                    ..SplitCombinations::default()
                 };
             };
             let (plan, seeds) = (Some(&hybrid.plan), (8_675_309, 7));
@@ -2468,6 +2524,7 @@ fn beside_an_exact_estimate_the_quantities_are_formed_at_it() {
                         correlation: true,
                         shares: false,
                         sensitivity: 21,
+                        ..SplitCombinations::default()
                     };
                 };
                 let (plan, seeds) = (Some(&hybrid.plan), (8_675_309, 7));
@@ -2632,15 +2689,21 @@ fn sensitivity_diagnostics_change_nothing_else() {
 fn the_numerical_error_is_the_spread_over_the_seeds() {
     const RUNS: u64 = 60;
     let weights = vec![[1.0, 1.0, 0.0], [0.0, 1.0, -2.0], [1.0, 0.0, -4.0]];
-    for (control, nuisance) in [
-        (false, NuisanceMode::Joint),
-        (true, NuisanceMode::Joint),
-        (true, NuisanceMode::FixedOffset),
+    // And for the mean over several choices of the prediction sets, for a number of these that
+    // divides the four pairs of draws and for one that does not.
+    for (control, nuisance, sets) in [
+        (false, NuisanceMode::Joint, 1),
+        (true, NuisanceMode::Joint, 1),
+        (true, NuisanceMode::FixedOffset, 1),
+        (false, NuisanceMode::Joint, 4),
+        (true, NuisanceMode::Joint, 2),
+        (false, NuisanceMode::Joint, 8),
     ] {
         let hybrid = prepare_with(&panel(20_261_217), control);
         let set = |component: &mut PreparedComponentInference| {
             (component.stayer_blocks, component.two_match_squares) = (true, true);
             component.combinations.weights.clone_from(&weights);
+            component.combinations.prediction_sets.count = sets;
         };
         let results: Vec<_> = (0..RUNS)
             .map(|k| {
@@ -2673,8 +2736,8 @@ fn the_numerical_error_is_the_spread_over_the_seeds() {
             let reported = mean(&|k| of(k).1) / spread;
             let pair = mean(&|k| reports[k].pair_error.get(t).copied().unwrap_or(0.0)) / spread;
             eprintln!(
-                "control {control} {nuisance:?} target {t}: spread {:.3} of the variance, reported \
-                 {reported:.2} of it, pair sum {pair:.2}",
+                "control {control} {nuisance:?} sets {sets} target {t}: spread {:.3} of the variance, \
+                 reported {reported:.2} of it, pair sum {pair:.2}",
                 spread / center
             );
             assert!((0.625..1.6).contains(&reported), "target {t}: {reported}");
@@ -2900,6 +2963,144 @@ fn exact_geometry_reproduces_the_dense_calculation() {
             assert!((a - b).abs() <= 1e-9 * b, "target {t}: {a:e} {b:e}");
         }
     }
+}
+
+/// Several choices of the prediction sets on a small panel, through the engine, against the dense
+/// kernels and a plan with the same choices: the terms are the means over the choices of terms that each
+/// have the products, pairs and pair sum of their choice, and the spread is that of the complete estimates.
+/// Then the mean is taken apart: a run with one choice has the terms of the first, the number of threads and the
+/// seeds of the estimate change no bit, and another seed of the choices changes them. The means do not
+/// depend on the order in which they are formed beyond rounding.
+#[test]
+fn several_choices_of_the_prediction_sets_are_averaged_through_the_engine() {
+    const SETS: usize = 5;
+    let hybrid = prepare(&panel(20_261_217));
+    let d = dense(&hybrid);
+    let n = d.y.len();
+    let maker: Vec<f64> = (0..n).map(|u| 1.0 / (1.0 - d.p[u][u])).collect();
+    let mut ratio: Vec<Vec<f64>> = (0..3)
+        .map(|t| (0..n).map(|u| d.b[t][u][u] * maker[u]).collect())
+        .collect();
+    let sum = |x: &[Vec<f64>]| (0..n).map(|u| x[0][u] + x[1][u] + 2.0 * x[2][u]).collect();
+    ratio.push(sum(&ratio));
+    let kernels: Vec<Vec<Vec<f64>>> = (0..4).map(|t| d.kernel(t, &ratio[t])).collect();
+    let product = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(x, y)| x * y).sum::<f64>();
+    let load: Vec<Vec<f64>> = kernels
+        .iter()
+        .map(|c| c.iter().map(|row| product(row, &d.y)).collect())
+        .collect();
+    let left_out: Vec<f64> = (0..n)
+        .map(|u| (d.y[u] - product(&d.p[u], &d.y)) * maker[u])
+        .collect();
+    let mut plan = SplitPanel::plan(
+        PanelUnits {
+            worker: &d.worker,
+            firm: &d.firm,
+            mass: &d.mass,
+            outcome: &d.y[..d.movers],
+            movers: d.movers,
+            workers: d.workers,
+            firms: d.firms,
+        },
+        PanelOptions {
+            two_match_squares: true,
+            choices: ChoiceOptions {
+                count: SETS,
+                ..ChoiceOptions::default()
+            },
+            ..PanelOptions::default()
+        },
+    )
+    .unwrap();
+    plan.set_exact(|u, v| [d.p[u][v], d.b[0][u][v], d.b[1][u][v], d.b[2][u][v]]);
+    let products = plan.products_of_choices(&d.y);
+    let by_choice: Vec<[f64; 4]> = products
+        .iter()
+        .map(|a| {
+            core::array::from_fn(|t| {
+                let (a, c) = (&a[usize::from(t == 1)], &kernels[t]);
+                (0..n)
+                    .map(|u| (0..n).map(|v| c[u][v].powi(2) * a[u] * a[v]).sum::<f64>())
+                    .sum()
+            })
+        })
+        .collect();
+    let mean = core::array::from_fn(|t| by_choice.iter().map(|x| x[t]).sum::<f64>() / SETS as f64);
+    let input = PanelOutcome {
+        outcome: &d.y,
+        load: core::array::from_fn(|t| load[t].as_slice()),
+        ratio: core::array::from_fn(|t| ratio[t].as_slice()),
+        left_out: &left_out,
+        maker_inverse: &maker,
+        records: d.mass.iter().sum(),
+        controls: None,
+        blocks: None,
+        leading: None,
+    };
+    let expected = plan
+        .report_of_choices(input, mean, [0.0; 4], &by_choice)
+        .unwrap();
+    let engine = |sets: (usize, u64), seeds: (u64, u64), threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let set = |component: &mut PreparedComponentInference| {
+            (component.stayer_blocks, component.two_match_squares) = (false, true);
+            component.exact_limit = usize::MAX;
+            component.combinations.weights = vec![[1.0, 1.0, 2.0], [1.0, -1.0, 0.0]];
+            let wanted = &mut component.combinations.prediction_sets;
+            (wanted.count, wanted.seed) = sets;
+        };
+        let estimate = (NuisanceMode::Joint, Centering::Mean);
+        let run = || {
+            let (problem, plan) = (&hybrid.problem, Some(&hybrid.plan));
+            engine_set(problem, plan, seeds, (8, 40), estimate, &set).unwrap()
+        };
+        let mut found = pool.install(run).component_inference.unwrap();
+        found.split_panel.as_mut().unwrap().seconds = Default::default();
+        (found.split_panel.unwrap(), found.split_combinations)
+    };
+    let seeds = (8_675_309, 1_000);
+    let (found, combined) = engine((SETS, 1), seeds, THREADS);
+    assert_eq!((found.choices, found.choice_seed), (SETS as u32, 1));
+    assert_eq!(found.listed_pairs, plan.listed_pairs() as u64);
+    assert!(found.exact && found.numerical_error == [0.0; 4]);
+    let first = engine((1, 9), seeds, THREADS).0;
+    assert_eq!((first.choices, first.choice_spread), (1, [0.0; 4]));
+    for t in 0..4 {
+        let terms = |x: &TargetVariance| [x.variance, x.first(), x.pair, x.fallback, x.records[0]];
+        let scale = expected.terms[t].fallback;
+        let pairs = terms(&found.terms[t])
+            .into_iter()
+            .zip(terms(&expected.terms[t]))
+            .chain([
+                (found.choice_spread[t], expected.choice_spread[t]),
+                (found.separable[t], mean[t]),
+            ]);
+        for (a, b) in pairs {
+            assert!((a - b).abs() <= 1e-9 * scale, "target {t}: {a:e} {b:e}");
+        }
+        assert_ne!(first.terms[t].pair, found.terms[t].pair);
+    }
+    // The spread of the firm variance over the choices is no rounding, and the mean moves by less.
+    let relative = |x: f64| x / found.terms[1].variance;
+    let (spread, move_) = (
+        relative(found.choice_spread[1]),
+        relative(first.terms[1].variance - found.terms[1].variance).abs(),
+    );
+    assert!(spread > 0.02 && move_ < 3.0 * spread, "{spread} {move_}");
+    // The combination (1, 1, 2) is the sum of the averages too.
+    assert_eq!(
+        combined[0].variance.to_bits(),
+        found.covariance[15].to_bits()
+    );
+    // Threads and seeds of the estimate against the seed of the choices.
+    assert_eq!(engine((SETS, 1), seeds, 1), (found, combined.clone()));
+    let (other, _) = engine((SETS, 1), (5, 77), THREADS);
+    assert_eq!(other.covariance, found.covariance);
+    let (other, _) = engine((SETS, 2), seeds, THREADS);
+    assert_ne!(other.covariance[5], found.covariance[5]);
 }
 
 /// On a small panel no seed moves a number of the report, none of it is a numerical error, the point

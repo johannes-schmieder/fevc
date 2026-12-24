@@ -163,7 +163,7 @@ restore
 local help_split 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api) == 14 local help_split 1
+    if r(component_split_api) == 15 local help_split 1
 }
 if `help_split' {
     preserve

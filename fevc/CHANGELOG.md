@@ -84,6 +84,24 @@ plugins `inference(split)` returns point estimates and says why.
   point estimates and the lead shares do not change; the q = 1 interval of the
   covariance can. The option is returned in `e(twomatch)`, named under
   the table, and refused with return code 198 by any other `inference()`.
+- New options `predictionsets(#)` and `predictionseed(#)` for `inference(split)`. The
+  two predictions of a match come from short paths in the network, and where
+  several are equally short the order of the worker and firm identifiers
+  decided, so that renumbering workers and firms moved the standard errors.
+  The variance estimates are now averages over several choices of the prediction
+  sets, the one of the identifiers and further ones after random renumberings: 8
+  where the leave-out ratios are exact, 2 on other networks with at most 5,000 moves and 1
+  above. On simulated panels of 300 and 1,500 workers the standard deviation
+  of the standard error of the firm variance over random numberings falls from 27 and 10
+  per cent to 7 and 2 per cent; it does not vanish. Standard errors on these small and
+  medium panels change; `predictionsets(1)` gives the earlier numbers bit for bit, and so
+  does every larger panel. The options take 1 to 16 choices and
+  a seed that nothing else depends on. `e(prediction_sets)`, `e(prediction_seed)`, the
+  column `choice_spread` of `e(split_panel)` (the spread of the variance over the choices,
+  not part of the numerical error), two columns of `e(split_panel_design)` and a line of
+  `estat inference` report them. Calls on the panels
+  with several choices take 5 to 40 per cent longer. The plugin interface moves to
+  `component_split_api` 15.
 - New option `combinations()` for `inference(split)`: standard errors of up
   to four linear combinations of the components, given as rows of weights on
   the worker variance, the firm variance and the covariance, for example

@@ -56,8 +56,8 @@ program define fevc__rust_component_fetch, rclass
         capture matrix __fevc_split_design = r(split_panel_design)
         if !_rc {
             capture local split_present = (rowsof(__fevc_split_panel)==4 & ///
-                colsof(__fevc_split_panel)==13 & rowsof(__fevc_split_design)==1 & ///
-                colsof(__fevc_split_design)==24 &                       ///
+                colsof(__fevc_split_panel)==14 & rowsof(__fevc_split_design)==1 & ///
+                colsof(__fevc_split_design)==26 &                       ///
                 r(split_blocks)==("$VCKSS_SE_STAYERNOISE"=="bound") &    ///
                 r(split_squares)==("$VCKSS_SE_TWOMATCH"=="bound"))
             if _rc local split_present = 0
@@ -313,15 +313,22 @@ program define fevc__rust_component_fetch, rclass
                 __fevc_split_panel[`row',9],__fevc_split_panel[`row',6]))
             if !inlist(`replaced',0,1,2) | missing(`expected') | ///
                 reldif(`target_status'[`row',1],`expected')>1e-12 local ok = 0
-            forvalues column = 1/13 {
+            forvalues column = 1/14 {
                 if missing(__fevc_split_panel[`row',`column']) local ok = 0
             }
             if __fevc_split_panel[`row',8]<0 | __fevc_split_panel[`row',9]<0 | ///
-                __fevc_split_panel[`row',13]<0 local ok = 0
+                __fevc_split_panel[`row',13]<0 | __fevc_split_panel[`row',14]<0 local ok = 0
         }
-        forvalues column = 1/24 {
+        forvalues column = 1/26 {
             if missing(__fevc_split_design[1,`column']) | ///
                 __fevc_split_design[1,`column']<0 local ok = 0
+        }
+        // The choices of the prediction sets are those that were asked for.
+        if mod(floor(real("0$VCKSS_SE_QUANTITIES")/16),2)==1 {
+            local sets : word 1 of $VCKSS_SE_PREDICTION
+            local seed : word 2 of $VCKSS_SE_PREDICTION
+            if (`sets'>0 & __fevc_split_design[1,25]!=`sets') |          ///
+                __fevc_split_design[1,26]!=`seed' local ok = 0
         }
         // combinations(): a row for each one named, in its order, with its
         // weights, the same combination of the posted estimates, and a

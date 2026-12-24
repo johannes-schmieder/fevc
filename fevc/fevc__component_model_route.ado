@@ -43,7 +43,7 @@ program define fevc__component_model_route, rclass
         algorithm engine preconditioner batch stayers deletionid     ///
         targetweight deletion nuisance weighted inferencegramprobes ///
         inferencedraws stayernoise twomatch combinations sensitivity     ///
-        exact_limit
+        exact_limit predictionsets predictionseed
     if "`inferencedraws'"=="" local inferencedraws = 8
     // exact_limit() omitted arrives as the smallest integer that the syntax
     // takes. The point estimate then has the limit 500, and the exact
@@ -227,6 +227,45 @@ program define fevc__component_model_route, rclass
         local combination_quantities = `combination_quantities'+4
     }
     local combination_quantities = `combination_quantities'+8*`exact_limit_given'
+    // predictionsets(): the number of choices of the prediction sets over
+    // which the split-sample variance estimates are averaged, 0 for the
+    // package's rule; predictionseed(): the seed of the choices after the
+    // first. Both go to the attached request when either is given (16 in
+    // combination_quantities).
+    local prediction "0 0"
+    if strtrim(`"`predictionsets'`predictionseed'"')!="" {
+        if !`se_split' & !`split_auto' {
+            quietly _fevc_component_route_failure "PREDICTIONSETS_WITHOUT_SPLIT" ///
+                "predictionsets() and predictionseed() require inference(split)."
+            di as error "predictionsets() and predictionseed() require inference(split)"
+            exit 198
+        }
+        if strtrim(`"`predictionsets'"')=="" local predictionsets 0
+        else {
+            capture confirm integer number `predictionsets'
+            if _rc local predictionsets 0
+            if !inrange(`predictionsets',1,16) {
+                quietly _fevc_component_route_failure "INVALID_PREDICTIONSETS" ///
+                    "predictionsets() must be an integer from 1 to 16."
+                di as error "predictionsets() must be an integer from 1 to 16"
+                exit 198
+            }
+        }
+        if strtrim(`"`predictionseed'"')=="" local predictionseed 1
+        else {
+            capture confirm integer number `predictionseed'
+            if _rc local predictionseed -1
+            if !inrange(`predictionseed',0,2147483647) {
+                quietly _fevc_component_route_failure "INVALID_PREDICTIONSEED" ///
+                    "predictionseed() must be an integer from 0 to 2147483647."
+                di as error "predictionseed() must be an integer from 0 to 2147483647"
+                exit 198
+            }
+        }
+        local prediction = string(`predictionsets',"%12.0f")+" "+string(`predictionseed',"%12.0f")
+        local prediction : list clean prediction
+        local combination_quantities = `combination_quantities'+16
+    }
     local split_skip ""
     if `split_auto' {
         if strtrim(`"`inferencemodel'"')!="" {
@@ -439,10 +478,10 @@ program define fevc__component_model_route, rclass
         local residual_rc = _rc
         if !`residual_rc' {
             // Read now: the version call below replaces r().
-            local split_api = (r(component_split_api)==14)
+            local split_api = (r(component_split_api)==15)
             if r(component_residual_api)!=1 | r(component_mixed_api)!=1 | ///
                 (`repeat' & r(component_repeat_api)!=1) |                ///
-                (`se_split' & r(component_split_api)!=14) {
+                (`se_split' & r(component_split_api)!=15) {
                 local residual_native = 0
                 local residual_reason "the installed native plugin predates them; reinstall the matching plugin"
             }
@@ -543,6 +582,7 @@ program define fevc__component_model_route, rclass
     global VCKSS_SE_TWOMATCH "`twomatch'"
     global VCKSS_SE_COMBINATIONS "`combination_rows'"
     global VCKSS_SE_QUANTITIES `combination_quantities'
+    global VCKSS_SE_PREDICTION "`prediction'"
     // auto, highrank or q1 when the leading directions are computed; the
     // search is capped at this many linear solves per component.
     global VCKSS_SE_LEADING = cond(`residual' &                         ///

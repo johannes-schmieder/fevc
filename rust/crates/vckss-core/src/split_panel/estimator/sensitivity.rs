@@ -129,17 +129,46 @@ pub enum StayerForms<'a> {
 /// The targets with a correction for the stayers.
 pub const CORRECTED: [usize; 2] = [0, 3];
 
-/// The averages of the donors.
+/// The averages of the donors, over all choices of the prediction sets.
 struct Averages {
     unit: f64,
     record: f64,
     donors: u64,
     /// By length the number of donors and the sum of their products over the length.
     length: BTreeMap<u64, (u64, f64)>,
+    /// The least number of donors for an average. Like the numbers above it counts a donor once for every
+    /// choice.
     least: u64,
+    choices: u64,
 }
 
 impl Averages {
+    /// From the sums of the choices.
+    fn pooled(sums: impl Iterator<Item = Self>) -> Option<Self> {
+        let mut out = sums.reduce(|mut sum, own| {
+            sum.unit += own.unit;
+            sum.record += own.record;
+            sum.donors += own.donors;
+            for (records, (count, product)) in own.length {
+                let (total, products) = sum.length.entry(records).or_default();
+                *total += count;
+                *products += product;
+            }
+            sum.least += own.least;
+            sum.choices += own.choices;
+            sum
+        })?;
+        let count = f64::max(out.donors as f64, 1.0);
+        out.unit /= count;
+        out.record /= count;
+        Some(out)
+    }
+
+    /// The number of donors for one choice, the mean where the choices differ in their flagged units.
+    fn of_one(&self, donors: u64) -> u64 {
+        (donors + self.choices / 2) / self.choices
+    }
+
     /// The error variance of the mean of `records` records and the length it is taken from.
     fn mean(&self, records: u64) -> (f64, u64) {
         let near = self.length.range(1..=records).rev();
@@ -169,11 +198,25 @@ impl SplitPanel {
                     "the inputs of the sensitivity diagnostics disagree",
                 ));
             }
-            let products = self.products(&input);
-            let evaluation = self.evaluation(input, &products);
-            let averages = evaluation.averages(&more);
+            // With several choices of the prediction sets the averages run over the donors of all of them, and
+            // what is imputed is decided once.
+            let choices: Vec<(PanelOutcome<'_>, Products)> = self
+                .each()
+                .map(|panel| {
+                    let input = panel.own_input(input);
+                    (input, panel.products(&input))
+                })
+                .collect();
+            let evaluations: Vec<Evaluation<'_>> = self
+                .each()
+                .zip(&choices)
+                .map(|(panel, (input, products))| panel.evaluation(*input, products))
+                .collect();
+            let averages = Averages::pooled(evaluations.iter().map(|x| x.averages(&more)))
+                .expect("a panel has a choice of prediction sets");
+            let evaluation = &evaluations[0];
             let mut out = Sensitivity {
-                donors: averages.donors,
+                donors: averages.of_one(averages.donors),
                 unit_variance: averages.unit,
                 record_variance: averages.record,
                 stayers: self.stayers.len() as u64,
@@ -181,7 +224,12 @@ impl SplitPanel {
             };
             let enough = averages.donors >= averages.least;
             self.count_lengths(&averages, enough, &mut out);
-            evaluation.imputed_variances(report, &averages, enough, &mut out);
+            let mut singles = [[0.0; TARGETS]; 2];
+            for own in evaluations.iter().map(|x| x.imputed_singles(&averages)) {
+                singles = [add(singles[0], own[0]), add(singles[1], own[1])];
+            }
+            let singles = singles.map(|x| x.map(|x| x / evaluations.len() as f64));
+            evaluation.imputed_variances(report, (&averages, singles), enough, &mut out);
             evaluation.imputed_points(&more, &averages, enough, &mut out);
             let numbers = out.variance.iter().map(|x| x.variance);
             let points = out.by_length.iter().chain(&out.by_record);
@@ -203,7 +251,7 @@ impl SplitPanel {
             .map(|(&records, &(donors, _))| {
                 let one = LengthDonors {
                     records,
-                    donors,
+                    donors: averages.of_one(donors),
                     ..LengthDonors::default()
                 };
                 (records, one)
@@ -232,7 +280,8 @@ impl SplitPanel {
 }
 
 impl Evaluation<'_> {
-    /// Flagged units give no products, here as in the pair term.
+    /// The sums of the donors of this choice for `Averages::pooled`. Flagged units give no products, here
+    /// as in the pair term.
     fn averages(&self, more: &SensitivityInput<'_>) -> Averages {
         let (panel, sup) = (self.panel, self.panel.supports());
         let mut out = Averages {
@@ -241,6 +290,7 @@ impl Evaluation<'_> {
             donors: 0,
             length: BTreeMap::new(),
             least: more.least as u64,
+            choices: 1,
         };
         for e in (0..panel.network.edges()).filter(|&e| !sup.one(e) && !self.dropped_edge(e)) {
             let units = self.units(e);
@@ -268,24 +318,14 @@ impl Evaluation<'_> {
                 *sum += scale * product / records;
             }
         }
-        let count = f64::max(out.donors as f64, 1.0);
-        out.unit /= count;
-        out.record /= count;
         out
     }
 
-    /// The reported variances with their first term under the contrast rule for two matches, in which an
-    /// average of the donors takes the place of the square of a mover's unit with one prediction and of
-    /// all that a stayer adds.
-    fn imputed_variances(
-        &self,
-        report: &PanelReport,
-        averages: &Averages,
-        enough: bool,
-        out: &mut Sensitivity,
-    ) {
+    /// What the donors' average changes in the first term in place of the squares of the movers' units with
+    /// one prediction, and the number of these units and contrasts, the same for every target.
+    fn imputed_singles(&self, averages: &Averages) -> [Each; 2] {
         let (panel, sup) = (self.panel, self.panel.supports());
-        let [change, count] = sum_each(0..panel.network.edges(), |e| {
+        sum_each(0..panel.network.edges(), |e| {
             if !sup.one(e) || self.dropped_edge(e) {
                 return [[0.0; TARGETS]; 2];
             }
@@ -302,8 +342,21 @@ impl Evaluation<'_> {
             });
             let old = core::array::from_fn(|t| if self.level[t] { sum[t] } else { largest[t] });
             [subtract(new, old), [1.0; TARGETS]]
-        });
-        out.singles = count[0] as u64;
+        })
+    }
+
+    /// The reported variances with their first term under the contrast rule for two matches, in which an
+    /// average of the donors takes the place of the square of a mover's unit with one prediction and of
+    /// all that a stayer adds.
+    fn imputed_variances(
+        &self,
+        report: &PanelReport,
+        (averages, [change, count]): (&Averages, [Each; 2]),
+        enough: bool,
+        out: &mut Sensitivity,
+    ) {
+        let panel = self.panel;
+        out.singles = count[0].round() as u64;
         let y = self.input.outcome;
         let (one, _) = averages.mean(1);
         let [stayers] = sum_each(0..panel.stayers.len(), |k| {

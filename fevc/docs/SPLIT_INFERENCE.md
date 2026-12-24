@@ -210,7 +210,10 @@ inverted to a residual of 1e-9 the pass keeps the projections, and the report sa
 with exact ratios as well: the order of the worker and firm identifiers. The two predictions of a unit come from short paths, and
 where several are equally short the order of the identifiers decides. KSS's estimator has the same
 choice. Every numbering gives a valid estimate; the difference is noise of the estimator from one choice of the
-prediction sets, and `numerical_error` does not contain it. The order of the rows is something else: shuffling the
+prediction sets, and `numerical_error` does not contain it. On small and medium panels the command therefore averages
+the estimate over several choices of the sets, eight with exact ratios and two on other panels of at most 5,000 moves, which
+takes out most or some of this noise ("Averages over choices of the prediction sets", next). The numbers in this paragraph are those of
+one choice, which larger panels keep and `predictionsets(1)` gives on every panel. The order of the rows is something else: shuffling the
 rows leaves every standard error the same to the last bit.
 
 Under the defaults two parts of the variance estimate do not depend on the numbering: the stayers' squares and the
@@ -241,6 +244,93 @@ coefficients, 1.6 on a two-period panel of 1,039 with 600 movers, 14 on the thir
 on two periods and 5.8 on the fourth panel above (1,000 projections on the last three). In these runs it was smaller on the
 panels with more movers; no rate is established. The kind of interval can change too: on the two small panels two numberings disagree on it in 14 to 18 per cent of the draws
 for the firm variance and in 8 to 12 for the covariance.
+
+**Averages over choices of the prediction sets.** `predictionsets(#)` sets the number K of choices, 1 to 16. The first is the
+one that the identifiers give; every further one is what the same planner finds after workers and firms are renumbered at
+random, with `predictionseed()` (default 1) as the seed. The choices depend on the network and this seed, never on the outcomes, the
+other seeds or the number of threads. Without the option K is 8 where the leave-out ratios are exact, 2 on other panels with at most
+5,000 moves (a match of a worker with three or more, or a worker with two), and 1 above; it is smaller, down to 1, where the choices together
+would take more than a tenth of a limit on the planning work.
+
+*The rule.* Let V_k be the estimate for the movers under choice k, F_k its first term and B_k the bound with one square for every
+unit, each computed completely, with the predictions, the products, the corrections and the sample of pairs of
+choice k. V_k, F_k and B_k are averaged; no prediction and no residual is. The mean of the V_k is reported if it is positive, otherwise that of
+the F_k, otherwise that of the B_k, and the stayers' squares are added. For a q = 1 interval there is one direction; the entries of the
+covariance of the leading score and the remainder, those of its bound and the variance behind the lead share are averaged, and then the kind of interval
+is decided once. If the mean of every V_k is at least the variance, so is that of their average, with any errors. The point estimate, the projections and
+the exact rows are common to all k. The average takes no more solves: the draws of the pair sum are shared out over the choices.
+
+*What it does to the reported variance.* The average is replaced less often than one estimate, and a replacement makes the variance larger.
+The mean of the reported variance is therefore usually a little smaller than with one choice, while that of the
+estimate before replacement is the same on average over the numberings.
+
+*What it leaves.* The part of the noise that comes from the sets falls like one over the root of K and does not vanish: with other identifiers all K choices
+are others. The noise that the outcomes bring into a standard error stays. `choice_spread` in `e(split_panel)` is
+the standard deviation of the variance estimate over the K choices; divided by the root of K it estimates what is left, and `estat inference`
+shows both in per cent of the standard errors. It is not part of `numerical_error`.
+
+*Development runs* (December 24, 2026; simulated panels over six years, and one of 2,400 workers over two, without controls; one draw of the outcomes). Time is the
+median of nine calls on 16 threads, interleaved, with its change against K = 1; memory is the peak of the process. The last five columns are standard deviations of the
+standard error in per cent of its mean: over 16 random numberings, and for the firm variance over 16 seeds.
+
+| Workers | Moves | Ratios | K | Seconds | Memory, MB | Worker | Firm | Covariance | Sum | Seeds, firm |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 300 | 194 | exact | 1 | 0.51 | 68 | 1.6 | 27 | 13 | 0.4 | 0 |
+| | | | 2 | 0.53 (+3%) | 68 | 0.8 | 15 | 5.2 | 0.3 | 0 |
+| | | | 4 | 0.56 (+11%) | 73 | 0.5 | 13 | 5.2 | 0.2 | 0 |
+| | | | **8** | 0.62 (+21%) | 78 | 0.4 | 6.7 | 2.7 | 0.1 | 0 |
+| 1,500 | 1,086 | exact | 1 | 0.84 | 173 | 0.8 | 10 | 2.5 | 0.5 | 0 |
+| | | | 2 | 0.88 (+5%) | 182 | 0.6 | 6.2 | 2.0 | 0.3 | 0 |
+| | | | 4 | 0.98 (+16%) | 196 | 0.4 | 3.4 | 1.2 | 0.2 | 0 |
+| | | | **8** | 1.16 (+38%) | 225 | 0.3 | 1.6 | 0.8 | 0.2 | 0 |
+| 2,400, two years | 911 | projected | 1 | 0.70 | 102 | 0.8 | 5.2 | 4.7 | 0.4 | 0.8 |
+| | | | **2** | 0.76 (+9%) | 112 | 0.8 | 4.3 | 4.1 | 0.4 | 0.8 |
+| | | | 4 | 0.89 (+27%) | 126 | 0.7 | 2.3 | 3.2 | 0.4 | 1.1 |
+| | | | 8 | 1.14 (+63%) | 159 | 0.8 | 2.1 | 2.7 | 0.5 | 1.0 |
+| 5,000 | 3,504 | projected | 1 | 1.21 | 186 | 0.6 | 3.0 | 1.4 | 0.5 | 0.3 |
+| | | | **2** | 1.31 (+8%) | 212 | 0.5 | 2.3 | 1.1 | 0.4 | 0.3 |
+| | | | 4 | 1.53 (+26%) | 253 | 0.5 | 1.7 | 1.0 | 0.3 | 0.3 |
+| | | | 8 | 1.94 (+60%) | 332 | 0.5 | 1.2 | 0.6 | 0.3 | 0.3 |
+| 20,000 | 14,047 | projected | **1** | 3.39 | 536 | 0.4 | 2.7 | 0.9 | 0.2 | 0.2 |
+| | | | 2 | 3.71 (+10%) | 656 | 0.3 | 1.8 | 0.7 | 0.2 | 0.1 |
+| | | | 4 | 4.35 (+28%) | 825 | 0.2 | 1.3 | 0.6 | 0.1 | 0.1 |
+| | | | 8 | 5.68 (+68%) | 1,174 | 0.2 | 1.2 | 0.4 | 0.1 | 0.1 |
+
+The number without the option is in bold. With year dummies and age squared the columns are much the same, but for the firm variance on the smallest panel (8.7, 6.0, 4.6 and 3.2 per
+cent); the added time is a smaller share of a longer call: 5 to 7 per cent for two choices on the three panels with projections. On those panels a new numbering
+also draws new projections, whose part does not fall with K. Two choices would stay within a tenth of the time on the largest panel
+too, for a fifth more memory; a panel of this size and above keeps the time, the memory and the numbers of one choice.
+
+*What it buys*, over the outcomes (development runs; four simulated panels without controls, independent normal errors; 200 draws of the
+outcomes with eight random numberings each, and the true variance from 2,000 draws of the point estimate, 7,000 for the last panel). For
+one choice and for the number without the option: the mean of the reported variance over the true variance, the share of the reported
+intervals that cover, the standard deviation of the standard error over the numberings for given outcomes and over the outcomes, in per
+cent of its mean, and the share of pairs of numberings of the same outcomes that disagree on the kind of interval.
+
+| Panel | Component | Choices | Variance over truth | Coverage | Over numberings | Over outcomes | Kinds disagree |
+|---|---|---|---|---|---|---|---|
+| 900 workers, 60 firms, two years (exact) | firm | 1 | 1.02 | 90 | 10.9 | 21 | 5.8 |
+| | | 8 | 1.02 | 90 | 3.7 | 18 | 2.6 |
+| | covariance | 1 | 1.66 | 99 | 9.8 | 21 | 8.1 |
+| | | 8 | 1.66 | 99 | 3.5 | 19 | 2.4 |
+| 400 workers, 50 firms, six years (exact) | firm | 1 | 1.11 | 94 | 17.2 | 24 | 6.2 |
+| | | 8 | 1.09 | 93 | 7.4 | 20 | 1.5 |
+| | covariance | 1 | 2.39 | 100 | 9.8 | 15 | 8.6 |
+| | | 8 | 2.36 | 100 | 3.8 | 13 | 2.5 |
+| 6,000 workers, 300 firms, two years | firm | 1 | 1.06 | 95 | 3.4 | 8 | 1.7 |
+| | | 2 | 1.06 | 95 | 2.6 | 8 | 1.2 |
+| | covariance | 1 | 1.97 | 99 | 3.3 | 10 | 4.3 |
+| | | 2 | 1.97 | 99 | 2.7 | 10 | 4.2 |
+| 5,000 workers, 250 firms, six years | firm | 1 | 0.98 | 95 | 4.5 | 6 | 0 |
+| | | 2 | 0.98 | 95 | 3.2 | 6 | 0 |
+| | covariance | 1 | 2.11 | 99 | 2.7 | 5 | 0 |
+| | | 2 | 2.11 | 99 | 2.0 | 4 | 0 |
+
+For the worker variance and the sum the reported variance is 3.1 to 5.2 times the truth with either number, all intervals cover, and the numbering moves the
+standard error by at most 3 per cent with one choice and 1 with the average. The mean of the variance and the coverage hardly change; the standard errors of the
+firm variance and the covariance depend on the numbering a third to a half as much with eight choices and about three quarters as much with two. Most of
+what moves a standard error is the outcomes, which no choice of the sets changes. Simulation error: 3 per cent in the true variance (1.6 for the last panel),
+1 to 2 points in the coverage of the firm variance.
 
 **An exact point estimate.** `algorithm(exact)` carries split-sample standard errors, and so does `algorithm(auto)`. The
 second takes the exact estimate up to `exact_limit()` coefficients and projections above, as it does without

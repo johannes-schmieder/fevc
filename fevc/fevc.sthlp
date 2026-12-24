@@ -425,6 +425,9 @@ controls are not silently dropped. See the
     {cmd:combinations(}{it:list}{cmd:)}{col 40}standard errors of combinations, the
 {col 40}correlation and the shares, under split
     {cmd:sensitivity}{col 40}diagnostics for what split bounds
+    {cmd:predictionsets(}{it:#}{cmd:)}{col 40}choices of the prediction sets averaged
+{col 40}under split, 1 to 16; default by size
+    {cmd:predictionseed(}{it:#}{cmd:)}{col 40}seed of these choices; default 1
     {cmd:inferencedraws(}{it:#}{cmd:)}{col 40}pseudo-noise draws; default 8
     {cmd:level(}{it:#}{cmd:)}{col 40}confidence level; default 95
     {cmd:inferenceseed(}{it:#}{cmd:)}{col 40}inference seed; default 8675309
@@ -656,8 +659,33 @@ predicted twice from other matches, along short paths through the network. Where
 several paths are equally short, the order of the identifiers decides which are
 taken, as in the estimator of Kline, Saggio and S{c o/}lvsten. Every numbering
 gives a valid variance estimate, but not the same one: the difference is noise of
-the estimator from an arbitrary choice, on small panels as well, and no output
-of the command measures it. It is largest for the firm variance and the
+the estimator from an arbitrary choice.
+
+{pstd}
+On small and medium panels the command averages the variance estimates over
+several such choices, the one of the identifiers and further ones after random
+renumberings of workers and firms: 8 where the leave-out ratios are exact (see
+{it:Small panels} below), 2 on other panels with at most 5,000 moves, and 1 on larger ones.
+Every match of a worker with three matches or more is a move, and a worker with two
+matches is one.
+{opt predictionsets(#)} sets the number, from 1 to 16, and {opt predictionseed(#)}
+the seed of the further choices, which no other seed and no outcome affects;
+{cmd:predictionsets(1)} takes the choice of the identifiers alone. The part of the
+dependence that comes from the choice falls like one over the square root of the
+number and does not vanish. On simulated panels of 300 and 1,500 workers over six years
+renumbering moved the standard error of the firm variance by 27 and 10 percent
+with one choice (a standard deviation) and by 7 and 2 percent with eight; on two
+panels of 2,400 and 5,000 workers with projections by 5 and 3 percent with one and 4 and 2
+with two. More choices take more time: a call on these panels took
+5 to 10 percent longer with two and 20 to 70 percent with eight. {cmd:estat inference} shows
+the standard deviation of the standard errors over the choices, and what is left in the
+average. It is not part of the numerical error. An average is less often
+replaced by a larger bound than one estimate, so standard errors are on average
+slightly smaller. {opt predictionsets()} and {opt predictionseed()} cannot be combined with
+another {cmd:inference()}.
+
+{pstd}
+With one choice the dependence is largest for the firm variance and the
 covariance. In simulations with workers and firms numbered at random the
 standard error of the firm variance had a standard deviation over the numberings
 of about 20 percent of its mean with 300 movers, 6 percent with 2,400 movers over two
@@ -1695,8 +1723,14 @@ bound; zero under {cmd:stayernoise(independent)}), what the lead share is
 formed from: {cmd:share_variance}, {cmd:share_replaced} and
 {cmd:share_score}, the variance, whether it was replaced, and the variance of
 the leading score with independent observations of the stayers and the rule of
-{cmd:twomatch(symmetric)}, and {cmd:pair_error}, the part of the numerical
-error that comes from the pair sum.
+{cmd:twomatch(symmetric)}, {cmd:pair_error}, the part of the numerical
+error that comes from the pair sum, and {cmd:choice_spread}, the standard
+deviation of the variance estimate over the
+{help fevc##split_numbering:choices of the prediction sets}, which is not in
+the numerical error and is zero for one choice. The variances and their terms are
+means over these choices, and what replaces an estimate is decided on the means.
+{cmd:e(prediction_sets)} and {cmd:e(prediction_seed)} are the number of the
+choices and their seed.
 {cmd:e(stayernoise)} is {cmd:bound} or {cmd:independent}, and
 {cmd:e(twomatch)} is {cmd:bound} or {cmd:symmetric}. With {opt combinations()}
 {cmd:e(combinations)} has one row per combination ({cmd:combination_1} and so on),
@@ -1742,9 +1776,12 @@ leverage of the controls ({cmd:flagged_solves}), the largest share of what
 identifies a coefficient of the controls that one match or one stayer holds
 ({cmd:control_share}), the solves for the numerical error
 ({cmd:replicate_solves}), whether the leave-out ratios are exact, 1 on a
-small panel and otherwise 0 ({cmd:exact_geometry}), and the solves for what
+small panel and otherwise 0 ({cmd:exact_geometry}), the solves for what
 the leading directions leave of the estimates beside controls under
-{cmd:nuisance(joint)}, one for each component ({cmd:score_solves}).
+{cmd:nuisance(joint)}, one for each component ({cmd:score_solves}), and the
+number and the seed of the choices of the prediction sets
+({cmd:prediction_sets}, {cmd:prediction_seed}). The numbers of pairs are totals
+over the choices.
 {cmd:e(inference_support_status)} and {cmd:e(inference_qualification)}
 state what the method rests on.
 {cmd:e(inference_request)} is {cmd:split} and {cmd:e(inference_auto)} is 1

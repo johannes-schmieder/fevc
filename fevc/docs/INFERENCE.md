@@ -63,7 +63,7 @@ repeat-measurement method of the released versions 0.6.0 and 0.6.1.
   `deletion(observation)` the model has `nuisance(joint)` and every mover
   match of the estimation sample has one observation (checked before the
   network is pruned; the plugin checks the retained sample again); and the
-  native plugin loads and carries them (`r(component_split_api) == 14` from
+  native plugin loads and carries them (`r(component_split_api) == 15` from
   `fevc_rust probe`, interface version 4). Beside an exact point estimate they come from a
   run of the generic engine whose own point estimate is not reported, and the intervals are centred at the
   exact one ([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), "An exact point estimate"). `stayernoise(bound)`, its default,
@@ -613,7 +613,7 @@ the shared pass) and `vckss_rust_engine_repeat_measurement_diagnostic_v1`
 are additive. The plugins distributed with 0.5.2 predate bits 18 and 19, so
 with them `inference(auto)` and `inference(model)` return point estimates
 and say why. Split-sample standard errors need bit 20 as well
-(`r(component_split_api) == 14`); with a plugin without it
+(`r(component_split_api) == 15`); with a plugin without it
 `inference(split)` returns point estimates and says why. The Mata routes
 (`backend(mata)`, or `rng(stata)` under `backend(auto)`, with
 `algorithm(jla)` or `algorithm(exact)`) carry the model without a plugin;
@@ -925,7 +925,9 @@ deterministic. The order of the rows is not part of the data in this sense,
 but the values of the worker and firm identifiers are: split-sample standard
 errors depend on their order, on small panels as well, and by more than on the seeds
 ([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), "The numbering of workers and
-firms").
+firms"). On small and medium panels they are averages over several choices of the
+prediction sets, which removes a part of this dependence; `predictionsets()` sets
+the number and `predictionseed()` the seed of these choices, which no other seed changes.
 
 A strict request (`inference(highrank)`, `inference(q1)` or `project()`)
 is atomic with the point estimate: if the variance fit, covariance, leading

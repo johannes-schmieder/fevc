@@ -5,6 +5,7 @@
 //! The method and its dense reference are in `fevc/docs/split_panel/panel_split_note.tex` and
 //! `fevc/tools/split_inference/panel_split.py`.
 
+pub mod choices;
 mod entries;
 pub mod estimator;
 pub mod network;
@@ -18,9 +19,9 @@ pub use estimator::sensitivity::{
     StayerForms, CORRECTED, LEAST_DONORS,
 };
 pub use estimator::{
-    combine, Combined, ControlOutcome, Leading, LeadingCovariance, PanelBytes, PanelOptions,
-    PanelOutcome, PanelReport, Seconds, SplitPanel, StayerBlocks, StayerRecord, TargetVariance,
-    Weights, FIRM, REPORTED, TARGETS,
+    combine, Combined, ControlOutcome, Leading, LeadingCovariance, OwnControls, PanelBytes,
+    PanelOptions, PanelOutcome, PanelReport, Seconds, SplitPanel, StayerBlocks, StayerRecord,
+    TargetVariance, Weights, FIRM, REPORTED, TARGETS,
 };
 pub use network::{Network, PanelUnits, NONE};
 pub use pairs::FrameSize;

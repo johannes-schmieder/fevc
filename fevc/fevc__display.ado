@@ -1121,6 +1121,35 @@ program define _fevc_display_split_details
     di as txt "       their projected entries)."
     di as txt "Repl.: 0 the estimate; 1 not positive, replaced by its first term;"
     di as txt "       2 replaced by the bound 4 sum (load times leave-out residual)^2."
+    // The choices of the prediction sets, and what they leave in the standard
+    // errors, in per cent of these: half of that in the variances.
+    if e(prediction_sets)>1 & !missing(e(prediction_sets)) {
+        local sets = e(prediction_sets)
+        local spread ""
+        local left ""
+        forvalues row = 1/4 {
+            local first = `panel'[`row',2]+`panel'[`row',3]+`panel'[`row',4]+`panel'[`row',9]
+            local reported = cond(`panel'[`row',7]==0,`panel'[`row',1], ///
+                cond(`panel'[`row',7]==1,`first',`panel'[`row',6]))
+            local one "."
+            local mean "."
+            if `reported'>0 & !missing(`reported') {
+                local one : display %5.1f 50*`panel'[`row',14]/`reported'
+                local mean : display %5.1f 50*`panel'[`row',14]/`reported'/sqrt(`sets')
+            }
+            local spread "`spread'`=cond(`row'>1,", ","")'`=strtrim("`one'")'"
+            local left "`left'`=cond(`row'>1,", ","")'`=strtrim("`mean'")'"
+        }
+        di as txt "{p 0 2 2}Prediction sets: every estimate is the mean over " ///
+            as result "`sets'" as txt " choices (seed " as result %1.0f e(prediction_seed) ///
+            as txt "). Standard deviation of the four standard errors over the choices, in per " ///
+            "cent: " as result "`spread'" as txt "; left in the mean: " as result "`left'" ///
+            as txt ".{p_end}"
+    }
+    else if e(prediction_sets)==1 {
+        di as txt "{p 0 2 2}Prediction sets: one choice, which follows the identifiers of " ///
+            "workers and firms; see the option predictionsets().{p_end}"
+    }
     capture confirm matrix e(combinations)
     if !_rc {
         tempname combined

@@ -698,8 +698,10 @@ program define fevc_rust, rclass
     // Weights of linear combinations of the components for an attached
     // request for split-sample standard errors: at most four rows of three,
     // read by the plugin element by element, without rounding. quantities()
-    // adds 1 for the correlation, 2 for the shares and 4 for the sensitivity
-    // diagnostics.
+    // adds 1 for the correlation, 2 for the shares, 4 for the sensitivity
+    // diagnostics, 8 where exact_limit() was given and 16 where prediction()
+    // holds the number of choices of the prediction sets, 0 for the
+    // package's rule, and their seed.
     if "`subcommand'" == "splitcombinations" {
         gettoken handle 0 : 0, parse(" ,")
         capture confirm integer number `handle'
@@ -707,9 +709,11 @@ program define fevc_rust, rclass
             di as err "splitcombinations requires one positive integer native generation"
             exit 198
         }
-        syntax, QUANTITIES(integer) [WEIGHTS(name)]
+        syntax, QUANTITIES(integer) [WEIGHTS(name) PREDICTION(numlist integer min=2 max=2 >=0)]
         if "`weights'"!="" confirm matrix `weights'
-        capture noisily fevc__rust_plugin_call `plugin', splitcombinations `handle' `quantities' `weights'
+        if "`prediction'"=="" local prediction "0 0"
+        capture noisily fevc__rust_plugin_call `plugin', splitcombinations `handle' `quantities' ///
+            `prediction' `weights'
         if _rc exit _rc
         return scalar handle = real("`handle'")
         return local backend "rust"
@@ -893,14 +897,15 @@ program define fevc_rust, rclass
         // sum of the stayers' squares where every stayer is one block; the
         // variance, its replacement and the variance of the leading score
         // with independent records, from which the lead shares are formed;
-        // and the numerical error of the pair sum alone.
+        // the numerical error of the pair sum alone; and the standard
+        // deviation of the estimates over the choices of the prediction sets.
         // Then the design of the pair frame and the timings of the pass.
         capture confirm scalar __vckss_sp_draws
         if !_rc {
             tempname split_panel split_design
-            matrix `split_panel' = J(4,13,.)
+            matrix `split_panel' = J(4,14,.)
             forvalues row = 1/4 {
-                forvalues column = 1/13 {
+                forvalues column = 1/14 {
                     matrix `split_panel'[`row',`column'] = scalar(__vckss_sp_`row'_`column')
                     capture scalar drop __vckss_sp_`row'_`column'
                 }
@@ -909,9 +914,10 @@ program define fevc_rust, rclass
                 worker_firm_covariance total_variance
             matrix colnames `split_panel' = variance first_split first_single ///
                 first_contrast pair fallback replaced numerical_error     ///
-                stayers share_variance share_replaced share_score pair_error
-            matrix `split_design' = J(1,24,.)
-            forvalues column = 1/24 {
+                stayers share_variance share_replaced share_score pair_error ///
+                choice_spread
+            matrix `split_design' = J(1,26,.)
+            forvalues column = 1/26 {
                 matrix `split_design'[1,`column'] = scalar(__vckss_sp_d_`column')
                 capture scalar drop __vckss_sp_d_`column'
             }
@@ -922,7 +928,7 @@ program define fevc_rust, rclass
                 target_seconds solve_seconds evaluate_seconds exact_solves ///
                 exact_units deferred_solves deferred_residual accurate_residual ///
                 flagged_solves control_share replicate_solves exact_geometry ///
-                score_solves
+                score_solves prediction_sets prediction_seed
             return scalar split_draws = scalar(__vckss_sp_draws)
             return scalar split_offset_solves = scalar(__vckss_sp_offset_solves)
             return scalar split_blocks = scalar(__vckss_sp_blocks)

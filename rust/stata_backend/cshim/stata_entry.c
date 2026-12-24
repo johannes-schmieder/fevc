@@ -951,8 +951,11 @@ static int vckss_probe(void)
              * 12: it can also name the correlation and the shares.
              * 13: and the sensitivity diagnostics.
              * 14: they go beside an exact point estimate too, and a request
-             * says whether exact_limit() was given. */
-            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 14u : 0u)) != 0 ||
+             * says whether exact_limit() was given.
+             * 15: the variances are averaged over several choices of the
+             * prediction sets, which a request can name, and the report
+             * gives their number, seed and spread. */
+            (capabilities.core_ready_flags & VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 15u : 0u)) != 0 ||
         (status = vckss_save_u64("__vckss_rust_numerical_api", vckss_rust_numerical_schema_v2())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_api", vckss_rust_exact_execution_schema_v1())) != 0 ||
         (status = vckss_save_u64("__vckss_rust_exact_resolved_api", vckss_rust_exact_resolved_execution_schema_v2())) != 0 ||
@@ -2327,12 +2330,13 @@ static int vckss_augment_component_inference(int argc, char *argv[], int match, 
     return vckss_export_component_inference_augmentation(generation);
 }
 
-/* splitcombinations generation quantities [matrix]: quantities is 1 for the
- * correlation plus 2 for the shares plus 4 for the sensitivity diagnostics
- * plus 8 where exact_limit() was given, or 0; the rows of the matrix are
- * weights on the worker variance, the firm variance and the covariance. They
- * come in a Stata matrix, since the plugin tokenizer splits negative
- * numbers. */
+/* splitcombinations generation quantities sets seed [matrix]: quantities is 1
+ * for the correlation plus 2 for the shares plus 4 for the sensitivity
+ * diagnostics plus 8 where exact_limit() was given plus 16 where sets and
+ * seed are the number of choices of the prediction sets (0 for the package's
+ * rule) and their seed, or 0; the rows of the matrix are weights on the
+ * worker variance, the firm variance and the covariance. They come in a
+ * Stata matrix, since the plugin tokenizer splits negative numbers. */
 static int vckss_split_combinations(int argc, char *argv[])
 {
     VckssSplitCombinationsRequestV1 request;
@@ -2342,21 +2346,26 @@ static int vckss_split_combinations(int argc, char *argv[])
     int status;
 
     memset(&request, 0, sizeof(request));
-    if ((argc != 3 && argc != 4) || vckss_parse_u64(argv[1], &generation) != 0 || generation == 0 ||
-        vckss_parse_u32(argv[2], &request.quantities) != 0 || request.quantities > 15u ||
-        (argc == 3 && request.quantities == 0u))
+    if ((argc != 5 && argc != 6) || vckss_parse_u64(argv[1], &generation) != 0 || generation == 0 ||
+        vckss_parse_u32(argv[2], &request.quantities) != 0 || request.quantities > 31u ||
+        (argc == 5 && request.quantities == 0u))
         return vckss_usage("Rust splitcombinations requires a generation, quantities and a matrix");
+    if (vckss_parse_u32(argv[3], &request.prediction_sets) != 0 || request.prediction_sets > 16u ||
+        vckss_parse_u64(argv[4], &request.prediction_seed) != 0 ||
+        ((request.quantities & 16u) == 0u &&
+            (request.prediction_sets != 0u || request.prediction_seed != 0u)))
+        return vckss_usage("Rust splitcombinations received an invalid number of prediction sets or seed");
     request.struct_size = (uint32_t)sizeof(request);
-    request.schema_version = 4u;
-    if (argc == 4) {
-        if (SF_col(argv[3]) != 3 || SF_row(argv[3]) < 1 || SF_row(argv[3]) > 4)
+    request.schema_version = 5u;
+    if (argc == 6) {
+        if (SF_col(argv[5]) != 3 || SF_row(argv[5]) < 1 || SF_row(argv[5]) > 4)
             return vckss_usage("Rust splitcombinations requires one to four rows of three weights");
-        request.count = (uint32_t)SF_row(argv[3]);
+        request.count = (uint32_t)SF_row(argv[5]);
     }
     for (row = 0; row < (ST_int)request.count; ++row) {
         for (column = 0; column < 3; ++column) {
             double value = 0.0;
-            if (SF_mat_el(argv[3], row + 1, column + 1, &value) != 0 || SF_is_missing(value))
+            if (SF_mat_el(argv[5], row + 1, column + 1, &value) != 0 || SF_is_missing(value))
                 return vckss_usage("Rust splitcombinations received an invalid weight");
             request.weights[row][column] = value;
         }
@@ -4518,8 +4527,9 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 noise.mover_terms != 0u || noise.stayer_terms != 0u ||
                 noise.working_floored != 0u || noise.working_floor != 0.0 ||
                 noise.signal_truncation != 0.0 ||
-                split.struct_size != sizeof(split) || split.schema_version != 7u ||
-                split.reserved != 0u || split.score_solves !=
+                split.struct_size != sizeof(split) || split.schema_version != 8u ||
+                split.prediction_sets < 1u || split.prediction_sets > 16u ||
+                split.score_solves !=
                     (noise.offset_pass_solves > 0u && leading_solves > 0u ? 4u : 0u) ||
                 split.generation != generation ||
                 split.stayer_blocks > 1u ||
@@ -4588,6 +4598,8 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                     /* The estimate holds the pair sum; what replaces it does not. */
                     terms->numerical_error <
                         (terms->replaced == 0u ? (1.0 - 1e-12) * terms->pair_error : 0.0) ||
+                    !isfinite(terms->choice_spread) || terms->choice_spread < 0.0 ||
+                    (split.prediction_sets == 1u && terms->choice_spread != 0.0) ||
                     terms->replaced > 2u || terms->share_replaced > 2u ||
                     !isfinite(terms->stayers) || terms->stayers < 0.0 ||
                     !isfinite(terms->share_variance) || !isfinite(terms->share_score) ||
@@ -4702,7 +4714,7 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
         if (receipt5.variance_fit == 5u) {
             /* Per target: variance, first_split, first_single, first_contrast,
              * pair, fallback, replaced, numerical_error, stayers, the three
-             * inputs of the share, pair_error. Design: frame direct,
+             * inputs of the share, pair_error, choice_spread. Design: frame direct,
              * shared, sampled direct, sampled shared, listed pairs, the four
              * first counts, the five timings, the solves for exact rows of
              * the kernel, the units with such rows, and the solver columns
@@ -4711,12 +4723,13 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
              * solves for the bounds of flagged units, the largest share
              * of a control direction in one block, the solves for the
              * numerical error of the first term, whether the leave-out
-             * ratios and entries are exact, and the solves for the remainders
-             * of the leading directions beside jointly fitted controls. */
+             * ratios and entries are exact, the solves for the remainders
+             * of the leading directions beside jointly fitted controls, and
+             * the number of choices of the prediction sets with their seed. */
             char name[32];
             unsigned int index;
             unsigned int target_index;
-            const double design[24] = {
+            const double design[26] = {
                 (double)split.frame_direct, (double)split.frame_shared,
                 (double)split.frame_sampled_direct, (double)split.frame_sampled_shared,
                 (double)split.listed_pairs, (double)split.counts[0],
@@ -4727,7 +4740,8 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 split_solves.deferred_residual, split_solves.accurate_residual,
                 (double)split.flagged_solves, split.control_share,
                 (double)split.replicate_solves, (double)split.exact_geometry,
-                (double)split.score_solves
+                (double)split.score_solves, (double)split.prediction_sets,
+                (double)split.prediction_seed
             };
             if ((status = vckss_save_leading(&leading)) != 0) return status;
             if ((status = vckss_save_u64("__vckss_sp_draws", noise.draws)) != 0 ||
@@ -4737,19 +4751,19 @@ static int vckss_componentresult(int argc, char *argv[], int individual)
                 (status = vckss_save_u64("__vckss_sp_block_solves", split.stayer_solves)) != 0) return status;
             for (target_index = 0; target_index < 4u; ++target_index) {
                 const VckssSplitPanelTargetV1 *terms = &split.target[target_index];
-                const double values[13] = {
+                const double values[14] = {
                     terms->variance, terms->first_split, terms->first_single,
                     terms->first_contrast, terms->pair, terms->fallback,
                     (double)terms->replaced, terms->numerical_error, terms->stayers,
                     terms->share_variance, (double)terms->share_replaced, terms->share_score,
-                    terms->pair_error
+                    terms->pair_error, terms->choice_spread
                 };
-                for (index = 0; index < 13u; ++index) {
+                for (index = 0; index < 14u; ++index) {
                     snprintf(name, sizeof(name), "__vckss_sp_%u_%u", target_index + 1u, index + 1u);
                     if ((status = vckss_save_double(name, values[index])) != 0) return status;
                 }
             }
-            for (index = 0; index < 24u; ++index) {
+            for (index = 0; index < 26u; ++index) {
                 snprintf(name, sizeof(name), "__vckss_sp_d_%u", index + 1u);
                 if ((status = vckss_save_double(name, design[index])) != 0) return status;
             }

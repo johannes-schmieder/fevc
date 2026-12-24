@@ -266,6 +266,7 @@ program define _fevc_command, eclass
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
     capture macro drop VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS VCKSS_SE_QUANTITIES
+    capture macro drop VCKSS_SE_PREDICTION
     capture macro drop VCKSS_DISPLAY_DEFERRED
     capture noisily _vckss_impl `0'
     local command_rc = _rc
@@ -284,6 +285,7 @@ program define _fevc_command, eclass
     capture macro drop VCKSS_SE_AUTO VCKSS_SE_AUTO_REASON VCKSS_SE_SPLIT
     capture macro drop VCKSS_SE_REQUEST VCKSS_SE_SPLIT_REASON VCKSS_SE_STAYERNOISE
     capture macro drop VCKSS_SE_TWOMATCH VCKSS_SE_COMBINATIONS VCKSS_SE_QUANTITIES
+    capture macro drop VCKSS_SE_PREDICTION
     if !`command_rc' {
         capture noisily fevc__numerical post
         local command_rc = _rc
@@ -4526,6 +4528,7 @@ program define _vckss_impl, eclass sortpreserve
         INFERENCEBins(string)                                     ///
         INFERENCEDraws(integer 8) STAYERNOISE(string) TWOMATCH(string) ///
         COMBinations(string) SENSitivity                          ///
+        PREDICTIONSETS(string) PREDICTIONSEED(string)             ///
         PROJECT(varlist numeric) PROJECTEffect(string)            ///
         PROJECTWeight(string) NODISPlay NOLOG VERBOSE                           ///
     ]
@@ -4557,7 +4560,8 @@ program define _vckss_impl, eclass sortpreserve
         `"`preconditioner'"' `"`batch'"' `"`stayers'"'            ///
         `"`deletionid'"' `"`targetweight'"' `"`deletion'"'       ///
         `"`nuisance'"' `"`weight'"' `"`inferencegramprobes'"' `inferencedraws' ///
-        `"`stayernoise'"' `"`twomatch'"' `"`combinations'"' "`sensitivity'" `exact_limit'
+        `"`stayernoise'"' `"`twomatch'"' `"`combinations'"' "`sensitivity'" `exact_limit' ///
+        `"`predictionsets'"' `"`predictionseed'"'
     local backend_fallback = 0
     local backend_fallback_reason ""
     local backend_fallback_phase ""

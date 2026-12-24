@@ -776,6 +776,8 @@ impl PreparedProblemWithMask {
                     )?;
                 core.stayer_blocks = stayer_blocks;
                 core.two_match_squares = two_match_squares;
+                core.combinations.prediction_sets =
+                    vckss_core::component_inference::PredictionSets::AUTOMATIC;
                 core
             } else if repeat_measurement {
                 vckss_core::component_inference::prepare_repeat_measurement_with_interrupt(

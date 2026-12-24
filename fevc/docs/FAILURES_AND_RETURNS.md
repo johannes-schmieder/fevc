@@ -188,7 +188,13 @@ replacement code and the variance of the leading score with independent
 records of the stayers and the rule of `twomatch(symmetric)`, and
 `pair_error` (the part of the numerical error that comes from the pair sum:
 its draws, the sampled pairs of units and their projected kernel entries;
-`numerical_error` holds it unless the variance was replaced). The lead share
+`numerical_error` holds it unless the variance was replaced), and
+`choice_spread` (the standard deviation of the variance estimate, before
+any replacement, over the choices of the prediction sets; zero for one
+choice; not part of `numerical_error`). With several choices
+(`predictionsets()`) every variance, term and bound in this matrix is the mean
+over the choices, `replaced` and `share_replaced` are decided once, on these
+means, and `numerical_error` is that of the mean. The lead share
 and the test for a replaced estimate use these three under any
 `stayernoise()` and `twomatch()`; under `independent` with `symmetric` they are
 the reported ones. `e(stayernoise)` is `bound` or `independent` and
@@ -237,9 +243,13 @@ numerical error of the first term, three for each of eight groups of
 projections left out), `exact_geometry` (1 when the leave-out ratios and
 kernel entries behind the standard errors are exact: at most 2,000
 coefficients, or `exact_limit()` where it is given, and at most 10,000
-deletion units; otherwise 0) and `score_solves` (the solves for the loads of
+deletion units; otherwise 0), `score_solves` (the solves for the loads of
 the remainders of the four leading directions with controls under
-`nuisance(joint)`: 4, otherwise 0). With exact ones `numerical_error` is zero unless
+`nuisance(joint)`: 4, otherwise 0), `prediction_sets` (the number of choices of
+the prediction sets, also in `e(prediction_sets)`) and `prediction_seed` (the seed of
+those after the first, also in `e(prediction_seed)`). The pairs in the first five
+columns are totals over the choices; the units, the workers, the units with one prediction
+and the solves are the same for every choice. With exact ratios `numerical_error` is zero unless
 the pairs of units were sampled, and `exact_solves`, `exact_units`,
 `flagged_solves`, `replicate_solves` and `score_solves` are zero. `flagged_solves` counts the solves for
 the bounds of units on whose products the fitted controls have a large
@@ -783,7 +793,10 @@ estimand. The catalog includes:
   (return code 198) for `combinations()`, which takes at most four rows of
   three weights, none all zero, and the words `correlation` and `shares`,
   separated by backslashes; and `SENSITIVITY_WITHOUT_SPLIT` (return code 198) for
-  `sensitivity` with any other `inference()`;
+  `sensitivity` with any other `inference()`; `INVALID_PREDICTIONSETS` (return code 198)
+  for a `predictionsets()` that is not an integer from 1 to 16, `INVALID_PREDICTIONSEED`
+  (return code 198) for a `predictionseed()` that is not an integer from 0 to 2147483647, and
+  `PREDICTIONSETS_WITHOUT_SPLIT` (return code 198) for either with any other `inference()`;
 - `INFERENCE_MODEL_WITH_SPLIT` (return code 198) for `inference(split)`
   with `inferencemodel(repeat_measurement)`: "inferencemodel() cannot be
   combined with inference(split)." The split-sample standard errors have no

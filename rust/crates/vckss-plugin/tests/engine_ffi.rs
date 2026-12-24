@@ -4976,14 +4976,14 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
 
     let mut report = VckssSplitPanelReportV1::default();
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 728),
         0,
         "{}",
         unsafe { CStr::from_ptr(vckss_rust_engine_last_error()) }.to_string_lossy()
     );
     assert_eq!(
         (report.struct_size, report.schema_version, report.generation),
-        (688, 7, generation)
+        (728, 8, generation)
     );
     assert_eq!((report.stayer_blocks, report.stayer_solves), (0, 0));
     assert_eq!((report.two_match_squares, report.flagged_solves), (0, 0));
@@ -5156,7 +5156,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     assert_eq!(leading.direction_solves, steps);
     assert_eq!((leading.influence_solves, leading.kernel_solves), (4, 32));
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 728),
         0
     );
     assert_eq!(
@@ -5191,11 +5191,12 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     // shares, and the sensitivity diagnostics. The request comes after the attachment and before the
     // solve, and a malformed one is refused.
     let mut weights = VckssSplitCombinationsRequestV1 {
-        struct_size: 112,
-        schema_version: 4,
+        struct_size: 128,
+        schema_version: 5,
         count: 2,
         quantities: 7,
         weights: [[1.0, 1.0, 2.0], [1.0, -1.0, 0.0], [0.0; 3], [0.0; 3]],
+        ..VckssSplitCombinationsRequestV1::default()
     };
     let mut combined = VckssSplitCombinationsV1::default();
     for named in [false, true] {
@@ -5216,7 +5217,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         }
         assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
         assert_eq!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 728),
             0
         );
         assert_eq!(
@@ -5330,7 +5331,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             vckss_rust_engine_result_v1(generation, &mut result, bytes::<VckssEngineResultV1>()),
             0
         );
-        let status = vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688);
+        let status = vckss_rust_engine_split_panel_report_v1(generation, &mut report, 728);
         let expected = if attached {
             0
         } else {
@@ -5366,10 +5367,56 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
         assert_eq!(found[0].variance, numbers.0[15]);
     }
 
+    // The choices of the prediction sets: a number and a seed, reported as used; without them the
+    // package's rule, eight with exact ratios and two on a panel of this size without. Numbers of choices
+    // outside the range, and a number or a seed given without their bit, are refused.
+    let mut choose = |quantities: u32, sets: u32, seed: u64| {
+        let weights = VckssSplitCombinationsRequestV1 {
+            quantities,
+            prediction_sets: sets,
+            prediction_seed: seed,
+            ..weights
+        };
+        let generation = prepare_with_controls(&columns, &[], VCKSS_DELETION_MATCH);
+        assert_eq!(
+            vckss_rust_engine_augment_match_component_inference_interrupt_v4(
+                generation,
+                &augmentation,
+                512
+            ),
+            0
+        );
+        let status = vckss_rust_engine_split_combinations_request_v1(generation, &weights);
+        if status == 0 {
+            assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
+            assert_eq!(
+                vckss_rust_engine_split_panel_report_v1(generation, &mut report, 728),
+                0
+            );
+        }
+        assert_eq!(vckss_rust_engine_release_v1(generation), 0);
+        (status, report)
+    };
+    let (_, rule) = choose(8, 0, 0);
+    let number = if rule.exact_geometry == 1 { 8 } else { 2 };
+    assert_eq!((rule.prediction_sets, rule.prediction_seed), (number, 1));
+    let (_, one) = choose(16, 1, 5);
+    assert_eq!((one.prediction_sets, one.prediction_seed), (1, 5));
+    assert!(one.target.iter().all(|x| x.choice_spread == 0.0));
+    let (_, three) = choose(16, 3, 5);
+    assert_eq!((three.prediction_sets, three.prediction_seed), (3, 5));
+    assert!(three.listed_pairs > 2 * one.listed_pairs);
+    for (quantities, sets, seed) in [(16, 17, 1), (8, 2, 0), (8, 0, 1)] {
+        assert_eq!(
+            choose(quantities, sets, seed).0,
+            ErrorCode::InvalidInput as i32
+        );
+    }
+
     for (count, quantities, row) in [
         (0, 0, [1.0, 0.0, 0.0]),
         (5, 0, [1.0, 0.0, 0.0]),
-        (1, 16, [1.0, 0.0, 0.0]),
+        (1, 32, [1.0, 0.0, 0.0]),
         (1, 3, [0.0; 3]),
         (1, 0, [f64::NAN, 0.0, 0.0]),
     ] {
@@ -5411,7 +5458,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
     );
     assert_eq!(vckss_rust_engine_solve_v4(generation, &solve), 0);
     assert_eq!(
-        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
+        vckss_rust_engine_split_panel_report_v1(generation, &mut report, 728),
         ErrorCode::UnsupportedFeature as i32
     );
     assert_eq!(
@@ -5444,7 +5491,7 @@ fn split_sample_standard_errors_cross_the_plugin_boundary() {
             "{message}"
         );
         assert_ne!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 728),
             0
         );
         assert_eq!(vckss_rust_engine_release_v1(generation), 0);
@@ -5770,7 +5817,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         );
         let mut report = VckssSplitPanelReportV1::default();
         assert_eq!(
-            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 688),
+            vckss_rust_engine_split_panel_report_v1(generation, &mut report, 728),
             0,
             "{}",
             last_error()
@@ -5797,7 +5844,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         assert_eq!((noise.working_floor, noise.signal_truncation), (0.0, 0.0));
         assert_eq!(
             (report.struct_size, report.schema_version, report.generation),
-            (688, 7, generation)
+            (728, 8, generation)
         );
         assert_eq!(report.stayer_blocks, u32::from(blocks));
         assert_eq!(report.two_match_squares, u32::from(squares));
@@ -5810,7 +5857,7 @@ fn split_sample_standard_errors_carry_observation_units() {
         assert!(report.flagged_solves == 0 || (with_control && report.flagged_solves == 3));
         // One for the remainder of each leading direction beside a jointly fitted control.
         let remainders = if with_control && q1 && !exact { 4 } else { 0 };
-        assert_eq!((report.score_solves, report.reserved), (remainders, 0));
+        assert_eq!(report.score_solves, remainders);
         assert_eq!(report.control_share > 0.0, with_control);
         assert!(report.control_share <= 1.0);
         // The movers' observations and the stayers; the stayers'

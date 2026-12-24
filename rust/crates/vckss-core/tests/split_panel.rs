@@ -6,9 +6,9 @@
 use vckss_core::error::{ErrorCode, Result};
 use vckss_core::split_inference::{certify_paths, SplitPaths};
 use vckss_core::split_panel::{
-    combine, ControlOutcome, Leading, Network, PanelOptions, PanelOutcome, PanelReport, PanelUnits,
-    PredictionOptions, Sensitivity, SensitivityInput, SensitivityStatus, SplitPanel, StayerBlocks,
-    StayerForms, Weights,
+    combine, ControlOutcome, Leading, Network, OwnControls, PanelOptions, PanelOutcome,
+    PanelReport, PanelUnits, PredictionOptions, Sensitivity, SensitivityInput, SensitivityStatus,
+    SplitPanel, StayerBlocks, StayerForms, Weights,
 };
 
 struct Fixture {
@@ -1034,6 +1034,187 @@ fn combinations_reproduce_the_dense_reference() {
             }
         }
     }
+}
+
+/// Three choices of the prediction sets, those of the dense reference, against its average: for every
+/// component and for further combinations the estimate, its first term, the bound on every unit, what is
+/// reported and what replaced it, and the spread over the choices; and the averaged covariance of the
+/// leading score with the remainder. Each choice has its own products, pairs and, on the panel with
+/// controls, flags. The replacement is made once, on the averages: the draw of "sparse" with a movers' part
+/// that is not positive is among them.
+#[test]
+fn several_choices_reproduce_the_average_of_the_dense_reference() {
+    const CHOICES: usize = 3;
+    let path = format!(
+        "{}/tests/fixtures/split_panel/choices.txt",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().map(|line| -> Vec<f64> {
+        let numbers = line.split(' ').filter(|x| !x.is_empty());
+        numbers.map(|x| x.parse().unwrap()).collect()
+    });
+    let mut replaced = 0;
+    for name in ["medium", "sparse", "controls"] {
+        let x = Fixture::read(name);
+        let network = Network::new(x.units()).unwrap();
+        let edges = network.edges();
+        let mut paths = vec![SplitPaths::from_weighted_rows(x.rows.clone(), edges).unwrap()];
+        let mut flags = Vec::new();
+        for _ in 1..CHOICES {
+            let mut row = || -> Vec<(u32, f64)> {
+                let x = lines.next().unwrap();
+                assert_eq!(x.len(), 1 + 2 * x[0] as usize);
+                x[1..].chunks(2).map(|z| (z[0] as u32, z[1])).collect()
+            };
+            let rows = (0..edges).map(|_| [row(), row()]).collect();
+            paths.push(SplitPaths::from_weighted_rows(rows, edges).unwrap());
+            certify_paths(&network.graph, paths.last().unwrap()).unwrap();
+            if name == "controls" {
+                let row = lines.next().unwrap();
+                flags.push(row.iter().map(|&x| x > 0.5).collect::<Vec<bool>>());
+            }
+        }
+        assert!(paths[1..].iter().all(|x| x.edges != paths[0].edges));
+        let options = PanelOptions {
+            pairs: usize::MAX >> 1,
+            alternatives: false,
+            reroute: false,
+            two_match_squares: true,
+            ..PanelOptions::default()
+        };
+        let mut panel = SplitPanel::with_choices(x.units(), network, paths, options).unwrap();
+        assert_eq!(panel.choices(), CHOICES);
+        panel.set_exact(|u, v| x.exact(u, v));
+        panel.set_choice_controls(flags.iter().map(|flagged| OwnControls {
+            flagged: flagged.clone(),
+            own_square: None,
+        }));
+        let ratio = combined(&x.ratio);
+        let none = vec![false; x.mass.len()];
+        for draw in &x.draws {
+            let deviation = panel
+                .stayer_deviations(&draw.blocks.residual, &draw.blocks.effect)
+                .unwrap();
+            let flagged = draw.flagged.as_ref().map_or(&none, |x| &x.0);
+            // The numbers F of all units, whichever choice flags them.
+            let bound: [Vec<f64>; 4] = core::array::from_fn(|t| {
+                (0..x.mass.len())
+                    .map(|u| draw.load[t][u] * draw.left_out[u] + draw.within[t][u])
+                    .collect()
+            });
+            let [load, within, bound_of] = [&draw.load, &draw.within, &bound].map(combined);
+            let input = |k: bool| PanelOutcome {
+                outcome: &draw.outcome,
+                load: slices(if k { &load } else { &draw.load }),
+                ratio: slices(if k { &ratio } else { &x.ratio }),
+                left_out: &draw.left_out,
+                maker_inverse: &x.maker_inverse,
+                records: x.records,
+                controls: (name == "controls").then(|| ControlOutcome {
+                    within: slices(if k { &within } else { &draw.within }),
+                    varies: &x.varies,
+                    flagged,
+                    bound: slices(if k { &bound_of } else { &bound }),
+                    own_square: None,
+                    left_out: None,
+                }),
+                blocks: Some(StayerBlocks {
+                    deviation: &deviation,
+                    pairs: [0.0; 4],
+                    centered: false,
+                    controls: None,
+                }),
+                leading: None,
+            };
+            let mean = |x: &[f64]| x[..CHOICES].iter().sum::<f64>() / CHOICES as f64;
+            let mut leading = Vec::new();
+            let want = [0; 4].map(|_| {
+                let row = lines.next().unwrap();
+                if name != "controls" {
+                    leading.push(lines.next().unwrap());
+                }
+                row
+            });
+            let separable = want.each_ref().map(|x| mean(x));
+            let by_choice: Vec<[f64; 4]> = (0..CHOICES)
+                .map(|k| want.each_ref().map(|x| x[k]))
+                .collect();
+            let report = panel
+                .report_of_choices(input(false), separable, [0.0; 4], &by_choice)
+                .unwrap();
+            for (t, want) in want.iter().enumerate() {
+                let [estimate, first, fallback, reported, code, spread] = want[CHOICES..] else {
+                    panic!("a row of choices.txt has {} numbers", want.len())
+                };
+                let (terms, scale) = (&report.terms[t], first.abs() + fallback.abs());
+                for (k, (a, b)) in [
+                    (terms.variance, estimate),
+                    (terms.first(), first),
+                    (terms.fallback, fallback),
+                    (report.covariance[5 * t], reported),
+                    (report.choice_spread[t], spread),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    assert!(close(a, b, scale), "{name} target {t} term {k}: {a} {b}");
+                }
+                assert_eq!(f64::from(report.replaced[t]), code, "{name} target {t}");
+                replaced += usize::from(code > 0.0);
+            }
+            if name != "controls" {
+                let mode = [0, 1, 2, 3].map(|t| x.direction[t].1.as_slice());
+                let input = PanelOutcome {
+                    load: [0, 1, 2, 3].map(|t| draw.leading[t].0.as_slice()),
+                    ratio: [0, 1, 2, 3].map(|t| x.direction[t].2.as_slice()),
+                    leading: Some(Leading {
+                        value: [0, 1, 2, 3].map(|t| x.direction[t].0),
+                        mode,
+                        between: None,
+                        weight: mode,
+                        within: None,
+                        bound: None,
+                    }),
+                    ..input(false)
+                };
+                let separable = [0, 1, 2, 3].map(|t| mean(&leading[t]));
+                let found = panel.leading_covariance(input, separable).unwrap();
+                for (t, (got, want)) in found.iter().zip(&leading).enumerate() {
+                    let want = &want[CHOICES..];
+                    let scale = [want[3].sqrt(), want[5].sqrt()];
+                    for (k, (i, j)) in [(0, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                        for (a, b) in [(got.estimate[k], want[k]), (got.bound[k], want[3 + k])] {
+                            assert!(
+                                close(a, b, scale[i] * scale[j]),
+                                "{name} target {t} entry {k}: {a} {b}"
+                            );
+                        }
+                    }
+                }
+            }
+            let want = [0; 4].map(|_| lines.next().unwrap());
+            let separable = want.each_ref().map(|x| mean(x));
+            let found = panel
+                .combined(COMBINATIONS, input(true), separable, [0.0; 4])
+                .unwrap();
+            for (k, want) in want.iter().enumerate() {
+                let [estimate, fallback, reported, code] = want[CHOICES..] else {
+                    panic!("a row of choices.txt has {} numbers", want.len())
+                };
+                let scale = fallback.abs() + want[0].abs();
+                for (a, b) in [
+                    (found.terms[k].variance, estimate),
+                    (found.terms[k].fallback, fallback),
+                    (found.variance[k], reported),
+                ] {
+                    assert!(close(a, b, scale), "{name} combination {k}: {a} {b}");
+                }
+                assert_eq!(f64::from(found.replaced[k]), code, "{name} combination {k}");
+            }
+        }
+    }
+    assert!(lines.next().is_none() && replaced > 0, "{replaced}");
 }
 
 /// The combinations of the fixtures of three vectors, the first of four.

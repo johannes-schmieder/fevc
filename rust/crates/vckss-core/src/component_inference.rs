@@ -19,6 +19,7 @@ use crate::model_operator::zeroed_f64_with_interrupt;
 use crate::model_solver::ModelCoefficients;
 use crate::problem::CompressedProblem;
 use crate::rng::{CounterRng, ProbeDomain};
+use crate::split_panel::choices::MOST_CHOICES;
 use crate::split_panel::{combine, Weights};
 use crate::structured_variance::{
     StructuredVarianceModel, StructuredVarianceOptions, StructuredVarianceResult,
@@ -251,6 +252,30 @@ pub struct SplitCombinations {
     /// The sensitivity diagnostics beside these variances, with averages over at least this many donors;
     /// zero for none.
     pub sensitivity: usize,
+    pub prediction_sets: PredictionSets,
+}
+
+/// The choices of the prediction sets over which the split-sample variance estimates are averaged. The
+/// default is the one that follows the identifiers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PredictionSets {
+    /// Zero for a number that depends on the size of the network (`choices::automatic`).
+    pub count: usize,
+    pub seed: u64,
+}
+
+impl PredictionSets {
+    /// The number for the size of the network, with the seed that is taken where none is given.
+    pub const AUTOMATIC: Self = Self { count: 0, seed: 1 };
+}
+
+impl Default for PredictionSets {
+    fn default() -> Self {
+        Self {
+            count: 1,
+            ..Self::AUTOMATIC
+        }
+    }
 }
 
 /// What a `SplitCombination` is an estimate of.
@@ -331,6 +356,13 @@ impl SplitCombinations {
                 ErrorCode::InvalidInput,
                 "split_combinations",
                 "a request holds at most four combinations, each with finite weights that are not all zero",
+            ));
+        }
+        if self.prediction_sets.count > MOST_CHOICES {
+            return Err(BackendError::new(
+                ErrorCode::InvalidInput,
+                "split_combinations",
+                "a request names at most sixteen choices of the prediction sets",
             ));
         }
         Ok(())
@@ -3529,7 +3561,7 @@ mod tests {
             weights: vec![[1.0, -1.0, 0.0]],
             correlation: true,
             shares: true,
-            sensitivity: 0,
+            ..SplitCombinations::default()
         };
         let value = |k: usize, [w, f, c]: [f64; 3]| {
             let sum = w + f + 2.0 * c;

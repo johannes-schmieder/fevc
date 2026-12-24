@@ -18,6 +18,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
+use super::choices::{seed_of, ChoiceOptions, Renumbered};
 use super::entries::{leverage_batch, target_batch, zeroed, Carry, Leverage, Target, PROBE_BLOCK};
 use super::network::{Network, PanelUnits, NONE};
 use super::pairs::{exceptional_pairs, inverted, EdgePair, FrameSize, Sizes, Supports};
@@ -81,6 +82,8 @@ pub struct PanelOptions {
     /// third moments and a fourth moment of at least three times the squared variance, as normal
     /// errors have.
     pub two_match_squares: bool,
+    /// The choices of the prediction sets over which the estimates are averaged.
+    pub choices: ChoiceOptions,
     /// Worker threads; zero uses the caller's pool.
     pub threads: usize,
 }
@@ -95,6 +98,7 @@ impl Default for PanelOptions {
             alternatives: true,
             reroute: true,
             two_match_squares: false,
+            choices: ChoiceOptions::default(),
             threads: 0,
         }
     }
@@ -310,6 +314,12 @@ fn support_positions(lengths: [usize; 2]) -> Result<()> {
 }
 
 /// Everything that depends on the network only, and the kernel entries collected for it.
+///
+/// With several choices of the prediction sets (`choices`) this is the first one, and `further` holds the
+/// others as panels of their own: each has its sets, its list of pairs with their entries and its sample
+/// of pairs. The projections, the exact rows and the stayers are common. An estimate is then made
+/// complete for every choice, and the estimates, their first terms and their bounds are averaged before
+/// anything is replaced.
 #[derive(Debug)]
 pub struct SplitPanel {
     movers: usize,
@@ -338,8 +348,15 @@ pub struct SplitPanel {
     exact_solves: u64,
     /// Steps of the plan, with those of the fits that an evaluation can ask for.
     planned: u64,
+    /// The network of the planner where it is a renumbered one.
+    renumbered: Option<Renumbered>,
+    further: Vec<SplitPanel>,
+    /// For a further choice with controls: its flags and own squares in place of those of the first.
+    own_controls: OnceLock<OwnControls>,
     /// Path searches of the last outcome.
     searches: Mutex<Option<Arc<Searches>>>,
+    /// The steps of the evaluations of the last outcome, one count for all choices.
+    counted: Arc<Mutex<Option<(u64, Arc<Steps>)>>>,
     /// By two-match worker, what the replicates take from the last report.
     corrections: Mutex<Arc<Vec<OnceLock<Corrections>>>>,
     /// Inverse number of leverage and of target probes in each half.
@@ -351,6 +368,13 @@ pub struct SplitPanel {
     /// The diagonal entries of the movers' units, and then of the units `kept`, by group of projections.
     groups: Groups,
     kept: Arc<[StayerRecord]>,
+}
+
+/// By unit the flags, and by two-match worker the own squares, of `ControlOutcome` for one choice.
+#[derive(Debug)]
+pub struct OwnControls {
+    pub flagged: Vec<bool>,
+    pub own_square: Option<Vec<Option<f64>>>,
 }
 
 /// A stayer's record whose diagonal entries are kept by group of projections.
@@ -368,8 +392,8 @@ pub struct StayerRecord {
 #[derive(Debug)]
 struct Searches {
     outcome: u64,
-    /// The steps of the plan and the edges that these searches visited.
-    steps: Steps,
+    /// The steps of the plan and the edges that these searches visited, those of the other choices included.
+    steps: Arc<Steps>,
     shards: Vec<Mutex<HashMap<(u32, u32), Option<f64>>>>,
 }
 
@@ -382,7 +406,7 @@ impl Searches {
         })
     }
 
-    fn new(outcome: u64, steps: Steps) -> Self {
+    fn new(outcome: u64, steps: Arc<Steps>) -> Self {
         Self {
             outcome,
             steps,
@@ -527,6 +551,18 @@ pub struct PanelReport {
     pub replicate_solves: u32,
     /// The kernel entries are exact; the engine then takes exact leave-out ratios as well.
     pub exact: bool,
+    /// The number of choices of the prediction sets, the seed of those after the first, and by component
+    /// the standard deviation of the variance estimates over the choices, before any replacement. The
+    /// noise that the choice leaves in the reported variance is about this over the root of their number,
+    /// and `numerical_error` does not hold it. With projected entries the part of the separable
+    /// pair sum that is quadratic in the differences between the choices is left out of the spread.
+    ///
+    /// Every estimate of the report is the mean over the choices, `terms`, `separable`, `concentration` and
+    /// `share_variance` among them, and the replacements are made once, on the means. The numbers of pairs
+    /// are totals over the choices. The units and those with one prediction are the same for all.
+    pub choices: u32,
+    pub choice_seed: u64,
+    pub choice_spread: [f64; TARGETS],
     pub frame: FrameSize,
     pub listed_pairs: u64,
     /// Mover units, two-match workers, edges with one prediction, stayers, and the solves for
@@ -564,6 +600,7 @@ impl PanelReport {
             self.terms[t] = TargetVariance::default();
             (self.replaced[t], self.share_replaced[t]) = (0, 0);
             self.share_variance[t] = 0.0;
+            self.choice_spread[t] = 0.0;
             self.numerical_error[t] = 0.0;
             self.pair_error[t] = 0.0;
         }
@@ -589,8 +626,8 @@ pub struct Combined {
     /// of the first term once the pass has added it.
     pub numerical_error: [f64; TARGETS],
     pub terms: [TargetVariance; TARGETS],
-    /// As `SplitPanel::corrections`, for the replicates.
-    corrections: Vec<OnceLock<Corrections>>,
+    /// As `SplitPanel::corrections`, for the replicates, by choice of the prediction sets.
+    corrections: Vec<Vec<OnceLock<Corrections>>>,
 }
 
 impl Combined {
@@ -897,7 +934,17 @@ impl SplitPanel {
         let mut panel = within(&pool, || {
             let network = Network::new(units)?;
             let paths = predictions(&network.graph, options.predictions)?;
-            Self::with_predictions(units, network, paths, options)
+            let mut panel = Self::with_predictions(units, network, paths, options)?;
+            let edges = panel.network.edges();
+            let limits = [options.predictions.steps, options.listed]
+                .map(|[fixed, by_edge]| fixed.saturating_add(by_edge.saturating_mul(edges as u64)));
+            let spent = [panel.planned, panel.layout.listed as u64];
+            for choice in 1..options.choices.number(edges, spent, limits) {
+                let of = Renumbered::new(&panel.network, options.choices.seed, choice)?;
+                let paths = of.predictions(options.predictions, panel.planned)?;
+                panel.add_choice(units, paths, Some(of))?;
+            }
+            Ok(panel)
         })?;
         panel.pool = pool;
         panel.seconds.plan = start.elapsed().as_secs_f64();
@@ -910,6 +957,95 @@ impl SplitPanel {
         network: Network,
         paths: SplitPaths,
         options: PanelOptions,
+    ) -> Result<Self> {
+        Self::one_choice(units, network, paths, options, [0; 2])
+    }
+
+    /// The plan for several given choices of these predictions.
+    pub fn with_choices(
+        units: PanelUnits<'_>,
+        network: Network,
+        choices: Vec<SplitPaths>,
+        options: PanelOptions,
+    ) -> Result<Self> {
+        let mut choices = choices.into_iter();
+        let first = choices
+            .next()
+            .ok_or_else(|| BackendError::invalid("split_panel", "a plan needs prediction sets"))?;
+        let mut panel = Self::with_predictions(units, network, first, options)?;
+        for paths in choices {
+            panel.add_choice(units, paths, None)?;
+        }
+        Ok(panel)
+    }
+
+    /// Adds a choice, whose plan counts towards the limits together with those before it.
+    fn add_choice(
+        &mut self,
+        units: PanelUnits<'_>,
+        paths: SplitPaths,
+        renumbered: Option<Renumbered>,
+    ) -> Result<()> {
+        let options = PanelOptions {
+            // A sample of pairs of its own.
+            seed: seed_of(self.options.seed, self.further.len() + 1),
+            ..self.options
+        };
+        let listed = self.listed_pairs() as u64;
+        let network = self.network.clone();
+        let mut panel = Self::one_choice(units, network, paths, options, [self.planned, listed])?;
+        if (0..self.network.edges()).any(|e| self.supports().one(e) != panel.supports().one(e)) {
+            return Err(BackendError::invariant(
+                "split_panel",
+                "two choices of the prediction sets disagree on the units with one prediction",
+            ));
+        }
+        panel.renumbered = renumbered;
+        panel.counted = Arc::clone(&self.counted);
+        panel.groups = Groups::new(0)?;
+        self.planned = panel.planned;
+        self.further.push(panel);
+        for panel in &mut self.further {
+            panel.planned = self.planned;
+        }
+        Ok(())
+    }
+
+    /// All choices, this one first.
+    fn each(&self) -> impl Iterator<Item = &Self> {
+        core::iter::once(self).chain(&self.further)
+    }
+
+    /// Number of choices of the prediction sets.
+    pub fn choices(&self) -> usize {
+        1 + self.further.len()
+    }
+
+    /// The mean over the choices of `of`, given the number and the panel of each, or its value for the
+    /// only one.
+    fn mean_of<const N: usize>(
+        &self,
+        of: impl Fn(usize, &Self) -> Result<[Each; N]>,
+    ) -> Result<[Each; N]> {
+        let mut sum = of(0, self)?;
+        if self.further.is_empty() {
+            return Ok(sum);
+        }
+        for (k, panel) in self.further.iter().enumerate() {
+            for (sum, own) in sum.iter_mut().zip(of(k + 1, panel)?) {
+                *sum = add(*sum, own);
+            }
+        }
+        Ok(sum.map(|x| x.map(|x| x / self.choices() as f64)))
+    }
+
+    /// The plan of one choice, given the steps and the listed pairs of those before it.
+    fn one_choice(
+        units: PanelUnits<'_>,
+        network: Network,
+        paths: SplitPaths,
+        options: PanelOptions,
+        spent: [u64; 2],
     ) -> Result<Self> {
         let edges = network.edges();
         if paths.rows() != edges {
@@ -924,7 +1060,7 @@ impl SplitPanel {
         let steps = Steps::new(
             options.predictions.steps,
             edges,
-            paths.telemetry.total_scanned,
+            paths.telemetry.total_scanned.saturating_add(spent[0]),
         );
         let mut searches = 0_u64;
         for e in 0..edges {
@@ -981,7 +1117,7 @@ impl SplitPanel {
                 .sum::<usize>();
         let [fixed, by_edge] = options.listed;
         let most = fixed.saturating_add(by_edge.saturating_mul(edges as u64));
-        if count as u64 > most {
+        if (count as u64).saturating_add(spent[1]) > most {
             return Err(too_much(&format!(
                 "lists more than {most} pairs of units on this network"
             )));
@@ -1083,7 +1219,11 @@ impl SplitPanel {
             exact: Vec::new(),
             exact_solves: 0,
             planned,
+            renumbered: None,
+            further: Vec::new(),
+            own_controls: OnceLock::new(),
             searches: Mutex::default(),
+            counted: Arc::default(),
             corrections: Mutex::default(),
             scale: [[0.0; 2]; 2],
             pool: None,
@@ -1300,16 +1440,41 @@ impl SplitPanel {
         within(&self.pool, f)
     }
 
+    /// The exceptional pairs, summed over the choices of the prediction sets.
     pub fn frame_size(&self) -> FrameSize {
-        self.frame_size
+        self.each().fold(FrameSize::default(), |sum, panel| {
+            let own = panel.frame_size;
+            FrameSize {
+                direct: sum.direct + own.direct,
+                shared: sum.shared + own.shared,
+                sampled_direct: sum.sampled_direct + own.sampled_direct,
+                sampled_shared: sum.sampled_shared + own.sampled_shared,
+            }
+        })
     }
 
+    /// The listed pairs, summed over the choices of the prediction sets.
     pub fn listed_pairs(&self) -> usize {
-        self.layout.listed
+        self.each().map(|panel| panel.layout.listed).sum()
     }
 
-    /// What the panel holds on the heap, counted from the sizes of its plan.
+    /// What the panel holds on the heap, counted from the sizes of its plan and of those of the further
+    /// choices. The choices are recorded from the same projections and evaluated one after the other, but
+    /// their searches and corrections are kept.
     pub fn bytes(&self) -> PanelBytes {
+        self.further.iter().fold(self.own_bytes(), |sum, panel| {
+            let own = panel.own_bytes();
+            let renumbered = panel.renumbered.as_ref().map_or(0, Renumbered::bytes);
+            PanelBytes {
+                plan: sum.plan + own.plan + renumbered,
+                targets: sum.targets + own.targets,
+                evaluation: sum.evaluation + own.evaluation,
+                ..sum
+            }
+        })
+    }
+
+    fn own_bytes(&self) -> PanelBytes {
         fn of<T>(x: &[T]) -> u64 {
             size_of_val(x) as u64
         }
@@ -1399,13 +1564,25 @@ impl SplitPanel {
             frame: &self.frame,
             layout: &self.layout,
         };
-        let movers = self.movers;
+        let (movers, further) = (self.movers, &mut self.further);
         if let Values::Projected(entries, _) = &mut self.values {
             self.scale[0] = inverse_halves(probes);
             within(&self.pool, || -> Result<()> {
                 let carry = &mut self.carry[0];
                 if let Some(add) = leverage_batch(movers, (first, width, probes), carry, &value)? {
-                    listing.for_each(entries, add);
+                    listing.for_each(entries, &add);
+                    for panel in further {
+                        panel.scale[0] = inverse_halves(probes);
+                        let listing = Listing {
+                            network: &panel.network,
+                            paths: &panel.paths,
+                            frame: &panel.frame,
+                            layout: &panel.layout,
+                        };
+                        if let Values::Projected(entries, _) = &mut panel.values {
+                            listing.for_each(entries, &add);
+                        }
+                    }
                 }
                 Ok(())
             })?;
@@ -1441,7 +1618,7 @@ impl SplitPanel {
             frame: &self.frame,
             layout: &self.layout,
         };
-        let (movers, groups) = (self.movers, &mut self.groups);
+        let (movers, groups, further) = (self.movers, &mut self.groups, &mut self.further);
         if let Values::Projected(_, target) = &mut self.values {
             self.scale[1] = inverse_halves(probes);
             within(&self.pool, || -> Result<()> {
@@ -1450,9 +1627,27 @@ impl SplitPanel {
                 }
                 let carry = &mut self.carry[1];
                 let add = target_batch(movers, (first, width, probes), carry, &worker, &firm)?;
-                if let Some(add) = add {
+                if let Some(add) = &add {
                     listing.for_each(target, add);
                 }
+                for panel in further {
+                    panel.scale[1] = inverse_halves(probes);
+                    let listing = Listing {
+                        network: &panel.network,
+                        paths: &panel.paths,
+                        frame: &panel.frame,
+                        layout: &panel.layout,
+                    };
+                    if let Values::Projected(_, target) = &mut panel.values {
+                        if target.is_empty() {
+                            *target = entries(listing.layout.listed)?;
+                        }
+                        if let Some(add) = &add {
+                            listing.for_each(target, add);
+                        }
+                    }
+                }
+                drop(add);
                 groups.add_target((first, width, probes), |c, u| [worker(c, u), firm(c, u)]);
                 Ok(())
             })?;
@@ -1499,13 +1694,17 @@ impl SplitPanel {
     pub fn replicate(&self, input: PanelOutcome<'_>, report: &PanelReport) -> Result<Each> {
         within(&self.pool, || {
             self.check_lengths(&input)?;
-            let products = self.products(&input);
-            let mut evaluation = self.evaluation(input, &products);
-            let kept = Arc::clone(&self.corrections());
-            if kept.len() == self.network.contrasts {
-                evaluation.overlap = Overlap::Take(&kept);
-            }
-            evaluation.replicated(&report.terms)
+            let first = self.mean_of(|_, panel| {
+                let input = panel.own_input(input);
+                let products = panel.products(&input);
+                let mut evaluation = panel.evaluation(input, &products);
+                let kept = Arc::clone(&panel.corrections());
+                if kept.len() == panel.network.contrasts {
+                    evaluation.overlap = Overlap::Take(&kept);
+                }
+                evaluation.first_term()
+            })?;
+            Ok(replicated(first, &report.terms))
         })
     }
 
@@ -1517,11 +1716,67 @@ impl SplitPanel {
     ) -> Result<[f64; TARGETS]> {
         within(&self.pool, || {
             self.check_lengths(&input)?;
-            let products = self.products(&input);
-            let mut evaluation = self.evaluation_of(input, &products, &combined.weights);
-            evaluation.overlap = Overlap::Take(&combined.corrections);
-            evaluation.replicated(&combined.terms)
+            let first = self.mean_of(|k, panel| {
+                let input = panel.own_input(input);
+                let products = panel.products(&input);
+                let mut evaluation = panel.evaluation_of(input, &products, &combined.weights);
+                evaluation.overlap = Overlap::Take(&combined.corrections[k]);
+                evaluation.first_term()
+            })?;
+            Ok(replicated(first, &combined.terms))
         })
+    }
+
+    /// The input of this choice: its own flags and squares beside controls.
+    fn own_input<'a>(&'a self, input: PanelOutcome<'a>) -> PanelOutcome<'a> {
+        let own = self.own_controls.get().zip(input.controls);
+        PanelOutcome {
+            controls: own
+                .map(|(own, controls)| ControlOutcome {
+                    flagged: &own.flagged,
+                    own_square: own.own_square.as_deref(),
+                    ..controls
+                })
+                .or(input.controls),
+            ..input
+        }
+    }
+
+    /// The flags of `control_leverage` for every choice of the prediction sets.
+    pub fn flags_of_choices(
+        &self,
+        control: &[Vec<f64>],
+        deviations: &[f64],
+        limit: f64,
+    ) -> Vec<Vec<bool>> {
+        within(&self.pool, || {
+            self.each()
+                .map(|panel| panel.control_leverage(control, deviations, limit))
+                .collect()
+        })
+    }
+
+    /// The squares of `own_squares` for every choice. The units with one prediction are the same for all.
+    pub fn squares_of_choices(
+        &self,
+        outcome: &[f64],
+        control: &[&[f64]],
+        maker_inverse: &[f64],
+        moved: &[Option<Vec<f64>>],
+    ) -> Result<Vec<Vec<Option<f64>>>> {
+        within(&self.pool, || {
+            self.each()
+                .map(|panel| panel.own_squares(outcome, control, maker_inverse, moved))
+                .collect()
+        })
+    }
+
+    /// Takes the flags and the own squares of the choices after the first, once: with controls
+    /// they rest on the prediction sets. The first choice has those of the inputs.
+    pub fn set_choice_controls(&self, own: impl IntoIterator<Item = OwnControls>) {
+        for (panel, own) in self.further.iter().zip(own) {
+            let _ = panel.own_controls.set(own);
+        }
     }
 
     /// Uses exact entries: `value(u, v)` is (P, B worker, B firm, B covariance).
@@ -1535,6 +1790,14 @@ impl SplitPanel {
     /// The same for a kernel of which the firm variance has other entries on the contrasts of the
     /// two-match workers, the last number. For the two-way kernel the two are one.
     pub fn set_exact_kernel(&mut self, value: impl Fn(usize, usize) -> [f64; 5]) {
+        self.set_exact_values(&value);
+        for panel in &mut self.further {
+            panel.set_exact_values(&value);
+        }
+    }
+
+    /// `set_exact_kernel` for one choice.
+    fn set_exact_values(&mut self, value: &impl Fn(usize, usize) -> [f64; 5]) {
         let listing = self.listing();
         let mut exact = Vec::with_capacity(listing.layout.listed);
         for run in 0..listing.layout.runs.len() {
@@ -1549,7 +1812,9 @@ impl SplitPanel {
     /// network ties two units closely together and where their outcomes are extreme. The edges
     /// whose pairs carry most of it are taken one after the other. Their choice uses the predicted
     /// noise of a pair, not its correction: to make exact what came out large would favor the
-    /// entries with positive noise and bias the sum.
+    /// entries with positive noise and bias the sum. With several choices of the prediction sets the
+    /// pairs of the first one decide: the units are common to all, and the noise is largest at the same
+    /// ties and outcomes in each.
     pub fn heavy_units(&self, input: PanelOutcome<'_>) -> Result<Vec<u32>> {
         if matches!(self.values, Values::Exact(_)) {
             return Ok(Vec::new());
@@ -1662,16 +1927,20 @@ impl SplitPanel {
             }
             (k, _) => Some((k as usize, v)),
         };
-        let listing = Listing {
-            network: &self.network,
-            paths: &self.paths,
-            frame: &self.frame,
-            layout: &self.layout,
-        };
-        if let Values::Projected(p, b) = &mut self.values {
+        // Panel by panel for the further choices, with one value for a pair in all of them.
+        let replace = |panel: &mut Self, pool: &Option<Arc<rayon::ThreadPool>>| {
+            let listing = Listing {
+                network: &panel.network,
+                paths: &panel.paths,
+                frame: &panel.frame,
+                layout: &panel.layout,
+            };
+            let Values::Projected(p, b) = &mut panel.values else {
+                return;
+            };
             // Without target probes there are no entries of B, and nothing to replace.
             if b.len() == p.len() {
-                within(&self.pool, || {
+                within(pool, || {
                     listing
                         .pieces(p)
                         .into_par_iter()
@@ -1693,9 +1962,17 @@ impl SplitPanel {
                         });
                 });
             }
+        };
+        let pool = self.pool.clone();
+        replace(self, &pool);
+        for panel in &mut self.further {
+            replace(panel, &pool);
         }
         self.exact.extend_from_slice(units);
         self.exact.sort_unstable();
+        for panel in &mut self.further {
+            panel.exact.clone_from(&self.exact);
+        }
     }
 
     /// Adds to the count of solves for exact rows of the kernel.
@@ -2069,6 +2346,12 @@ impl SplitPanel {
         &self.stayer_units[first as usize..end as usize]
     }
 
+    /// Whether edge `e` has the smaller number of the two in the network of the planner: where either of two
+    /// contrasts can give the product of a pair the first one does.
+    fn before(&self, e: usize, l: usize) -> bool {
+        self.renumbered.as_ref().map_or(e < l, |of| of.before(e, l))
+    }
+
     /// -1 for the second match of a two-match worker.
     fn sign(&self, u: usize) -> f64 {
         let e = self.network.unit_edge[u] as usize;
@@ -2085,6 +2368,15 @@ impl SplitPanel {
         let products = within(&self.pool, || self.products_of(outcome));
         let [first, _] = products.single;
         [first, products.firm]
+    }
+
+    /// The same for every choice of the prediction sets.
+    pub fn products_of_choices(&self, outcome: &[f64]) -> Vec<[Vec<f64>; 2]> {
+        within(&self.pool, || {
+            self.each()
+                .map(|panel| panel.leave_out_products(outcome))
+                .collect()
+        })
     }
 
     /// By stayer, d'C_gg d for the vector d in place of the deviations from the centres and the kernel C
@@ -2139,20 +2431,54 @@ impl SplitPanel {
     /// The estimates with replacements for values that are not positive: the first term, as in
     /// KSS's replication code, and then the bound on every unit. With the stayers as blocks the
     /// movers' part is replaced, and the stayers' squares are added to it.
+    ///
+    /// With several choices of the prediction sets the estimate, its first term and the bound are the means of
+    /// those of every choice (`averaged`), and the replacement is made once, on these. `separable`
+    /// is then the mean of the separable pair sums, each with the products of its choice
+    /// (`products_of_choices`).
     pub fn report(
         &self,
         input: PanelOutcome<'_>,
         separable: [f64; TARGETS],
         separable_error: [f64; TARGETS],
     ) -> Result<PanelReport> {
+        self.report_of_choices(input, separable, separable_error, &[])
+    }
+
+    /// The same with the separable pair sums of the choices one by one, where these are known: their mean
+    /// is `separable`. They enter the spread over the choices alone.
+    pub fn report_of_choices(
+        &self,
+        input: PanelOutcome<'_>,
+        separable: [f64; TARGETS],
+        separable_error: [f64; TARGETS],
+        by_choice: &[[f64; TARGETS]],
+    ) -> Result<PanelReport> {
         let start = Instant::now();
-        let (terms, concentration) = within(&self.pool, || -> Result<_> {
+        let mut found = Vec::with_capacity(self.choices());
+        let [concentration] = within(&self.pool, || -> Result<_> {
             self.check_lengths(&input)?;
-            let products = self.products(&input);
-            let (terms, kept) = self.estimated(self.evaluation(input, &products), separable)?;
-            *self.corrections() = Arc::new(kept);
-            Ok((terms, self.concentration(input, &products)))
+            for panel in self.each() {
+                let input = panel.own_input(input);
+                let products = panel.products(&input);
+                // Their mean for every choice, as in `combined`, so that a combination that is a target has
+                // its numbers to the last bit.
+                let (terms, kept) =
+                    panel.estimated(panel.evaluation(input, &products), separable)?;
+                *panel.corrections() = Arc::new(kept);
+                found.push((terms, panel.concentration(input, &products)));
+            }
+            self.mean_of(|k, _| Ok([found[k].1]))
         })?;
+        let of_choices: Vec<[TargetVariance; TARGETS]> = found.iter().map(|x| x.0).collect();
+        let terms = averaged(&of_choices);
+        let mut estimates = of_choices
+            .iter()
+            .map(|x| x.map(|x| x.variance))
+            .collect::<Vec<Each>>();
+        for (estimate, own) in estimates.iter_mut().zip(by_choice) {
+            *estimate = core::array::from_fn(|t| estimate[t] - 2.0 * (own[t] - separable[t]));
+        }
         let (variance, replaced) = usable(&terms);
         let share = terms.map(|x| positive(x.records, 0.0));
         let mut covariance = [0.0; TARGETS * TARGETS];
@@ -2183,8 +2509,11 @@ impl SplitPanel {
             pair_error,
             replicate_solves: 0,
             exact: matches!(self.values, Values::Exact(_)),
-            frame: self.frame_size,
-            listed_pairs: self.layout.listed as u64,
+            choices: self.choices() as u32,
+            choice_seed: self.options.choices.seed,
+            choice_spread: spread(&estimates),
+            frame: self.frame_size(),
+            listed_pairs: self.listed_pairs() as u64,
             counts: [
                 self.movers as u64,
                 self.network.contrasts as u64,
@@ -2223,11 +2552,17 @@ impl SplitPanel {
                 "a combination of the components needs finite weights and no leading direction",
             ));
         }
-        let (terms, corrections) = within(&self.pool, || {
+        let found: Vec<_> = within(&self.pool, || {
             self.check_lengths(&input)?;
-            let products = self.products(&input);
-            self.estimated(self.evaluation_of(input, &products, &weights), separable)
+            let of = |panel: &Self| {
+                let input = panel.own_input(input);
+                let products = panel.products(&input);
+                panel.estimated(panel.evaluation_of(input, &products, &weights), separable)
+            };
+            self.each().map(of).collect::<Result<_>>()
         })?;
+        let (terms, corrections): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        let terms = averaged(&terms);
         let (variance, replaced) = usable(&terms);
         Ok(Combined {
             weights,
@@ -2259,14 +2594,44 @@ impl SplitPanel {
     }
 
     /// Covariances of the leading scores with the remainders. `input` holds the remainders and
-    /// `separable` their separable pair sums.
+    /// `separable` their separable pair sums. With several choices of the prediction sets, which share
+    /// the directions, all entries are the means over the choices.
     pub fn leading_covariance(
         &self,
         input: PanelOutcome<'_>,
         separable: [f64; TARGETS],
     ) -> Result<[LeadingCovariance; TARGETS]> {
-        within(&self.pool, || {
+        let found: Vec<[LeadingCovariance; TARGETS]> = within(&self.pool, || {
             self.check_lengths(&input)?;
+            self.each()
+                .map(|panel| panel.leading_of_choice(panel.own_input(input), separable))
+                .collect::<Result<_>>()
+        })?;
+        if let [only] = found[..] {
+            return Ok(only);
+        }
+        let count = found.len() as f64;
+        Ok(core::array::from_fn(|t| {
+            let mean = |of: &dyn Fn(&LeadingCovariance) -> f64| {
+                found.iter().map(|x| of(&x[t])).sum::<f64>() / count
+            };
+            LeadingCovariance {
+                estimate: [0, 1, 2].map(|k| mean(&|x| x.estimate[k])),
+                bound: [0, 1, 2].map(|k| mean(&|x| x.bound[k])),
+                first: mean(&|x| x.first),
+                pair: mean(&|x| x.pair),
+                stayers: found[0][t].stayers,
+            }
+        }))
+    }
+
+    /// The same for one choice.
+    fn leading_of_choice(
+        &self,
+        input: PanelOutcome<'_>,
+        separable: [f64; TARGETS],
+    ) -> Result<[LeadingCovariance; TARGETS]> {
+        within(&self.pool, || {
             let products = self.products(&input);
             // The numerical error of these pair sums is not reported.
             let evaluation = Evaluation {
@@ -2333,14 +2698,20 @@ impl SplitPanel {
 
     /// The variance estimates. `separable[t]` is sum_{u,v} C_uv^2 a_u a_v over all pairs, the
     /// diagonal included, with a the products of `leave_out_products` and zero for the units
-    /// that `controls` flags.
+    /// that `controls` flags. With several choices of the prediction sets both are means over them.
     pub fn evaluate(
         &self,
         input: PanelOutcome<'_>,
         separable: [f64; TARGETS],
     ) -> Result<[TargetVariance; TARGETS]> {
         self.check_lengths(&input)?;
-        self.evaluate_with(input, &self.products(&input), separable)
+        let of = |panel: &Self| {
+            let input = panel.own_input(input);
+            let products = panel.products(&input);
+            Self::finite(panel.evaluation(input, &products).run(separable)?)
+        };
+        let found = self.each().map(of).collect::<Result<Vec<_>>>()?;
+        Ok(averaged(&found))
     }
 
     fn check_lengths(&self, input: &PanelOutcome<'_>) -> Result<()> {
@@ -2367,17 +2738,6 @@ impl SplitPanel {
         Ok(())
     }
 
-    /// The variance estimates with the products of the outcome, which the callers that need
-    /// them for more make once.
-    fn evaluate_with(
-        &self,
-        input: PanelOutcome<'_>,
-        products: &Products,
-        separable: [f64; TARGETS],
-    ) -> Result<[TargetVariance; TARGETS]> {
-        Self::finite(self.evaluation(input, products).run(separable)?)
-    }
-
     fn finite(out: [TargetVariance; TARGETS]) -> Result<[TargetVariance; TARGETS]> {
         if out
             .iter()
@@ -2402,8 +2762,19 @@ impl SplitPanel {
         let searches = match &*kept {
             Some(x) if x.outcome == outcome => Arc::clone(x),
             _ => {
-                let limit = self.options.predictions.steps;
-                let steps = Steps::new(limit, self.network.edges(), self.planned);
+                // One count for all choices.
+                let mut counted = self
+                    .counted
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let steps = match &*counted {
+                    Some((of, steps)) if *of == outcome => Arc::clone(steps),
+                    _ => {
+                        let limit = self.options.predictions.steps;
+                        let steps = Steps::new(limit, self.network.edges(), self.planned);
+                        Arc::clone(&counted.insert((outcome, Arc::new(steps))).1)
+                    }
+                };
                 Arc::clone(kept.insert(Arc::new(Searches::new(outcome, steps))))
             }
         };
@@ -2475,6 +2846,64 @@ fn positive([variance, first, fallback]: [f64; 3], stayers: f64) -> (f64, u8) {
     } else {
         (fallback, 2)
     }
+}
+
+/// The reported variances with the pair sums of `terms` and these first terms and fallbacks, given with the
+/// squares of the stayers in blocks (`Evaluation::first_term`).
+fn replicated([first, fallback, stayers]: [Each; 3], terms: &[TargetVariance; TARGETS]) -> Each {
+    core::array::from_fn(|t| {
+        positive(
+            [first[t] - terms[t].pair, first[t], fallback[t]],
+            stayers[t],
+        )
+        .0
+    })
+}
+
+/// The terms of an estimate from those of every choice of the prediction sets: the means, before anything is
+/// replaced. The samples of pairs are independent. The projected entries are common to all choices, and
+/// the errors that they bring are added up as if they were one.
+fn averaged(terms: &[[TargetVariance; TARGETS]]) -> [TargetVariance; TARGETS] {
+    if let [only] = terms {
+        return *only;
+    }
+    let count = terms.len() as f64;
+    core::array::from_fn(|t| {
+        let mean = |of: &dyn Fn(&TargetVariance) -> f64| {
+            terms.iter().map(|x| of(&x[t])).sum::<f64>() / count
+        };
+        let square = |of: &dyn Fn(&TargetVariance) -> f64| {
+            terms.iter().map(|x| of(&x[t]).powi(2)).sum::<f64>().sqrt() / count
+        };
+        TargetVariance {
+            variance: mean(&|x| x.variance),
+            first_split: mean(&|x| x.first_split),
+            first_single: mean(&|x| x.first_single),
+            first_contrast: mean(&|x| x.first_contrast),
+            pair: mean(&|x| x.pair),
+            sampling_error: square(&|x| x.sampling_error),
+            entry_error: mean(&|x| x.entry_error),
+            fallback: mean(&|x| x.fallback),
+            // The same for every choice.
+            stayers: terms[0][t].stayers,
+            movers: mean(&|x| x.movers),
+            records: [0, 1, 2].map(|k| mean(&|x| x.records[k])),
+            score: [0, 1].map(|k| mean(&|x| x.score[k])),
+        }
+    })
+}
+
+/// Standard deviation of the variance estimates over the choices of the prediction sets; zero for one.
+fn spread(estimates: &[Each]) -> Each {
+    let count = estimates.len() as f64;
+    core::array::from_fn(|t| {
+        if estimates.len() < 2 {
+            return 0.0;
+        }
+        let mean = estimates.iter().map(|x| x[t]).sum::<f64>() / count;
+        let square: f64 = estimates.iter().map(|x| (x[t] - mean).powi(2)).sum();
+        (square / (count - 1.0)).sqrt()
+    })
 }
 
 /// The two-match workers among the users of an edge, each once: the users are sorted by edge, and
@@ -2797,19 +3226,6 @@ impl Evaluation<'_> {
         }
     }
 
-    /// The reported variances with the pair sums of `terms` and the first terms and fallbacks of this
-    /// evaluation.
-    fn replicated(&self, terms: &[TargetVariance; TARGETS]) -> Result<Each> {
-        let [first, fallback, stayers] = self.first_term()?;
-        Ok(core::array::from_fn(|t| {
-            positive(
-                [first[t] - terms[t].pair, first[t], fallback[t]],
-                stayers[t],
-            )
-            .0
-        }))
-    }
-
     /// C_uv of a listed pair.
     fn kernel(&self, Listed { slot, u, v }: Listed) -> Entries {
         let (p, b) = self.raw(slot);
@@ -3073,10 +3489,14 @@ impl Evaluation<'_> {
         };
         let pair = (e as u32, l as u32);
         let prediction = self.searches.get(pair, || {
-            let graph = &self.panel.network.graph;
+            let panel = self.panel;
             let sets = [0, 1].map(|s| sup.get(s, e).len());
-            let most = most_rerouted(&self.panel.options.predictions, sets);
-            let (weights, visits) = scratch.reroute(graph, pair, sup.get(kept, e), (2, most))?;
+            let limits = (2, most_rerouted(&panel.options.predictions, sets));
+            let taken = sup.get(kept, e);
+            let (weights, visits) = match &panel.renumbered {
+                None => scratch.reroute(&panel.network.graph, pair, taken, limits)?,
+                Some(of) => of.reroute(scratch, pair, taken, limits)?,
+            };
             let prediction = weights.map(|weights| {
                 weights
                     .iter()
@@ -3939,7 +4359,7 @@ impl Evaluation<'_> {
                 && !sup.has(0, w, other)
                 && !sup.has(1, w, other)
                 && !sup.has(0, other, w)
-                && (!panel.network.is_contrast(other) || other > w)
+                && (!panel.network.is_contrast(other) || panel.before(w, other))
         };
         let swapped = !contrast(e, l) && contrast(l, e);
         let mut sum = [0.0; TARGETS];
@@ -4875,7 +5295,7 @@ mod tests {
                 ratio: Vec::new(),
                 overlap: Overlap::Compute,
                 scratch: Mutex::default(),
-                searches: Arc::new(Searches::new(0, Steps::new([u64::MAX, 0], 0, 0))),
+                searches: Arc::new(Searches::new(0, Arc::new(Steps::new([u64::MAX, 0], 0, 0)))),
                 level: LEVEL,
                 metric: [1.0; TARGETS],
                 weights: None,

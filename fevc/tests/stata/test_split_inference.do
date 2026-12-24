@@ -42,7 +42,7 @@ global FEVC_DEFAULT_INFERENCE "split_first"
 local native 0
 capture quietly fevc_rust probe
 if !_rc {
-    if r(component_split_api)==14 local native 1
+    if r(component_split_api)==15 local native 1
 }
 
 * Movers: the ex2 panel (200 workers, three jobs of two years each). Stayers:
@@ -190,9 +190,9 @@ program define _split_check
     matrix `ci' = e(component_inference)
     matrix `panel' = e(split_panel)
     matrix `design' = e(split_panel_design)
-    assert rowsof(`panel')==4 & colsof(`panel')==13
+    assert rowsof(`panel')==4 & colsof(`panel')==14
     assert "`e(stayernoise)'"=="bound"
-    assert rowsof(`design')==1 & colsof(`design')==24
+    assert rowsof(`design')==1 & colsof(`design')==26
     * Three solves for each of eight groups of projections left out, for the
     * numerical error of the first term.
     assert `design'[1,22]==24 & `design'[1,23]==0
@@ -580,7 +580,9 @@ if `native' {
                 quietly fevc log_wage x `origin', `asked'
                 assert "`e(inference)'"=="split" & el(e(split_panel_design),1,23)==("`treatment'"!="exact_limit(2)")
                 * Estimates, standard errors, intervals and kinds of interval,
-                * and then the lead shares and the diagnostics.
+                * and then the lead shares and the diagnostics. The lower bound of the
+                * worker variance is a thousandth of its standard error here, and its
+                * change relative to itself larger for this.
                 foreach name in b component_inference ends split_panel combinations inference_intervals sensitivity {
                     if "`name'"=="ends" {
                         matrix `A' = e(inference_intervals)
@@ -588,7 +590,7 @@ if `native' {
                     }
                     else matrix `A' = e(`name')
                     local tolerance = cond("`treatment'"=="exact_limit(2)",1e-6, ///
-                        cond(inlist("`name'","inference_intervals","sensitivity"),1e-7,1e-8))
+                        cond(inlist("`name'","split_panel","combinations","b"),1e-8,1e-7))
                     if "`origin'"=="year" matrix same_`name' = `A'
                     else {
                         * The largest change of an entry relative to itself.
@@ -1283,6 +1285,64 @@ foreach mode in auto model highrank q1 none {
     capture fevc log_wage, `common' inference(`mode') sensitivity
     assert _rc==198 & "`e(withholding_status)'"=="SENSITIVITY_WITHOUT_SPLIT"
     assert strpos(`"`e(withholding_detail)'"',"sensitivity requires inference(split)")>0
+    foreach option in "predictionsets(1)" "predictionseed(3)" {
+        capture fevc log_wage, `common' inference(`mode') `option'
+        assert _rc==198 & "`e(withholding_status)'"=="PREDICTIONSETS_WITHOUT_SPLIT"
+    }
+}
+* predictionsets() takes an integer from 1 to 16, predictionseed() a seed.
+foreach bad in 0 17 1.5 x "2 3" {
+    capture fevc log_wage, `common' inference(split) predictionsets(`bad')
+    assert _rc==198 & "`e(withholding_status)'"=="INVALID_PREDICTIONSETS"
+}
+foreach bad in -1 1.5 x {
+    capture fevc log_wage, `common' inference(split) predictionseed(`bad')
+    assert _rc==198 & "`e(withholding_status)'"=="INVALID_PREDICTIONSEED"
+}
+if `native' {
+    * The choices of the prediction sets: eight without the option where the
+    * leave-out ratios are exact. They change the variances and no other number;
+    * one choice has no spread and does not depend on the seed of the others;
+    * neither the threads nor the seeds of the estimate move the average.
+    tempname one eight sets
+    quietly fevc log_wage, `exact_common' inference(split)
+    assert e(prediction_sets)==8 & e(prediction_seed)==1
+    matrix `eight' = e(split_panel)
+    matrix `sets' = e(b)
+    assert el(e(split_panel_design),1,25)==8 & el(e(split_panel_design),1,26)==1
+    forvalues t = 1/4 {
+        assert `eight'[`t',14]>0
+    }
+    tempfile choices
+    quietly log using `"`choices'"', text replace name(_split_choices)
+    estat inference
+    quietly log close _split_choices
+    _split_note_shown `"`choices'"' "Prediction sets: every estimate is the mean over 8 choices"
+    quietly fevc log_wage, `exact_common' inference(split) predictionsets(8) seed(99) nativethreads(1)
+    matrix `one' = e(split_panel)
+    assert mreldif(`eight',`one')==0
+    quietly fevc log_wage, `exact_common' inference(split) predictionseed(2)
+    matrix `one' = e(b)
+    assert e(prediction_sets)==8 & e(prediction_seed)==2 & mreldif(`sets',`one')==0
+    assert el(e(split_panel),2,1)!=`eight'[2,1]
+    quietly fevc log_wage, `exact_common' inference(split) predictionsets(1)
+    matrix `one' = e(b)
+    assert e(prediction_sets)==1 & mreldif(`sets',`one')==0
+    matrix `one' = e(split_panel)
+    forvalues t = 1/4 {
+        assert `one'[`t',14]==0 & `one'[`t',1]!=`eight'[`t',1]
+    }
+    quietly log using `"`choices'"', text replace name(_split_choices)
+    estat inference
+    quietly log close _split_choices
+    _split_note_shown `"`choices'"' "Prediction sets: one choice, which follows the identifiers"
+    quietly fevc log_wage, `exact_common' inference(split) predictionsets(1) predictionseed(7)
+    matrix `eight' = e(split_panel)
+    assert mreldif(`one',`eight')==0
+    * With projections, beside further combinations and the sensitivity block.
+    quietly fevc log_wage, `common' inference(split) predictionsets(3) sensitivity combinations(1 1 2)
+    assert e(prediction_sets)==3 & el(e(split_panel_design),1,23)==0
+    assert reldif(el(e(combinations),1,5)^2,el(e(component_inference),4,2)^2)<1e-10
 }
 * combinations() takes at most four rows of three numbers, none all zero, and
 * the words correlation and shares.

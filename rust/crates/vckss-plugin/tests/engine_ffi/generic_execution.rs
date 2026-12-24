@@ -2238,7 +2238,7 @@ fn split_sample_standard_errors_do_not_depend_on_the_threads() {
             ok(vckss_rust_engine_split_panel_report_v1(
                 generation,
                 &mut report,
-                688,
+                728,
             ));
             assert!(report.counts[4] > 0);
             report.seconds = [0.0; 5];

@@ -35,8 +35,8 @@ def test_capability_bit_and_source_code_agree_across_layers():
     assert "__vckss_rust_comp_split_api" in shim
     assert "VCKSS_CORE_SPLIT_SE_V1_READY == UINT64_C(1048576)" in abi
     assert "VCKSS_COMPONENT_VARIANCE_SPLIT_SAMPLE == 5u" in abi
-    assert "sizeof(VckssSplitPanelReportV1) == 688" in abi
-    assert "sizeof(VckssSplitPanelTargetV1) == 96" in abi
+    assert "sizeof(VckssSplitPanelReportV1) == 728" in abi
+    assert "sizeof(VckssSplitPanelTargetV1) == 104" in abi
     rust_api = read("fevc/fevc_rust.ado")
     assert "comp_split_api" in rust_api
     assert "return scalar component_split_api" in rust_api
@@ -109,7 +109,7 @@ def test_combinations_travel_as_weights_and_come_back_with_variances():
     v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
     header = read("rust/stata_backend/include/vckss_rust.h")
     abi = read("rust/stata_backend/tests/abi_header_compat_test.c")
-    for name, size in (("RequestV1", 112), ("V1", 2424)):
+    for name, size in (("RequestV1", 128), ("V1", 2424)):
         assert f"const _: [(); {size}] = [(); size_of::<VckssSplitCombinations{name}>()];" in v5
         assert f"}} VckssSplitCombinations{name};" in header
         assert f"sizeof(VckssSplitCombinations{name}) == {size}" in abi
@@ -212,8 +212,8 @@ def test_receipts_report_the_split_source_before_the_repeat_flag():
 def test_report_export_layout():
     v5 = read("rust/crates/vckss-plugin/src/ffi_component_v5.rs")
     assert 'pub extern "C" fn vckss_rust_engine_split_panel_report_v1(' in v5
-    assert "const _: [(); 96] = [(); size_of::<VckssSplitPanelTargetV1>()];" in v5
-    assert "const _: [(); 688] = [(); size_of::<VckssSplitPanelReportV1>()];" in v5
+    assert "const _: [(); 104] = [(); size_of::<VckssSplitPanelTargetV1>()];" in v5
+    assert "const _: [(); 728] = [(); size_of::<VckssSplitPanelReportV1>()];" in v5
     header = read("rust/stata_backend/include/vckss_rust.h")
     assert "} VckssSplitPanelReportV1;" in header
     assert "int32_t vckss_rust_engine_split_panel_report_v1(" in header
@@ -230,8 +230,8 @@ def test_report_export_layout():
     shim = read("rust/stata_backend/cshim/stata_entry.c")
     assert "vckss_rust_engine_split_panel_solves_v1(" in shim
     assert "split-sample solves did not reconcile" in shim
-    assert "const double design[24] = {" in shim and "index < 24u" in shim
-    assert "const double values[13] = {" in shim and "index < 13u" in shim
+    assert "const double design[26] = {" in shim and "index < 26u" in shim
+    assert "const double values[14] = {" in shim and "index < 14u" in shim
     # 4: stayers as blocks, their part of the variance and the inputs of the shares.
     # 5: the rule for two-match workers. 6: the solves for the bounds of flagged units and the
     # largest share of a control direction in one block. 7: the numerical error of the whole
@@ -240,14 +240,15 @@ def test_report_export_layout():
     # 10: the directions of the matrix with the controls' fit and their confirmation.
     # 11: standard errors of linear combinations of the components. 12: of the correlation and the shares.
     # 13: the sensitivity diagnostics. 14: beside an exact point estimate, and a named exact_limit().
-    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 14u : 0u" in shim
+    # 15: the choices of the prediction sets.
+    assert "VCKSS_CORE_SPLIT_SE_V1_READY) != 0 ? 15u : 0u" in shim
     transport = read("rust/stata_backend/tests/cshim_error_transport_test.c")
-    assert "saved_component_split_api == 14" in transport
+    assert "saved_component_split_api == 15" in transport
     fetch = read("fevc/fevc__rust_component_fetch.ado")
-    assert "colsof(__fevc_split_design)==24" in fetch
-    assert "forvalues column = 1/24 {" in fetch
-    assert "matrix `split_panel' = J(4,13,.)" in read("fevc/fevc_rust.ado")
-    assert "matrix `split_design' = J(1,24,.)" in read("fevc/fevc_rust.ado")
+    assert "colsof(__fevc_split_design)==26" in fetch
+    assert "forvalues column = 1/26 {" in fetch
+    assert "matrix `split_panel' = J(4,14,.)" in read("fevc/fevc_rust.ado")
+    assert "matrix `split_design' = J(1,26,.)" in read("fevc/fevc_rust.ado")
     # The rule of the exact point estimate, with a default of its own.
     engine = read("rust/crates/vckss-plugin/src/ffi_engine.rs")
     assert "const SPLIT_EXACT_LIMIT: usize = 2_000;" in engine
@@ -268,6 +269,7 @@ def test_report_export_layout():
         "share_replaced",
         "share_score",
         "pair_error",
+        "choice_spread",
     ]
     assert _column_names("split_design")[15:] == [
         "exact_units",
@@ -279,6 +281,8 @@ def test_report_export_layout():
         "replicate_solves",
         "exact_geometry",
         "score_solves",
+        "prediction_sets",
+        "prediction_seed",
     ]
     assert "fn split_sample_standard_errors_carry_observation_units()" in tests
 
@@ -360,7 +364,7 @@ def test_stata_front_end_routes_and_posts_split():
     # One pair of draws gives no estimate of the numerical error.
     assert "if `se_split' & (mod(`inferencedraws',2) | `inferencedraws'<4) {" in route
     assert route.count("inference(split) needs an even inferencedraws() of at least 4") == 2
-    assert "(`se_split' & r(component_split_api)!=14)" in route
+    assert "(`se_split' & r(component_split_api)!=15)" in route
     # exact_limit() omitted is told from its default of 500, and a value that is given
     # reaches the plugin as 8 in the quantities of the request.
     command = read("fevc/fevc.ado")
@@ -687,7 +691,7 @@ def test_returns_of_the_split_post_are_documented():
 def test_columns_of_the_split_report_are_documented():
     panel = _column_names("split_panel")
     design = _column_names("split_design")
-    assert len(panel) == 13 and len(design) == 24
+    assert len(panel) == 14 and len(design) == 26
     help_text = read("fevc/fevc.sthlp")
     returns = read("fevc/docs/FAILURES_AND_RETURNS.md")
     for name in panel:
