@@ -85,9 +85,9 @@ with e_1 and e_2 the residuals of the two predictions, g = Ky the loads and w th
 deviations within a match, which only controls bring. C̃ is the squared kernel with KSS's corrections, and π_el has
 the product of the two error variances as its mean.
 
-- A unit with one prediction enters with one square whose mean is at least its variance. For a match this is the
-  square of its own outcome, net of the sample mean and the fitted controls; for a contrast it is that or the square of its
-  leave-out residual, by the rule of KSS's code for which is expected to be smaller. See "One prediction" below.
+- A unit with one prediction enters with one square whose mean is at least its variance: that of its leave-out
+  residual, or that of its outcome without the worker effect, by the rule of KSS's code for which is expected to be
+  smaller. See "One prediction" below.
 - With controls a stayer enters with one square, of the sum over the records of the loads times the leave-out
   residuals.
 - Some pairs of units use each other in their predictions and have no such product. `pairrule(made)`, the default,
@@ -126,16 +126,33 @@ standard error of 0.02, up to 1,024 on small and 256 on large panels; `r(design_
 what was reached. A ratio that is not above three of its standard errors leaves no test.
 
 **One prediction.** Let e be a unit with one prediction, z_e its scaled outcome with mean m_e and variance s_e, and
-g_e its load. K has zero blocks, so g_e does not depend on the error of e, and
+g_e its load. K has zero blocks, so g_e does not depend on the error of e. For any centre c_e that does not depend on
+it either
 
-    E[g_e² z_e²] = E[g_e²] (s_e + m_e²) ≥ E[g_e²] s_e,
+    E[g_e² (z_e − c_e)²] = E[g_e²] s_e + E[g_e² (m_e − c_e)²] ≥ E[g_e²] s_e,
 
-which is the unit's part of the variance, up to the term of order 1/N from the sample mean. The hypothesis is not
-used, and with controls and dependence within the match the same holds for the sum over its records. The leave-out
-residual is z_e less a prediction, and the units that predict e are in g_e too. Its square is large enough on average
-as well, but it brings the fourth moments of their errors: with skewed errors the variance was 4 to 8 times the truth
-because of two per cent of the units. The own square is the larger one where the wage levels of workers differ by much
-more than the errors.
+which is the unit's part of the variance, up to the term of order 1/N that the sample mean leaves in g_e. The
+hypothesis is not used, and with controls and dependence within the match the same holds for the sum over its records.
+Centres differ in what they add:
+
+- the prediction of e from the others, which gives the leave-out residual. It adds the error of the prediction. The
+  units that predict e are in g_e too, so this brings the fourth moments of their errors;
+- the mean of the worker's other matches. It takes the worker effect out, as the contrast of a worker with two matches
+  does, and adds the difference between the firm effect of the match and those of the others, times the records of the
+  match, and the error of their mean;
+- the sample mean. It adds the worker effect, times the records of the match. With worker effects of the size of those
+  in wage data the variance is up to about 28 times the truth and the test has no power, so the command does not take
+  it.
+
+The command takes one of the first two, by the rule that KSS's code has for contrasts. From the matches with two
+predictions, less those whose predictions or deviations use e, it estimates the error variance and what the deviation adds
+for each record, and takes the deviation where this is expected to be less than the error of the prediction. The choice
+does not depend on the error of e, so the inequality holds for the square that is chosen. Neither centre would do alone:
+the leave-out residual makes the variance about 5 to 125 times the truth with skewed errors on thin networks, and the
+deviation is the larger one where the firm effects differ by much more than the errors.
+
+For matches the worker effects do not enter the choice or the square. They do enter θ itself and the loads of
+workers with three matches or more (see "Centring").
 
 The argument is about the mean of the estimate. It does not say how often θ exceeds a multiple of its square root: a
 smaller estimate rejects more, under the alternative and under the hypothesis. The size below is from simulations.
@@ -169,12 +186,12 @@ Not offered:
 - controls partialled out first;
 - weights, and general restrictions.
 
-## Development runs (December 23, 2026)
+## Development runs (December 24, 2026)
 
 Rejection rates in per cent at a nominal 5, with the native calculation. These are development runs without a frozen
-manifest. They repeat those of December 22, with the same draws, after the changes that followed the third outside
-review; the squares of the units with one prediction were chosen after runs on panels of this kind. The eight panels are those of the check of the second outside review: two
-groups or classes of firms, two to six years, firm sizes from a Pareto distribution. Each has 5,000 draws for each of
+manifest, and the rule for the units with one prediction was chosen after runs on panels of this kind, so they do not
+confirm it independently. The eight panels are those of the check of the second outside review: two groups or classes
+of firms, two to six years, firm sizes from a Pareto distribution. Each has 5,000 draws for each of
 seven laws of the matches' errors: normal, t with 5 degrees of freedom, lognormal(0.5) and (1), 2 per cent of the
 matches with seven times the standard deviation, and one-sided shocks to 2 and 0.5 per cent of the matches that hold
 80 per cent of the variance. The simulation error of a rate is at most 0.3 points. Every draw gave a test. The
@@ -185,43 +202,50 @@ entries are the lowest and the highest rate over the seven laws; power is for no
 |---|---|---|---|---|---|---|---|
 | groups, 6 years | 493 | 11 | 1.5 to 2.6 | 1.1 to 1.7 | 14 to 18 | 10, 29, 69 | 9, 26, 66 |
 | groups, 6 years, equal variances | 639 | 31 | 3.3 to 3.9 | 2.1 to 3.1 | 9 to 24 | 17, 38, 81 | 12, 31, 76 |
-| groups, 6 years, one small | 1,028 | 31 | 3.1 to 5.1 | 2.8 to 3.5 | 20 to 32 | 18, 37, 74 | 14, 31, 68 |
-| groups, 6 years | 1,035 | 74 | 2.6 to 3.3 | 1.5 to 2.7 | 2 to 21 | 14, 36, 82 | 10, 31, 79 |
+| groups, 6 years, one small | 1,028 | 31 | 3.1 to 5.0 | 2.6 to 3.3 | 19 to 31 | 17, 35, 73 | 14, 30, 68 |
+| groups, 6 years | 1,035 | 74 | 2.6 to 3.1 | 1.5 to 2.6 | 2 to 21 | 14, 36, 82 | 10, 31, 79 |
 | groups, 3 years | 998 | 41 | 2.1 to 3.3 | 1.4 to 2.3 | 2 to 12 | 14, 40, 83 | 10, 34, 79 |
 | groups, 2 years | 1,033 | 41 | 1.9 to 2.6 | 0.8 to 1.3 | 1 to 9 | 12, 33, 77 | 8, 26, 72 |
 | classes, 6 years | 503 | 14 | 2.4 to 3.0 | 1.9 to 2.3 | 15 to 22 | 13, 30, 69 | 11, 27, 66 |
-| classes, 6 years | 755 | 59 | 3.2 to 4.7 | 2.6 to 3.1 | 14 to 29 | 19, 42, 83 | 12, 33, 79 |
+| classes, 6 years | 755 | 59 | 3.2 to 4.5 | 2.4 to 3.1 | 14 to 28 | 18, 41, 83 | 12, 33, 79 |
 
-- Only the third, the fourth and the last panel have moved since the squares of the units with one prediction
-  changed: the rates by at most 0.4 points and the power by up to 2.
-- Over the 56 cells the rates are 1.5 to 5.1 with `pairrule(made)`, 3.0 on average, and 0.8 to 3.5 with
-  `pairrule(kss)`, 2.1 on average. In the cell with 5.1, normal errors on the third panel, 40,000 other draws give 4.2
-  (simulation error 0.1). The dense reference gave 1.1 to 4.4 and 0.6 to 2.6 on these panels, with other
-  draws, predictions of its own and an estimate that is not positive counted as no rejection. The mean of θ is within
-  0.04 standard deviations of zero in every cell.
-- On 18 thin random networks, two groups with 102 to 857 units of which 4 to 20 per cent have one prediction, the rates
-  over five of the laws are 0.9 to 4.5, and the power for normal errors at 2 standard deviations is 20 to 35 per cent
-  (5,000 draws each). With the leave-out squares they were 0.3 to 3.9 and 9 to 29.
-- On a panel of 10,028 matches, r = 538, and 200 projections: 2.5, 3.3 and 3.5 for normal, lognormal(1) and one-sided errors to
-  0.5 per cent of the matches (2,000 draws each, simulation error 0.4), and power at 1, 2 and 4 standard deviations of 15, 44
-  and 93, of 16, 42 and 87 and of 20, 45 and 85 per cent (600 draws). With the leave-out squares the rates were 1.9, 1.7 and
-  1.7, and the power 12, 39 and 91, 7, 27 and 74, and 8, 23 and 56. The variance estimate is 1.5, 1.6 and 1.7 times the
-  variance of the statistic, where it was 1.8, 8.0 and 7.4.
+- Over the 56 cells the rates are 1.5 to 5.0 with `pairrule(made)`, 3.0 on average, and 0.8 to 3.3 with
+  `pairrule(kss)`, 2.0 on average. In the cell with 5.0, normal errors on the third panel, 40,000 other draws give 4.1
+  (simulation error 0.1). The mean of θ is within 0.04 standard deviations of zero in every cell.
+- Thin random networks: two groups with 102 to 857 units, of which 4 to 20 per cent have one prediction. There are nine
+  networks for each line, with 5,000 draws for each of five of the laws. The errors have a standard deviation near 0.2.
+  The rates hardly change with the size of the worker effects:
+
+  | Standard deviation of the worker effects | Errors | Rates | Power at 2, normal errors |
+  |---|---|---|---|
+  | 0.05 | one for the match | 1.3 to 4.0 | 23 to 29 |
+  | 0.3 | one for the match | 1.4 to 4.1 | 23 to 30 |
+  | 1.0 | one for the match | 1.3 to 4.1 | 21 to 31 |
+  | 0.3 | independent by record | 1.0 to 3.3 | 19 to 26 |
+
+  The variance estimate is 1.8 to 3.7 times the variance of the statistic with normal errors and up to 32 times with the
+  most skewed ones, so the test gives up power on such networks.
+- On a panel of 10,028 matches, r = 538, and 200 projections, for normal, lognormal(1) and one-sided errors to 0.5 per
+  cent of the matches (or records), with 2,000 draws for a rate (simulation error 0.3 to 0.4) and 600 for the power at 1,
+  2 and 4 standard deviations:
+
+  | Worker effects, errors | Rates | Power, normal | Power, lognormal(1) | Power, one-sided | Variance estimate over the variance |
+  |---|---|---|---|---|---|
+  | 0.3, one for the match | 2.7, 3.4, 4.1 | 18, 47, 94 | 16, 43, 87 | 20, 45, 84 | 1.4, 1.6, 1.7 |
+  | 0.8, independent by record | 1.7, 2.6, 3.0 | 11, 41, 92 | 17, 43, 88 | 13, 37, 85 | 1.6, 1.9, 2.1 |
+
 - With random projections in place of exact entries the rates are 2.5 to 4.2 and 1.5 to 3.1 (2,000 draws for each law on
   the panels with 639 and 1,035 units, 25 draws for each set of projections).
 - With year dummies and their products with the group as controls, both with effects on the outcome, on a panel of 2,254
-  matches with r = 59: 2.9 for normal errors, 3.3 for lognormal(1) and 4.2 for one-sided shocks to 0.5 per cent of the
+  matches with r = 59: 2.7 for normal errors, 3.1 for lognormal(1) and 4.1 for one-sided shocks to 0.5 per cent of the
   matches (3,000 draws each), with the mean of θ at −0.03, −0.01 and 0.01 standard deviations (simulation error 0.02).
-  Before the changes they were 2.6, 3.1 and 4.0.
-- On a panel of 102,911 matches of 42,604 workers at 5,936 firms, r = 5,277 and 200 projections: 1.3, 3.3 and 2.3 for
+- On a panel of 102,911 matches of 42,604 workers at 5,936 firms, r = 5,277 and 200 projections: 1.7, 3.0 and 3.0 for
   normal, lognormal(1) and one-sided errors to 0.5 per cent of the matches (300 draws each, one set of projections,
-  simulation error 0.7 to 1.0), where they were 1.3, 1.0 and 0. The power at 2 standard deviations is 48 for normal and for
-  lognormal(1) errors, where it was 45 and 18 (100 draws, simulation error 5). The variance estimate is 1.5, 1.4 and 1.7 times the variance
-  of the statistic over the draws, where it was 1.7, 4.3 and 6.9. The part that is left comes from the units with one
-  prediction, 2 per cent here, and from the pairs without a product, about 0.25.
-- On the panel with 1,035 units 14 of the 20 units with one prediction are contrasts, for more than half of which KSS's rule
-  chooses the leave-out residual, and the variance estimate is 1.6, 3.5 and 5.4 times the variance
-  for the three laws, where it was 1.6, 4.0 and 6.6.
+  simulation error 0.7 to 1.0). The power at 2 standard deviations is 52 for normal and 50 for lognormal(1) errors (100
+  draws, simulation error 5). The variance estimate is 1.4, 1.4 and 1.7 times the variance of the statistic over the
+  draws.
+- On the panel with 1,035 units 20 units have one prediction, and the variance estimate is 1.6, 3.8 and 6.1 times the
+  variance for the three laws.
 - One test on the panel of 102,911 matches takes 2.3 seconds on 24 threads, 3.9 on 8 and 25 on one, and 0.7 GB; with ten
   controls 3.0 seconds and 2.7 GB. With ten times the workers and firms (r = 52,680) it takes 29 seconds and 5.5 GB. These
   are the measurements of December 22; with ten controls it took 3.1 seconds again. The design ratio adds 1.5 seconds

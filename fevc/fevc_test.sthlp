@@ -122,9 +122,11 @@ larger on average.
 
 {phang}
 {it:Units with one prediction.} Some matches can be predicted only once from
-other matches. They enter with a square that is too large on average: a match
-of a worker with three matches or more with that of its own outcome less the
-sample mean.
+other matches. They enter with one square, which is too large on average: that
+of the residual from this prediction, or, where it is expected to be smaller,
+that of the difference between the match and the worker's other matches. The
+expectation comes from units that do not depend on the match, so the choice
+does not bias the variance downwards.
 
 {phang}
 {it:A variance estimate that is not positive} is replaced by its first term,

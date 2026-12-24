@@ -419,13 +419,14 @@ pub(super) struct Products {
     residual: [Vec<f64>; 2],
     /// z e_1, the first leave-out products.
     pub first: Vec<f64>,
-    /// For an edge with one prediction, whether its own square stands for its variance.
-    own_square: Vec<bool>,
+    /// For an edge with one prediction, what stands for its error in place of the leave-out residual, if
+    /// that does not: the deviation of the edge from the worker's other matches.
+    pub own: Vec<Option<f64>>,
 }
 
 impl Products {
     /// Bytes for every edge.
-    pub const BYTES: usize = 4 * size_of::<f64>() + 1;
+    pub const BYTES: usize = 4 * size_of::<f64>() + size_of::<Option<f64>>();
 }
 
 /// The first term in its parts, and the bound with one square per edge.
@@ -490,48 +491,89 @@ impl Plan {
             second[e] = first[e];
         }
         let residual = [first, second];
-        let own_square = self.own_squares(value, &residual, inverse);
         Products {
             value: value.to_vec(),
             first: value.iter().zip(&residual[0]).map(|(z, e)| z * e).collect(),
+            own: self.own(value, &residual, inverse),
             residual,
-            own_square,
         }
     }
 
-    /// Units whose own square stands for their variance: a match with one prediction, and a contrast with
-    /// one where KSS's choice falls on it, that is where it is expected to be smaller than the square of
-    /// the leave-out residual, judged from the contrasts with two predictions that do not use it
-    /// (`SplitPanel::alone`).
+    /// The edges of the worker of edge `e`, a match of a worker with three or more.
+    fn of_worker(&self, e: usize) -> core::ops::Range<usize> {
+        let node = |k: &usize| self.graph.tail()[*k] == self.graph.tail()[e];
+        let first = (self.contrasts..e).rev().take_while(node).last();
+        let last = (e + 1..self.edges()).take_while(node).last();
+        first.unwrap_or(e)..last.unwrap_or(e) + 1
+    }
+
+    /// The outcome of every edge without the worker effect: a contrast, or the scaled difference between
+    /// the mean of a match and that of the worker's other records.
+    fn deviations(&self, value: &[f64]) -> Vec<f64> {
+        let mut out = value.to_vec();
+        let mut from = self.contrasts;
+        while from < self.edges() {
+            let range = self.of_worker(from);
+            let (mut sum, mut mass) = (0.0, 0.0);
+            for k in range.clone() {
+                sum += self.root[k] * value[k];
+                mass += self.root[k] * self.root[k];
+            }
+            for k in range.clone() {
+                let root = self.root[k];
+                out[k] -= root * (sum - root * value[k]) / (mass - root * root);
+            }
+            from = range.end;
+        }
+        out
+    }
+
+    /// What stands for the error of an edge with one prediction, where it is not the leave-out residual.
     ///
-    /// The load of a unit does not depend on its own error, since the kernel is hollow. So the mean of
-    /// g_e^2 z_e^2 is E g_e^2 (s_e + m_e^2), with s_e the variance and m_e the mean of z_e: at least the
-    /// unit's part E g_e^2 s_e, whether or not the hypothesis holds. The leave-out residual has the errors
-    /// of the units that predict e, which are in g_e too, and brings their fourth moments.
-    fn own_squares(&self, value: &[f64], residual: &[Vec<f64>; 2], inverse: &[f64]) -> Vec<bool> {
+    /// The load g_e of an edge does not depend on its own error, since the kernel is hollow. So for any c
+    /// that does not depend on it either the mean of g_e^2 (z_e - c)^2 is E g_e^2 s_e, the edge's part of the
+    /// variance, plus E g_e^2 (m_e - c)^2, whether or not the hypothesis holds: every such square is large
+    /// enough. In the leave-out residual c is the prediction from the others, whose errors are in g_e too and
+    /// bring their fourth moments. In `deviations` it is the mean of the worker's other matches, which has
+    /// their firm effects in it. Neither is the smaller one in every panel, so the choice is made in KSS's
+    /// manner (`SplitPanel::alone`): from the edges of the same kind with two predictions that do not depend
+    /// on the outcome of e, by the expected squares. It does not depend on the error of e and keeps the mean
+    /// large enough.
+    fn own(&self, value: &[f64], residual: &[Vec<f64>; 2], inverse: &[f64]) -> Vec<Option<f64>> {
+        let deviation = self.deviations(value);
+        // Error variance and square of the deviation, with the mass of the edge.
         let pooled = |e: usize| {
             let split = residual[0][e] * residual[1][e];
-            [split, value[e] * value[e], self.root[e].powi(2), 1.0]
+            [split, deviation[e].powi(2), self.root[e].powi(2), 1.0]
         };
-        let mut total = [0.0; 4];
-        for e in (0..self.contrasts).filter(|&e| !self.one(e)) {
-            total = core::array::from_fn(|k| total[k] + pooled(e)[k]);
-        }
         let (start, users) = &self.users;
-        let own = |e: usize| e >= self.contrasts && self.one(e);
-        let mut out: Vec<bool> = (0..self.edges()).map(own).collect();
-        for e in (0..self.contrasts).filter(|&e| self.one(e)) {
-            let (mut sums, mut last) = (total, None);
-            for &(m, _) in &users[start[e]..start[e + 1]] {
-                if (m as usize) < self.contrasts && last.replace(m) != Some(m) {
-                    let x = pooled(m as usize);
+        let mut out = vec![None; self.edges()];
+        for kind in [0..self.contrasts, self.contrasts..self.edges()] {
+            let mut total = [0.0; 4];
+            for e in kind.clone().filter(|&e| !self.one(e)) {
+                total = core::array::from_fn(|k| total[k] + pooled(e)[k]);
+            }
+            for e in kind.clone().filter(|&e| self.one(e)) {
+                // Those that a prediction or, for a match, the deviation ties to the outcome of e.
+                let predicted = users[start[e]..start[e + 1]].iter().map(|x| x.0 as usize);
+                let mut tied: Vec<usize> = predicted.filter(|m| kind.contains(m)).collect();
+                if e >= self.contrasts {
+                    tied.extend(self.of_worker(e).filter(|&m| !self.one(m)));
+                    tied.sort_unstable();
+                }
+                tied.dedup();
+                let mut sums = total;
+                for m in tied {
+                    let x = pooled(m);
                     sums = core::array::from_fn(|k| sums[k] - x[k]);
                 }
-            }
-            let [error, square, scale, count] = sums;
-            if count > 0.5 && error > 0.0 {
-                let signal = (square - error) / scale.max(f64::MIN_POSITIVE);
-                out[e] = self.root[e].powi(2) * signal < error / count * (inverse[e] - 1.0);
+                let [error, square, scale, count] = sums;
+                if count > 0.5 && error > 0.0 {
+                    let signal = (square - error) / scale.max(f64::MIN_POSITIVE);
+                    let prediction = error / count * (inverse[e] - 1.0);
+                    let chosen = self.root[e].powi(2) * signal < prediction;
+                    out[e] = chosen.then(|| deviation[e]);
+                }
             }
         }
         out
@@ -539,11 +581,7 @@ impl Plan {
 
     pub(super) fn first_term(&self, x: &Products, y: &Outcome) -> FirstTerm {
         let [split, single, contrast, bound] = sums(self.edges(), |e| {
-            let alone = if x.own_square[e] {
-                x.value[e]
-            } else {
-                y.left_out[e]
-            };
+            let alone = x.own[e].unwrap_or(y.left_out[e]);
             let part = |r: f64| y.load[e] * r + y.within[e];
             let bound = 4.0 * part(alone) * part(alone);
             let first = if self.one(e) {

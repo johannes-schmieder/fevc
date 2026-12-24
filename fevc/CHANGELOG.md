@@ -476,8 +476,9 @@ plugins `inference(split)` returns point estimates and says why.
   where a control rests on few movers: the output has the largest share of a
   direction of the controls in one worker, and above 0.1 the variance is
   divided by a ratio from simulations where that is below one. A match with one
-  prediction enters the variance with its own square, which keeps the estimate
-  near the truth with skewed errors. Where the statistic is rounding error, or
+  prediction enters the variance with the square of its leave-out residual or of
+  its deviation from the worker's other matches, whichever is expected to be
+  smaller. Where the statistic is rounding error, or
   the variance cannot be corrected for the controls, there is no z and no
   p-value and `r(withheld)` says why. `pairrule(kss)` takes the pair rules of KSS's
   supplement. On small panels nothing is random; on larger ones the output

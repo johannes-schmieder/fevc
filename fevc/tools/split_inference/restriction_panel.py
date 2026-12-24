@@ -610,15 +610,30 @@ class Pass:
                     self._options[int(i), int(l)] = found
         return self._options
 
-    def residuals(self, Y, own_contrast: bool = True, left=None, own_match: bool = True):
+    def others(self) -> np.ndarray:
+        """Rows that take from each match the mean of the worker's records outside it, for the matches of
+        workers with three or more; on the edges, scaled as these. Free of the worker effect."""
+        nc, u = self.contrasts, self.units
+        worker, mass = u.worker[self.rest], u.mass[self.rest]
+        same = (worker[:, None] == worker[None, :]) & ~np.eye(len(worker), dtype=bool)
+        weight = np.where(same, mass, 0.0)                      # of the other matches' means
+        weight = weight / np.maximum(weight.sum(axis=1, keepdims=True), 1.0)
+        # The mean of match l is z_l / sqrt(f_l); the deviation of match e is scaled by sqrt(f_e).
+        out = np.zeros((len(self.edges), len(self.edges)))
+        out[nc:, nc:] = np.eye(len(worker)) - np.sqrt(mass)[:, None] * weight / np.sqrt(mass)[None, :]
+        return out
+
+    def residuals(self, Y, own_contrast: bool = True, left=None, own_match: str = "choice"):
         """Edge outcomes z, the residuals of the two predictions and the residuals from the fit
         without the unit; `left` holds the latter by unit where they come from another fit.
 
-        own_match: a match with one prediction, of a worker with three matches or more, is its own
-        residual. For the variance the load g of the unit has to be free of the unit's error e, which
-        a hollow kernel gives: then E g^2 (m + e)^2 = E g^2 (m^2 + s) for the mean m of the outcome, at
-        least E g^2 s. The leave-out residual e - sum w_l e_l shares the errors e_l with g, and
-        E g^2 (sum w_l e_l)^2 has their fourth moments.
+        own_match: what stands for the error of a match with one prediction, of a worker with three
+        matches or more: the "leave_out" residual, the deviation from the worker's "others", or
+        the "choice" of the two. The load g of the unit is free of the unit's error e, since the kernel
+        is hollow. So for any c that is free of it too E g^2 (z - c)^2 = E g^2 s + E g^2 (m - c)^2, with
+        m and s the mean and the variance of z: at least E g^2 s. The choice is KSS's for the contrasts
+        (next), from the matches with two predictions; neither the predictions nor the deviations of
+        those that count use the match.
         own_contrast: a contrast with one prediction is its own residual where its expected square
         is smaller, judged from the contrasts whose predictions do not use it (KSS's practice).
         """
@@ -638,8 +653,25 @@ class Pass:
             own = (count > 0) & (error > 0) & (
                 self.scale[single] ** 2 * signal < error * (1.0 / self.maker[single] - 1.0))
             alone[:, single] = np.where(own, Z[:, single], alone[:, single])
-        if own_match:
-            alone[:, nc:] = np.where(self.two[nc:], alone[:, nc:], Z[:, nc:])
+        single = np.flatnonzero(~self.two[nc:]) + nc
+        if own_match != "leave_out" and len(single):
+            deviation = self.others()
+            away = Y @ (deviation @ self.edges).T
+            chosen = np.ones((len(Y), len(single)), bool)
+            if own_match == "choice":
+                pool = self.two[:, None] & (deviation[:, single] == 0) & (self.P1[:, single] == 0) \
+                    & (self.P2[:, single] == 0)
+                pool[:nc] = False
+                for k, e in enumerate(single):
+                    row = np.flatnonzero(pool[:, k])
+                    if len(row) == 0:
+                        chosen[:, k] = False
+                        continue
+                    split = e1[:, row] * e2[:, row]
+                    error = split.mean(axis=1)
+                    excess = self.scale[e] ** 2 * (away[:, row] ** 2 - split).sum(axis=1) / np.sum(self.scale[row] ** 2)
+                    chosen[:, k] = (error > 0) & (excess < error * (1.0 / self.maker[e] - 1.0))
+            alone[:, single] = np.where(chosen, away[:, single], alone[:, single])
         return Z, e1, e2, alone
 
 
@@ -741,7 +773,7 @@ def _edge_terms(Y, res: Restriction, network: Pass):
 
 
 def kss_variance(Y, res: Restriction, network: Pass, pair_products: bool = True,
-                 own_contrast: bool = True, own_match: bool = True) -> dict:
+                 own_contrast: bool = True, own_match: str = "choice") -> dict:
     """Estimates B and A (pair_products False), for outcome rows Y (units; records with controls).
 
     estimate = first_contrast + first_split + first_single + first_stayer - pair,
@@ -788,7 +820,7 @@ def design_ratio(res: Restriction, network: Pass, pair_products: bool = True) ->
     """Mean of the variance estimate with fitted over that with known coefficients of the controls, for
     independent standard normal outcomes and no sample mean taken out: exact, for few records.
 
-    The estimate (own_contrast False) is a form of degree four in the outcomes. The mean of such a form f
+    The estimate without a choice of squares is a form of degree four in the outcomes. The mean of such a form f
     of n standard normal variables is (4 - n) sum f(e_i) + sum_{i<j} [f(e_i + e_j) + f(e_i - e_j)] / 2:
     the rule is right for the monomials x_i^4, x_i^2 x_j^2 and those with an odd power.
     """
@@ -797,15 +829,15 @@ def design_ratio(res: Restriction, network: Pass, pair_products: bool = True) ->
         res.controls, coefficient=np.zeros_like(res.controls.coefficient)))
     one, (i, j) = np.eye(n), np.triu_indices(n, 1)
     points = [(one, 4.0 - n)] + [(one[i] + sign * one[j], 0.5) for sign in (1.0, -1.0)]
-    mean = [sum(weight * kss_variance(x, r, network, pair_products, own_contrast=False)["estimate"].sum()
+    mean = [sum(weight * kss_variance(x, r, network, pair_products, False, "leave_out")["estimate"].sum()
                 for x, weight in points) for r in (res, known)]
     return float(mean[0] / mean[1])
 
 
 def expected_variance(res: Restriction, network: Pass, mu, v, third=None, fourth=None,
                       pair_products: bool = True) -> dict:
-    """Exact expectation of the estimate B or A (before any replacement, own_contrast and own_match False)
-    without controls, for independent unit errors with variances v, third moments and fourth moments
+    """Exact expectation of the estimate B or A (before any replacement, own_contrast False and own_match
+    "leave_out") without controls, for independent unit errors with variances v, third moments and fourth moments
     (normal errors if not given).
 
     Also the true variance and the parts of the excess: `first` from the squared loads and

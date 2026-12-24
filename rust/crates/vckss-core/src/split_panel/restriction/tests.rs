@@ -1290,6 +1290,58 @@ fn the_design_ratio_is_that_of_the_reference() {
 }
 
 #[test]
+fn the_square_of_a_match_with_one_prediction_is_free_of_the_worker_effect() {
+    let f = Fixture::read("thin");
+    let test = f.test(&f.all(), f.options(), true);
+    let (model, plan) = (&test.model, &test.plan);
+    let single: Vec<usize> = (plan.edges() - (f.edges.len() - f.contrasts)..plan.edges())
+        .filter(|&e| plan.one(e))
+        .collect();
+    assert_eq!(single.len(), 6);
+    let worker = |e: usize| test.sample.worker[model.network.edge_units[e][0] as usize];
+    let inverse = &test.ratios.inverse;
+    let units = |firm: f64, worker: f64| -> Vec<f64> {
+        let level = |x: u32, k: usize| noise(500 + k as u64, x as usize);
+        (0..f.units())
+            .map(|u| {
+                let mean = firm * level(f.level[u], 0) + worker * level(f.worker[u], 1);
+                (f.mass[u] as f64).sqrt() * mean + 0.2 * noise(502, u)
+            })
+            .collect()
+    };
+    // Without firm effects the deviation from the worker's other matches stands for the error, with
+    // large ones the leave-out residual.
+    for (firm, chosen) in [(0.0, true), (5.0, false)] {
+        let value = model.edge_values(&units(firm, 1.0));
+        let own = plan.products(&value, inverse).own;
+        let taken = single.iter().filter(|&&e| own[e].is_some()).count();
+        assert!([taken == 0, taken > 3][usize::from(chosen)], "{taken}");
+        for &e in &single {
+            // Another outcome of the match moves its deviation one for one, and never the choice.
+            let mut other = value.clone();
+            other[e] += 7.0;
+            let moved = plan.products(&other, inverse).own[e];
+            assert_eq!(moved.is_some(), own[e].is_some());
+            if let (Some(a), Some(b)) = (own[e], moved) {
+                close(b - a, 7.0, 1.0, "own error");
+                let (mut sum, mut mass) = (0.0, 0.0);
+                for l in (f.contrasts..plan.edges()).filter(|&l| l != e && worker(l) == worker(e)) {
+                    sum += model.root[l] * value[l];
+                    mass += model.root[l].powi(2);
+                }
+                close(a, value[e] - model.root[e] * sum / mass, 1.0, "deviation");
+            }
+        }
+        // The levels of the workers change neither.
+        let shifted = model.edge_values(&units(firm, 60.0));
+        for (a, b) in own.iter().zip(plan.products(&shifted, inverse).own) {
+            assert_eq!(a.is_some(), b.is_some());
+            close(a.unwrap_or(0.0), b.unwrap_or(0.0), 10.0, "worker effects");
+        }
+    }
+}
+
+#[test]
 fn an_estimate_that_is_not_positive_is_replaced_by_its_first_term() {
     let f = Fixture::read("groups_six_years");
     let test = f.test(&f.all(), f.options(), true);

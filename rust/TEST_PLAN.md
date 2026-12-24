@@ -373,9 +373,17 @@ more is withheld, every draw without noise is, and the rejections stay at the
 nominal level. `the_design_ratio_is_that_of_the_reference` compares the ratio
 for fitted controls, from 12,800 outcomes, with its exact value 45/68 from the
 reference, and checks what it does to the variance, its errors and the test.
-On the Python side `test_own_squares_are_enough_on_average_and_have_no_fourth_moments`
-enumerates all outcomes of rare shocks on a small panel under the hypothesis
-and under an alternative.
+`the_square_of_a_match_with_one_prediction_is_free_of_the_worker_effect`
+checks which square a match takes, without firm effects and with large ones,
+that the match's own outcome never decides it, and that the levels of the
+workers change neither the choice nor the value.
+On the Python side `test_squares_of_a_match_with_one_prediction_are_enough_on_average`
+enumerates all outcomes of rare shocks on a small panel with unequal matches,
+under the hypothesis and under an alternative and with worker effects of two
+sizes, `test_the_choice_of_the_square_does_not_use_the_match` repeats the native
+check on the reference, and
+`test_squares_with_controls_take_the_records_of_the_match` adds a match's
+square up record by record.
 
 The test crosses the plugin as mode 5 of `vckss_rust_split_inference_v3`
 (split schema 9, from which it returns more than 43 numbers), so the list of exported symbols does not change.

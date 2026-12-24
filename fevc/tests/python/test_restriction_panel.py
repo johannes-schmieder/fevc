@@ -83,7 +83,7 @@ def test_two_match_workers_enter_through_their_contrast(panel):
 
 def test_estimate_a_equals_panel_split(panel):
     res, net, Y, u = panel["res"], panel["nets"][0], panel["Y"], panel["d"].units
-    ours = RP.kss_variance(Y, res, net, pair_products=False, own_match=False)
+    ours = RP.kss_variance(Y, res, net, pair_products=False, own_match="leave_out")
     theirs = PS.estimate(Y, res.K, net.plan, np.zeros(u.n), u.mass, changes=PS.Changes(res.K, net.plan, u),
                          left_out=(Y @ net.left_out.T, 1.0 - np.diag(res.PU)))
     size = ours["first_contrast"] + ours["first_split"] + ours["first_single"]
@@ -294,30 +294,87 @@ def test_exact_expectations(build, skewed):
 
 
 @pytest.mark.parametrize("null", [True, False], ids=["null", "alternative"])
-def test_own_squares_are_enough_on_average_and_have_no_fourth_moments(null):
-    """Two workers at three firms and one at the first two of them: the matches at the third firm have one
-    prediction. All outcomes of rare one-sided shocks to the eight matches."""
-    worker, firm = np.array([0, 0, 0, 1, 1, 1, 2, 2]), np.array([0, 1, 2, 0, 1, 2, 0, 1])
+def test_squares_of_a_match_with_one_prediction_are_enough_on_average(null):
+    """Two workers at three firms and one at the first two of them, with matches of one to three records:
+    the matches at the third firm have one prediction. All outcomes of rare one-sided shocks to the eight
+    matches. The mean of every square is the match's part of the variance and what the centre leaves, for
+    worker effects of any size."""
+    match = np.repeat(np.arange(8), [1, 3, 2, 2, 1, 3, 1, 2])
+    worker, firm = np.array([0, 0, 0, 1, 1, 1, 2, 2])[match], np.array([0, 1, 2, 0, 1, 2, 0, 1])[match]
     d = RP.equal_within(worker, firm, 0 * firm)
-    res = RP.restriction(d)
+    res, u = RP.restriction(d), d.units
     net = RP.network_of(res)
     single = np.flatnonzero(~net.two)
-    assert d.units.n == 8 and (single >= net.contrasts).all() and len(single) == 2
-    level = np.array([0.0, 0.0, 0.0] if null else [0.0, 0.4, 1.0])
-    mu = np.array([0.3, -0.2, 0.1])[d.units.worker] + level[d.level_firm[d.units.firm]]
+    unit = np.argmax(net.edges[single], axis=1)
+    assert u.n == 8 and (single >= net.contrasts).all() and len(single) == 2
     share, sd = 0.02, 0.3 * np.linspace(0.8, 1.2, 8)
     draws = np.array(list(product((0, 1), repeat=8)))
     weight = np.prod(np.where(draws == 1, share, 1 - share), axis=1)
-    Y = mu + np.where(draws == 1, np.sqrt((1 - share) / share), -np.sqrt(share / (1 - share))) * sd
-    own, left_out = (weight @ RP.kss_variance(Y, res, net, own_match=x)["first_single"] for x in (True, False))
-    # The part of the matches in the variance, and what their means add to it.
-    unit = np.argmax(net.edges[single], axis=1)
-    load = weight @ (Y @ res.K[:, unit]) ** 2
-    part = 4.0 * load @ sd[unit] ** 2
-    assert np.isclose(own, part + 4.0 * load @ mu[unit] ** 2)
-    assert part < own and part < left_out
-    # With means of the size of the errors the own squares are far smaller; not so with large ones.
-    assert own < left_out / 5 if null else own > left_out
+    errors = np.where(draws == 1, np.sqrt((1 - share) / share), -np.sqrt(share / (1 - share))) * sd
+    level = np.array([0.0, 0.0, 0.0] if null else [0.0, 0.1, 0.25])[d.level_firm[u.firm]]
+    deviation = net.others()[single] @ net.edges
+    for size in (1.0, 30.0):
+        mu = np.sqrt(u.mass) * (size * np.array([0.3, -0.2, 0.1])[u.worker] + level)
+        Y = mu + errors
+        load = (Y @ res.K[:, unit]) ** 2
+        part = 4.0 * weight @ load @ sd[unit] ** 2
+        mean = {x: weight @ RP.kss_variance(Y, res, net, own_match=x)["first_single"]
+                for x in ("leave_out", "others", "choice")}
+        # What is left beside the match's own error does not depend on it.
+        rest = Y @ deviation.T - errors[:, unit]
+        assert np.isclose(mean["others"], part + 4.0 * weight @ np.sum(load * rest**2, axis=1))
+        assert min(mean.values()) > part
+        assert mean["others"] < mean["leave_out"]
+    # The deviation is that from the mean of the worker's other records.
+    y = np.random.RandomState(1).standard_normal(8)
+    for row, i in zip(deviation, unit):
+        others = (u.worker == u.worker[i]) & (np.arange(8) != i)
+        centre = np.sum(np.sqrt(u.mass[others]) * y[others]) / u.mass[others].sum()
+        assert np.isclose(row @ y, y[i] - np.sqrt(u.mass[i]) * centre)
+
+
+def test_the_choice_of_the_square_does_not_use_the_match():
+    d, rng = MF.design("thin")
+    res = RP.restriction(d)
+    net = RP.network_of(res)
+    single = np.flatnonzero(~net.two)
+    single = single[single >= net.contrasts]
+    # Firm effects from none to large ones: the deviation at the one end, the leave-out residual at the other.
+    kept = {0.0: [], 0.2: [], 5.0: []}
+    for size in 5 * list(kept):
+        y = 0.2 * rng.standard_normal(d.units.n) + d.matrix() @ np.concatenate(
+            [rng.standard_normal(d.workers), size * rng.standard_normal(d.levels)])
+        square = {x: net.residuals(y[None], own_match=x)[3][0] for x in ("leave_out", "others", "choice")}
+        deviation = square["choice"] == square["others"]
+        kept[size].append(deviation[single].mean())
+        assert np.array_equal(deviation[single], (square["choice"] != square["leave_out"])[single])
+        for e in single:
+            # Another outcome of the match moves its residual one for one and not the choice.
+            for shift in (-40.0, 3.0):
+                moved = net.residuals((y + shift * net.edges[e])[None], own_match="choice")[3][0]
+                assert abs(moved[e] - square["choice"][e] - shift) < 1e-10
+        # Nor does the level of any worker matter for the squares of the matches.
+        levels = d.matrix()[:, :d.workers] @ (50.0 * rng.standard_normal(d.workers))
+        moved = net.residuals((y + levels)[None], own_match="choice")[3][0]
+        np.testing.assert_allclose(moved[single], square["choice"][single], atol=1e-10)
+    assert np.mean(kept[0.0]) > 0.7 and np.mean(kept[5.0]) == 0.0
+
+
+def test_squares_with_controls_take_the_records_of_the_match():
+    d, _, _, res = MF.with_years(MF.BY_GROUP)
+    net, u, c = RP.network_of(res), d.units, res.controls
+    y = np.random.RandomState(3).standard_normal(len(c.Z))
+    found = RP.kss_variance(y, res, net, own_match="others")["first_single"][0]
+    records, slopes = res.K @ y, y @ c.coefficient
+    net_of = y - c.Z @ slopes
+    total = 0.0
+    for e in np.flatnonzero(~net.two):
+        if e < net.contrasts:
+            continue
+        i = int(np.argmax(net.edges[e]))
+        own, same = u.rec_unit == i, u.worker[u.rec_unit] == u.worker[i]
+        total += (2.0 * records[own] @ (net_of[own] - net_of[same & ~own].mean())) ** 2
+    assert total > 0 and np.isclose(found, total)
 
 
 def test_hollow_load_keeps_a_skewed_error_out_of_its_own_weight():
