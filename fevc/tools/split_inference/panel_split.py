@@ -67,8 +67,8 @@ __all__ = ["Units", "collapse", "design", "fevc_kernel", "Records", "record_desi
            "varying_units", "stayer_groups",
            "stayer_deviations", "stayer_deviations_controls", "block_kernel",
            "coefficients_without_worker", "contrast_choice", "contrast_without_worker", "StayerSplits",
-           "Plan", "build_plan", "pair_cases_fast", "residuals", "estimate",
-           "reported_variance", "joint_direction", "score_products", "score_remainder_kernel",
+           "Plan", "build_plan", "choice_plans", "pair_cases_fast", "residuals", "estimate",
+           "average_estimates", "reported_variance", "joint_direction", "score_products", "score_remainder_kernel",
            "leading_matrix", "true_variance", "second_order_terms", "COMPONENTS"]
 
 COMPONENTS = ("firm", "sorting", "worker", "sum")
@@ -636,8 +636,12 @@ class StayerSplits:
 
 
 def build_plan(units: Units, X: np.ndarray, P: np.ndarray, tol: float = 1e-8, kmax: int = 6,
-               parallel: bool = True, cap: int = 60, pair_rule: str = "published") -> Plan:
+               parallel: bool = True, cap: int = 60, pair_rule: str = "published", order=None) -> Plan:
     """Cells and design-only predictions.
+
+    order: a number for every unit. The searches meet the units in this order, so it decides between
+    paths of equal length and between parallel movers, and nothing else depends on it. Without it
+    the order is that of the units (choice_plans has several).
 
     A prediction is the least-squares fit of its target on a set of other units; the two sets of
     a cell are disjoint. The sets are built from edge-disjoint paths in the bipartite graph of
@@ -648,7 +652,10 @@ def build_plan(units: Units, X: np.ndarray, P: np.ndarray, tol: float = 1e-8, km
     n, W, J = units.n, int(units.worker.max()) + 1, int(units.firm.max()) + 1
     adj = [[] for _ in range(J + W)]
     by_pair = {}
-    for u in np.flatnonzero(units.mover):
+    ordered = np.flatnonzero(units.mover)
+    if order is not None:
+        ordered = ordered[np.argsort(np.asarray(order)[ordered], kind="stable")]
+    for u in ordered:
         fj, wk = int(units.firm[u]), J + int(units.worker[u])
         adj[fj].append((wk, int(u), 1))
         adj[wk].append((fj, int(u), -1))
@@ -658,6 +665,9 @@ def build_plan(units: Units, X: np.ndarray, P: np.ndarray, tol: float = 1e-8, km
             for j in range(i + 1, len(us)):
                 key = tuple(sorted((int(units.firm[us[i]]), int(units.firm[us[j]]))))
                 by_pair.setdefault(key, []).append((int(us[i]), int(us[j])))
+    if order is not None:
+        for pairs in by_pair.values():
+            pairs.sort(key=lambda x: min(order[x[0]], order[x[1]]))
     P1, P2 = np.zeros((n, n)), np.zeros((n, n))
     kind = np.full(n, "N", dtype=object)
     cls = np.full(n, "", dtype=object)
@@ -825,6 +835,14 @@ def build_plan(units: Units, X: np.ndarray, P: np.ndarray, tol: float = 1e-8, km
         raise ValueError(f"invalid prediction plan: {err}")
     plan.case, plan.use2 = pair_cases_fast(S1, S2, pair_rule)
     return plan
+
+
+def choice_plans(units: Units, X: np.ndarray, P: np.ndarray, count: int, seed: int = 0, **options):
+    """`count` choices of the prediction sets: the plan of build_plan, and then its plans with the units
+    in random orders. They depend on the design and on `seed` alone, never on the outcomes."""
+    rng = np.random.RandomState(seed)
+    return [build_plan(units, X, P, order=None if k == 0 else rng.permutation(units.n), **options)
+            for k in range(count)]
 
 
 def pair_cases_fast(S1: np.ndarray, S2: np.ndarray, rule: str = "published"):
@@ -1574,6 +1592,30 @@ def estimate(Y, C, plan: Plan, center, mass, rule: str = "max", adjust: bool = T
         out["pair"][r], out["branch_a_share"][r] = pair, share
         out["estimate"][r] = fE + fN + fD + out["stayers"][r] - pair
     return out
+
+
+def average_estimates(outs):
+    """The estimate from several choices of the prediction sets, given that of `estimate` for each, with
+    everything that rests on a choice (reroute, changes, own_value, flags) made for that choice.
+
+    V_k, F_k and B_k, the estimate, its first term and the bound on every unit, are complete for every
+    choice k: predictions, residuals and products are never averaged. Each V_k is y -> a number whose
+    mean is at least the variance, and so is every V_k's mean over the choices, which are fixed
+    given the design. reported_variance then replaces once, by the means of F_k and of B_k: every
+    replacement can only raise a value, so either order of averaging and replacing keeps the
+    inequality; replacing once usually has the smaller mean. The stayers' squares are the same for all k.
+    With lead the 11, 12 and 22 entries of the estimate and of the bound are averaged likewise and
+    leading_matrix decides once; the direction and its sign must be one for all k.
+    """
+    if not outs or any(set(out) != set(outs[0]) for out in outs):
+        raise ValueError("the estimates of the choices must hold the same terms")
+    for key in ("stayers", "changes"):
+        if any(not np.array_equal(out[key], outs[0][key]) for out in outs):
+            raise ValueError("the stayers' squares do not depend on the prediction sets")
+    if len(outs) == 1:
+        return outs[0]
+    return {key: outs[0][key] if key == "blocks" else np.mean([out[key] for out in outs], axis=0)
+            for key in outs[0]}
 
 
 def reported_variance(out):

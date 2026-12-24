@@ -1265,6 +1265,106 @@ def test_the_outside_reviews_two_match_counterexamples_are_covered(case):
 
 
 # --------------------------------------------------------------------------------------------
+# Several choices of the prediction sets, averaged
+# --------------------------------------------------------------------------------------------
+
+class _Choices(_Small):
+    """The estimates of a small panel under several choices of the prediction sets."""
+
+    def __init__(self, rows, count, seed=1):
+        super().__init__(rows)
+        w = np.repeat(np.arange(len(rows)), [len(r) for r in rows])
+        self.X = PS.design(w, np.concatenate(rows), self.units)[0]
+        self.plans = PS.choice_plans(self.units, self.X, self.P, count, seed)
+
+    def estimates(self, Y, C, firm=False, blocks=False, plans=None, **options):
+        units, residual = self.units, Y - Y @ self.P.T
+        effect = (Y @ self.fit.T)[:, : int(units.worker.max()) + 1]
+        return [PS.estimate(Y, C, plan, np.zeros(units.n), units.mass, left_out=(residual / self.maker, self.maker),
+                            twomatch="bound", reroute=None if firm else PS.Reroute(units, self.X, plan),
+                            changes=PS.Changes(C, plan, units) if firm else None,
+                            blocks=PS.stayer_deviations(units, residual, effect) if blocks else None, **options)
+                for plan in (self.plans if plans is None else plans)]
+
+
+def _tied_panels():
+    # Paths of equal length between A and B, and movers with three matches.
+    return ([[0, 1]] * 3 + [[0, 2], [1, 2], [1, 2]], [[0, 1], [0, 1, 2], [0, 2], [1, 2], [0, 2]])
+
+
+def test_the_first_choice_is_the_plan_and_equal_choices_change_nothing(panel):
+    units, X, P = panel["units"], panel["X"], panel["P"]
+    plans = PS.choice_plans(units, X, P, 3, seed=4)
+    assert all(np.array_equal(getattr(plans[0], x), getattr(panel["plan"], x)) for x in ("P1", "P2", "PI1", "PI2", "case"))
+    assert np.any(plans[1].P1 != plans[0].P1) and np.any(plans[2].P1 != plans[1].P1)
+    again = PS.choice_plans(units, X, P, 3, seed=4)
+    assert all(np.array_equal(a.P1, b.P1) for a, b in zip(plans, again))
+    Y = panel["mu"] + np.sqrt(panel["v"]) * np.random.RandomState(8).standard_normal((3, units.n))
+    residual, effect = Y - Y @ P.T, (Y @ (REF.pinv_sym(X.T @ X) @ X.T).T)[:, : int(units.worker.max()) + 1]
+    lead = np.random.RandomState(3).standard_normal(units.n) / np.sqrt(units.n)
+    for k in PS.COMPONENTS:
+        for options in ({}, {"lead": lead}):
+            one = PS.estimate(Y, panel["kernels"][k], plans[0], np.zeros(units.n), units.mass, twomatch="bound",
+                              blocks=PS.stayer_deviations(units, residual, effect), **options)
+            assert PS.average_estimates([one]) is one
+            same = PS.average_estimates([one] * 4)
+            for a, b in ((same, one), (same, PS.average_estimates([one]))):
+                assert all(np.allclose(a[x], b[x], rtol=1e-14, atol=0) for x in a if x not in ("blocks", "branch_a_share"))
+                assert np.allclose(PS.reported_variance(a)[0], PS.reported_variance(b)[0], rtol=1e-14)
+
+
+@pytest.mark.parametrize("rows, blocks", [(_tied_panels()[0], False), (_tied_panels()[1], False),
+                                          ([[0, 1]] * 2 + [[0, 1, 2], [1, 2]] + [[0, 0]], True)])
+def test_the_average_over_choices_keeps_the_mean_and_replaces_less(rows, blocks):
+    # Exact expectations over every outcome of independent two-point errors, for the four components and
+    # two further combinations. The mean of the averaged estimate is the average of the means of the
+    # choices, all at least the variance; what is reported replaces once and is never below the average.
+    # In most cells its mean is below that of replacing for every choice; no inequality orders the two.
+    p, lower = _Choices(rows, 3), []
+    primitive = [p.kernels[k] for k in ("worker", "firm", "sorting")]
+    kernels = dict(p.kernels, **{str(c): sum(a * K for a, K in zip(c, primitive)) for c in ((1.0, -1.0, 0.0), (0.0, 1.0, -2.0))})
+    moved = 0.0
+    for k, C in kernels.items():
+        for seed in (0, 1):
+            Y, prob = p.law(seed)
+            T = np.sum((Y @ C) * Y, axis=1)
+            variance = prob @ (T - prob @ T) ** 2
+            outs = p.estimates(Y, C, k == "firm", blocks)
+            raw = np.array([prob @ out["estimate"] for out in outs]) / variance
+            each = np.array([prob @ PS.reported_variance(out)[0] for out in outs]) / variance
+            mean = PS.average_estimates(outs)
+            once = PS.reported_variance(mean)[0]
+            assert np.isclose(prob @ mean["estimate"] / variance, raw.mean(), rtol=1e-12)
+            assert raw.min() >= 1.0 - 1e-10, (k, seed, raw)
+            assert np.all(once >= mean["estimate"] - 1e-12 * np.abs(mean["estimate"]))
+            lower.append(prob @ once / variance <= each.mean() * (1.0 + 1e-12))
+            moved = max(moved, np.ptp(raw))
+    assert moved > 0.1 and np.mean(lower) >= 0.75, (moved, lower)
+
+
+def test_the_averaged_matrix_of_a_leading_score_covers_every_combination():
+    # The 11, 12 and 22 entries are averaged; every choice's mean less the true matrix is positive
+    # semidefinite, and so is that of the average, which leading_matrix takes as one estimate.
+    p = _Choices(_tied_panels()[0], 4)
+    w = np.random.RandomState(3).standard_normal(p.units.n)
+    for k in ("worker", "sum"):
+        Y, prob = p.law(1)
+        Z = np.stack([Y @ w, np.sum((Y @ p.kernels[k]) * Y, axis=1)])
+        Z = Z - (Z @ prob)[:, None]
+        truth, outs = (Z * prob) @ Z.T, p.estimates(Y, p.kernels[k], lead=w)
+        scale, lowest = np.sqrt(np.diag(truth)), []
+        for out in (*outs, PS.average_estimates(outs)):
+            s11, s12, s22 = (prob @ out[x] for x in ("s11", "s12", "estimate"))
+            lowest.append(np.linalg.eigvalsh((np.array([[s11, s12], [s12, s22]]) - truth) / np.outer(scale, scale))[0])
+        assert min(lowest) > -1e-10 and lowest[-1] >= min(lowest[:-1]) - 1e-12, lowest
+        mean = PS.average_estimates(outs)
+        matrix, code = PS.leading_matrix(mean, np.mean([out["s11"] for out in outs], axis=0))
+        assert set(code) <= {0, 1, 2} and np.allclose(matrix[2, code < 2], mean["estimate"][code < 2])
+    with pytest.raises(ValueError, match="same terms"):
+        PS.average_estimates([])
+
+
+# --------------------------------------------------------------------------------------------
 # The square of a contrast with one prediction, with fitted controls
 # --------------------------------------------------------------------------------------------
 
