@@ -163,10 +163,14 @@ impl Fixture {
 
     /// By record: the scaled unit means spread over the records without controls.
     fn outcome(&self, draw: &Draw) -> Vec<f64> {
+        self.records_of(&draw.outcome)
+    }
+
+    fn records_of(&self, outcome: &[f64]) -> Vec<f64> {
         if self.width > 0 {
-            return draw.outcome.clone();
+            return outcome.to_vec();
         }
-        let of = |&u: &usize| draw.outcome[u] / (self.mass[u] as f64).sqrt();
+        let of = |&u: &usize| outcome[u] / (self.mass[u] as f64).sqrt();
         self.record_unit().iter().map(of).collect()
     }
 
@@ -349,8 +353,8 @@ fn compare_terms(f: &Fixture, name: &str) {
     }
 }
 
-/// Three choices of the predictions, those of the reference: every term is the mean of the three, what replaces
-/// the estimate is decided on the means, and the design ratio is that of the averaged estimate, which
+/// Three choices of the predictions, those of the reference: every term is the mean of the three, the variance
+/// the mean of what each reports with its own replacement, and the design ratio is that of the averaged estimate, which
 /// is not that of its first choice.
 #[test]
 fn the_average_over_choices_equals_the_reference() {
@@ -409,17 +413,43 @@ fn the_average_over_choices_equals_the_reference() {
             test
         };
         let tests = [true, false].map(build);
-        for draw in &f.draws {
-            for test in &tests {
-                let found = test.evaluate(&f.outcome(draw)).unwrap();
+        // Every choice alone, for what it reports: the last outcome has choices with a replaced estimate
+        // beside others that keep theirs.
+        let alone: Vec<RestrictionTest> = (0..CHOICES)
+            .map(|k| {
+                let mut test = f.test_with(&f.all(), f.options(), Some(vec![paths[k].clone()]));
+                (test.plan.made, test.design) = (Some(made[k].clone()), None);
+                test
+            })
+            .collect();
+        let third = f.records_of(&lines.next().unwrap());
+        let outcomes = f.draws.iter().map(|x| f.outcome(x)).chain([third]);
+        for (j, y) in outcomes.enumerate() {
+            let single: Vec<TestResult> = alone.iter().map(|x| x.evaluate(&y).unwrap()).collect();
+            for (rule, test) in tests.iter().enumerate() {
+                let found = test.evaluate(&y).unwrap();
                 let want = lines.next().unwrap();
                 let scale = found.first.bound;
                 for (k, (x, y)) in terms(&found).iter().zip(&want).enumerate() {
                     close(*x, *y, scale, &format!("{name}, term {k}"));
                 }
-                close(found.choice_spread, want[12], scale, "spread");
+                assert_eq!(found.replaced_sets, want[12] as usize);
+                close(found.choice_spread, want[13], scale, "spread");
                 assert!(found.choice_spread > 1e-3 * scale && found.choices == CHOICES);
-                close(found.theta, draw.theta, draw.gain / f.rank as f64, name);
+                assert_eq!(found.theta, single[0].theta);
+                if let Some(draw) = f.draws.get(j) {
+                    close(found.theta, draw.theta, draw.gain / f.rank as f64, name);
+                }
+                if rule == 1 {
+                    let own = single.iter().map(|x| x.variance);
+                    close(found.variance, mean(own), scale, "mean of the reports");
+                    let sets = single.iter().filter(|x| x.replaced > 0).count();
+                    assert_eq!(found.replaced_sets, sets);
+                    assert!(j < 2 || (1..CHOICES).contains(&sets), "{name}: {sets}");
+                    for x in single.iter().filter(|x| x.replaced == 1) {
+                        assert_eq!(x.variance, x.first.total());
+                    }
+                }
             }
         }
         if name == "few_movers_per_control" {
@@ -501,6 +531,11 @@ fn choices_of_the_planner_are_averaged() {
             exact.separable
         );
         assert!((mean - exact.separable).abs() < 0.05 * exact.separable.abs().max(spread));
+        let ([variance, _], [sets, _]) = (of(&|x| x.variance), of(&|x| x.replaced_sets as f64));
+        println!(
+            "variance {variance} against {}, {sets} choices replaced against {}",
+            exact.variance, exact.replaced_sets
+        );
         let [estimate, spread] = of(&|x| x.estimate);
         let error = of(&|x| x.variance_error)[0] / spread;
         println!(

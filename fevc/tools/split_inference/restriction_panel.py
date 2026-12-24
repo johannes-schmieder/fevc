@@ -745,18 +745,28 @@ def choice_networks(res: Restriction, count: int, seed: int = 0) -> list[Pass]:
     return [network_of(res, None if k == 0 else rng.permutation(res.design.units.n)) for k in range(count)]
 
 
-def average_variance(outs) -> dict:
-    """The mean of complete estimates of `kss_variance`, one for every choice of the predictions.
+def average_variance(outs, once: bool = False) -> dict:
+    """The mean of complete reports of `kss_variance`, one for every choice of the predictions.
 
-    Each has a mean of at least the variance in the cases where one of them has, and so has their mean, with
-    any weights that do not depend on the outcomes. What replaces an estimate that is not positive is
-    decided once, on the means: the mean of the first terms, or that of the bounds.
+    The variance is the mean of the variances that the choices report, each with its own replacement of an
+    estimate that is not positive. Its mean is that of the single reports, for any errors, and at least the
+    variance of the statistic where theirs is. `replaced` is the largest of their codes, `replaced_sets` the
+    number of choices with one above zero. The terms, the estimate and the bound are means too, before any
+    replacement.
+
+    once: average the estimates, the first terms and the bounds, and replace the mean of the estimates where
+    it is not positive, the rule of `panel_split.average_estimates`. A mean of positive and negative estimates can
+    then be small and positive, and nothing replaces it.
     """
-    keys = [k for k in outs[0] if k not in ("replaced", "variance")]
+    keys = [k for k in outs[0] if k != "replaced"]
     mean = {k: sum(out[k] for out in outs) / len(outs) for k in keys}
-    first = sum(mean["first_" + k] for k in ("contrast", "split", "single", "stayer"))
-    mean["replaced"] = np.where(mean["estimate"] > 0, 0, np.where(first > 0, 1, 2))
-    mean["variance"] = np.choose(mean["replaced"], [mean["estimate"], first, mean["bound"]])
+    mean["replaced"] = np.max([out["replaced"] for out in outs], axis=0)
+    mean["replaced_sets"] = np.sum([out["replaced"] > 0 for out in outs], axis=0)
+    if once:
+        first = sum(mean["first_" + k] for k in ("contrast", "split", "single", "stayer"))
+        mean["replaced"] = np.where(mean["estimate"] > 0, 0, np.where(first > 0, 1, 2))
+        mean["variance"] = np.choose(mean["replaced"], [mean["estimate"], first, mean["bound"]])
+        mean["replaced_sets"] = np.where(mean["replaced"] > 0, len(outs), 0)
     return mean
 
 

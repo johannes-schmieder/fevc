@@ -114,8 +114,9 @@ def test_estimates_that_are_not_positive_are_replaced(panel):
 
 
 def test_the_average_over_choices_of_the_predictions(panel):
-    """One choice, or equal ones, are kss_variance; the terms of several are means, and what replaces an
-    estimate that is not positive is decided once, on the means."""
+    """One choice, or equal ones, are kss_variance; the terms of several are means, and the variance is the mean
+    of what each choice reports, its replacement of an estimate that is not positive included. Averaged
+    before the replacement, a mean of positive and negative estimates can be far smaller."""
     res, net, d = panel["res"], panel["nets"][0], panel["d"]
     Y = panel["mu"] + np.random.RandomState(2).standard_normal((800, d.units.n)) ** 3
     nets = RP.choice_networks(res, 3, seed=5)
@@ -123,24 +124,32 @@ def test_the_average_over_choices_of_the_predictions(panel):
     assert not np.array_equal(nets[1].P1, net.P1) and not np.array_equal(nets[1].P1, nets[2].P1)
     one = RP.kss_variance(Y, res, net)
     for outs in ([one], [one, one]):
-        same = RP.average_variance(outs)
-        assert set(same) == set(one) and all(np.array_equal(same[k], one[k]) for k in one)
+        for once in (False, True):
+            same = RP.average_variance(outs, once)
+            assert all(np.array_equal(same[k], one[k]) for k in one)
+            assert np.array_equal(same["replaced_sets"], len(outs) * (one["replaced"] > 0))
     outs = [RP.kss_variance(Y, res, x) for x in nets]
-    mean = RP.average_variance(outs)
+    mean, once = RP.average_variance(outs), RP.average_variance(outs, once=True)
     np.testing.assert_allclose(mean["estimate"], np.mean([x["estimate"] for x in outs], axis=0))
     first = mean["first_contrast"] + mean["first_split"] + mean["first_single"]
     np.testing.assert_allclose(mean["estimate"], first - mean["pair"], atol=1e-12)
-    low = mean["estimate"] <= 0
-    assert low.any() and (mean["variance"] > 0).all()
-    np.testing.assert_allclose(mean["variance"][low & (first > 0)], first[low & (first > 0)])
-    # Fewer estimates are replaced than with one choice.
-    assert low.mean() <= max((x["estimate"] <= 0).mean() for x in outs)
+    np.testing.assert_allclose(mean["variance"], np.mean([x["variance"] for x in outs], axis=0))
+    low = np.array([x["estimate"] <= 0 for x in outs])
+    assert np.array_equal(mean["replaced_sets"], low.sum(axis=0)) and np.array_equal(mean["replaced"] > 0, low.any(axis=0))
+    # Draws in which some of the choices are replaced and the mean of the estimates is positive.
+    mixed = low.any(axis=0) & (once["estimate"] > 0)
+    assert mixed.sum() > 5 and (mean["variance"][mixed] > once["variance"][mixed]).all()
+    # Averaged first, the replacement takes the mean of the first terms.
+    low = once["estimate"] <= 0
+    assert low.any() and (once["variance"] > 0).all()
+    np.testing.assert_allclose(once["variance"][low & (first > 0)], first[low & (first > 0)])
 
 
 @pytest.mark.parametrize("skewed", [False, True], ids=["even", "skewed"])
 def test_the_average_over_choices_is_large_enough(skewed):
-    """All outcomes of the two-point errors of test_exact_expectations: the mean of the averaged estimate is
-    that of the estimates and not below the variance."""
+    """All outcomes of the two-point errors of test_exact_expectations: the mean of the reported variance is the
+    mean over the choices of what each reports alone, and not below the variance of the statistic. Averaged
+    before the replacement it is smaller."""
     d = tiny(2)
     res = RP.restriction(d)
     nets = RP.choice_networks(res, 4, seed=3)
@@ -156,8 +165,10 @@ def test_the_average_over_choices_is_large_enough(skewed):
     each = [weight @ out["estimate"] / true for out in outs]
     mean = RP.average_variance(outs)
     assert n > m and np.isclose(weight @ mean["estimate"] / true, np.mean(each)) and min(each) >= 1.0 - 1e-10
-    assert weight @ mean["variance"] / true >= 1.0
-    assert weight @ (mean["replaced"] > 0) <= max(weight @ (out["replaced"] > 0) for out in outs)
+    alone = [weight @ out["variance"] / true for out in outs]
+    assert np.isclose(weight @ mean["variance"] / true, np.mean(alone), rtol=1e-12) and min(alone) >= 1.0
+    once = weight @ RP.average_variance(outs, once=True)["variance"] / true
+    assert 1.0 <= once < np.mean(alone)
 
 
 def test_the_design_ratio_is_that_of_the_average():

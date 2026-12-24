@@ -32,9 +32,11 @@ products with the group. `few_movers_per_control` has movers only and controls t
 
 choices.txt holds the variance averaged over CHOICES choices of the predictions for the panels in
 CHOICE_PANELS, one after the other: for every choice after the first the predictions and the products
-made for pairs, as in 4b and 4d; for each of the two draws the terms of A and of B, all averaged and then
-what replaces the estimate decided, with the standard deviation of the estimates over the choices after
-them; and for few_movers_per_control the design ratio of the averaged estimate B.
+made for pairs, as in 4b and 4d; then a third outcome, for which the estimate B of some choices is
+replaced and that of others is not; for each of the two draws and this outcome the terms of A and of B
+averaged over the choices, the variance with the replacement of each choice made before (average_variance),
+and after them the number of choices replaced and the standard deviation of their variances; and for
+few_movers_per_control the design ratio of the averaged estimate B, before any replacement.
 
     ./.venv/bin/python fevc/tools/split_inference/make_restriction_fixtures.py [directory]
 """
@@ -180,11 +182,15 @@ def choice_lines(name, draws, res):
     for net in nets[1:]:
         assert np.array_equal(net.two, nets[0].two) and not np.array_equal(net.P1, nets[0].P1)
         lines += prediction_lines(net) + made_lines(net)
-    for y in draws:
+    Y = 0.2 * np.random.RandomState(11).standard_normal((400, len(draws[0]))) ** 3
+    sets = RP.average_variance([RP.kss_variance(Y, res, net) for net in nets])["replaced_sets"]
+    some = Y[np.flatnonzero((sets > 0) & (sets < CHOICES))[0]]
+    lines.append(numbers(some))
+    for y in (*draws, some):
         for made in (False, True):
             outs = [RP.kss_variance(y, res, net, pair_products=made) for net in nets]
-            mean, own = RP.average_variance(outs), [out["estimate"][0] for out in outs]
-            lines.append(numbers([mean[k][0] for k in TERMS] + [np.std(own, ddof=1)]))
+            mean, own = RP.average_variance(outs), [out["variance"][0] for out in outs]
+            lines.append(numbers([mean[k][0] for k in (*TERMS, "replaced_sets")] + [np.std(own, ddof=1)]))
     if name == CONCENTRATED:
         lines.append(numbers([RP.design_ratio(res, nets)]))
     return lines

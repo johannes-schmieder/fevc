@@ -35,8 +35,8 @@ program define fevc_test, rclass sortpreserve
         di as error "seed() must be an integer from 1 through 2147483629"
         exit 198
     }
-    // One choice without the option: with several the test rejects more often in designs where it
-    // rejects too often already (docs/RESTRICTION_TEST.md). For the rule of inference(split), which
+    // One choice without the option: with several the test has less power on thin networks
+    // (docs/RESTRICTION_TEST.md). For the rule of inference(split), which
     // goes by the size of the network, the plugin takes zero.
     if `"`predictionsets'"'=="" local predictionsets 1
     else {
@@ -107,7 +107,8 @@ program define fevc_test, rclass sortpreserve
         contrasts one_prediction records matches workers stayers firms firms_shared  ///
         firms_single groups pairs solves seconds_plan seconds_geometry seconds_evaluate ///
         exact_ratios withheld rounding control_share design_ratio design_error       ///
-        design_draws unadjusted prediction_sets prediction_seed choice_spread
+        design_draws unadjusted prediction_sets prediction_seed choice_spread        ///
+        replaced_sets
     foreach name of local names {
         tempname `name'
         scalar ``name'' = scalar(__fevc_test_`name')
@@ -117,7 +118,8 @@ program define fevc_test, rclass sortpreserve
     if missing(`theta') | missing(`variance') | r(N)!=`records' | `rank'<1 |          ///
         missing(`z')!=(`withheld'!=0) | missing(`choice_spread') |                    ///
         !inrange(`prediction_sets',1,16) | `prediction_seed'!=`predictionseed' |      ///
-        (`predictionsets' & `prediction_sets'!=`predictionsets') {
+        (`predictionsets' & `prediction_sets'!=`predictionsets') |                    ///
+        !inrange(`replaced_sets',0,`prediction_sets') | (`replaced'>0)!=(`replaced_sets'>0) {
         di as error "the native plugin returned an inconsistent test result"
         exit 498
     }
@@ -180,9 +182,13 @@ program define fevc_test, rclass sortpreserve
             as result trim(string(`se_unadjusted',"%9.0g")) as text "."
         else if `withheld'!=3 di as text "      It is not adjusted."
     }
-    if `replaced'==1 di as text "Note: the variance estimate is not positive;"         ///
+    if `prediction_sets'>1 & `replaced_sets' di as text "Note: the variance estimate of "  ///
+        as result `replaced_sets' as text " of the " as result `prediction_sets'        ///
+        as text " choices is not positive;" _n "      its first term"                  ///
+        cond(`replaced'==2," or a bound","") ", which is larger, replaces it in the average."
+    else if `replaced'==1 di as text "Note: the variance estimate is not positive;"    ///
         _n "      its first term, which is larger, replaces it."
-    if `replaced'==2 di as text "Note: the variance estimate and its first term are"   ///
+    else if `replaced'==2 di as text "Note: the variance estimate and its first term are" ///
         _n "      not positive; a bound replaces them."
     if `rank'<10 di as text "Note: fewer than 10 restrictions; the normal"             ///
         " approximation needs many."
@@ -222,6 +228,7 @@ program define fevc_test, rclass sortpreserve
     return scalar gain = `gain'
     return scalar correction = `correction'
     return scalar replaced = `replaced'
+    return scalar replaced_sets = `replaced_sets'
     return scalar theta_error = `theta_error'
     return scalar variance_error = `variance_error'
     return scalar rounding = `rounding'
@@ -289,7 +296,7 @@ program define _fevc_test_plugin, rclass
         capture local schema = scalar(__fevc_split_schema)
         capture scalar drop __fevc_split_schema
     }
-    if `schema'<10 {
+    if `schema'<11 {
         capture program drop fevc__test_native
         di as error "the installed native plugin of fevc predates fevc_test; update fevc and restart Stata"
         exit 199

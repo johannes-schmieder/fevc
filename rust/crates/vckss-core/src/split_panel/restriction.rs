@@ -149,10 +149,13 @@ pub struct TestResult {
     /// large.
     pub control_share: f64,
     pub design: Option<DesignRatio>,
-    /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the bound.
+    /// 0: the estimate; 1: not positive, replaced by its first term; 2: by the bound. With several choices of
+    /// the prediction sets each has its own replacement, and `variance` is the mean of what they report: this is
+    /// then the largest code of one, and `replaced_sets` the number of choices whose estimate was replaced.
     pub replaced: u8,
-    /// First term less pair term. This, its terms and the bound are means over the choices of the
-    /// prediction sets, and what replaces the estimate is decided on them once.
+    pub replaced_sets: usize,
+    /// First term less pair term, before any replacement. This, its terms and the bound are means over the
+    /// choices.
     pub estimate: f64,
     pub first: FirstTerm,
     /// The sum over ordered pairs in its three parts; the pair term is twice their sum.
@@ -169,7 +172,8 @@ pub struct TestResult {
     pub variance_error: f64,
     pub error_parts: [f64; 4],
     /// Number and seed of the choices of the prediction sets, and the standard deviation over them of the
-    /// estimate on the scale of `variance`: how much one choice moves it, not an error of the mean.
+    /// variances that they report, on the scale of `variance`: how much one choice moves it, not an error of
+    /// the mean.
     pub choices: usize,
     pub choice_seed: u64,
     pub choice_spread: f64,
@@ -439,46 +443,57 @@ impl RestrictionTest {
         let pairs = self.pair_terms(&kernel, &products)?;
         let of = |part: fn(&PairTerms) -> f64| mean(pairs.iter().map(|x| part(&x[0])));
         let (dependence, pair_correction) = (of(|x| x.dependence), of(|x| x.correction));
-        // Every choice has a sample of pairs of its own; the projections are common to all.
-        let sampling = of(|x| x.sampling) / pairs.len() as f64;
-        let entries = of(|x| x.entries.sqrt());
         let Separable {
             mean: separable,
             error: separable_error,
             share,
             ref by_choice,
         } = separable_sum;
-        let choice_spread = {
-            let own: Vec<f64> = firsts
-                .iter()
-                .zip(&pairs)
-                .zip(by_choice)
-                .map(|((first, x), s)| {
-                    first.total() - 2.0 * (s + x[0].dependence + x[0].correction)
-                })
-                .collect();
-            let center = mean(own.iter().copied());
-            let square: f64 = own.iter().map(|x| (x - center).powi(2)).sum();
-            (square / (own.len() as f64 - 1.0).max(1.0)).sqrt()
-        };
-
         let estimate = first.total() - 2.0 * (separable + dependence + pair_correction);
-        let (unadjusted, replaced) = if estimate > 0.0 {
-            (estimate, 0)
-        } else if first.total() > 0.0 {
-            (first.total(), 1)
-        } else {
-            (first.bound, 2)
+
+        // What every choice reports, with its own replacement of an estimate that is not positive, and the
+        // mean of these. Averaged before it is replaced, a mean of positive and negative estimates can be small
+        // and positive, and the test then rejects.
+        let reports: Vec<(f64, u8)> = firsts
+            .iter()
+            .zip(&pairs)
+            .zip(by_choice)
+            .map(|((first, x), s)| {
+                let estimate = first.total() - 2.0 * (s + x[0].dependence + x[0].correction);
+                if estimate > 0.0 {
+                    (estimate, 0)
+                } else if first.total() > 0.0 {
+                    (first.total(), 1)
+                } else {
+                    (first.bound, 2)
+                }
+            })
+            .collect();
+        let unadjusted = mean(reports.iter().map(|x| x.0));
+        let replaced = reports.iter().map(|x| x.1).max().unwrap_or(0);
+        let kept = reports.iter().filter(|x| x.1 == 0).count();
+        let count = reports.len() as f64;
+        let choice_spread = {
+            let square: f64 = reports.iter().map(|x| (x.0 - unadjusted).powi(2)).sum();
+            (square / (count - 1.0).max(1.0)).sqrt()
         };
+        // Numerical errors of the pair terms, which the choices with a replaced estimate do not have. Every
+        // choice has a sample of pairs of its own; the draws and the projections are common to all.
+        let of_kept = |part: fn(&PairTerms) -> f64| -> f64 {
+            let pairs = reports.iter().zip(&pairs).filter(|x| x.0 .1 == 0);
+            pairs.map(|(_, x)| part(&x[0])).sum()
+        };
+        let sampling = of_kept(|x| x.sampling).sqrt() / count;
+        let entries = of_kept(|x| x.entries.sqrt()) / count;
+        let separable_error = separable_error * (kept as f64 / count);
         // Where a control rests on few movers: what the fitted coefficients take from the estimate.
         let divisor = self.design.map_or(Some(1.0), |x| x.divisor());
         let scale = divisor.map_or(1.0, |x| 1.0 / x);
         let variance = scale * unadjusted;
-        // What replaced the estimate holds no pair term.
-        let pairs = if replaced == 0 { 2.0 * scale } else { 0.0 };
+        let pairs = 2.0 * scale;
         let parts = [
             pairs * separable_error,
-            pairs * sampling.sqrt(),
+            pairs * sampling,
             pairs * entries,
             scale * jackknife(1),
         ];
@@ -520,6 +535,7 @@ impl RestrictionTest {
             control_share: self.control_share,
             design: self.design,
             replaced,
+            replaced_sets: reports.len() - kept,
             estimate,
             first,
             separable,
@@ -806,16 +822,17 @@ impl RestrictionTest {
         let count = choices as f64;
         let itself: Vec<f64> = rest.iter().map(|a| self.itself(a)).collect();
         let total = mean(totals.iter().copied()) + drawn / count - mean(itself.iter().copied());
-        // For the spread over the choices: S(a_k, a_k) is 2 S(a_k, b) - S(b, b) but for the square of a_k - b,
-        // with b the mean of the products in the draws. The draws are common to all, so that their noise is not
-        // taken for a difference between the choices.
+        // By choice, from all draws: S(a_k, a_k) is 2 S(a_k, b) - S(b, b) but for the square of a_k - b, with b
+        // the mean of the products in the draws. The sums are shifted together so that their mean is `total`,
+        // which is unbiased, and replacing an estimate only raises the variance. A choice's own few draws would
+        // have no part missing, but more noise.
         let against: Vec<f64> = (0..choices)
             .map(|k| totals[k] + 2.0 * mean(draws.iter().map(|x| x.0[k])) - itself[k])
             .collect();
         let center = mean(against.iter().copied());
         Ok(Separable {
             mean: total,
-            by_choice: against.iter().map(|x| total + x - center).collect(),
+            by_choice: against.iter().map(|x| total + (x - center)).collect(),
             error: variance.sqrt() / count,
             share: largest(&row),
         })

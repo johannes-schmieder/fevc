@@ -31,10 +31,10 @@ def test_results_have_the_same_names_and_order_in_all_layers():
                    "first": "error", "contrasts": "units", "prediction": "units", "shared": "firms",
                    "single": "", "plan": "seconds", "geometry": "seconds", "evaluate": "start",
                    "ratios": "exact", "sets": "choices", "seed": "choice"}
-        word = word if name.startswith("design_") else renamed.get(word, word)
+        word = word if name.startswith(("design_", "replaced_")) else renamed.get(word, word)
         assert word in " ".join(fields), (name, value)
     assert max(len("__fevc_test_" + name) for name in names) <= 32
-    assert names[-3:] == ["prediction_sets", "prediction_seed", "choice_spread"]
+    assert names[-4:] == ["prediction_sets", "prediction_seed", "choice_spread", "replaced_sets"]
 
 
 def test_request_and_schema_agree():

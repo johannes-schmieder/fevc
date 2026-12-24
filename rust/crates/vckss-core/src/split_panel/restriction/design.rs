@@ -9,8 +9,10 @@
 //! standard normal outcomes the coefficients are known, they are zero, and the mean of the estimate with
 //! fitted ones over that with known ones is the ratio found here by simulation. The variance is divided
 //! by it where it is below one. This is exact for errors that are normal with one variance, under the
-//! hypothesis, and a correction of the right size otherwise. With several choices of the predictions it
-//! is the ratio of the estimate averaged over them.
+//! hypothesis, and a correction of the right size otherwise. It is the ratio of the means of the estimate
+//! itself, before one that is not positive is replaced, since the errors of the coefficients take from the
+//! estimate and the replacement hides it. With several choices of the predictions it is that of the mean of
+//! their estimates.
 
 use rayon::prelude::*;
 

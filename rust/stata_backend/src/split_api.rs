@@ -31,7 +31,9 @@ pub const SPLIT_OUTPUT_LEN: usize = 96;
 /// Schema 9: mode 5 returns more than 43 slots, those after `seconds_evaluate`.
 /// Schema 10: mode 5 averages over choices of the prediction sets: `entry_probes` is their number and
 /// `n_firms` their seed, and the slots after `unadjusted` hold what was used.
-pub const SPLIT_SCHEMA_V1: u32 = 10;
+/// Schema 11: mode 5 replaces an estimate that is not positive within each choice; the last slot is the
+/// number of choices for which it did.
+pub const SPLIT_SCHEMA_V1: u32 = 11;
 
 fn withheld_code(w: Option<Withheld>) -> f64 {
     match w {
@@ -222,6 +224,7 @@ fn restriction_test(
         count(x.choices),
         x.choice_seed as f64,
         x.choice_spread,
+        count(x.replaced_sets),
     ];
     out[..values.len()].copy_from_slice(&values);
     Ok(test.keep().to_vec())

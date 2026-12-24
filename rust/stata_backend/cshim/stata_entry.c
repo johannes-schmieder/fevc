@@ -5030,7 +5030,8 @@ static const char *const vckss_test_names[VCKSS_TEST_OUTPUT_LEN] = {
     "workers", "stayers", "firms", "firms_shared", "firms_single", "groups", "pairs", "solves",
     "seconds_plan", "seconds_geometry", "seconds_evaluate", "exact_ratios",
     "withheld", "rounding", "control_share", "design_ratio", "design_error", "design_draws",
-    "unadjusted", "prediction_sets", "prediction_seed", "choice_spread"
+    "unadjusted", "prediction_sets", "prediction_seed", "choice_spread",
+    "replaced_sets"
 };
 
 /* Test of many linear restrictions: touse worker firm code y keep [controls]. */

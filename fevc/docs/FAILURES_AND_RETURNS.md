@@ -1009,10 +1009,15 @@ With controls `r(control_share)`, `r(se_unadjusted)`, `r(design_ratio)`,
 the draws are zero where no worker holds more than a tenth of a direction of
 the controls. `r(prediction_sets)` is the number of choices of the prediction
 sets over which the variance is averaged, `r(prediction_seed)` the seed of those after
-the first and `r(choice_spread)` the standard deviation of the estimate over them, zero
-for one choice. The terms in `r(variance_terms)`, the bound, `r(largest_share)` and the
-design ratio are those of the mean over the choices, `r(replaced)` and `r(withheld)` are
-decided once, on it, and `r(pairs)` counts the pairs of all choices. The statistic,
+the first and `r(choice_spread)` the standard deviation over them of the variances that
+they report, zero for one choice. Every choice replaces its own estimate where that is not
+positive, and the variance is the mean of the results: `r(replaced_sets)` is the number of
+choices with a replaced estimate and `r(replaced)` the largest code of one. The terms in
+`r(variance_terms)`, with the estimate and the bound, are means over the choices before
+any replacement, so the estimate there is below the variance where `r(replaced_sets)` is
+not zero. The error of the pair terms in `r(variance_error)` is that of the choices that keep
+their estimate. `r(largest_share)` and the design ratio are those of the mean, `r(withheld)`
+is decided once, on the mean variance, and `r(pairs)` counts the pairs of all choices. The statistic,
 `r(rounding)`, `r(control_share)` and `r(one_prediction)` do not depend on the
 choices. A refusal has no results, a message and one of these return codes:
 
@@ -1021,7 +1026,7 @@ choices. A refusal has no results, a message and one of these return codes:
 | 101 | weights |
 | 110 | `generate()` names a variable that exists |
 | 198 | none or both of `equalgroups()` and `equalwithin()`; `pairrule()`, `probes()`, `inferencedraws()`, `seed()`, `nativethreads()`, `predictionsets()` or `predictionseed()` outside its range |
-| 199 | no native plugin, or one that predates this version of the test (split schema below 10) |
+| 199 | no native plugin, or one that predates this version of the test (split schema below 11) |
 | 459 | the group is not constant within worker or takes one value, or the class is not constant within firm; a group, or the sample, has no movers in a leave-out connected set; two connected parts tie for the largest; the hypothesis restricts nothing, also once the controls are in both models; the rank with controls is not determined; with the controls a match has no prediction from the others, or a combination of the controls rests on one stayer |
 | 498 | planning the predictions takes too much work on this network, or the native calculation failed: a solve above its residual limit, or a trace of the two fits that is not the rank |
 | 2000 | no observations |

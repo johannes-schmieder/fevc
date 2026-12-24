@@ -203,10 +203,12 @@ random and repeat it, and report all of the results.
 {pstd}
 {opt predictionsets(#)} averages the variance over {it:#} choices of these paths, from 1 (the default) to 16: that of
 the identifiers and further ones after random renumberings of workers and firms with the seed
-{opt predictionseed(#)}. With eight choices the standard deviation above was 2 to 5 percent on four panels where it is 6 to 13 with one, and the output
-states how much one choice alone moves the standard error. The test then rejected slightly fewer true hypotheses on most simulated
-panels, but more in designs where it rejects too many already: with three movers per firm, 8.7 percent instead of
-8.0 in the design named above and 8.7 instead of 6.9 in one with large worker effects. The average is therefore not the default.
+{opt predictionseed(#)}. An estimate that is not positive is replaced for each choice by itself, before the average, and
+{cmd:r(replaced_sets)} counts these choices. With eight choices the standard deviation above was 2 to 5 percent on four
+panels where it is 6 to 13 with one, and the output states how much one choice alone moves the standard error. The test then
+rejects fewer true hypotheses, 5.0 percent instead of 8.0 in the design named above, but it also finds fewer false ones
+where many estimates are not positive: on sparse networks the power fell from 25 to 20 percent on average. The
+average is therefore not the default. Choose the number before looking at the results.
 
 {title:Examples}
 
@@ -232,7 +234,8 @@ panels, but more in designs where it rejects too many already: with three movers
 {synopt:{cmd:r(design_ratio)}}with a share above 0.1: mean variance estimate with fitted over that with known coefficients, from simulations; missing otherwise{p_end}
 {synopt:{cmd:r(design_error)}, {cmd:r(design_draws)}}its numerical standard error, and the number of outcomes simulated{p_end}
 {synopt:{cmd:r(se_unadjusted)}}with controls: standard error before the variance is divided by a design ratio below one{p_end}
-{synopt:{cmd:r(replaced)}}0: the estimate; 1: its first term; 2: a bound{p_end}
+{synopt:{cmd:r(replaced)}}0: the estimate; 1: its first term; 2: a bound; with several choices of the prediction sets the largest of theirs{p_end}
+{synopt:{cmd:r(replaced_sets)}}number of these choices with a replaced estimate{p_end}
 {synopt:{cmd:r(gain)}, {cmd:r(correction)}}theta = gain / r - correction{p_end}
 {synopt:{cmd:r(theta_error)}}numerical standard error of the statistic{p_end}
 {synopt:{cmd:r(variance_error)}}numerical standard error of the variance{p_end}
@@ -252,7 +255,7 @@ panels, but more in designs where it rejects too many already: with three movers
 {synopt:{cmd:r(exact)}}1 without random projections{p_end}
 {synopt:{cmd:r(exact_ratios)}}with projections: units whose leave-out correction is exact, because the controls take much of it{p_end}
 {synopt:{cmd:r(prediction_sets)}, {cmd:r(prediction_seed)}}choices of the prediction sets over which the variance is averaged, and their seed{p_end}
-{synopt:{cmd:r(choice_spread)}}standard deviation of the variance estimate over these choices; not in {cmd:r(variance_error)}{p_end}
+{synopt:{cmd:r(choice_spread)}}standard deviation of the variance over these choices, each with its own replacement; not in {cmd:r(variance_error)}{p_end}
 {synopt:{cmd:r(probes)}, {cmd:r(draws)}, {cmd:r(seed)}}settings{p_end}
 {synopt:{cmd:r(native_threads)}, {cmd:r(pairs)}, {cmd:r(solves)}, {cmd:r(seconds)}}work of the native backend{p_end}
 

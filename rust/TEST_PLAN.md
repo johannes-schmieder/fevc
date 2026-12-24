@@ -404,14 +404,17 @@ square up record by record.
 
 The average over choices of the prediction sets: `the_average_over_choices_equals_the_reference` takes three choices of
 the reference on four panels (`fixtures/restriction/choices.txt`) and compares every averaged term under both pair
-rules, what replaces the estimate, the spread and the design ratio, which is that of the average and not that of
-the first choice; `choices_of_the_planner_are_averaged` checks that one choice returns the numbers without the option,
+rules, the variance, the number of choices replaced, the spread and the design ratio, which is that of the average and not that of
+the first choice. One outcome of every panel has choices whose estimate is not positive, which enter with their first
+term, beside others that keep theirs, and the variance is checked against the mean of three tests with one choice
+each; `choices_of_the_planner_are_averaged` checks that one choice returns the numbers without the option,
 that threads and seeds change nothing with exact entries, and over 400 seeds the draws, the reported error
-and the spread with projections. `test_restriction_panel.py` has the average itself, exact expectations over two-point
-errors, and that the design ratio differs between choices.
+and the spread with projections. `test_restriction_panel.py` has the average itself, all outcomes of two-point errors, over
+which the mean of the reported variance is the mean of the single reports and not below the variance of the statistic,
+and that the design ratio differs between choices.
 
 The test crosses the plugin as mode 5 of `vckss_rust_split_inference_v3`
-(split schema 10, from which it takes the choices of the prediction sets and returns 54 numbers), so the list of exported symbols does not change.
+(split schema 11; it takes the choices of the prediction sets and returns 55 numbers), so the list of exported symbols does not change.
 `cshim_error_transport_test.c` checks the columns that cross, the names of the
 results and the refusals of the shim; `test_restriction_interface.py` that the
 Rust, C and Stata layers name the same results in the same order; and

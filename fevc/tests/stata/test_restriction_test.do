@@ -234,6 +234,12 @@ forvalues j = 1/10 {
 fevc_test y, worker(w) firm(f) equalwithin(one) controls(z1-z10) predictionsets(8)
 assert r(prediction_sets)==8 & r(design_ratio)<.95 & r(design_error)<.05
 scalar average = r(design_ratio)
+* Every choice has its own replacement: the variance is above the estimate where
+* the estimate of some choice is not positive, and is the estimate otherwise.
+assert (r(replaced)>0)==(r(replaced_sets)>0) & inrange(r(replaced_sets),0,8)
+matrix V = r(variance_terms)
+if r(replaced_sets) assert r(se_unadjusted)^2>V[1,8]
+else _near r(se_unadjusted)^2 V[1,8]
 fevc_test y, worker(w) firm(f) equalwithin(one) controls(z1-z10)
 assert r(r)==10 & abs(r(control_share)-.25)<1e-9
 assert r(design_ratio)<.8 & r(design_ratio)>.3 & r(design_error)<.05
@@ -266,7 +272,7 @@ fevc, simulate_data(ex2) clear
 generate byte g = mod(worker_id,2)
 local id worker(worker_id) firm(firm_id)
 fevc_test log_wage, `id' equalgroups(g)
-assert r(prediction_sets)==1 & r(choice_spread)==0
+assert r(prediction_sets)==1 & r(choice_spread)==0 & r(replaced_sets)==(r(replaced)>0)
 scalar one = r(variance)
 fevc_test log_wage, `id' equalgroups(g) predictionsets(8)
 assert r(exact)==1 & r(prediction_sets)==8 & r(prediction_seed)==1 & r(choice_spread)>0

@@ -202,37 +202,51 @@ entries are the lowest and the highest rate over the seven laws; power is for no
 
 | Panel | Units | r | `made` | `kss` | First term in place of the estimate, `made` | Power, `made` | Power, `kss` |
 |---|---|---|---|---|---|---|---|
-| groups, 6 years | 493 | 11 | 1.2 to 1.9 | 0.8 to 1.5 | 12 to 16 | 10, 29, 70 | 8, 25, 67 |
-| groups, 6 years, equal variances | 639 | 31 | 3.3 to 4.0 | 1.7 to 2.6 | 7 to 22 | 17, 37, 81 | 12, 30, 76 |
-| groups, 6 years, one small | 1,028 | 31 | 3.4 to 4.6 | 2.3 to 3.0 | 13 to 27 | 18, 36, 74 | 13, 29, 68 |
-| groups, 6 years | 1,035 | 74 | 1.9 to 3.2 | 1.1 to 2.7 | 1 to 16 | 13, 34, 82 | 10, 29, 79 |
-| groups, 3 years | 998 | 41 | 2.0 to 3.2 | 1.1 to 2.1 | 1 to 10 | 14, 40, 83 | 10, 33, 79 |
-| groups, 2 years | 1,033 | 41 | 1.6 to 2.5 | 0.7 to 1.3 | 1 to 7 | 12, 33, 77 | 8, 26, 72 |
-| classes, 6 years | 503 | 14 | 2.2 to 2.5 | 1.5 to 1.8 | 12 to 20 | 12, 29, 69 | 10, 26, 65 |
-| classes, 6 years | 755 | 59 | 3.1 to 4.2 | 1.7 to 2.9 | 8 to 25 | 18, 42, 85 | 11, 32, 79 |
+| groups, 6 years | 493 | 11 | 0.8 to 1.4 | 0.5 to 1.0 | 14 to 18 | 10, 28, 70 | 8, 25, 67 |
+| groups, 6 years, equal variances | 639 | 31 | 1.6 to 2.8 | 1.0 to 1.8 | 9 to 24 | 16, 37, 81 | 11, 30, 76 |
+| groups, 6 years, one small | 1,028 | 31 | 0.8 to 2.6 | 0.7 to 1.9 | 19 to 31 | 14, 32, 73 | 11, 28, 68 |
+| groups, 6 years | 1,035 | 74 | 0.9 to 2.2 | 0.8 to 1.3 | 2 to 20 | 13, 34, 82 | 9, 29, 79 |
+| groups, 3 years | 998 | 41 | 1.6 to 2.5 | 1.0 to 1.6 | 2 to 13 | 14, 40, 83 | 10, 33, 79 |
+| groups, 2 years | 1,033 | 41 | 1.4 to 2.1 | 0.6 to 1.1 | 1 to 9 | 12, 33, 77 | 8, 26, 72 |
+| classes, 6 years | 503 | 14 | 0.9 to 2.2 | 0.7 to 1.6 | 14 to 22 | 12, 29, 68 | 10, 26, 65 |
+| classes, 6 years | 755 | 59 | 0.8 to 2.6 | 0.6 to 1.7 | 14 to 29 | 14, 38, 83 | 11, 31, 79 |
 
-The draws are those of the runs with one choice below, so the two can be compared cell by cell. Over all 320 cells under
-the hypothesis for which both exist (these panels with exact and with projected entries, and the thin networks) the mean rate is 2.25
-per cent and was 2.43; the rate fell in 234 cells and rose in 77, and the highest is 4.6, where it was 5.0. The power is within two points
-of what it was in every cell of this table. On the thin networks the rates are 0.7 to 4.2 (1.0 to 4.1 with one choice), and the power at 2 standard
-deviations is 26, 26 and 28 per cent on average for worker effects of 0.05, 0.3 and 1.0, where it was 26, 27 and 26. With projected entries (two choices)
-the rates are 2.8 to 4.2 and 1.9 to 2.8 on the two panels tried, and with ten controls on the panel of 2,254 matches 2.2, 2.6 and 3.7 for the
-three laws, where they were 2.7, 3.1 and 4.1.
+The column with the first term is the share of the choices whose estimate it replaced. The draws are those of the runs with one choice
+below, so the two can be compared cell by cell. Over all 320 cells under the hypothesis for which both exist (these panels with exact and,
+two of them, with projected entries, and the thin networks) the mean rate is 0.95 per cent, where it is 2.43 with one choice; it is lower in 318 cells
+and higher in one, and the highest is 2.9, where it is 5.0. With ten controls on the panel of 2,254 matches the rates are 2.2, 2.2 and 1.8 for the three laws, where they
+are 2.7, 3.1 and 4.1. In the outside review's design with a control that rests on four movers at each firm the test rejects 3.7 per cent of true
+hypotheses with eight choices and 4.6 with one (6,000 draws), and with the four movers in the other order 3.0 and 2.2.
 
-In the outside review's design with a control that rests on four movers at each firm the test rejects 4.1 per cent of true hypotheses with
-eight choices and 4.6 with one (6,000 draws), and with the four movers in the other order 3.5 and 2.2.
+**The average is not the default, because it costs power where many estimates are not positive.** In the table the power at 1 and 2 standard
+deviations is up to 4 points lower than with one choice, on the panels where the first term replaces the estimate most often; at 4 it is the same. On the thin networks the
+rates under the hypothesis are only 0.0 to 1.6 per cent, and the power at 2 standard deviations, averaged over nine networks, is
 
-**The average is not the default, because it raises the rejection rate in designs where it is too high already.** Three movers go to each
-of twelve firms after two common ones, 36 workers in all (r = 11), and the errors are normal. The rates are in per cent for the same 60,000 draws, with a
-simulation error of 0.1:
+| Standard deviation of the worker effects, errors | 1 choice | 8 choices |
+|---|---|---|
+| 0.05, one for the match | 26 | 22 |
+| 0.3, one for the match | 27 | 22 |
+| 1.0, one for the match | 26 | 20 |
+| 0.3, independent by record | 22 | 17 |
 
-| Design | 1 choice | 2 | 4 | 8 | Variance estimate over the variance, 1 and 8 choices |
+with a loss of up to 9 points on one of the networks. What the average gains is a smaller dependence on the numbering of workers and firms
+("Numerical work") and a lower rejection rate where that is above the nominal level.
+
+**Very small panels.** Three movers go to each of twelve firms after two common ones, 36 workers in all (r = 11), and the errors are normal. The
+rates are in per cent for the same 60,000 draws, with a simulation error of 0.1. Below them are the share of the choices with a replaced estimate, in per cent, and the
+mean of the reported variance over the variance of the statistic:
+
+| Design | | 1 choice | 2 | 4 | 8 |
 |---|---|---|---|---|---|
-| one mover of each firm with a far higher wage and larger errors | 8.0 | 8.0 | 8.4 | 8.7 | 1.52, 1.53 |
-| equal errors, worker effects of eight times their size | 6.9 | 7.5 | 8.2 | 8.7 | 2.81, 2.17 |
+| one mover of each firm with a far higher wage and larger errors | rate | 8.0 | 6.7 | 5.6 | 5.0 |
+| | replaced | 2.5 | 5.6 | 9.4 | 10.5 |
+| | variance | 1.52 | 1.58 | 1.68 | 1.71 |
+| equal errors, worker effects of eight times their size | rate | 6.9 | 5.0 | 4.0 | 3.4 |
+| | replaced | 31 | 32 | 32 | 32 |
+| | variance | 2.81 | 2.88 | 2.86 | 2.86 |
 
-In the second design the average is less often replaced by its larger first term. The mean of the variance is far above the truth with
-either, so what is wrong there is not its mean but how the statistic and its standard error move together.
+With the default the test thus rejects 8.0 and 6.9 per cent of true hypotheses in these designs, although the variance is far too large on average. This is
+a limit of the test on very small panels: what is wrong there is not the mean of the variance but how the statistic and its standard error move together.
 
 *With one choice*, the default:
 
@@ -339,15 +353,31 @@ depends on them only through the projections, and with exact entries not at all.
 difference is noise of the estimator from one arbitrary choice of the prediction sets, as in KSS's, and
 `r(variance_error)` does not contain it.
 
-`predictionsets(#)` averages the variance over several choices, by the rule of `inference(split)`
-([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), "Averages over choices of the prediction sets"), with the seed `predictionseed()`. Unlike there the default is
-one choice on every panel, for the reason given in the record above. Each choice gives a
-complete estimate, with its own products, pairs and squares of the units with one prediction. The estimate, its terms and the bound are
-averaged, and what replaces an estimate that is not positive, the comparison with the rounding error and whether there is a test
-are decided once, on the averages. The design ratio for controls is that of the averaged estimate, simulated as a whole: it differs between the choices (45/68 and
-16/17 for two orders of the movers in the outside review's design), so the ratio of one would not serve. The statistic, the stayers' squares, the exact ratios and which units have one
-prediction are the same for every choice. `r(choice_spread)` is the standard deviation of the variance over the choices.
-One choice is that of the identifiers.
+`predictionsets(#)` averages the variance over several choices, those of `inference(split)`
+([SPLIT_INFERENCE.md](SPLIT_INFERENCE.md), "Averages over choices of the prediction sets"), with the seed `predictionseed()`. Two things differ from
+there. The default is one choice on every panel, for the reason given in the record above. And each choice replaces its own estimate
+where that is not positive: with V_k the estimate of choice k, F_k its first term and B_k its bound, choice k reports R_k = V_k if
+this is positive, otherwise F_k, and B_k if F_k is not positive either, and the variance is the mean of the R_k. With exact entries the mean of the
+reported variance is therefore the mean over the choices of what the command reports with each alone, for any errors, and not below the variance of
+the statistic where theirs is not. A mean of the V_k, some of them negative, can be small and positive, so that nothing replaces it and the test rejects.
+
+Each choice has its own products, pairs and squares of the units with one prediction. The statistic, the stayers' squares, the
+exact ratios and which units have one prediction are the same for every choice. The comparison with the rounding error and
+whether there is a test are decided once, on the mean of the R_k. `r(replaced_sets)` is the number of choices with a replaced
+estimate, `r(replaced)` the largest code of one, and `r(choice_spread)` the standard deviation of the R_k. The terms in
+`r(variance_terms)`, with the estimate and the bound, are means over the choices before any replacement. The numerical error of
+the pair term counts for the choices that keep their estimate. One choice is that of the identifiers.
+
+The design ratio for controls is that of the mean of the V_k, simulated as a whole, and not of the mean of the R_k. It measures what the errors of the
+coefficients take from the estimate, and with one choice too it is taken before any replacement. The mean of the R_k is divided by it, replaced
+choices included. The ratio differs between the choices (45/68 and 16/17 for two orders of the movers in the outside review's design), so that of one would not serve.
+
+With projected entries the draws of signs are shared by the choices, as many in all as for one. V_k takes its separable sum from all draws and not from its own share, which
+would be noisier. This leaves out of S(a_k, a_k) the square of the difference between a_k and the mean of
+the products in the draws, so one V_k is off by this square less its mean over the choices. The V_k are shifted together so that their mean is the unbiased
+one, and R_k is never below V_k: the draws do not bias the mean of the reported variance below that of the mean of the V_k. The noise of the draws can move
+an estimate across zero in either direction, as with one choice. In the test panel with 4 choices and 32 draws 1.91 of the choices were replaced on average over 400 seeds, against 2 with exact entries, and
+the mean variance was 2 per cent below that with exact entries.
 
 Development runs of December 24, 2026, with exact entries, one draw of normal errors on each simulated panel, two groups of
 workers, and workers and firms renumbered at random 40 times. The last columns are the standard deviation of the standard error over the
@@ -355,14 +385,34 @@ numberings in per cent of its mean, the smallest and the largest z, and the medi
 
 | Panel | Units | r | Choices | Standard error | z | Seconds |
 |---|---|---|---|---|---|---|
-| two years, 60 firms | 302 | 54 | 1 | 13 | 0.29 to 0.60 | 0.1 |
-| | | | 8 | 3.8 | 0.33 to 0.38 | 0.2 |
-| six years, 50 firms | 474 | 45 | 1 | 11 | 0.04 to 0.06 | 0.1 |
-| | | | 8 | 4.6 | 0.05 to 0.06 | 0.2 |
-| two years, 300 firms | 2,488 | 291 | 1 | 6.4 | −0.90 to −0.71 | 0.5 |
-| | | | 8 | 2.4 | −0.83 to −0.77 | 1.0 |
-| six years, 300 firms | 5,079 | 299 | 1 | 9.9 | −0.55 to −0.33 | 1.7 |
-| | | | 8 | 3.7 | −0.43 to −0.37 | 2.4 |
+| two years, 60 firms | 302 | 54 | 1 | 13 | 0.29 to 0.60 | 0.01 |
+| | | | 8 | 3.8 | 0.33 to 0.38 | 0.05 |
+| six years, 50 firms | 474 | 45 | 1 | 10 | 0.04 to 0.06 | 0.02 |
+| | | | 8 | 4.6 | 0.05 to 0.06 | 0.07 |
+| two years, 300 firms | 2,488 | 291 | 1 | 6.4 | −0.90 to −0.71 | 0.14 |
+| | | | 8 | 2.4 | −0.83 to −0.77 | 0.57 |
+| six years, 300 firms | 5,079 | 299 | 1 | 9.9 | −0.55 to −0.33 | 0.56 |
+| | | | 8 | 3.7 | −0.43 to −0.37 | 1.08 |
+
+No estimate of any choice was replaced in these runs. On two larger panels, with projected entries and the seed of the projections
+fixed, the spread contains the change of the projections with the numbering. The first has 16 numberings, the second 8:
+
+| Panel | r | Choices | Standard error | Seconds | Memory, GB |
+|---|---|---|---|---|---|
+| 10,028 matches | 538 | 1 | 11 | 0.43 | 0.07 |
+| | | 2 | 6.8 | 0.48 | 0.09 |
+| | | 4 | 4.6 | 0.59 | 0.12 |
+| | | 8 | 2.9 | 0.79 | 0.20 |
+| the same, ten controls | 538 | 1 | 11 | 0.51 | 0.19 |
+| | | 2 | 6.7 | 0.56 | 0.20 |
+| | | 4 | 4.9 | 0.67 | 0.24 |
+| | | 8 | 3.4 | 0.87 | 0.30 |
+| 102,911 matches | 5,277 | 1 | 2.4 | 4.3 | 0.65 |
+| | | 2 | 2.6 | 4.9 | 0.85 |
+| | | 4 | 1.6 | 6.0 | 1.13 |
+| | | 8 | 1.0 | 8.3 | 1.73 |
+
+Here the time is for the test without Stata, on 8 threads of a machine with other work, and the memory the peak of the process.
 
 Earlier runs with one choice on four other panels of these shapes, again with exact entries, one draw of normal errors
 on each simulated panel, two groups of workers (odd and even), workers and firms renumbered at random. The last two columns are
